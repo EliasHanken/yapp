@@ -274,6 +274,7 @@ impl Shell {
     /// Save what's typed in the composers now, without waiting for a pause in typing
     /// (before a restart).
     pub(crate) fn keep_drafts_now(&mut self, cx: &mut Context<Self>) {
+        self.keep_lost_edits(cx);
         if let Some(timeline) = self.timeline_of(ComposeTarget::Channel) {
             self.composer.draft_save = None;
             let typed = self.composer.draft_text(cx);

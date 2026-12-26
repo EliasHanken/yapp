@@ -217,7 +217,7 @@ impl Shell {
         for edit in gone {
             let text = edit.input.read(cx).text();
             let wrote = (*text != edit.was && !text.trim().is_empty()).then_some(text);
-            lost.add(wrote, &edit);
+            lost.add(place, wrote, &edit);
         }
         self.tell_of_lost_edits(place, lost, cx);
     }

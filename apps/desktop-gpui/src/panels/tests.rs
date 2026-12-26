@@ -25,6 +25,7 @@ use yapp_protocol::widgets::WidgetNode;
 
 use crate::a11y_tree;
 use crate::app_widgets::BotPress;
+use crate::composer::ComposeTarget;
 use crate::search::Target;
 use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
@@ -910,6 +911,61 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
         s.close_profile_card(window, cx);
     });
     assert!(page_has_them(&mut o), "a card");
+}
+
+/// Your message is deleted under a panel, while you were editing it: what you had written is
+/// in the message box when you're back in the chat, and no Enter sends it.
+#[gpui::test]
+fn no_enter_sends_what_came_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, games) = games(cx, &["Scores"]);
+    let you = UserDto {
+        id: o.shell(|s, _, _| s.client.user_id()),
+        ..person("You")
+    };
+    let said = message(games, 1, &you, "First");
+    let keeps = |o: &mut Opened<'_>, message| {
+        let kept = o.cache.apply_messages(vec![message]);
+        o.rt.block_on(kept).expect("kept");
+        let came = ClientEvent::MessagesChanged { channel_id: games };
+        o.shell(|s, _, cx| {
+            s.refresh_list();
+            s.on_event(Some(came), cx);
+        });
+        o.cx.run_until_parked();
+    };
+    let box_has = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            let input = s.composer.input.read(cx);
+            let keys = input.focus_handle(cx).is_focused(window);
+            (input.text().to_owned(), keys)
+        })
+    };
+    keeps(&mut o, said.clone());
+    o.shell(|s, window, cx| {
+        let row = s.client.message(said.id).expect("read").expect("kept");
+        s.start_edit(ComposeTarget::Channel, &row, window, cx);
+        let input = s.editing.as_ref().expect("editing").input.clone();
+        input.update(cx, |input, cx| input.set_text("Firstly", cx));
+    });
+    open_nth(&mut o, 0);
+    o.cx.run_until_parked();
+    keeps(
+        &mut o,
+        yapp_protocol::http::MessageDto {
+            deleted: true,
+            body: String::new(),
+            rev: 1,
+            ..said
+        },
+    );
+    assert!(o.shell(|s, _, _| s.open_panel().is_some() && s.editing.is_none()));
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(box_has(&mut o), ("Firstly".to_owned(), false));
+    // You go there yourself.
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.cx.run_until_parked();
+    assert_eq!(box_has(&mut o), ("Firstly".to_owned(), true));
 }
 
 /// ⌘J's list is drawn over the message box, which isn't there under a panel.

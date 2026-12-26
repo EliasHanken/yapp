@@ -4,19 +4,21 @@
 use std::time::Duration;
 
 use gpui::TestAppContext;
-use yapp_client_core::cache::MessageView;
+use yapp_client_core::cache::{MessageView, Timeline};
+use yapp_client_core::call::ChatPlace;
 use yapp_client_core::{Appearance, ClientEvent};
 use yapp_domain::{AttachmentId, ChannelId, MessageId};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::asked_tests::{anns, has_keys, rooms};
 use super::reached_tests::{edit, edited, in_a_thread, your_reply};
+use super::shell_tests::put;
 use crate::a11y_tree::tree;
 use crate::composer::ComposeTarget;
 use crate::edit_gif::tests::gif;
 use crate::emoji_picker::EmojiTarget;
 use crate::shell_fixture::{Opened, message, person, seq};
-use crate::watch_and_talk::tests::watching;
+use crate::watch_and_talk::tests::{press, watching};
 
 /// You wrote these in the call's channel, after Ann.
 fn you_said(o: &mut Opened<'_>, said: &[&str]) -> Vec<MessageDto> {
@@ -562,4 +564,170 @@ fn an_edit_of_a_deleted_message_isnt_back(cx: &mut TestAppContext) {
     assert_eq!(written(&mut o, ComposeTarget::Channel), long());
     assert!(note(&mut o).is_some_and(|n| n.contains("Firstly")));
     assert!(has_keys(&mut o, ComposeTarget::Channel));
+}
+
+/// Your edit of "First", with the keys in the empty message box.
+fn an_edit_beside_the_box(o: &mut Opened<'_>) -> MessageDto {
+    o.bring_to_front();
+    let said = you_said(o, &["First"]).remove(0);
+    let first = row(o, said.id);
+    edit(o, ComposeTarget::Channel, &first, "Firstly");
+    o.shell(|s, window, cx| {
+        s.client.pretend_server_has(true, true);
+        s.focus_composer(window, cx);
+    });
+    o.cx.run_until_parked();
+    said
+}
+
+/// The message box with what an edit had is in sight for the first time, by `way`: Enter
+/// doesn't send it, and once you go there yourself you write on in it.
+fn no_enter_sends_it(o: &mut Opened<'_>, way: &str) {
+    o.cx.run_until_parked();
+    assert_eq!(written(o, ComposeTarget::Channel), "Firstly", "{way}");
+    o.press("enter");
+    assert_eq!(written(o, ComposeTarget::Channel), "Firstly", "{way}: sent");
+    assert!(on_the_window(o), "{way}");
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    o.cx.run_until_parked();
+    assert!(has_keys(o, ComposeTarget::Channel), "{way}: once");
+}
+
+#[gpui::test]
+fn no_enter_sends_what_came_under_a_page(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    let [lounge, _] = rooms(&mut o);
+    o.shell(|s, window, cx| s.open_requests(window, cx));
+    o.cx.run_until_parked();
+    deleted(&mut o, &said);
+    assert!(o.shell(|s, _, _| s.page_open()));
+    o.shell(|s, window, cx| {
+        s.select_channel(lounge, cx);
+        s.focus_composer(window, cx);
+    });
+    no_enter_sends_it(&mut o, "a page");
+}
+
+/// ⌘J's list, and the menus of the message box, give it the keys as they close.
+#[gpui::test]
+fn no_enter_sends_what_came_under_a_list(cx: &mut TestAppContext) {
+    for list in ["cmd-j", "composer-add", "composer-format"] {
+        let mut o = watching(cx, 1200.0);
+        let said = an_edit_beside_the_box(&mut o);
+        let is_open = |o: &mut Opened<'_>| {
+            o.shell(|s, _, _| {
+                s.actions.is_some() || s.add_menu.is_open() || s.format_menu.is_open()
+            })
+        };
+        match list {
+            "cmd-j" => o.press(list),
+            button => {
+                let at = o.cx.debug_bounds(button).expect("a button").center();
+                press(&mut o, at, 1);
+            }
+        }
+        o.cx.run_until_parked();
+        assert!(is_open(&mut o), "{list}");
+        deleted(&mut o, &said);
+        assert!(is_open(&mut o), "{list} stays");
+        o.press("escape");
+        assert!(!is_open(&mut o), "{list}");
+        no_enter_sends_it(&mut o, list);
+    }
+}
+
+/// The call's large picture has the chat's room as the message goes.
+#[gpui::test]
+fn no_enter_sends_what_came_behind_a_large_tile(cx: &mut TestAppContext) {
+    type Goes = fn(&mut Opened<'_>);
+    let away: Goes = |o| put(o, ChatPlace::Away);
+    let alone: Goes = |o| o.shell(|s, _, cx| s.toggle_only_picture(cx));
+    let ways: [(&str, Goes, Goes); 3] = [
+        ("Escape", alone, |o| o.press("escape")),
+        ("beside it again", away, |o| put(o, ChatPlace::Beside)),
+        ("the chat", away, |o| {
+            o.shell(|s, window, cx| s.go_to_chat(window, cx))
+        }),
+    ];
+    for (way, hide, back) in ways {
+        let mut o = watching(cx, 1200.0);
+        let said = an_edit_beside_the_box(&mut o);
+        hide(&mut o);
+        assert!(!o.shell(|s, _, _| s.chat_in_sight()), "{way}");
+        deleted(&mut o, &said);
+        back(&mut o);
+        o.cx.run_until_parked();
+        assert!(o.shell(|s, _, _| s.chat_in_sight()), "{way}");
+        no_enter_sends_it(&mut o, way);
+    }
+}
+
+/// You're in another channel before the box was ever in sight: it's so when you're back too.
+#[gpui::test]
+fn no_enter_sends_it_however_late_you_see_it(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    let [lounge, general] = rooms(&mut o);
+    o.shell(|s, window, cx| s.open_requests(window, cx));
+    o.cx.run_until_parked();
+    deleted(&mut o, &said);
+    for channel in [general, lounge] {
+        o.shell(|s, window, cx| {
+            s.select_channel(channel, cx);
+            s.focus_composer(window, cx);
+        });
+        o.cx.run_until_parked();
+        assert_eq!(
+            has_keys(&mut o, ComposeTarget::Channel),
+            channel == general,
+            "only the box with it"
+        );
+    }
+    no_enter_sends_it(&mut o, "back");
+}
+
+/// YAPP quits while the notice still has what found no room: it's in that chat's draft next
+/// time.
+#[gpui::test]
+fn what_waits_to_be_copied_outlives_the_app(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    let [lounge, general] = rooms(&mut o);
+    o.cx.simulate_input("A draft");
+    deleted(&mut o, &said);
+    assert!(note(&mut o).is_some_and(|n| n.contains("Firstly")));
+    o.shell(|s, _, cx| s.select_channel(general, cx));
+    let client = o.shell(|s, _, _| s.client.clone());
+    TestAppContext::update(o.cx, |cx| cx.shutdown());
+    let kept = || client.draft(Timeline::Channel(lounge)).expect("read");
+    for _ in 0..200 {
+        if kept().contains("Firstly") {
+            break;
+        }
+        o.rt.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
+    }
+    assert_eq!(kept(), "Firstly\nA draft");
+}
+
+/// The restart an update asked for may not happen: then it's in the message box, once, and no
+/// Enter sends it.
+#[gpui::test]
+fn a_restart_that_isnt_leaves_it_in_the_message_box(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    o.cx.simulate_input("A draft");
+    deleted(&mut o, &said);
+    o.shell(|s, window, cx| {
+        s.focus_composer(window, cx);
+        s.keep_drafts_now(cx);
+        s.keep_drafts_now(cx);
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    let both = "Firstly\nA draft";
+    assert_eq!(written(&mut o, ComposeTarget::Channel), both);
+    assert_eq!(note(&mut o), None);
+    o.press("enter");
+    assert_eq!(written(&mut o, ComposeTarget::Channel), both);
 }
