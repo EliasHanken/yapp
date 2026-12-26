@@ -10,6 +10,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 use super::QUIETER;
 use crate::a11y_tree::tree;
 use crate::shell_fixture::{Opened, open, workspace};
+use crate::stage::TileId;
 
 const SLIDER: &str = "Their share's sound";
 const BUTTON: &str = "Sound of this share";
@@ -67,8 +68,8 @@ fn button_says(o: &mut Opened<'_>) -> String {
     tree(o.cx).labelled(BUTTON).description.clone().unwrap()
 }
 
-/// The keys to the share's slider: the row under Enlarge.
-const TO_THE_SLIDER: &str = "home down";
+/// The keys to the share's slider: the row under Enlarge, Bigger and Move the tile.
+const TO_THE_SLIDER: &str = "home down down down";
 
 #[gpui::test]
 fn a_right_click_on_a_share_you_watch_sets_how_loud_it_is_and_leaves_their_voice(
@@ -91,12 +92,7 @@ fn a_right_click_on_a_share_you_watch_sets_how_loud_it_is_and_leaves_their_voice
 #[gpui::test]
 fn the_menu_key_on_its_tile_has_it_too(cx: &mut TestAppContext) {
     let (mut o, ada) = watching(cx);
-    let tiles = tree(o.cx);
-    let tile = (tiles.nodes.iter())
-        .filter_map(|n| n.label.clone())
-        .find(|label| label.ends_with("screen, enlarge"))
-        .expect("their share");
-    o.tab_to(&tile);
+    o.keys_to_tile(TileId::Share(ada));
     o.cx.simulate_keystrokes("shift-f10");
     o.cx.run_until_parked();
     assert!(slider(&mut o).is_some());

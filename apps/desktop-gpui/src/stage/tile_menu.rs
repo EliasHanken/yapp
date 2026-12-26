@@ -49,12 +49,12 @@ pub(crate) type TileMenu = ContextMenu<MenuOf>;
 /// Under the bar of what fills the main area, where its menu hangs.
 const UNDER_THE_BAR: f32 = 40.0;
 
-fn way_named(way: Way) -> (Icon, &'static str, &'static str) {
+fn way_named(way: Way) -> (Icon, &'static str) {
     match way {
-        Way::Left => (Icon::Previous, "Left", "shift-left"),
-        Way::Right => (Icon::Disclose, "Right", "shift-right"),
-        Way::Up => (Icon::Fold, "Up", "shift-up"),
-        Way::Down => (Icon::Unfold, "Down", "shift-down"),
+        Way::Left => (Icon::Previous, "Left"),
+        Way::Right => (Icon::Disclose, "Right"),
+        Way::Up => (Icon::Fold, "Up"),
+        Way::Down => (Icon::Unfold, "Down"),
     }
 }
 
@@ -69,10 +69,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Bigger(true) => (Icon::ZoomIn, "Bigger"),
         TileAction::Bigger(false) => (Icon::ZoomOut, "As the others"),
         TileAction::Moves(_) => (Icon::Move, "Move the tile"),
-        TileAction::Move(way) => {
-            let (glyph, label, _) = way_named(way);
-            (glyph, label)
-        }
+        TileAction::Move(way) => way_named(way),
         TileAction::Tidy => (Icon::Tidy, "Tidy"),
         TileAction::OnlyThis => (Icon::FullScreen, "Only the picture"),
         TileAction::TheRestToo => (Icon::LeaveFullScreen, "Show everything"),
@@ -98,7 +95,7 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::Bigger(true) => row.shortcut(keys::STAGE_BIGGER.shown()),
         TileAction::Bigger(false) => row.shortcut(keys::STAGE_AS_OTHERS.shown()),
         TileAction::Moves(moves) => row.submenu(where_to(moves, chosen)),
-        TileAction::Move(way) => row.shortcut(way_named(way).2),
+        TileAction::Move(way) => row.shortcut(keys::STAGE_MOVE.nth(way as usize)),
         TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
         TileAction::Back => row.shortcut(keys::CLOSE.shown()),
         TileAction::OnlyThis | TileAction::TheRestToo => row.shortcut(keys::ONLY_PICTURE.shown()),

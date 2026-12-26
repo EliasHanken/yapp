@@ -255,6 +255,14 @@ impl Arranging {
 }
 
 impl Shell {
+    /// What can be done with where the tile `id` stands, for a menu that's open on it.
+    pub(crate) fn arranges(&self, id: TileId) -> Vec<TileAction> {
+        let bigger = self.stage_look.size_to_change(id);
+        let bigger = bigger.map(|bigger| TileAction::Bigger(!bigger));
+        let moves = self.stage_look.moves(id, true).map(TileAction::Moves);
+        bigger.into_iter().chain(moves).collect()
+    }
+
     /// `drawn`, the tile `id` of your call: it's dragged to another place, its corner makes
     /// it bigger, and while it has the keys they move it.
     pub(super) fn movable(
@@ -446,7 +454,8 @@ impl Shell {
         cx.stop_propagation();
     }
 
-    fn keys_to_tile(&mut self, id: TileId, window: &mut Window, cx: &mut Context<Self>) {
+    /// The keys go to the tile `id`, as the arrows take them there.
+    pub(crate) fn keys_to_tile(&mut self, id: TileId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(keys) = self.stage_look.keys.get(&id).cloned() {
             self.stage_look.arranging.at = Some(id);
             self.stage_look.arranging.said = SharedString::default();

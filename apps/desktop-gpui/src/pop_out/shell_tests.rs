@@ -31,6 +31,7 @@ use crate::form::testing::offline_client_with;
 use crate::palette::Command;
 use crate::person_menu::PersonAction;
 use crate::shell::Shell;
+use crate::stage::{TileAction, TileId};
 
 thread_local! {
     /// Where the made-up system was asked to put tiles, in order.
@@ -194,6 +195,13 @@ impl Call<'_> {
             passed.extend(on);
         }
         panic!("Tab never reached {label}, only {passed:?}");
+    }
+
+    /// The keys go to the tile `id`, as the arrows take them there.
+    fn keys_to_tile(&mut self, id: TileId) {
+        let shell = self.shell.clone();
+        (self.cx).update(|window, cx| shell.update(cx, |s, cx| s.keys_to_tile(id, window, cx)));
+        self.cx.run_until_parked();
     }
 
     fn shell<R>(&mut self, f: impl FnOnce(&mut Shell, &mut Context<Shell>) -> R) -> R {
@@ -854,10 +862,17 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
             true => on_the_place.as_str(),
             false => "Put back",
         };
+        // In a small one the place is the button.
+        let to_the_button = |call: &mut Call<'_>| {
+            call.keys_to_tile(TileId::Person(user));
+            if !small {
+                call.tab_to(button);
+            }
+        };
         let drawn = tree(call.cx);
         assert!(drawn.has("Button", button), "{button}");
         assert_eq!(drawn.has("Button", &on_the_place), small);
-        call.tab_to(button);
+        to_the_button(&mut call);
 
         call.cx.dispatch_action(crate::ui::menu::ShowMenu);
         call.cx.run_until_parked();
@@ -867,7 +882,7 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
         call.cx.simulate_keystrokes("escape");
         call.cx.run_until_parked();
 
-        call.tab_to(button);
+        to_the_button(&mut call);
         call.cx.simulate_keystrokes("enter");
         let keystroke = Keystroke::parse("enter").expect("a key");
         call.cx.simulate_event(KeyUpEvent { keystroke });
@@ -900,17 +915,33 @@ fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
     right_click(&mut call);
     assert_eq!(
         items(&mut call),
-        ["Put back in the call", "Go to its window"]
+        [
+            "Put back in the call",
+            "Go to its window",
+            "Bigger",
+            "Move the tile"
+        ]
     );
-    call.cx.simulate_keystrokes("end enter");
+    call.cx.simulate_keystrokes("home down enter");
     call.cx.run_until_parked();
     let active = call.cx.update(|_, cx| cx.active_window());
     assert_eq!(active, Some(window), "the keyboard is in its window");
     assert_eq!(call.out(), [share], "and it stays out");
 
+    call.keys_to_tile(TileId::Share(share.user()));
     call.tab_to("Put back");
     call.cx.dispatch_action(crate::ui::menu::ShowMenu);
-    assert_eq!(items(&mut call).len(), 2, "by the Menu key");
+    assert_eq!(items(&mut call).len(), 4, "by the Menu key");
+    // Its place is a tile as the others: bigger, and moved, from here too.
+    call.cx.simulate_keystrokes("home down down enter");
+    call.cx.run_until_parked();
+    let id = TileId::Share(share.user());
+    assert!(call.shell(|s, _| s.arranges(id).contains(&TileAction::Bigger(false))));
+    call.cx.dispatch_action(crate::ui::menu::ShowMenu);
+    call.cx.run_until_parked();
+    call.cx.simulate_keystrokes("end enter");
+    assert!(items(&mut call).len() > 4, "where it can go, beside it");
+    call.cx.simulate_keystrokes("escape");
     call.cx.simulate_keystrokes("home enter");
     call.cx.run_until_parked();
     assert!(call.out().is_empty(), "back in the call");
@@ -918,7 +949,7 @@ fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
     // One that goes takes its menu along.
     call.pop_out(share);
     right_click(&mut call);
-    assert_eq!(items(&mut call).len(), 2);
+    assert_eq!(items(&mut call).len(), 4);
     call.does(share, TileEvent::PutBack);
     assert!(items(&mut call).is_empty());
 }

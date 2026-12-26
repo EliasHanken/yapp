@@ -430,6 +430,7 @@ pub const STAGE_NEXT: Key = Key::heard(
     &["left", "right", "up", "down"],
     "To the next tile, on a call's stage",
 );
+// In the order of `Way::ALL`.
 pub const STAGE_MOVE: Key = Key::heard(
     &["shift-left", "shift-right", "shift-up", "shift-down"],
     "Move a tile, on a call's stage",

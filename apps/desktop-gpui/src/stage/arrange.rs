@@ -16,6 +16,7 @@ pub(crate) enum Way {
 }
 
 impl Way {
+    /// In the order they're declared, which is that of their keys (`keys::STAGE_MOVE`).
     pub(crate) const ALL: [Way; 4] = [Way::Left, Way::Right, Way::Up, Way::Down];
 
     /// In words, after "further".
