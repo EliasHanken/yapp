@@ -5,7 +5,8 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use yapp_client_core::call::ChatPlace;
 
@@ -14,7 +15,7 @@ use crate::shell::Shell;
 use crate::thread_panel::PANEL_WIDTH;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
-use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, Opener};
+use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, Opener};
 
 /// The narrowest the chat beside a picture gets.
 const CHAT_MIN: f32 = 300.0;
@@ -178,11 +179,23 @@ impl Shell {
 
     /// The button that says where the chat goes, beside the call's others.
     pub(crate) fn render_chat_place(&self, cx: &mut Context<Self>) -> AnyElement {
-        let away = self.only_the_call();
-        let words = match away {
-            true => "The chat is away",
-            false => "Where the chat is",
+        let unread = self.channel.map_or(0, |channel| self.unread_of(channel));
+        let waits = self.only_the_call() && unread > 0;
+        let words: SharedString = match (self.only_the_call(), unread) {
+            (false, _) => "Where the chat is".into(),
+            (true, 0) => "The chat is away".into(),
+            (true, n) => format!("The chat is away, {n} unread").into(),
         };
+        let dot = waits.then(|| {
+            div()
+                .debug_selector(|| "chat-unread".into())
+                .absolute()
+                .top(px(2.0))
+                .right(px(2.0))
+                .size(px(8.0))
+                .rounded_full()
+                .bg(self.theme.colors.accent)
+        });
         let button = IconButton::new("chat-place", Icon::Message, words)
             .look(Look::open(self.chat_place_menu.target().is_some()))
             .ring_outside()
@@ -200,6 +213,7 @@ impl Shell {
             .relative()
             .flex_none()
             .child(button)
+            .children(dot)
             .children(menu)
             .into_any_element()
     }
@@ -251,7 +265,13 @@ impl Shell {
     fn render_chat_place_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.chat_place_menu.target()?;
         let menu = self.chat_places(Menu::new("chat-place-menu", "Where the chat is"), |p| p);
-        self.chat_place_menu.render(
+        // Where nothing is under the bar, there's no room under it.
+        let edge = match self.call_fills() {
+            true => Edge::RightAbove,
+            false => Edge::Right,
+        };
+        self.chat_place_menu.render_along(
+            edge,
             menu,
             |this: &mut Self| &mut this.chat_place_menu,
             |this, event, window, cx| {

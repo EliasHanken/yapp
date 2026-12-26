@@ -1,10 +1,12 @@
 //! Where the chat of your call goes, in the shell.
 
 use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
+use yapp_client_core::ClientEvent;
 use yapp_client_core::call::ChatPlace;
 
 use super::Chat;
-use crate::shell_fixture::Opened;
+use crate::a11y_tree::tree;
+use crate::shell_fixture::{Opened, message, person};
 use crate::watch_and_talk::tests::{shows, watching};
 
 const EDGE: &str = "stage-edge";
@@ -85,6 +87,41 @@ fn only_the_call_reads_nothing_and_says_so_to_notifications(cx: &mut TestAppCont
     assert!(!o.shell(|s, _, _| s.channel_covered()));
 }
 
+/// What comes while the chat is away stays unread, and the button says so.
+#[gpui::test]
+fn what_comes_while_its_away_waits_unread(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let lounge = o.shell(|s, _, _| s.channel.expect("open"));
+    let unread = |o: &mut Opened<'_>| o.shell(|s, _, _| s.unread_of(lounge));
+    let button = |o: &mut Opened<'_>, says: &str| tree(o.cx).has("Button", says);
+    let arrives = |o: &mut Opened<'_>, n: i64| {
+        let said = message(lounge, n, &person("Ann"), "Are you there?");
+        let kept = o.cache.apply_messages(vec![said]);
+        o.rt.block_on(kept).expect("kept");
+        o.shell(|s, _, cx| {
+            let came = ClientEvent::MessagesChanged { channel_id: lounge };
+            s.on_event(Some(came), cx);
+        });
+        o.run_jobs();
+    };
+    // What was there is read first.
+    o.run_jobs();
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    put(&mut o, ChatPlace::Away);
+    assert!(button(&mut o, "The chat is away"));
+    arrives(&mut o, 2);
+    assert!(unread(&mut o) > 0);
+    let says = format!("The chat is away, {} unread", unread(&mut o));
+    assert!(button(&mut o, &says), "{says}");
+    assert!(shows(&mut o, "chat-unread"));
+
+    put(&mut o, ChatPlace::Beside);
+    o.run_jobs();
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    assert_eq!(unread(&mut o), 0, "read once they're on screen");
+    assert!(button(&mut o, "Where the chat is") && !shows(&mut o, "chat-unread"));
+}
+
 #[gpui::test]
 fn what_is_in_the_chat_brings_it_back(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
@@ -148,7 +185,7 @@ fn its_chosen_by_keyboard_and_by_a_right_click(cx: &mut TestAppContext) {
     o.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     o.cx.run_until_parked();
     assert!(
-        crate::a11y_tree::tree(o.cx)
+        tree(o.cx)
             .nodes
             .iter()
             .any(|n| n.label.as_deref() == Some("Only the call"))
