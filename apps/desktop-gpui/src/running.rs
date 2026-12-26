@@ -973,7 +973,7 @@ impl RunPanel {
         let id = m.user.id;
         let (for_click, for_button, for_keys) = (m.clone(), m.clone(), m.clone());
         let label = format!("Actions for {}", shown_name(&m.user));
-        let shown = (!m.user.bot).then(|| self.client.status_of(id));
+        let shown = Some(self.client.status_of(id));
         let official = self.apps.official(id);
         let looks = self.looks.get(&id).map_or(&[][..], Vec::as_slice);
         let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
@@ -1033,9 +1033,10 @@ impl RunPanel {
                     .map(|u| {
                         let (id, me) = (u.id, u.id == self.me);
                         let (glyph, label) = if me {
-                            (Icon::SignOut, "Leave the channel")
+                            (Icon::SignOut, "Leave the channel".to_owned())
                         } else {
-                            (Icon::RemovePerson, "Remove from the channel")
+                            let label = format!("Remove {} from #{name}", shown_name(u));
+                            (Icon::RemovePerson, label)
                         };
                         let (user, name) = (u.clone(), name.clone());
                         let row = person_row(
@@ -1091,9 +1092,11 @@ impl RunPanel {
                     &t,
                 )
                 .child(
-                    form::link(entry_id("channel-add", id), "Add", c.accent_text, &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
-                    ),
+                    form::link(entry_id("channel-add", id), "Add", c.accent_text, &t)
+                        .aria_label(format!("Add {} to #{name}", shown_name(u)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
+                        ),
                 );
                 in_view(entry_id("channel-add-part", id), row).into_any_element()
             })
@@ -1213,7 +1216,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 }
 
 /// A person or bot (`official`: one of YAPP's own), on the `colour` they chose if that's
-/// known, with their roles if shown and their status if they have one; actions are added as further children.
+/// known, with their roles if shown and their status, which bots have none of; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
     colour: Option<ProfileColour>,
@@ -1224,6 +1227,7 @@ pub(crate) fn person_row(
     t: &Theme,
 ) -> gpui::Div {
     let c = t.colors;
+    let shown = shown.filter(|_| !user.bot);
     let picture = user
         .avatar
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));

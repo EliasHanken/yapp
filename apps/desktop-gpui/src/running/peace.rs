@@ -8,8 +8,9 @@
 //!   and removing them, and the note blocked senders see.
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_domain::{HeldMessageId, Power, Standing, UserId, WordFilterEntryId, WorkspaceId};
@@ -29,7 +30,7 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
-use crate::ui::in_view::in_view;
+use crate::ui::in_view::{in_view, in_view_with};
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
@@ -64,6 +65,8 @@ pub(super) struct PeaceState {
     /// The time-out being set up.
     timing_out: Option<TimingOut>,
     timeout_reason: Entity<TextInput>,
+    /// The card for it, which has the keys as it opens.
+    timeout_card: FocusHandle,
 }
 
 /// A time-out being set up: for whom, and for how long.
@@ -73,6 +76,8 @@ struct TimingOut {
     /// It was asked for elsewhere in the app, so it's at the top of People: their row may be
     /// far down, or not there yet.
     top: bool,
+    /// What had the keys before, which gets them back.
+    restore: Option<FocusHandle>,
 }
 
 /// Said of a held message by someone who isn't below you, or your own.
@@ -127,6 +132,7 @@ impl PeaceState {
             kept_note: String::new(),
             timing_out: None,
             timeout_reason: input("Why (optional; they don't see it)", cx),
+            timeout_card: cx.focus_handle(),
         }
     }
 }
@@ -239,21 +245,40 @@ impl RunPanel {
     }
 
     /// Time out… was chosen for `user`, at their row or, from elsewhere in the app, at the
-    /// `top` of People: ask how long and why there.
-    pub(crate) fn start_time_out(&mut self, user: UserDto, top: bool, cx: &mut Context<Self>) {
+    /// `top` of People: ask how long and why there. The keys go to the card, and not to
+    /// something in it, so another Enter does nothing.
+    pub(crate) fn start_time_out(
+        &mut self,
+        user: UserDto,
+        top: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.peace.timing_out = Some(TimingOut {
             user,
             minutes: TIME_OUT_FOR[1].0,
             top,
+            restore: window.focused(cx),
         });
+        window.focus(&self.peace.timeout_card, cx);
         self.peace
             .timeout_reason
             .update(cx, |i, cx| i.set_text("", cx));
         cx.notify();
     }
 
-    fn time_out(&mut self, cx: &mut Context<Self>) {
-        let Some(TimingOut { user, minutes, .. }) = self.peace.timing_out.take() else {
+    /// The card goes, and the keys go back to where they were; what was set in it.
+    fn close_time_out(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<TimingOut> {
+        let setting = self.peace.timing_out.take()?;
+        if let Some(restore) = &setting.restore {
+            window.focus(restore, cx);
+        }
+        cx.notify();
+        Some(setting)
+    }
+
+    fn time_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(TimingOut { user, minutes, .. }) = self.close_time_out(window, cx) else {
             return;
         };
         let reason = self.peace.timeout_reason.read(cx).text().trim().to_owned();
@@ -379,7 +404,9 @@ impl RunPanel {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let setting = self.peace.timing_out.as_ref()?;
-        let TimingOut { user, minutes, top } = setting;
+        let TimingOut {
+            user, minutes, top, ..
+        } = setting;
         if whom != (!top).then_some(user.id) {
             return None;
         }
@@ -399,44 +426,48 @@ impl RunPanel {
                 ))
             }),
         );
-        Some(
-            crate::settings::choice_card(&t)
-                .child(section_label(format!("Time out {}", shown_name(user)), &t))
-                .child(div().text_color(c.muted).child(
-                    "They can still read, but can't post, react, vote or start conversations \
-                     until it ends.",
-                ))
-                .child(in_view("time-out-for-part", lengths))
-                .child(
-                    div()
-                        .px(Theme::space(2))
-                        .py(Theme::space(1))
-                        .rounded(px(t.radius.sm))
-                        .border_1()
-                        .border_color(c.line)
-                        .child(self.peace.timeout_reason.clone()),
-                )
-                .child(in_view(
-                    "time-out-buttons",
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(Theme::space(2))
-                        .child(
-                            button::secondary_button("time-out-cancel", "Cancel", &t).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.peace.timing_out = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            button::primary_button("time-out-confirm", "Time out", !self.busy, &t)
-                                .on_click(cx.listener(|this, _, _, cx| this.time_out(cx))),
+        let title = format!("Time out {}", shown_name(user));
+        let keys = &self.peace.timeout_card;
+        let card = crate::settings::choice_card(&t)
+            .id("time-out-card")
+            .role(Role::Group)
+            .aria_label(title.clone())
+            .track_focus(keys)
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .child(section_label(title, &t))
+            .child(div().text_color(c.muted).child(
+                "They can still read, but can't post, react, vote or start conversations \
+                 until it ends.",
+            ))
+            .child(in_view("time-out-for-part", lengths))
+            .child(
+                div()
+                    .px(Theme::space(2))
+                    .py(Theme::space(1))
+                    .rounded(px(t.radius.sm))
+                    .border_1()
+                    .border_color(c.line)
+                    .child(self.peace.timeout_reason.clone()),
+            )
+            .child(in_view(
+                "time-out-buttons",
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(Theme::space(2))
+                    .child(
+                        button::secondary_button("time-out-cancel", "Cancel", &t).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.close_time_out(window, cx);
+                            }),
                         ),
-                ))
-                .into_any_element(),
-        )
+                    )
+                    .child(
+                        button::primary_button("time-out-confirm", "Time out", !self.busy, &t)
+                            .on_click(cx.listener(|this, _, window, cx| this.time_out(window, cx))),
+                    ),
+            ));
+        Some(in_view_with("time-out-part", keys, card).into_any_element())
     }
 
     /// The lockdown and who is timed out now.
@@ -516,6 +547,7 @@ impl RunPanel {
                                         c.accent_text,
                                         &t,
                                     )
+                                    .aria_label(format!("Lift {}'s time-out", shown_name(&to.user)))
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| {
                                             this.lift_timeout(id, cx)
@@ -554,6 +586,7 @@ impl RunPanel {
                     .gap(Theme::space(3))
                     .children(list.iter().map(|(h, channel)| {
                         let (id, author) = (h.id, h.author.clone());
+                        let who = shown_name(&h.author);
                         let yours = self.may_decide(author.id);
                         let when = moment_label(h.held_at.unix_timestamp() * 1000, &self.tz);
                         div()
@@ -585,6 +618,7 @@ impl RunPanel {
                                             "Release",
                                             &t,
                                         )
+                                        .aria_label(format!("Release {who}'s message"))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.release(id, cx)),
                                         ),
@@ -595,6 +629,7 @@ impl RunPanel {
                                             "Delete",
                                             &t,
                                         )
+                                        .aria_label(format!("Delete {who}'s message"))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.delete_held(id, &author, cx)
@@ -646,7 +681,7 @@ impl RunPanel {
                                 danger_icon_button(
                                     entry_id("filter-remove", id),
                                     Icon::Delete,
-                                    "Remove",
+                                    format!("Remove “{}”", e.pattern),
                                     &t,
                                 )
                                 .on_click(cx.listener(
@@ -805,7 +840,9 @@ mod tests {
             cx.run_until_parked();
             let tree = crate::a11y_tree::tree(cx);
             let buttons = tree.with_role("Button").into_iter();
-            let release = |n: &&crate::a11y_tree::A11yNode| n.label.as_deref() == Some("Release");
+            let release = |n: &&crate::a11y_tree::A11yNode| {
+                (n.label.as_deref()).is_some_and(|l| l.starts_with("Release "))
+            };
             buttons.filter(release).count()
         };
         assert_eq!(shown(cx, Remote::Loading), 0, "not known yet");

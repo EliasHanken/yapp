@@ -15,7 +15,12 @@ use crate::ui::in_view::place_of_focused;
 const MANY: usize = 12;
 
 fn people(count: usize) -> Vec<MemberDto> {
-    (0..count).map(|_| member(Role::Member)).collect()
+    let people = (0..count).map(|i| {
+        let mut one = member(Role::Member);
+        one.user.display_name = format!("Person {i}");
+        one
+    });
+    people.collect()
 }
 
 /// Every list with [`MANY`] in it, in #staff.
@@ -75,7 +80,11 @@ fn fill(run: &mut RunPanel, cx: &mut Context<RunPanel>) {
         entries: log.collect(),
         has_more: true,
     }));
-    let reports = (0..MANY).map(|_| reports::tests::message_group(false));
+    let reports = users().map(|user| {
+        let mut report = reports::tests::message_group(false);
+        report.target = Some(user);
+        report
+    });
     run.reports = Some(Remote::Loaded(reports.collect()));
     run.pretend_members(everyone, cx);
 }
@@ -135,24 +144,30 @@ fn drop_first<T>(list: &mut Option<Remote<Vec<T>>>) {
 fn the_next_in_a_list_doesnt_get_the_keys_of_the_one_that_went(cx: &mut TestAppContext) {
     type Goes = fn(&mut RunPanel);
     let ways: [(RunPage, &str, Goes); 8] = [
-        (RunPage::Reports, "Dismiss", |p| drop_first(&mut p.reports)),
-        (RunPage::Held, "Release", |p| drop_first(&mut p.peace.held)),
-        (RunPage::Held, "Delete", |p| drop_first(&mut p.peace.held)),
-        (RunPage::Held, "Remove", |p| {
+        (RunPage::Reports, "Dismiss the report about Person 0", |p| {
+            drop_first(&mut p.reports)
+        }),
+        (RunPage::Held, "Release Person 0's message", |p| {
+            drop_first(&mut p.peace.held)
+        }),
+        (RunPage::Held, "Delete Person 0's message", |p| {
+            drop_first(&mut p.peace.held)
+        }),
+        (RunPage::Held, "Remove “heck0”", |p| {
             let Some(Remote::Loaded(filter)) = &mut p.peace.filter else {
                 panic!("filled in");
             };
             filter.entries.remove(0);
         }),
-        (RunPage::Bans, "Unban", |p| drop_first(&mut p.bans)),
-        (RunPage::People, "Lift", |p| {
+        (RunPage::Bans, "Unban Person 0", |p| drop_first(&mut p.bans)),
+        (RunPage::People, "Lift Person 0's time-out", |p| {
             drop_first(&mut p.peace.timeouts)
         }),
-        (RunPage::People, "Remove from the channel", |p| {
+        (RunPage::People, "Remove Person 0 from #staff", |p| {
             drop_first(&mut p.channel_members)
         }),
         // The first who isn't in the channel joins it.
-        (RunPage::People, "Add", |p| {
+        (RunPage::People, "Add Person 12 to #staff", |p| {
             let Remote::Loaded(all) = &p.members else {
                 panic!("filled in");
             };
@@ -184,6 +199,28 @@ fn the_next_in_a_list_doesnt_get_the_keys_of_the_one_that_went(cx: &mut TestAppC
         let tree = a11y_tree::tree(o.cx);
         let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
         let on = on.and_then(|n| n.label.as_deref());
-        assert_ne!(on, Some(label), "the next one's");
+        let (does, _) = label.split_once(' ').expect("whom it's about");
+        let next = on.is_some_and(|on| on.starts_with(does));
+        assert!(!next, "{label}: the keys are on {on:?}");
     }
+}
+
+/// A screen reader's list of buttons has only their names, not the row each is in.
+#[gpui::test]
+fn no_two_buttons_in_the_lists_have_the_same_name(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    p.view.update(p.cx, fill);
+    let mut twice = Vec::new();
+    for tab in LISTS {
+        p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));
+        p.cx.run_until_parked();
+        let tree = a11y_tree::tree(p.cx);
+        let buttons = tree.with_role("Button").into_iter();
+        let mut names: Vec<_> = buttons.filter_map(|n| n.label.clone()).collect();
+        names.sort();
+        let same = names.windows(2).filter(|two| two[0] == two[1]);
+        twice.extend(same.map(|two| format!("{tab:?}: {}", two[0])));
+    }
+    twice.dedup();
+    assert!(twice.is_empty(), "{twice:#?}");
 }

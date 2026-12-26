@@ -319,7 +319,7 @@ impl RunPanel {
 fn action_label(action: ResolveAction, who: &str) -> (&'static str, String) {
     match action {
         ResolveAction::Dismiss | ResolveAction::TakeLookAway | ResolveAction::Unknown => {
-            ("Dismiss", "Dismiss".to_owned())
+            ("Dismiss", format!("Dismiss the report about {who}"))
         }
         ResolveAction::DeleteMessage => ("Delete message", format!("Delete {who}'s message")),
         ResolveAction::Remove => ("Remove", format!("Remove {who}")),
@@ -450,6 +450,10 @@ pub(super) mod tests {
     fn a_button_says_whom_it_is_about() {
         let named = |action| action_label(action, "Carol").1;
         assert_eq!(named(ResolveAction::Ban), "Ban Carol");
+        assert_eq!(
+            named(ResolveAction::Dismiss),
+            "Dismiss the report about Carol"
+        );
         assert_eq!(
             named(ResolveAction::DeleteMessage),
             "Delete Carol's message"

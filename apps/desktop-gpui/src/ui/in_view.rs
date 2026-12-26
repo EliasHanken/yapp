@@ -23,6 +23,20 @@ pub(crate) fn in_view(id: impl Into<ElementId>, part: impl IntoElement) -> InVie
     InView {
         id: id.into(),
         part: part.into_any_element(),
+        only: None,
+    }
+}
+
+/// [`in_view`], for one with parts of its own: all of it is brought into view as `keys`,
+/// which it tracks, gets the keys itself, and then only what they go on to in it.
+pub(crate) fn in_view_with(
+    id: impl Into<ElementId>,
+    keys: &FocusHandle,
+    part: impl IntoElement,
+) -> InView {
+    InView {
+        only: Some(keys.clone()),
+        ..in_view(id, part)
     }
 }
 
@@ -30,6 +44,8 @@ pub(crate) fn in_view(id: impl Into<ElementId>, part: impl IntoElement) -> InVie
 pub(crate) struct InView {
     id: ElementId,
     part: AnyElement,
+    /// It asks to be seen only while this has the keys, not something else in it.
+    only: Option<FocusHandle>,
 }
 
 /// What a part keeps between draws.
@@ -43,13 +59,22 @@ struct Part {
 
 impl Part {
     /// Drawn at `bounds`.
-    fn drawn(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn drawn(
+        &self,
+        only: Option<&FocusHandle>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let now = window.focused(cx);
         if self.seen.replace(now.clone()) != now {
             // Something as new as this draw is known to be in here only in the next.
             window.defer(cx, |window, _| window.refresh());
         }
-        let inside = self.keys.contains_focused(window, cx);
+        let inside = match only {
+            Some(only) => only.is_focused(window),
+            None => self.keys.contains_focused(window, cx),
+        };
         if inside {
             has_keys_at(bounds, window, cx);
         }
@@ -68,11 +93,11 @@ impl RenderOnce for InView {
             seen: RefCell::default(),
             shown: RefCell::default(),
         });
-        let keys = part.read(cx).keys.clone();
+        let (keys, only) = (part.read(cx).keys.clone(), self.only);
         div().relative().track_focus(&keys).child(self.part).child(
             canvas(
                 move |bounds, window, cx| {
-                    part.update(cx, |part, cx| part.drawn(bounds, window, cx));
+                    part.update(cx, |part, cx| part.drawn(only.as_ref(), bounds, window, cx));
                 },
                 |_, _, _, _| {},
             )
