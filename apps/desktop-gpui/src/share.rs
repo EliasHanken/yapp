@@ -10,7 +10,7 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
-    CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget,
+    CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget, SoundOf,
 };
 use yapp_domain::ChannelUse;
 
@@ -102,8 +102,8 @@ pub(crate) struct YourShare {
     pub title: Option<String>,
     /// Why it stopped or couldn't start, until you close it or share again.
     pub note: Option<String>,
-    /// You were told all that goes along with its sound: once for each share.
-    pub told_of_sound: bool,
+    /// The sound you were told all of what goes along with it: once for each share.
+    pub told_of_sound: Option<SoundOf>,
 }
 
 impl YourShare {
@@ -124,7 +124,9 @@ impl YourShare {
         }
         if now.target().is_none() {
             self.title = None;
-            self.told_of_sound = false;
+        }
+        if matches!(now, ScreenShare::Starting(_)) || now.target() != self.seen.target() {
+            self.told_of_sound = None;
         }
         self.seen = now;
     }

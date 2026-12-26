@@ -1,7 +1,7 @@
 //! The one sign that you share, inside the shell: one line, wherever you are, with a Stop
 //! that ends all of it.
 
-use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
+use gpui::{Context, Modifiers, MouseButton, TestAppContext, Window, px, size};
 use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{
     PretendAnswers, PretendShareSound, ScreenShare, ShareStarted, ShareTarget, SoundOf, YourCamera,
@@ -11,6 +11,7 @@ use yapp_client_core::call::{
 use crate::a11y_tree::{A11yTree, tree};
 use crate::call_controls::shell_tests::in_call;
 use crate::screen_lock::TellsOfLocks;
+use crate::shell::Shell;
 use crate::shell_fixture::Opened;
 
 const LINE: &str = "Sharing Films and a terminal in lounge";
@@ -101,8 +102,23 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
         o.click("sharing-stop", MouseButton::Left);
         assert_eq!(o.stopped(), [true, true], "{place}");
     };
-    o.app.shell(|s, window, cx| s.open_friends(window, cx));
-    stop(&mut o, "Friends");
+    let client = o.app.shell(|s, _, _| s.client.clone());
+    client.pretend_server_has(true, true);
+    let inbox = client.pretend_inbox(Some(Vec::new()));
+    o.app.rt.block_on(inbox).expect("an empty list kept");
+    client.pretend_events(Some(Vec::new()), &[]);
+    type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+    let pages: [(&str, Page); 4] = [
+        ("Activity", |s, window, cx| s.open_activity(window, cx)),
+        ("Requests", |s, window, cx| s.open_requests(window, cx)),
+        ("Friends", |s, window, cx| s.open_friends(window, cx)),
+        ("Events", |s, window, cx| s.open_events(window, cx)),
+    ];
+    for (page, open) in pages {
+        o.app.shell(open);
+        assert!(o.app.shell(|s, _, _| s.page_open()), "{page}");
+        stop(&mut o, page);
+    }
     o.app.shell(|s, window, cx| s.leave_page(window, cx));
     o.app.shell(|s, _, cx| {
         let me = s.client.user_id();
@@ -111,6 +127,87 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     stop(&mut o, "beside a large picture");
     o.app.cx.simulate_resize(size(px(480.0), px(320.0)));
     stop(&mut o, "a small window");
+}
+
+/// With only a picture in the window the sign is on the picture: whatever takes the
+/// picture's place has the line over it again.
+#[gpui::test]
+fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    let alone = |o: &mut Sharing<'_>| {
+        o.app.shell(|s, _, cx| {
+            let me = s.client.user_id();
+            s.enlarge_share(Some(me), cx);
+            s.toggle_only_picture(cx);
+        });
+        assert!(!o.tree().has("Region", LINE), "on the picture");
+    };
+    let stops = |o: &mut Sharing<'_>, place: &str| {
+        assert!(o.tree().has("Region", LINE), "{place}");
+        o.click("sharing-stop", MouseButton::Left);
+        assert_eq!(o.stopped(), [true, true], "{place}");
+    };
+    alone(&mut o);
+    o.app
+        .shell(|s, _, _| s.load_error = Some("Reading workspaces failed".into()));
+    o.app.shell(|_, _, cx| cx.notify());
+    stops(&mut o, "what's kept here can't be read");
+    o.app.shell(|s, _, cx| {
+        s.load_error = None;
+        cx.notify();
+    });
+    assert!(!o.tree().has("Region", LINE), "the picture again");
+
+    // Its channel goes, with the picture.
+    o.app.shell(|s, _, cx| {
+        let before = s.workspaces.clone();
+        s.notice_gone(&before, |_| false, cx);
+        cx.notify();
+    });
+    assert!(o.tree().nodes.iter().any(|n| {
+        let label = n.label.as_deref().unwrap_or_default();
+        label.contains("lounge") && n.role == "Status"
+    }));
+    // The call's name went with the channel.
+    let tree = o.tree();
+    let mut labels = tree
+        .with_role("Region")
+        .into_iter()
+        .filter_map(|n| n.label.clone());
+    assert!(labels.any(|l| l.starts_with("Sharing Films and a terminal in ")));
+    o.click("sharing-stop", MouseButton::Left);
+    assert_eq!(o.stopped(), [true, true], "no longer here");
+}
+
+/// It calls off what only starts, and leaves alone what is ending already.
+#[gpui::test]
+fn one_press_is_for_both_also_while_one_starts_or_stops(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    for (now, words, stopped) in [
+        (YourTerminal::Starting, "Stop both", [true, true]),
+        (YourTerminal::Stopping, "Stop sharing", [true, false]),
+    ] {
+        o.app.shell(|s, _, cx| {
+            s.client.pretend_your_terminal(now.clone());
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+        });
+        assert!(o.tree().has("Button", words), "{now:?}");
+        o.click("sharing-stop", MouseButton::Left);
+        assert_eq!(o.stopped(), stopped, "{now:?}");
+    }
+}
+
+#[gpui::test]
+fn the_menu_stays_for_the_one_thats_left(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    o.click("sharing-info", MouseButton::Left);
+    o.app.shell(|s, _, cx| {
+        s.client.pretend_your_terminal(YourTerminal::Off);
+        s.on_event(Some(ClientEvent::ShareChanged), cx);
+    });
+    assert_eq!(o.rows(), ["Sound of Films", "Stop sharing Films"]);
+    o.app.cx.simulate_keystrokes("end enter");
+    assert_eq!(o.stopped(), [true, false]);
 }
 
 #[gpui::test]
