@@ -473,6 +473,14 @@ impl Shell {
         let c = t.colors;
         let title = self.share_title(tile);
         let user = tile.user;
+        let out = crate::pop_out::Target::Share(user);
+        if self.popped_out(out) {
+            let name = div().min_w_0().truncate().child(title.clone());
+            let label = (size.detail() != Detail::Sign).then(|| tile_label(size, &t).child(name));
+            return self
+                .render_popped_out(out, &title, size, label, cx)
+                .into_any_element();
+        }
         let frame = div()
             .id(SharedString::from(format!("share-{user}")))
             .relative()
@@ -537,12 +545,28 @@ impl Shell {
                 this.put_away(tile, cx)
             }))
         };
+        let pop_out = || {
+            icon_button(
+                SharedString::from(format!("share-pop-out-{user}")),
+                Icon::OpenExternally,
+                "Pop out",
+                &t,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.pop_out(out, cx)
+            }))
+        };
         // A press on the tile enlarges it, so where there's room for one button it's the
         // other one; smaller than that, it's put away from where it's enlarged.
         let buttons = match detail {
             Detail::Sign => None,
             Detail::Label => Some(vec![put_away()]),
-            Detail::All => Some(vec![enlarge(), put_away()]),
+            Detail::All => {
+                let out = self.can_pop_out(out).then(pop_out);
+                let all = std::iter::once(enlarge()).chain(out);
+                Some(all.chain([put_away()]).collect())
+            }
         };
         let frame = match tile.watching {
             _ if tile.blocked => frame

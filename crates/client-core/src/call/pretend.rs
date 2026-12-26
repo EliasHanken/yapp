@@ -126,6 +126,24 @@ impl ClientHandle {
         let _ = self.shared.events.send(ClientEvent::ShareChanged);
     }
 
+    /// Whose cameras the call you're in ([`Self::pretend_in_call`]) would receive, and at
+    /// what size, from how the app says it draws them now: what a real call asks the
+    /// media server for. Nobody has spoken.
+    pub fn pretend_cameras_asked(&self) -> std::collections::HashMap<UserId, super::TileSize> {
+        let sh = &self.shared;
+        let Some(room) = sh.voice.here() else {
+            return Default::default();
+        };
+        super::camera::to_receive(
+            &sh.voice.in_channel(room),
+            sh.user.id,
+            sh.calls.camera_view(),
+            &sh.calls.cameras_apart(),
+            &[],
+            |user| sh.blocks.contains(user),
+        )
+    }
+
     /// The next picture of `user`'s share is `frame`.
     pub fn pretend_share_frame(&self, user: UserId, frame: ShareFrame) {
         let frames = &self.shared.calls.frames;
