@@ -723,38 +723,38 @@ async fn of_two_that_cross_the_later_decides(pool: PgPool) {
     let talk = |turn: u64, on: bool| hub.talk_aside(alice, session, turn, on);
     let talking = |call: &Call| call.aside(&call.alice).unwrap().talking;
 
-    let (first, second) = (hub.aside_turn(), hub.aside_turn());
+    let (first, second) = (hub.request_turn(), hub.request_turn());
     choose(second, kim).unwrap();
     assert_eq!(choose(first, bob), Err(AsideRefused::Overtaken));
     hub.end_aside(alice, session, first);
     assert_eq!(call.to(&call.alice), [kim], "the later choice stands");
 
-    let (on, off) = (hub.aside_turn(), hub.aside_turn());
+    let (on, off) = (hub.request_turn(), hub.request_turn());
     talk(off, false).unwrap();
     assert_eq!(talk(on, true), Err(TalkRefused::Overtaken));
     assert!(!talking(&call), "she let go of the key");
-    let (off, on) = (hub.aside_turn(), hub.aside_turn());
+    let (off, on) = (hub.request_turn(), hub.request_turn());
     talk(on, true).unwrap();
     assert_eq!(talk(off, false), Err(TalkRefused::Overtaken));
     assert!(talking(&call), "she pressed it again");
 
     // To those from before, not to whoever is chosen after.
-    let on = hub.aside_turn();
-    hub.end_aside(alice, session, hub.aside_turn());
-    choose(hub.aside_turn(), bob).unwrap();
+    let on = hub.request_turn();
+    hub.end_aside(alice, session, hub.request_turn());
+    choose(hub.request_turn(), bob).unwrap();
     assert_eq!(talk(on, true), Err(TalkRefused::Overtaken));
     assert!(!talking(&call));
 
     // Joining anew and coming back end it, for what was asked before too.
-    let before = hub.aside_turn();
+    let before = hub.request_turn();
     call.sit(&call.alice).await;
     assert_eq!(choose(before, bob), Err(AsideRefused::Overtaken));
-    let before = hub.aside_turn();
+    let before = hub.request_turn();
     disconnects(&call.c, &mut call.alice).await;
     call.alice.ws = Some(call.c.gateway_with(&call.alice.token, APP).await);
     assert_eq!(choose(before, bob), Err(AsideRefused::Overtaken));
     assert_eq!(call.aside(&call.alice), None);
-    choose(hub.aside_turn(), bob).unwrap();
+    choose(hub.request_turn(), bob).unwrap();
 }
 
 #[sqlx::test(migrations = "./migrations")]

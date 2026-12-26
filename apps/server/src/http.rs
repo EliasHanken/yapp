@@ -58,6 +58,7 @@ use crate::messaging::{self, Page};
 use crate::presence;
 use crate::profiles::{self, ProfileImage};
 use crate::stickers::Collection;
+use crate::voice::turn::Turn;
 use crate::{
     attachments, blocks, calls, channel_members, custom_emoji, direct, moderation, reactions,
     reading, rooms, search, standing, stickers, voice, workspaces,
@@ -2193,12 +2194,13 @@ pub async fn voice_media_token(
 
 /// `PUT /v1/voice/share`: you started sharing from this device (M2b).
 pub async fn start_share(
+    Turn(turn): Turn,
     State(state): State<AppState>,
     session: AuthedSession,
     body: Result<Json<StartShareRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    voice::start_share(&state, session.user.id, session.session_id, req).await?;
+    voice::start_share(&state, session.user.id, session.session_id, turn, req).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2246,8 +2248,12 @@ pub async fn report_voice_ping(
 }
 
 /// `DELETE /v1/voice/share`: you stopped sharing from this device.
-pub async fn stop_share(State(state): State<AppState>, session: AuthedSession) -> StatusCode {
-    voice::stop_share(&state, session.user.id, session.session_id);
+pub async fn stop_share(
+    Turn(turn): Turn,
+    State(state): State<AppState>,
+    session: AuthedSession,
+) -> StatusCode {
+    voice::stop_share(&state, session.user.id, session.session_id, turn);
     StatusCode::NO_CONTENT
 }
 

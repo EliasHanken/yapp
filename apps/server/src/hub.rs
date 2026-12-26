@@ -511,8 +511,8 @@ pub struct Hub {
     next_rights_turn: AtomicU64,
     /// See [`Hub::terminal_turn`].
     next_terminal_turn: AtomicU64,
-    /// See [`Hub::aside_turn`].
-    next_aside_turn: AtomicU64,
+    /// See [`Hub::request_turn`].
+    next_turn_of_requests: AtomicU64,
     /// See [`Hub::game_turn`].
     next_game_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
@@ -531,7 +531,7 @@ impl Hub {
             inner: RwLock::new(Inner::default()),
             next_rights_turn: AtomicU64::new(1),
             next_terminal_turn: AtomicU64::new(1),
-            next_aside_turn: AtomicU64::new(1),
+            next_turn_of_requests: AtomicU64::new(1),
             next_game_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
@@ -650,7 +650,7 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
-        inner.voice_reconnected(user, session, self.aside_turn(), &mut out);
+        inner.voice_reconnected(user, session, self.request_turn(), &mut out);
         if wants_games_together {
             inner.game_device_back(user, session);
         }

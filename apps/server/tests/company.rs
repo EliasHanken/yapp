@@ -22,10 +22,11 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::company::VoiceCompanyDto;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_server::app::Config;
+use yapp_server::hub::CompanyRefused;
 
 const OLD_APP: &[&str] = &["resume.v1", "voice.v1", "voice.host.v1"];
 const APP: &[&str] = &[
@@ -206,6 +207,39 @@ impl Call {
     /// What a device coming into the call is told now.
     fn now(&self) -> VoiceCompanyDto {
         self.c.srv.state().hub.voice_company(self.room)
+    }
+
+    /// `who` asks for `path` to begin, and then for it to stop while the first still reads
+    /// what they may do. Both are answered.
+    async fn stops_while_it_begins(&self, who: &Person, path: &str) {
+        let mut held = self.c.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE member_timeouts IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let begins = self.ask(who, Method::PUT, path, json!({}));
+        let stops = async {
+            while !self.reads_timeouts().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.does(who, Method::DELETE, path, json!({})).await;
+            held.rollback().await.unwrap();
+        };
+        let both = async { tokio::join!(begins, stops) };
+        let (began, ()) = tokio::time::timeout(Duration::from_secs(10), both)
+            .await
+            .expect("both answered");
+        assert_eq!(began.status(), StatusCode::CONFLICT, "{path}");
+    }
+
+    async fn reads_timeouts(&self) -> bool {
+        sqlx::query_scalar(
+            "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() \
+             AND wait_event_type = 'Lock' AND query LIKE '%member_timeouts%'",
+        )
+        .fetch_one(&self.c.pool)
+        .await
+        .unwrap()
     }
 }
 
@@ -483,4 +517,134 @@ async fn nobody_listens_across_a_block(pool: PgPool) {
         let r = call.listen(who, whose).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "either way");
     }
+}
+
+/// Two requests can pass each other on the way: whatever was asked for last stands.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_is_stopped_while_it_begins_stays_stopped(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.stops_while_it_begins(&call.bob, SOUND).await;
+    assert_eq!(listeners(&call.now(), call.bob.id), None);
+    call.shares_sound(&call.bob, "Music").await;
+    assert!(listeners(&call.now(), call.bob.id).is_some(), "asked anew");
+
+    call.stops_while_it_begins(&call.alice, "/v1/voice/share")
+        .await;
+    let hub = &call.c.srv.state().hub;
+    let seats = hub.voice_states(&[call.room]);
+    let hers = seats.iter().find(|s| s.user_id == call.alice.id).unwrap();
+    assert!(hers.sharing.is_none());
+    call.shares_screen(&call.alice).await;
+}
+
+async fn access_version(pool: &PgPool, room: ChannelId) -> i32 {
+    sqlx::query_scalar("SELECT access_version FROM channels WHERE id = $1")
+        .bind(room.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Unlike a mute, which has an end, only some roles speaking there leaves nobody listed for
+/// a sound that nobody can hear.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sound_ends_when_its_person_may_not_speak_there(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.shares_sound(&call.bob, "Music").await;
+    call.listens(&call.kim, &call.bob).await;
+    let path = format!("/v1/channels/{}/access", call.room);
+    let nobody_speaks = json!({
+        "from": access_version(&call.c.pool, call.room).await,
+        "everyone": true,
+        "limits": [{ "what": "speak", "roles": [] }],
+    });
+    let r = call.ask(&call.alice, Method::PUT, &path, nobody_speaks);
+    assert_eq!(r.await.status(), StatusCode::OK);
+    for _ in 0..100 {
+        if listeners(&call.now(), call.bob.id).is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("bob is still listed");
+}
+
+/// After a restart of the server a sound comes back with the time it began, so that alone
+/// doesn't tell it from one that ended.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_listens_to_a_sound_that_ended_and_came_back(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let session = session_of(&call, &call.bob).await;
+    let began = time::OffsetDateTime::now_utc();
+    let begins = || {
+        let hub = &call.c.srv.state().hub;
+        hub.start_sound(
+            call.bob.id,
+            session,
+            call.room,
+            hub.request_turn(),
+            None,
+            began,
+        )
+        .is_ok()
+    };
+    assert!(begins());
+    call.listens(&call.kim, &call.bob).await;
+    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
+    assert!(begins());
+    assert_eq!(listeners(&call.now(), call.bob.id), Some(vec![]));
+}
+
+/// Everyone reads it, so it's held to the words a workspace doesn't want. The sound goes on
+/// without it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_word_filter_reads_a_programs_name(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let path = format!("/v1/workspaces/{}/word-filter", call.c.s.ws_a);
+    let entry = json!({ "pattern": "blorp", "action": "block" });
+    let r = call.ask(&call.alice, Method::POST, &path, entry).await;
+    assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+    call.shares_sound(&call.bob, "Blorp player").await;
+    let now = call.now();
+    assert_eq!((now.sounds.len(), &now.sounds[0].from), (1, &None));
+}
+
+/// The device `who` is signed in on.
+async fn session_of(call: &Call, who: &Person) -> SessionId {
+    let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+        .bind(who.id.as_uuid())
+        .fetch_one(&call.c.pool)
+        .await
+        .unwrap();
+    SessionId::from_uuid(session)
+}
+
+/// Whoever watches or listens can count on it that Stop takes their name away for good, and
+/// so can whoever pressed Watch again after it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.shares_screen(&call.alice).await;
+    call.shares_sound(&call.bob, "Music").await;
+    let hub = &call.c.srv.state().hub;
+    let (kim, session) = (call.kim.id, session_of(&call, &call.kim).await);
+    let (alice, bob) = (call.alice.id, call.bob.id);
+
+    let (first, later) = (hub.request_turn(), hub.request_turn());
+    hub.unwatch_share(kim, session, later, alice);
+    let late = hub.watch_share(kim, session, first, alice);
+    assert_eq!(late, Err(CompanyRefused::Overtaken));
+    hub.stop_listening(kim, session, later);
+    let late = hub.listen(kim, session, first, bob);
+    assert_eq!(late, Err(CompanyRefused::Overtaken));
+    assert!(call.now().shares.is_empty());
+    assert_eq!(listeners(&call.now(), bob), Some(vec![]));
+
+    let (first, later) = (hub.request_turn(), hub.request_turn());
+    hub.watch_share(kim, session, later, alice).unwrap();
+    hub.unwatch_share(kim, session, first, alice);
+    hub.listen(kim, session, later, bob).unwrap();
+    hub.stop_listening(kim, session, first);
+    assert_eq!(call.now().shares[0].watchers, [kim]);
+    assert_eq!(listeners(&call.now(), bob), Some(vec![kim]));
 }
