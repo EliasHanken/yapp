@@ -194,7 +194,7 @@ pub fn icon_button(
 pub fn danger_icon_button(
     id: impl Into<ElementId>,
     glyph: Icon,
-    label: &'static str,
+    label: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
     IconButton::new(id, glyph, label).danger().build(t)
