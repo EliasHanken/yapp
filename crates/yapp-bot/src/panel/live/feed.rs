@@ -7,6 +7,7 @@
 //!    gets two posts a second at most. Only the last lines for somebody who just came go at
 //!    once.
 //! 3. **The server says that nobody looks (`409`):** it ends, until the server says otherwise.
+//!    If it said so already while that answer was on its way, it goes on with a beginning.
 //! 4. **The server can't be reached, or says to wait:** it waits, and what wasn't sent counts
 //!    as left out. If that was the beginning, the last lines go again.
 //! 5. **The server won't have the lines:** they're dropped, and the log says why.
@@ -136,7 +137,11 @@ async fn send<S: Server>(lines: &LiveLines, channel: ChannelId, server: &S) {
             // Nobody looks, or there's no such sheet any more.
             Error::Api {
                 status: 404 | 409, ..
-            } => return lines.nobody_looks(channel),
+            } => {
+                if lines.nobody_looks(channel) {
+                    return;
+                }
+            }
             Error::Api {
                 status: 429,
                 retry_after,
@@ -155,7 +160,7 @@ async fn send<S: Server>(lines: &LiveLines, channel: ChannelId, server: &S) {
                 status: 401 | 403, ..
             } => {
                 tracing::warn!(panel, sheet, error = %e, "this bot may not send live lines");
-                return lines.nobody_looks(channel);
+                return lines.give_up(channel);
             }
             e => {
                 tracing::warn!(panel, sheet, error = %e, "the server won't have these live lines");
