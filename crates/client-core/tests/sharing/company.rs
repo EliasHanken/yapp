@@ -8,6 +8,8 @@ use yapp_protocol::version::VOICE_COMPANY;
 /// `features`.
 struct Shown {
     env: Env,
+    /// Goes on while the server starts anew.
+    media: Arc<FakeMediaServer>,
     proxy: FaultProxy,
     on_bob: Arc<FakeEngine>,
     alice: ClientHandle,
@@ -16,7 +18,8 @@ struct Shown {
 }
 
 async fn shown(pool: PgPool, features: Vec<&'static str>) -> Shown {
-    let env = env(pool).await;
+    let media = Arc::default();
+    let env = Env::with_config(pool, config(&media)).await;
     let proxy = FaultProxy::start(env.addr).await;
     let via = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
     let on_bob = Arc::new(FakeEngine::default());
@@ -36,6 +39,7 @@ async fn shown(pool: PgPool, features: Vec<&'static str>) -> Shown {
     alice.share_screen(WINDOW).await.unwrap();
     let shown = Shown {
         env,
+        media,
         proxy,
         on_bob,
         alice,
@@ -128,9 +132,15 @@ async fn a_restarted_server_hears_again_who_watches(pool: PgPool) {
     gone_offline(&[&call.alice, &call.bob]).await;
     assert_eq!(call.alice.share_watchers(a), None, "unknown meanwhile");
     assert!(call.receives(), "the picture goes on");
-    call.env.start_server_with(config(&Arc::default())).await;
+    call.env.start_server_with(config(&call.media)).await;
     let seen = || async { call.alice.share_watchers(a).as_deref() == Some(&[b]) };
-    assert!(eventually(BACK, seen).await, "said again");
+    assert!(
+        eventually(BACK, seen).await,
+        "said again: {:?}, {}, {}",
+        call.alice.share_watchers(a),
+        call.alice.voice_debug(),
+        call.bob.voice_debug()
+    );
     assert!(call.receives());
 }
 
