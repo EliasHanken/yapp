@@ -198,8 +198,8 @@ impl Shell {
 
     /// Whether only what's watched is shown.
     pub(crate) fn picture_alone(&self) -> bool {
-        // Something else in the picture's place has the line that says you share over it.
-        self.only_picture && self.watching_large() && self.gone.is_none()
+        // An error in the window's place has the line that says you share over it.
+        self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
     /// Where the chat is now, if something large is watched.

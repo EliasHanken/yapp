@@ -108,6 +108,10 @@ fn turning_it_on_says_once_what_others_hear(cx: &mut TestAppContext) {
     };
     assert_eq!(turned_on(&mut o), 1);
     assert_eq!(turned_on(&mut o), 0, "you know");
+    shares(&mut o, 9);
+    assert_eq!(turned_on(&mut o), 1, "another window, with no end between");
+    shares(&mut o, 9);
+    assert_eq!(turned_on(&mut o), 0, "the same one");
     o.shell(|s, _, cx| {
         s.client
             .pretend_share(yapp_client_core::call::ScreenShare::Off);

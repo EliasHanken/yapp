@@ -74,6 +74,12 @@ impl OverPicture {
         self.shown
     }
 
+    /// Whether someone still looks if it's to go.
+    #[cfg(test)]
+    pub(super) fn is_watched(&self) -> bool {
+        self.watched
+    }
+
     /// Whether the keys are in the bar or the buttons.
     pub(crate) fn has_keys(&self) -> bool {
         self.has_keys
@@ -215,10 +221,15 @@ impl Shell {
             .map(keeps_focus)
             .occlude()
             .when(!self.over_picture.shown, |d| d.opacity(0.0))
-            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+            // A move says that the pointer is here. That it's hovered isn't enough: after it
+            // left the window, each draw looks for it where it was last.
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
                 // Seen before it can be pressed, wherever the pointer comes in.
                 this.stirred(true, cx);
-                this.over_picture.pointed_at = *on;
+                this.over_picture.pointed_at = true;
+            }))
+            .on_hover(cx.listener(|this, on: &bool, _, _| {
+                this.over_picture.pointed_at &= *on;
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .max_w_full()

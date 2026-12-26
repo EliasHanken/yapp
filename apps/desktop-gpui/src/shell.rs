@@ -188,7 +188,7 @@ pub struct Shell {
     pub(crate) theme: Theme,
     pub(crate) rt: crate::job::Jobs,
     /// The chat can't be shown (reading the cache failed).
-    load_error: Option<String>,
+    pub(crate) load_error: Option<String>,
     pub(crate) client: ClientHandle,
     pub(crate) fixture: bool,
     pub(crate) signing_out: bool,
@@ -3671,7 +3671,14 @@ impl Render for Shell {
             .text_size(px(t.size.body));
 
         let root = match &self.load_error {
-            Some(e) => root.child(centered(&t, e.clone())),
+            Some(e) => {
+                let error = centered(&t, e.clone());
+                self.settle_sign_menu(window, cx);
+                // A call goes on, and so does what you share in it.
+                root.flex_col()
+                    .children(self.render_your_sign(cx))
+                    .child(div().flex_1().min_h_0().child(error))
+            }
             None => {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 // Offline, then a lockdown (or its suggestion) where you are.
@@ -3687,7 +3694,7 @@ impl Render for Shell {
                 let catch_up = self.render_catch_up(cx);
                 let ended_unseen = self.render_ended_unseen(cx);
                 self.settle_sign_menu(window, cx);
-                // Alone, the picture has a sign of its own (`full_screen.rs`).
+                // Alone, the picture has a sign of its own (`over_picture.rs`).
                 let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
                 let share_note = self.render_share_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);

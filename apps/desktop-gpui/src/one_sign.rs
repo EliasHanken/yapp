@@ -2,7 +2,7 @@
 //! wherever you are in the app. It says what goes out and into which call, who watches, turns
 //! your share's sound on and off, and stops one thing or all. What there is to know besides is
 //! behind its info button, with a Stop for each; a right-click on the line opens the same.
-//! While only a picture is in the window (`watch_and_talk/full_screen.rs`), the sign is small
+//! While only a picture is in the window (`watch_and_talk/over_picture.rs`), the sign is small
 //! and lies in its corner.
 //!
 //! What asks or tells you something once stays a strip of its own: the question before a
@@ -227,7 +227,8 @@ pub(crate) fn sign(
     let stop = match &ends[..] {
         [] => None,
         [_] => parts.iter().find_map(|part| part.ends),
-        _ => Some("Stop all"),
+        // A screen and a terminal are all there is, so it doesn't promise your camera too.
+        _ => Some("Stop both"),
     };
     let of = parts.first()?.of;
     Some(Sign {
@@ -590,7 +591,7 @@ mod tests {
         };
         let both = sign(&of, &on(), vec!["Mira".into()], "lounge").expect("a sign");
         assert_eq!(both.line, "Sharing “Notes” and a terminal in lounge");
-        assert_eq!(both.stop, Some("Stop all"));
+        assert_eq!(both.stop, Some("Stop both"));
         assert_eq!(
             words(&both),
             ["Stop sharing “Notes”", "Stop sharing your terminal"]
@@ -693,7 +694,7 @@ mod tests {
             beside.line,
             "Sharing a terminal in lounge. Starting your share…"
         );
-        assert_eq!(beside.stop, Some("Stop all"));
+        assert_eq!(beside.stop, Some("Stop both"));
         assert_eq!(
             words(&beside),
             ["Don't share your screen", "Stop sharing your terminal"]

@@ -213,6 +213,35 @@ fn the_bar_of_a_picture_alone_goes_and_comes_and_the_sign_stays(cx: &mut TestApp
     assert!(shows(&mut o, "sharing-bar"), "the line again");
 }
 
+/// The pointer goes out of the window from the bar, without another move.
+#[gpui::test]
+fn the_bar_goes_when_the_pointer_left_the_window_from_it(cx: &mut TestAppContext) {
+    let (mut o, _asked) = alone_and_sharing(cx);
+    let bar = o.cx.debug_bounds(BAR).expect("the bar").center();
+    points_at(&mut o, bar);
+    rests(&mut o, 5);
+    assert!(shows(&mut o, BAR), "with the pointer on it");
+    o.cx.simulate_event(gpui::MouseExitEvent {
+        position: bar,
+        ..Default::default()
+    });
+    // Each draw looks for the pointer where it was last.
+    for _ in 0..5 {
+        o.shell(|_, _, cx| cx.notify());
+        rests(&mut o, 1);
+    }
+    assert!(!shows(&mut o, BAR));
+    assert!(
+        !o.shell(|s, _, _| s.over_picture.is_watched()),
+        "nobody looks on"
+    );
+    // The first move brings it, the next is on it.
+    points_at(&mut o, bar);
+    points_at(&mut o, bar);
+    rests(&mut o, 5);
+    assert!(shows(&mut o, BAR), "back on it");
+}
+
 #[gpui::test]
 fn tab_brings_the_bar_and_goes_through_it(cx: &mut TestAppContext) {
     let (mut o, mut asked) = alone_and_sharing(cx);
@@ -228,7 +257,7 @@ fn tab_brings_the_bar_and_goes_through_it(cx: &mut TestAppContext) {
     assert!(!shows(&mut o, BAR));
     o.press("tab");
     assert!(shows(&mut o, BAR));
-    o.tab_to("Stop all");
+    o.tab_to("Stop both");
     o.press("enter");
     assert!(asked.was_stopped());
     o.tab_to("Show everything");
@@ -248,7 +277,7 @@ fn a_screen_reader_finds_the_bar_also_while_it_isnt_seen(cx: &mut TestAppContext
     rests(&mut o, 5);
     assert!(!o.shell(|s, _, _| s.over_picture.bar_shows()));
     let tree = a11y_tree::tree(o.cx);
-    for button in ["Stop all", "Show everything"] {
+    for button in ["Stop both", "Show everything"] {
         assert!(tree.has("Button", button), "{button}");
     }
     let bar = o.cx.debug_bounds(BAR).expect("there, unseen");

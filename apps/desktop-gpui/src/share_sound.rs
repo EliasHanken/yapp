@@ -166,11 +166,13 @@ impl Shell {
     /// you're told all that goes along; after that it's behind the sign's info button.
     pub(crate) fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
         self.client.send_share_sound(on);
-        if on && !std::mem::replace(&mut self.your_share.told_of_sound, true) {
-            let sound = self.client.your_share_sound();
-            if let Some(sound) = sound {
-                self.show_toast_for(once_on(&sound.of), None, Some(READ_IT), cx);
-            }
+        let sound = (self.client.your_share_sound())
+            .filter(|_| on)
+            .map(|sound| sound.of);
+        // The system's picker may put another app in the same share.
+        if let Some(sound) = sound.filter(|s| self.your_share.told_of_sound.as_ref() != Some(s)) {
+            self.show_toast_for(once_on(&sound), None, Some(READ_IT), cx);
+            self.your_share.told_of_sound = Some(sound);
         }
         cx.notify();
     }
