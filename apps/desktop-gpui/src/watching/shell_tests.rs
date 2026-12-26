@@ -173,3 +173,39 @@ fn your_share_isnt_drawn_for_you_while_the_window_cant_be_seen(cx: &mut TestAppC
     o.cx.run_until_parked();
     assert_eq!(preview(&mut o), enlarged);
 }
+
+/// Your own share answers a right-click with what its buttons do, small and large.
+#[gpui::test]
+fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) {
+    let (mut o, mut call) = can_share(cx, YourCamera::Off);
+    share_is(&mut o, ScreenShare::On(SCREEN));
+    right_click_the_tile(&mut o);
+    let small = ["Enlarge", "Hide for me", "Stop sharing"];
+    assert_eq!(menu_items(&mut o), small);
+    o.cx.simulate_keystrokes("escape");
+    o.tab_to("Your screen, enlarge");
+    o.cx.dispatch_action(crate::ui::menu::ShowMenu);
+    o.cx.run_until_parked();
+    assert_eq!(menu_items(&mut o), small, "and by the keys");
+    o.cx.simulate_keystrokes("home enter");
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| s.enlarged_share_here().is_some()));
+
+    let at = o.cx.debug_bounds("large-picture").expect("it's large");
+    (o.cx).simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::none());
+    let large = |only| ["Back to the call", only, "Hide for me", "Stop sharing"];
+    assert_eq!(menu_items(&mut o), large("Only the picture"));
+    o.cx.simulate_keystrokes("home down enter");
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| s.picture_alone()));
+    // Alone in the window there is nothing the keys are on, and still a menu.
+    o.cx.dispatch_action(crate::ui::menu::ShowMenu);
+    o.cx.run_until_parked();
+    assert_eq!(menu_items(&mut o), large("Show everything"));
+    o.cx.simulate_keystrokes("end enter");
+    assert_eq!(
+        catch_up(&mut o, &mut call),
+        ScreenShare::Stopped(ShareStop::You)
+    );
+    assert!(menu_items(&mut o).is_empty());
+}

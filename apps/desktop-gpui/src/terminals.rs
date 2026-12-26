@@ -380,6 +380,7 @@ impl Shell {
             }
         }
         self.terminals.opened = Some(user);
+        self.large_press = Default::default();
         // One thing fills the main area at a time.
         self.enlarged_share = None;
         self.enlarged_camera = None;
@@ -447,6 +448,7 @@ impl Shell {
                 this.terminals.opened = None;
                 cx.notify();
             }
+            TerminalScreenEvent::Pressed(count) => this.large_pressed_in_a_row(*count, cx),
             TerminalScreenEvent::OnlyScreen => this.toggle_only_picture(cx),
             TerminalScreenEvent::StopWatching => this.close_terminal(user, cx),
         });

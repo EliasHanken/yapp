@@ -103,7 +103,9 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 
 From their tile or face on the stage, the menu ends with a line that isn't an action ✅: how long their voice takes to reach you and how good the connection is ("60 ms, a good connection"), or your round trip on your own.
 
-Your own share, while you've hidden it from yourself, stays on the stage as a grey tile. Right-click on it, or the Menu key: ✅ Show · ✅ Stop sharing, the same two as its buttons.
+Your own share answers a right-click too, or the Menu key ✅, with what its buttons do: Enlarge or, while it's large, Back to the call and Only the picture (Show everything while it's alone) · Hide for me · its sound, with a tick while it goes along, if it has one · Stop sharing. While you've hidden it from yourself it stays on the stage as a grey tile, and offers Show · Stop sharing.
+
+A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
 
 ## Person (sidebar, member list, a message's name or avatar)
 
