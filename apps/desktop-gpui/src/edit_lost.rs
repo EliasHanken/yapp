@@ -10,7 +10,9 @@ use yapp_protocol::http::GifChange;
 
 use crate::channel_gone::UNSENT_SHOWN_FOR;
 use crate::composer::ComposeTarget;
+use crate::drafts::put_back;
 use crate::editing::Editing;
+use crate::escape::Layer;
 use crate::notice;
 use crate::shell::Shell;
 use crate::unsent::excerpt;
@@ -75,9 +77,32 @@ impl LostEdits {
 pub(crate) struct KeysOfLost {
     /// The parts of an edit that went.
     edit: Vec<FocusHandle>,
-    /// Where words of one went into the message box and you haven't seen it since: Enter
-    /// there would send them.
-    filled: Vec<Timeline>,
+    /// Where words of one went into the message box, and you haven't gone there yourself
+    /// since: Enter there would send them.
+    filled: Vec<Filled>,
+}
+
+/// A message box with words you didn't put there.
+struct Filled {
+    place: Timeline,
+    /// What was open beside it as it came in sight, of what's open still; `None` until then.
+    beside: Option<Beside>,
+}
+
+/// What may give the message box the keys as it closes.
+struct Beside {
+    layers: Vec<Layer>,
+    /// What has the keys, if that isn't the window or the messages: a menu, say.
+    keys: Option<FocusHandle>,
+    /// The message box has them, and nothing had closed yet.
+    went: bool,
+}
+
+impl Filled {
+    fn new(place: Timeline) -> Self {
+        let beside = None;
+        Filled { place, beside }
+    }
 }
 
 impl Shell {
@@ -104,7 +129,7 @@ impl Shell {
                     self.lost_edits.get_or_insert_default().join(lost);
                     return cx.notify();
                 };
-                self.keys_of_lost.filled.push(place);
+                self.keys_of_lost.filled.push(Filled::new(place));
                 let the_box = match target {
                     ComposeTarget::Channel => "the message box",
                     ComposeTarget::Thread => "the thread's message box",
@@ -128,33 +153,87 @@ impl Shell {
         if in_the_edit {
             window.focus(&self.focus, cx);
         }
-        let filled = std::mem::take(&mut self.keys_of_lost.filled);
-        let (seen, unseen): (Vec<_>, _) = (filled.into_iter()).partition(|place| {
-            self.composer_showing(*place)
-                .is_some_and(|t| self.box_is_free(t, window))
-        });
-        self.keys_of_lost.filled = unseen;
-        if !seen.is_empty() {
+        // Once you saw it and left that chat, it's a draft as any other.
+        let mut filled = std::mem::take(&mut self.keys_of_lost.filled);
+        filled.retain(|f| f.beside.is_none() || self.composer_showing(f.place).is_some());
+        let mut seen = false;
+        for filled in &mut filled {
+            match self.box_in_sight(filled.place, window) {
+                Some(_) => seen = true,
+                None => filled.beside = None,
+            }
+        }
+        self.keys_of_lost.filled = filled;
+        if seen {
             // After whatever gives them back once this is drawn (`return_keys`).
-            cx.defer_in(window, move |this, window, cx| {
-                let mut boxes = seen
-                    .iter()
-                    .filter_map(|place| this.composer_showing(*place));
-                if boxes.any(|target| this.keys_are_in(target, window, cx)) {
-                    window.focus(&this.focus, cx);
-                }
+            cx.defer_in(window, |this, window, cx| {
+                let mut filled = std::mem::take(&mut this.keys_of_lost.filled);
+                filled.retain_mut(|filled| this.minds_the_keys(filled, window, cx));
+                this.keys_of_lost.filled = filled;
             });
         }
     }
 
-    /// Whether `target`'s message box is in sight, with no list or menu of its own open that
-    /// gives it the keys as it closes.
-    fn box_is_free(&self, target: ComposeTarget, window: &Window) -> bool {
+    /// The message box that shows `place`, if you see it.
+    fn box_in_sight(&self, place: Timeline, window: &Window) -> Option<ComposeTarget> {
+        self.composer_showing(place)
+            .filter(|target| self.composer_is_shown(*target, window))
+    }
+
+    /// The keys leave `filled` if it was given them, by being in sight again or by what
+    /// closed beside it. Whether that may still happen: not once you went there yourself, or
+    /// nothing is open that would.
+    fn minds_the_keys(
+        &self,
+        filled: &mut Filled,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(target) = self.box_in_sight(filled.place, window) else {
+            return true;
+        };
+        let before = filled.beside.take();
+        // Its own lists and menus are around it, and aren't it.
         let list = self.actions.is_some()
             || self.send_menu.is_open()
             || self.add_menu.is_open()
             || self.format_menu.is_open();
-        !list && self.load_error.is_none() && self.composer_is_shown(target, window)
+        if !list && self.keys_are_in(target, window, cx) {
+            let given = before.as_ref().is_none_or(|before| {
+                let closed = |l: &Layer| !self.is_open(*l, cx);
+                before.layers.iter().any(closed)
+                    || (before.keys.as_ref()).is_some_and(|keys| !keys.is_rendered(window))
+            });
+            if !given {
+                // What a key closed just now is gone with the next draw.
+                let unsure = before.filter(|before| !before.went);
+                filled.beside = unsure.map(|before| Beside {
+                    went: true,
+                    ..before
+                });
+                if filled.beside.is_some() {
+                    cx.notify();
+                }
+                return filled.beside.is_some();
+            }
+            window.focus(&self.focus, cx);
+        }
+        let messages = [ComposeTarget::Channel, ComposeTarget::Thread].map(|t| self.rows_focus(t));
+        let mut keys = (window.focused(cx))
+            .filter(|keys| *keys != self.focus && !messages.contains(&Some(keys)));
+        let mut layers = self.open_beside_the_box(cx);
+        if let Some(before) = before {
+            // What you opened since is yours to close.
+            layers.retain(|l| before.layers.contains(l));
+            keys = (before.keys).and_then(|had| match had.is_rendered(window) {
+                true => Some(had),
+                false => keys,
+            });
+        }
+        let any = keys.is_some() || !layers.is_empty();
+        let went = false;
+        filled.beside = Some(Beside { layers, keys, went });
+        any
     }
 
     /// What an edit had that found no room in the message box, to copy. It has no time to be
@@ -182,17 +261,33 @@ impl Shell {
     }
 
     /// YAPP is about to close: what still waits to be copied goes into the drafts of where it
-    /// was, before what's there.
+    /// was, before what's there. In a message box where an input method is in the middle of a
+    /// word it doesn't, and stays to be copied ([`Self::keep_waiting_edits`]).
     pub(crate) fn keep_lost_edits(&mut self, cx: &mut Context<Self>) {
-        let Some(lost) = self.lost_edits.take() else {
+        let Some(mut lost) = self.lost_edits.take() else {
             return;
         };
-        for (place, text) in lost.wrote.iter().rev() {
-            self.put_back_draft(*place, text, cx);
-            // It may not close after all.
-            self.keys_of_lost.filled.push(*place);
+        for (place, text) in std::mem::take(&mut lost.wrote).into_iter().rev() {
+            if self.put_back_draft(place, &text, cx) {
+                // It may not close after all.
+                self.keys_of_lost.filled.push(Filled::new(place));
+            } else {
+                lost.wrote.insert(0, (place, text));
+            }
+        }
+        if !lost.wrote.is_empty() {
+            self.lost_edits = Some(lost);
         }
         cx.notify();
+    }
+
+    /// What didn't go into its message box goes before what was just saved of that, for the
+    /// next time YAPP opens.
+    pub(crate) fn keep_waiting_edits(&mut self) {
+        for (place, text) in self.lost_edits.iter().flat_map(|l| l.wrote.iter().rev()) {
+            let typed = self.drafts.get(&self.client, *place);
+            self.drafts.put(*place, put_back(text, &typed));
+        }
     }
 
     fn copy_lost_edits(&mut self, cx: &mut Context<Self>) {

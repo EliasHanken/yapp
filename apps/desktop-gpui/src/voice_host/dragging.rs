@@ -100,19 +100,14 @@ impl Shell {
             && (user == self.client.user_id() || self.guest(user).is_some_and(|g| g.powers.move_to))
     }
 
-    /// `who` is picked up, with the pointer at `at`; what's drawn under it.
-    pub(crate) fn pick_up(
-        &mut self,
-        who: PersonDrag,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Entity<Carried> {
+    /// `who`, pressed a moment ago, is picked up; what's drawn under the pointer.
+    pub(crate) fn pick_up(&mut self, who: PersonDrag, cx: &mut Context<Self>) -> Entity<Carried> {
         self.prepare_rooms(who.from, cx);
         let carried = Carried::named(shown_name(&who.user).to_owned(), self.theme);
         let carried = cx.new(|_| carried);
         self.person_dragging = Some(PersonDragging {
             who,
-            start: at,
+            start: self.pressed_in_list(),
             far: false,
             carried: carried.downgrade(),
         });
@@ -176,8 +171,8 @@ impl Shell {
             .debug_selector(|| format!("voice-room-{room}"))
             .relative()
             .rounded(px(t.radius.sm))
-            .on_drop(cx.listener(move |this, who: &PersonDrag, _, cx| {
-                this.dropped_on(who, room, cx);
+            .on_drop(cx.listener(move |this, who: &PersonDrag, window, cx| {
+                this.dropped_on(who, room, window.mouse_position(), cx);
             }));
         match landing {
             None => place,
@@ -211,9 +206,16 @@ impl Shell {
         )
     }
 
-    /// `who` was let go on the voice room `room`.
-    pub(crate) fn dropped_on(&mut self, who: &PersonDrag, room: ChannelId, cx: &mut Context<Self>) {
-        let went_far = self.person_dragging.take().is_some_and(|drag| drag.far);
+    /// `who` was let go on the voice room `room`, with the pointer at `at`.
+    pub(crate) fn dropped_on(
+        &mut self,
+        who: &PersonDrag,
+        room: ChannelId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let drag = self.person_dragging.take();
+        let went_far = drag.is_some_and(|drag| drag.far || far(drag.start, at));
         cx.notify();
         if !went_far {
             return;

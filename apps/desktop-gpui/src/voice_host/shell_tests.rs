@@ -254,6 +254,17 @@ fn a_click_that_slips_a_little_moves_nobody(cx: &mut TestAppContext) {
     assert_eq!(r.toast(), None);
 }
 
+/// The first the app hears of it, the pointer is far already: it's measured from the press.
+#[gpui::test]
+fn a_quick_flick_takes_them_along(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Moderator);
+    let (from, studio) = (r.kim_at(), r.room_at(r.studio));
+    r.press(from);
+    r.move_to(studio);
+    r.let_go(studio);
+    assert!(r.tried_to_move());
+}
+
 #[gpui::test]
 fn escape_or_letting_go_elsewhere_puts_them_back(cx: &mut TestAppContext) {
     let mut r = open(cx, Role::Moderator);

@@ -524,6 +524,23 @@ fn attaching_shows_where_the_file_goes(cx: &mut TestAppContext) {
     assert!(has_keys(&mut o, ComposeTarget::Thread));
 }
 
+/// A picture alone is over the open thread too: no GIF is picked for a reply nobody sees.
+#[gpui::test]
+fn no_gif_is_picked_for_a_thread_under_a_picture(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    in_a_thread(&mut o);
+    o.shell(|s, _, cx| s.toggle_only_picture(cx));
+    o.cx.run_until_parked();
+    assert!(!o.shell(|s, _, _| s.thread_in_sight()));
+    o.press("cmd-shift-g");
+    assert!(!o.shell(|s, _, _| s.has_modal()));
+    o.shell(|s, _, cx| s.toggle_only_picture(cx));
+    o.cx.run_until_parked();
+    o.press("cmd-shift-g");
+    assert!(o.shell(|s, _, _| s.has_modal()), "in sight it is");
+}
+
 #[gpui::test]
 fn the_actions_are_over_a_message_box_you_see(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
