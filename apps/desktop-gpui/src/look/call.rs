@@ -7,15 +7,15 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use yapp_client_core::call::{
     AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
-    ScreenShare, ShareFrame, ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside,
-    YourCamera, YourTerminal,
+    ScreenShare, ShareFrame, ShareId, ShareSoundState, ShareStarted, ShareTarget, SoundOf,
+    TalkingAside, YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
-use yapp_protocol::share::{ShareDto, ShareKind};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 use yapp_terminal::wire::{Row, Run, Update};
 
 use super::hands::Hands;
@@ -90,7 +90,10 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                     talking: true,
                 }),
                 terminal: None,
-                second_share: None,
+                second_share: (call.theirs && call.second && nth == 1).then_some(ShareDto {
+                    kind: Some(ShareKind::Window),
+                    since: OffsetDateTime::UNIX_EPOCH,
+                }),
             })
             .collect();
         let with_camera: Vec<UserId> = (seats.iter().filter(|seat| seat.camera))
@@ -109,8 +112,14 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             if call.sound {
                 (shell.client).pretend_share_sound_is(ShareSoundState::On);
             }
+            shell.client.pretend_server_lets_two_share(true);
             shell.your_share_changed();
         }
+        let second = match call.share && call.second {
+            true => ScreenShare::On(ShareTarget::Window(1)),
+            false => ScreenShare::Off,
+        };
+        (shell.client).pretend_share_in(ShareSlot::Second, second, ShareStarted::default());
         if call.theirs && !call.share {
             shell.client.pretend_share(ScreenShare::Off);
         }
@@ -135,7 +144,12 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             if call.share {
                 let me = client.user_id();
                 client.pretend_share_frame(me, desktop());
-                shell.share_frame_came(me, cx);
+                shell.share_frame_came(me.into(), cx);
+                if call.second {
+                    let second = ShareId::new(me, ShareSlot::Second);
+                    client.pretend_share_frame(second, notes());
+                    shell.share_frame_came(second, cx);
+                }
             }
             cx.notify();
             Some(with_camera)
@@ -357,6 +371,31 @@ fn terminal() -> Vec<Vec<u8>> {
         past: Vec::new(),
     };
     screen.packets()
+}
+
+/// A window with lines of text, for a second share that isn't taken for the first.
+fn notes() -> ShareFrame {
+    let (width, height) = SCREEN;
+    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        for column in 0..width {
+            let (x, y) = (column as f32 / width as f32, row as f32 / height as f32);
+            let (line, within) = ((y * 16.0) as u32, (y * 16.0).fract());
+            let long = 0.45 + 0.4 * ((line * 7 % 5) as f32 / 5.0);
+            let written = line > 1 && line % 5 != 4 && (0.35..0.6).contains(&within);
+            let (red, green, blue) = match () {
+                () if y < 0.07 => (214, 208, 196),
+                () if written && (0.08..long).contains(&x) => (92, 88, 82),
+                () => (246, 242, 233),
+            };
+            bytes.extend([blue, green, red, 255]);
+        }
+    }
+    ShareFrame {
+        width,
+        height,
+        picture: Picture::Bgra(Arc::new(bytes)),
+    }
 }
 
 /// What your screen shows: hills at dusk, and a window on them.

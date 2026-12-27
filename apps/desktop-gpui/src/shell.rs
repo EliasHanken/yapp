@@ -17,6 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
+use yapp_client_core::call::ShareId;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
@@ -498,12 +499,14 @@ pub struct Shell {
     pub(crate) notifications: Option<crate::notifications::Notices>,
     /// Your screen share, as the sign that you share follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
+    /// The second one, beside it.
+    pub(crate) your_second_share: crate::share::YourShare,
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
-    pub(crate) share_videos: crate::share_video::Videos,
+    pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
-    pub(crate) enlarged_share: Option<UserId>,
+    pub(crate) enlarged_share: Option<ShareId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
     /// What of yours in the call ended while the app was out of your sight.
@@ -543,8 +546,8 @@ pub struct Shell {
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// The menu of the picture in it.
     pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
-    /// You hid your own share's tile; kept on this device.
-    pub(crate) your_share_hidden: bool,
+    /// You hid your own shares' tiles, each by its slot; the first's is kept on this device.
+    pub(crate) your_share_hidden: [bool; 2],
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
     pub(crate) crash_offer: Option<crate::crash_offer::CrashOffer>,
     /// The after-crash sheet showed this run: it asks once.
@@ -676,7 +679,7 @@ impl Shell {
             cx,
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
-        let your_share_hidden = client.your_share_hidden();
+        let your_share_hidden = [client.your_share_hidden(); 2];
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_look = crate::stage::Standing::new(
             client.stage_share(),
@@ -862,6 +865,7 @@ impl Shell {
             // Never in tests or a fixture.
             notifications: (!cfg!(test) && !fixture).then(Default::default),
             your_share: Default::default(),
+            your_second_share: crate::share::YourShare::second(),
             your_sound: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
@@ -1349,8 +1353,8 @@ impl Shell {
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
-            Some(ClientEvent::ShareFrame { user_id }) => {
-                return self.share_frame_came(user_id, cx);
+            Some(ClientEvent::ShareFrame { share }) => {
+                return self.share_frame_came(share, cx);
             }
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {
@@ -2661,7 +2665,11 @@ impl Shell {
             Command::Reminders => self.open_reminders(window, cx),
             Command::Details => self.toggle_details(cx),
             Command::ShareScreen => self.turn_share(false, window, cx),
+            Command::ShareAnotherScreen => self.share_another(window, cx),
             Command::StopSharing => self.turn_share(true, window, cx),
+            Command::StopSecondShare => {
+                self.stop_share(yapp_protocol::share::ShareSlot::Second, cx)
+            }
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::ShareOnlySound | Command::ShareAnotherSound => {
                 self.open_sound_picker(window, cx)
@@ -3790,7 +3798,7 @@ impl Render for Shell {
                 self.settle_sign_menu(window, cx);
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
                 let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
-                let share_note = self.render_share_note(cx);
+                let share_notes = self.render_share_notes(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -3799,7 +3807,7 @@ impl Render for Shell {
                 let bars = (terminal_question.into_iter())
                     .chain(ended_unseen)
                     .chain(sign.flatten())
-                    .chain(share_note)
+                    .chain(share_notes)
                     .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)

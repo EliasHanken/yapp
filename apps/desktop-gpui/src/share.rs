@@ -13,6 +13,7 @@ use yapp_client_core::call::{
     CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget, SoundOf,
 };
 use yapp_domain::ChannelUse;
+use yapp_protocol::share::ShareSlot;
 
 use crate::ended_unseen::{EndedUnseen, Shown};
 use crate::icons::{Icon, icon};
@@ -21,6 +22,9 @@ use crate::share_picker::{SharePickerDialog, SharePickerEvent};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
+
+/// Share one more, beside the one that's on.
+pub(crate) const ANOTHER: &str = "Share another screen or window…";
 
 /// What pressing the stage's share button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +39,8 @@ pub(crate) enum ShareAction {
     Wait,
 }
 
-/// What pressing Share does in the call you're in, wherever it's pressed. Starting one needs
+/// What pressing Share does in the call you're in, wherever it's pressed. It's for the first
+/// of two; the second is started and stopped from the menus. Starting one needs
 /// a role that may; what's shared can always be stopped.
 pub(crate) fn share_action(client: &ClientHandle) -> Option<ShareAction> {
     share_button(
@@ -70,6 +75,20 @@ fn share_button(
     }
 }
 
+/// What starts a share beside the one you have on, if you may have two here now.
+pub(crate) fn another_action(client: &ClientHandle) -> Option<ShareAction> {
+    let beside =
+        client.may_share_two() && matches!(client.your_share(ShareSlot::First), ScreenShare::On(_));
+    beside.then_some(())?;
+    let action = share_button(
+        client.voice_here().is_some() && client.may_here(ChannelUse::Share),
+        client.call_state() == CallState::Connected,
+        &client.your_share(ShareSlot::Second),
+        &client.share_support().picking,
+    )?;
+    matches!(action, ShareAction::SystemPicker | ShareAction::OurPicker).then_some(action)
+}
+
 /// What to tell you when your share went from `before` to `now`: why it stopped, or why
 /// it couldn't start. Nothing when you stopped it yourself, or left the call.
 pub(crate) fn share_note(before: &ScreenShare, now: &ScreenShare) -> Option<String> {
@@ -93,9 +112,10 @@ pub(crate) fn share_note(before: &ScreenShare, now: &ScreenShare) -> Option<Stri
     Some(note)
 }
 
-/// Your share as the app follows it.
+/// One of your shares as the app follows it.
 #[derive(Debug, Default)]
 pub(crate) struct YourShare {
+    slot: ShareSlot,
     /// As last seen, to tell what changed.
     seen: ScreenShare,
     /// What you picked in the app's own picker (the system's picker doesn't say).
@@ -107,6 +127,14 @@ pub(crate) struct YourShare {
 }
 
 impl YourShare {
+    /// The second of two, beside the first.
+    pub(crate) fn second() -> Self {
+        YourShare {
+            slot: ShareSlot::Second,
+            ..YourShare::default()
+        }
+    }
+
     /// Your share is `now`: say why if it stopped by itself or couldn't start, unless that's
     /// for `unseen` to say.
     pub(crate) fn changed(&mut self, now: ScreenShare, unseen: &mut EndedUnseen) {
@@ -114,11 +142,12 @@ impl YourShare {
             // Why is said once it has stopped, and by what it was before this.
             return;
         }
+        let shown = Shown::share(self.slot);
         match now {
-            ScreenShare::Stopped(_) if unseen.ended(Shown::Share) => self.note = None,
+            ScreenShare::Stopped(_) if unseen.ended(shown) => self.note = None,
             ScreenShare::Starting(_) | ScreenShare::On(_) => {
                 self.note = None;
-                unseen.on_again(Shown::Share);
+                unseen.on_again(shown);
             }
             _ => self.note = share_note(&self.seen, &now).or(self.note.take()),
         }
@@ -140,14 +169,23 @@ pub(crate) fn start_error(e: &ShareError) -> Option<String> {
         ShareError::Busy => {
             Some("A share is still starting or stopping. Try again in a moment.".to_owned())
         }
-        ShareError::TryingOut | ShareError::NotAllowed | ShareError::OtherCall => {
-            Some(crate::errors::sentence(&e.to_string()))
-        }
+        ShareError::TryingOut
+        | ShareError::NotAllowed
+        | ShareError::OneOnly
+        | ShareError::OtherCall => Some(crate::errors::sentence(&e.to_string())),
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
     }
 }
 
 impl Shell {
+    /// What the app follows of your share in `slot`.
+    fn follows_share(&mut self, slot: ShareSlot) -> &mut YourShare {
+        match slot {
+            ShareSlot::First => &mut self.your_share,
+            ShareSlot::Second => &mut self.your_second_share,
+        }
+    }
+
     /// The stage's share button was pressed.
     pub(crate) fn press_share(
         &mut self,
@@ -155,50 +193,75 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.does_share(ShareSlot::First, action, window, cx);
+    }
+
+    /// Whether another could be shared now beside the one you share.
+    pub(crate) fn may_share_another(&self) -> bool {
+        another_action(&self.client).is_some()
+    }
+
+    /// Share one more beside it, if you may now.
+    pub(crate) fn share_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = another_action(&self.client) {
+            self.does_share(ShareSlot::Second, action, window, cx);
+        }
+    }
+
+    fn does_share(
+        &mut self,
+        slot: ShareSlot,
+        action: ShareAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             ShareAction::SystemPicker => {
-                self.start_share(ShareTarget::SystemPicker, None, false, cx)
+                self.start_share(slot, ShareTarget::SystemPicker, None, false, cx)
             }
-            ShareAction::OurPicker => self.open_share_picker(window, cx),
-            ShareAction::Stop => self.stop_share(cx),
+            ShareAction::OurPicker => self.open_share_picker(slot, window, cx),
+            ShareAction::Stop => self.stop_share(slot, cx),
             ShareAction::Wait => {}
         }
     }
 
     /// The app's own picker, over the chat; picking in it starts the share.
-    fn open_share_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_share_picker(&mut self, slot: ShareSlot, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::SharePicker) {
             return self.close_modal(window, cx);
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| SharePickerDialog::new(rt, client, theme, cx));
+        let dialog = cx.new(|cx| SharePickerDialog::new(slot, rt, client, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
-            |this, _, event: &SharePickerEvent, window, cx| {
+            move |this, _, event: &SharePickerEvent, window, cx| {
                 this.close_modal(window, cx);
                 if let SharePickerEvent::Picked { source, with_sound } = event {
-                    this.start_share(source.target, Some(source.title.clone()), *with_sound, cx);
+                    let title = Some(source.title.clone());
+                    this.start_share(slot, source.target, title, *with_sound, cx);
                 }
             },
         );
         self.open_modal(ModalKind::SharePicker, dialog, sub, window, cx);
     }
 
-    /// Share `target` (`title`: what the bar calls it, if known), `with_sound` if it has one
+    /// Share `target` in `slot` (`title`: what the bar calls it, if known), `with_sound` if it has one
     /// and you asked for that. How it goes arrives as
     /// [`yapp_client_core::ClientEvent::ShareChanged`]; only a refusal before it began is
     /// said here.
     fn start_share(
         &mut self,
+        slot: ShareSlot,
         target: ShareTarget,
         title: Option<String>,
         with_sound: bool,
         cx: &mut Context<Self>,
     ) {
-        self.your_share.title = title;
-        self.your_share.note = None;
-        let job = self.rt.spawn(self.client.share_screen(target));
+        let follows = self.follows_share(slot);
+        follows.title = title;
+        follows.note = None;
+        let job = self.rt.spawn(self.client.start_share(slot, target));
         cx.spawn(async move |this, cx| {
             let refused = match job.await {
                 Ok(Err(e)) => start_error(&e),
@@ -206,11 +269,11 @@ impl Shell {
             };
             let _ = this.update(cx, |this, cx| {
                 // Of this share only, not of one that took its place meanwhile.
-                if with_sound && this.client.screen_share() == ScreenShare::On(target) {
+                if with_sound && this.client.your_share(slot) == ScreenShare::On(target) {
                     this.turn_share_sound(true, cx);
                 }
                 if refused.is_some() {
-                    this.your_share.note = refused;
+                    this.follows_share(slot).note = refused;
                     cx.notify();
                 }
             });
@@ -219,17 +282,23 @@ impl Shell {
         cx.notify();
     }
 
-    /// Stop your share, or call off one that is starting.
-    pub(crate) fn stop_share(&mut self, cx: &mut Context<Self>) {
+    /// Stop your share in `slot`, or call off one that is starting.
+    pub(crate) fn stop_share(&mut self, slot: ShareSlot, cx: &mut Context<Self>) {
         // Detached: it's done when capture has stopped, and says so with ShareChanged.
-        drop(self.rt.spawn(self.client.stop_screen_share()));
+        drop(self.rt.spawn(self.client.stop_share(slot)));
         cx.notify();
     }
 
-    /// Your share got further, or stopped.
+    /// A share of yours got further, or stopped.
     pub(crate) fn your_share_changed(&mut self) {
-        let now = self.client.screen_share();
-        self.your_share.changed(now, &mut self.ended_unseen);
+        for slot in ShareSlot::BOTH {
+            let now = self.client.your_share(slot);
+            let follows = match slot {
+                ShareSlot::First => &mut self.your_share,
+                ShareSlot::Second => &mut self.your_second_share,
+            };
+            follows.changed(now, &mut self.ended_unseen);
+        }
     }
 
     /// The app went `away` from your sight: what you share stops, and you read why when you're
@@ -246,19 +315,37 @@ impl Shell {
         if away == PutAway::WindowClosed {
             return;
         }
-        if self.client.screen_share().target().is_some() {
-            // The news of it may not have been here yet.
-            self.your_share_changed();
-            self.ended_unseen.ending(Shown::Share, away);
+        for slot in ShareSlot::BOTH {
+            if self.client.your_share(slot).target().is_some() {
+                // The news of it may not have been here yet.
+                self.your_share_changed();
+                self.ended_unseen.ending(Shown::share(slot), away);
+            }
+            self.stop_share(slot, cx);
         }
-        self.stop_share(cx);
     }
 
-    /// At the top of the main area: why your share stopped or couldn't start, until you close
-    /// that. That you share is the sign's to say (`one_sign.rs`).
-    pub(crate) fn render_share_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let note = self.your_share.note.clone()?;
-        Some(self.render_note_bar("sharing-note", note, cx, |this| this.your_share.note = None))
+    /// At the top of the main area: why a share of yours stopped or couldn't start, until you
+    /// close that. That you share is the sign's to say (`one_sign.rs`). What ended both is said
+    /// once.
+    pub(crate) fn render_share_notes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let first = self.your_share.note.clone();
+        let second = self.your_second_share.note.clone();
+        let both = first == second;
+        let first = first.map(|note| {
+            self.render_note_bar("sharing-note", note, cx, move |this| {
+                this.your_share.note = None;
+                if both {
+                    this.your_second_share.note = None;
+                }
+            })
+        });
+        let second = second.filter(|_| !both).map(|note| {
+            self.render_note_bar("second-sharing-note", note, cx, |this| {
+                this.your_second_share.note = None
+            })
+        });
+        first.into_iter().chain(second).collect()
     }
 
     /// What of yours ended while the app was out of your sight, at the top of the main area
@@ -312,6 +399,9 @@ impl Shell {
 
 #[cfg(test)]
 pub(crate) mod shell_tests;
+
+#[cfg(test)]
+mod two_tests;
 
 #[cfg(test)]
 mod tests {

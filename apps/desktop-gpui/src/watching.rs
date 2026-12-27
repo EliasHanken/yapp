@@ -18,10 +18,10 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{PreviewSize, ScreenShare};
+use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
-use yapp_protocol::share::ShareKind;
+use yapp_protocol::share::{ShareKind, ShareSlot};
 
 use crate::share_video::Fit;
 use crate::shell::Shell;
@@ -37,7 +37,7 @@ const MOST_ON_A_TILE: (f32, f32) = (1280.0, 720.0);
 /// A share in your call, as its tile on the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ShareTile {
-    pub user: UserId,
+    pub id: ShareId,
     pub kind: Option<ShareKind>,
     /// You opened it: its video is received and shown. Your own is open unless you hid it.
     pub watching: bool,
@@ -47,38 +47,39 @@ pub(crate) struct ShareTile {
     pub blocked: bool,
 }
 
-/// Others' shares on your call's stage: everyone in it who shares but you (yours is
-/// [`your_tile`]), in the call's order.
+/// Others' shares on your call's stage: of everyone in it who shares but you (yours are
+/// [`your_tile`]), in the call's order, and the second of one person after their first.
 pub(crate) fn share_tiles(
     people: &[VoiceStateDto],
     me: UserId,
-    watched: &HashSet<UserId>,
+    watched: &HashSet<ShareId>,
     blocked: impl Fn(UserId) -> bool,
 ) -> Vec<ShareTile> {
     people
         .iter()
         .filter(|seat| seat.user_id != me)
-        .filter_map(|seat| {
-            let share = seat.sharing?;
-            Some(ShareTile {
-                user: seat.user_id,
-                kind: share.kind,
-                watching: watched.contains(&seat.user_id),
-                yours: false,
-                blocked: blocked(seat.user_id),
-            })
+        .flat_map(|seat| {
+            let both = ShareId::both(seat.user_id).into_iter();
+            both.filter_map(|id| Some((id, seat.share(id.slot)?)))
+        })
+        .map(|(id, share)| ShareTile {
+            id,
+            kind: share.kind,
+            watching: watched.contains(&id),
+            yours: false,
+            blocked: blocked(id.user),
         })
         .collect()
 }
 
-/// Your own share's tile on your call's stage, while it is on: not drawn if you've
-/// `hidden` it, but still there.
-pub(crate) fn your_tile(share: &ScreenShare, me: UserId, hidden: bool) -> Option<ShareTile> {
+/// The tile of your own share `id` on your call's stage, while it is on: not drawn if
+/// you've `hidden` it, but still there.
+pub(crate) fn your_tile(share: &ScreenShare, id: ShareId, hidden: bool) -> Option<ShareTile> {
     let ScreenShare::On(target) = share else {
         return None;
     };
     Some(ShareTile {
-        user: me,
+        id,
         kind: target.kind(),
         watching: !hidden,
         yours: true,
@@ -87,11 +88,20 @@ pub(crate) fn your_tile(share: &ScreenShare, me: UserId, hidden: bool) -> Option
 }
 
 /// Your own share, as its tile is named.
-pub(crate) fn your_share_name(kind: Option<ShareKind>) -> &'static str {
-    match kind {
-        Some(ShareKind::Screen) => "Your screen",
-        Some(ShareKind::Window) => "Your window",
-        Some(ShareKind::Other) | None => "Your share",
+pub(crate) fn your_share_name(kind: Option<ShareKind>, slot: ShareSlot) -> String {
+    format!("Your {}", what_it_is(kind, slot))
+}
+
+/// "screen", "second window"; "share" where they picked in the system's picker, which
+/// doesn't say.
+fn what_it_is(kind: Option<ShareKind>, slot: ShareSlot) -> &'static str {
+    match (kind, slot) {
+        (Some(ShareKind::Screen), ShareSlot::First) => "screen",
+        (Some(ShareKind::Window), ShareSlot::First) => "window",
+        (Some(ShareKind::Other) | None, ShareSlot::First) => "share",
+        (Some(ShareKind::Screen), ShareSlot::Second) => "second screen",
+        (Some(ShareKind::Window), ShareSlot::Second) => "second window",
+        (Some(ShareKind::Other) | None, ShareSlot::Second) => "second share",
     }
 }
 
@@ -147,36 +157,30 @@ pub(crate) fn your_tile_note(shows_this_app: bool) -> Option<&'static str> {
 
 /// The share filling the main area: the one you enlarged (`wanted`), while it is still
 /// on the stage and watched. Otherwise none, and the stage is back in its place.
-pub(crate) fn enlarged(wanted: Option<UserId>, tiles: &[ShareTile]) -> Option<UserId> {
+pub(crate) fn enlarged(wanted: Option<ShareId>, tiles: &[ShareTile]) -> Option<ShareId> {
     let wanted = wanted?;
     tiles
         .iter()
-        .any(|tile| tile.user == wanted && tile.watching)
+        .any(|tile| tile.id == wanted && tile.watching)
         .then_some(wanted)
 }
 
-/// A share by whose it is: "Ada's screen", "Ada's window", or "Ada's share" when they
-/// picked in the system's picker, which doesn't say.
-pub(crate) fn share_name(name: &str, kind: Option<ShareKind>) -> String {
-    let what = match kind {
-        Some(ShareKind::Screen) => "screen",
-        Some(ShareKind::Window) => "window",
-        Some(ShareKind::Other) | None => "share",
-    };
-    format!("{name}'s {what}")
+/// A share by whose it is: "Ada's screen", "Ada's second window".
+pub(crate) fn share_name(name: &str, kind: Option<ShareKind>, slot: ShareSlot) -> String {
+    format!("{name}'s {}", what_it_is(kind, slot))
 }
 
-/// Whether `user`'s share is on the call's own screen: the conversation `open` is your
+/// Whether `share` is on the call's own screen: the conversation `open` is your
 /// call on this device (`here`), and its stage isn't `folded` away, or the share is
 /// `enlarged`.
 pub(crate) fn in_view(
-    user: UserId,
+    share: ShareId,
     open: Option<ChannelId>,
     here: Option<ChannelId>,
     folded: Option<ChannelId>,
-    enlarged: Option<UserId>,
+    enlarged: Option<ShareId>,
 ) -> bool {
-    open.is_some_and(|open| here == Some(open) && (folded != Some(open) || enlarged == Some(user)))
+    open.is_some_and(|open| here == Some(open) && (folded != Some(open) || enlarged == Some(share)))
 }
 
 impl Shell {
@@ -185,35 +189,47 @@ impl Shell {
         let me = self.client.user_id();
         let blocked = |user| self.client.is_blocked(user);
         let others = share_tiles(people, me, &self.client.watched_shares(), blocked);
-        self.your_tile().into_iter().chain(others).collect()
+        self.your_tiles().chain(others).collect()
     }
 
-    /// Your own share's tile, while it is on.
-    fn your_tile(&self) -> Option<ShareTile> {
+    /// The tile of your own share in `slot`, while it is on.
+    fn your_tile(&self, slot: ShareSlot) -> Option<ShareTile> {
         your_tile(
-            &self.client.screen_share(),
-            self.client.user_id(),
-            self.your_share_hidden,
+            &self.client.your_share(slot),
+            ShareId::new(self.client.user_id(), slot),
+            self.your_share_hidden[slot.index()],
         )
     }
 
+    fn your_tiles(&self) -> impl Iterator<Item = ShareTile> {
+        (ShareSlot::BOTH.into_iter()).filter_map(|slot| self.your_tile(slot))
+    }
+
     /// The shares whose pictures are kept: those you watch, and your own unless you've
-    /// hidden it.
-    fn drawn_shares(&self) -> HashSet<UserId> {
+    /// hidden them.
+    fn drawn_shares(&self) -> HashSet<ShareId> {
         let mut drawn = self.client.watched_shares();
-        let yours = self.your_tile().filter(|tile| tile.watching);
-        drawn.extend(yours.map(|tile| tile.user));
+        let yours = self.your_tiles().filter(|tile| tile.watching);
+        drawn.extend(yours.map(|tile| tile.id));
         drawn
     }
 
-    /// Have your own share drawn at the size and rate it is shown now, or not at all
+    /// Have your own shares drawn, each at the size and rate it is shown now, or not at all
     /// while it is off screen: so nothing while the window can't be seen either.
     pub(crate) fn follow_your_preview(&self, window: &Window) {
-        if !window.visibility().is_visible() {
-            return self.client.show_your_share(None);
+        for slot in ShareSlot::BOTH {
+            let preview = self.preview_of(slot, window);
+            self.client.show_share(slot, preview);
         }
+    }
+
+    fn preview_of(&self, slot: ShareSlot, window: &Window) -> Option<PreviewSize> {
+        if !window.visibility().is_visible() {
+            return None;
+        }
+        let id = ShareId::new(self.client.user_id(), slot);
         let drawn = match self.enlarged_share_here() {
-            Some(tile) if tile.yours => {
+            Some(tile) if tile.id == id => {
                 let size = window.viewport_size();
                 Some(Drawn::Enlarged(
                     f32::from(size.width),
@@ -221,26 +237,29 @@ impl Shell {
                 ))
             }
             Some(_) | None => {
-                let shown = self.your_tile().is_some_and(|tile| tile.watching);
+                let shown = self.your_tile(slot).is_some_and(|tile| tile.watching);
                 let drawn = shown && self.call_tiles_in_view();
-                let yours = TileId::Share(self.client.user_id());
-                let tile = self.stage_look.shown.of(yours).filter(|_| drawn);
+                let tile = (self.stage_look.shown.of(TileId::Share(id))).filter(|_| drawn);
                 tile.map(|(width, height)| Drawn::Tile(width, height))
             }
         };
-        let preview = your_preview(
-            drawn,
-            self.client.your_share_shows_this_app(),
-            window.scale_factor(),
-        );
-        self.client.show_your_share(preview);
+        let shows_this_app = self.client.your_share_shows_this_app(slot);
+        your_preview(drawn, shows_this_app, window.scale_factor())
     }
 
-    /// Hide your own share from yourself, or show it again (from its grey tile); kept on
-    /// this device. Showing it only draws it for you again: what's captured is as it was.
-    pub(crate) fn hide_your_share(&mut self, hidden: bool, cx: &mut Context<Self>) {
-        self.your_share_hidden = hidden;
-        self.client.hide_your_share(hidden);
+    /// Hide your own share in `slot` from yourself, or show it again (from its grey tile);
+    /// the first's is kept on this device, and a second begins as that. Showing it only draws
+    /// it for you again: what's captured is as it was.
+    pub(crate) fn hide_your_share(
+        &mut self,
+        slot: ShareSlot,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.your_share_hidden[slot.index()] = hidden;
+        if slot == ShareSlot::First {
+            self.client.hide_your_share(hidden);
+        }
         self.forget_unwatched_videos(cx);
         cx.notify();
     }
@@ -253,38 +272,38 @@ impl Shell {
             return None;
         }
         let tiles = self.share_tiles_in(&self.client.voice_in(channel));
-        let user = enlarged(self.enlarged_share, &tiles)?;
-        tiles.into_iter().find(|tile| tile.user == user)
+        let share = enlarged(self.enlarged_share, &tiles)?;
+        tiles.into_iter().find(|tile| tile.id == share)
     }
 
     /// A share by whose it is ("Ada's screen", "Your screen").
     pub(crate) fn share_title(&self, tile: ShareTile) -> String {
         if tile.yours {
-            return your_share_name(tile.kind).to_owned();
+            return your_share_name(tile.kind, tile.id.slot);
         }
-        let name = crate::calls::person_name(self.client.known_user(tile.user).as_ref());
-        share_name(&name, tile.kind)
+        let name = crate::calls::person_name(self.client.known_user(tile.id.user).as_ref());
+        share_name(&name, tile.kind, tile.id.slot)
     }
 
-    /// Start receiving `user`'s share. It opens on its tile, showing nothing old: what
+    /// Start receiving `share`. It opens on its tile, showing nothing old: what
     /// was left of an earlier share of theirs goes (client-core may not have said yet
     /// that it ended).
-    pub(crate) fn open_share(&mut self, user: UserId, cx: &mut Context<Self>) {
-        if self.enlarged_share == Some(user) {
+    pub(crate) fn open_share(&mut self, share: ShareId, cx: &mut Context<Self>) {
+        if self.enlarged_share == Some(share) {
             self.enlarged_share = None;
         }
-        self.share_videos.forget(user, cx);
-        self.client.watch_share(user);
+        self.share_videos.forget(share, cx);
+        self.client.watch_share(share);
         cx.notify();
     }
 
-    /// Stop receiving `user`'s share, and let go of its last picture.
-    pub(crate) fn close_share(&mut self, user: UserId, cx: &mut Context<Self>) {
-        if self.client.watched_shares().contains(&user) {
-            self.leaves_share(user);
+    /// Stop receiving `share`, and let go of its last picture.
+    pub(crate) fn close_share(&mut self, share: ShareId, cx: &mut Context<Self>) {
+        if self.client.watched_shares().contains(&share) {
+            self.leaves_share(share);
         }
-        self.client.unwatch_share(user);
-        if self.enlarged_share == Some(user) {
+        self.client.unwatch_share(share);
+        if self.enlarged_share == Some(share) {
             self.enlarged_share = None;
         }
         self.forget_unwatched_videos(cx);
@@ -298,7 +317,7 @@ impl Shell {
         let watched = self.drawn_shares();
         if self
             .enlarged_share
-            .is_some_and(|user| !watched.contains(&user))
+            .is_some_and(|share| !watched.contains(&share))
         {
             self.enlarged_share = None;
         }
@@ -306,12 +325,12 @@ impl Shell {
         self.share_videos.keep_only(&watched, cx);
     }
 
-    /// A new picture of `user`'s share is waiting. Taken and drawn only while the share
+    /// A new picture of `share` is waiting. Taken and drawn only while the share
     /// is on screen: otherwise it waits, and the app isn't redrawn for every frame of a
     /// share nobody is looking at (client-core says so again now and then, so it shows
     /// up to date once you look).
-    pub(crate) fn share_frame_came(&mut self, user: UserId, cx: &mut Context<Self>) {
-        if self.take_share_frame(user, cx) {
+    pub(crate) fn share_frame_came(&mut self, share: ShareId, cx: &mut Context<Self>) {
+        if self.take_share_frame(share, cx) {
             cx.notify();
         }
     }
@@ -322,57 +341,57 @@ impl Shell {
     /// share on its own, without an event of its own.
     pub(crate) fn catch_up_share_videos(&mut self, cx: &mut Context<Self>) {
         self.forget_unwatched_videos(cx);
-        for user in self.drawn_shares() {
-            self.take_share_frame(user, cx);
+        for share in self.drawn_shares() {
+            self.take_share_frame(share, cx);
         }
     }
 
-    /// Take the waiting picture of `user`'s share if the share is on screen: on the
+    /// Take the waiting picture of `share` if it is on screen: on the
     /// stage of your call, open here and not folded away, or enlarged. Its video draws
     /// it; returns whether the shell must draw too, as it's the share's first.
-    fn take_share_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
+    fn take_share_frame(&mut self, share: ShareId, cx: &mut Context<Self>) -> bool {
         let in_view = in_view(
-            user,
+            share,
             self.channel,
             self.client.voice_here(),
             self.stage_folded,
             self.enlarged_share,
         );
         let frame = match in_view {
-            true => self.client.share_frame(user),
+            true => self.client.share_frame(share),
             // The card of your call takes one now and then while you look elsewhere.
-            false => self.picture_for_card(user, cx),
+            false => self.picture_for_card(share, cx),
         };
         let Some(frame) = frame else {
             return false;
         };
-        self.share_videos.put(user, frame, cx)
+        self.share_videos.put(share, frame, cx)
     }
 
-    /// Fill the main area with `user`'s share (`None`: back to the stage).
-    pub(crate) fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
-        self.enlarged_share = user;
+    /// Fill the main area with `share` (`None`: back to the stage).
+    pub(crate) fn enlarge_share(&mut self, share: Option<ShareId>, cx: &mut Context<Self>) {
+        self.enlarged_share = share;
         self.large_press = Default::default();
         // One thing fills the main area at a time.
-        if user.is_some() {
+        if share.is_some() {
             self.enlarged_camera = None;
             self.terminals.opened = None;
         }
         cx.notify();
     }
 
-    /// The video of the share of `user`, called `title`, or what's showing until it arrives.
+    /// The video of `share`, called `title`, or what's showing until it arrives.
     pub(crate) fn render_share_video(
         &self,
-        user: UserId,
+        share: ShareId,
         yours: bool,
         title: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let shows_this_app = yours && self.client.your_share_shows_this_app();
-        let video = self.share_videos.draw(user, Fit::Whole, cx);
+        let shows_this_app = yours && self.client.your_share_shows_this_app(share.slot);
+        let video = self.share_videos.draw(share, Fit::Whole, cx);
         let waiting = match (video, yours) {
             (Some(video), _) if !shows_this_app => return video.into_any_element(),
             (_, true) => your_tile_note(shows_this_app)
@@ -403,18 +422,17 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let title = self.share_title(tile);
-        let user = tile.user;
         let view = div()
             .id("enlarged-share")
             .debug_selector(|| "enlarged-share".into());
-        let brings = self.brings(TileId::Share(user));
+        let id = TileId::Share(tile.id);
+        let brings = self.brings(id);
         let view = match &brings {
             Some(tile) => self.large_with_menu(view, tile, cx),
             None => view,
         };
         let described = brings.as_ref().and_then(|tile| tile.described());
         let watched_by = brings.and_then(|tile| tile.watched_by);
-        let id = TileId::Share(user);
         let alone = self.picture_alone();
         let on_it = (!alone).then(|| {
             let mut button = |name, action| self.render_large_button(name, id, action, cx);
@@ -428,11 +446,12 @@ impl Shell {
                 button("share-close", put_away),
             ];
             let ends = (tile.yours).then(|| button("share-stop", TileAction::StopSharing));
-            let sound = (!tile.yours).then(|| self.render_share_volume_button(user, cx));
+            let sound = (!tile.yours && !tile.id.slot.is_second())
+                .then(|| self.render_share_volume_button(tile.id.user, cx));
             self.render_on_large(OnLarge {
                 name: title.clone(),
                 // Not of your own: it is drawn at the size shown here.
-                size: (self.share_videos.size(user, cx)).filter(|_| !tile.yours),
+                size: (self.share_videos.size(tile.id, cx)).filter(|_| !tile.yours),
                 watched_by: (watched_by.as_ref())
                     .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
                 buttons: sound.into_iter().chain(buttons).collect(),
@@ -463,7 +482,7 @@ impl Shell {
                             .when(!alone, |d| d.rounded(px(t.radius.md)))
                             .overflow_hidden()
                             .bg(c.rail)
-                            .child(self.render_share_video(user, tile.yours, &title, cx))
+                            .child(self.render_share_video(tile.id, tile.yours, &title, cx))
                             .children(on_it.into_iter().flatten()),
                     ),
             )
@@ -505,26 +524,26 @@ mod tests {
     fn your_own_share_gets_a_tile_while_it_is_on_unless_you_hid_it() {
         let me = UserId::new();
         assert_eq!(
-            your_tile(&ON, me, false),
+            your_tile(&ON, me.into(), false),
             Some(ShareTile {
-                user: me,
+                id: me.into(),
                 kind: Some(ShareKind::Screen),
                 watching: true,
                 yours: true,
                 blocked: false,
             })
         );
-        let hidden = your_tile(&ON, me, true).expect("hidden, it stays in its place");
+        let hidden = your_tile(&ON, me.into(), true).expect("hidden, it stays in its place");
         assert!(hidden.yours && !hidden.watching, "grey: {hidden:?}");
         let starting = ScreenShare::Starting(ShareTarget::Window(3));
         assert_eq!(
-            your_tile(&starting, me, false),
+            your_tile(&starting, me.into(), false),
             None,
             "nothing captured yet"
         );
-        assert_eq!(your_tile(&ScreenShare::Off, me, false), None);
+        assert_eq!(your_tile(&ScreenShare::Off, me.into(), false), None);
         assert_eq!(
-            your_tile(&ScreenShare::Off, me, true),
+            your_tile(&ScreenShare::Off, me.into(), true),
             None,
             "no tile to show"
         );
@@ -532,9 +551,15 @@ mod tests {
 
     #[test]
     fn your_own_share_is_named_as_yours() {
-        assert_eq!(your_share_name(Some(ShareKind::Screen)), "Your screen");
-        assert_eq!(your_share_name(Some(ShareKind::Window)), "Your window");
-        assert_eq!(your_share_name(None), "Your share");
+        assert_eq!(
+            your_share_name(Some(ShareKind::Screen), ShareSlot::First),
+            "Your screen"
+        );
+        assert_eq!(
+            your_share_name(Some(ShareKind::Window), ShareSlot::First),
+            "Your window"
+        );
+        assert_eq!(your_share_name(None, ShareSlot::First), "Your share");
     }
 
     #[test]
@@ -591,19 +616,21 @@ mod tests {
             seat(bob, None),
             seat(cy, Some(None)),
         ];
-        let tiles = share_tiles(&people, me, &HashSet::from([cy, bob]), |_| false);
+        let tiles = share_tiles(&people, me, &HashSet::from([cy.into(), bob.into()]), |_| {
+            false
+        });
         assert_eq!(
             tiles,
             [
                 ShareTile {
-                    user: ada,
+                    id: ada.into(),
                     kind: Some(ShareKind::Window),
                     watching: false,
                     yours: false,
                     blocked: false,
                 },
                 ShareTile {
-                    user: cy,
+                    id: cy.into(),
                     kind: None,
                     watching: true,
                     yours: false,
@@ -616,9 +643,9 @@ mod tests {
 
     #[test]
     fn an_enlarged_share_fills_the_main_area_only_while_you_watch_it() {
-        let (ada, bob) = (UserId::new(), UserId::new());
-        let tile = |user, watching| ShareTile {
-            user,
+        let (ada, bob) = (ShareId::from(UserId::new()), ShareId::from(UserId::new()));
+        let tile = |id, watching| ShareTile {
+            id,
             kind: Some(ShareKind::Screen),
             watching,
             yours: false,
@@ -640,8 +667,8 @@ mod tests {
         let (call, other, ada, bob) = (
             ChannelId::new(),
             ChannelId::new(),
-            UserId::new(),
-            UserId::new(),
+            ShareId::from(UserId::new()),
+            ShareId::from(UserId::new()),
         );
         let here = Some(call);
         assert!(
@@ -674,9 +701,40 @@ mod tests {
 
     #[test]
     fn a_share_is_named_by_whose_it_is() {
-        assert_eq!(share_name("Ada", Some(ShareKind::Screen)), "Ada's screen");
-        assert_eq!(share_name("Ada", Some(ShareKind::Window)), "Ada's window");
-        assert_eq!(share_name("Ada", None), "Ada's share");
-        assert_eq!(share_name("Ada", Some(ShareKind::Other)), "Ada's share");
+        let name = |kind, slot| share_name("Ada", kind, slot);
+        for (kind, first, second) in [
+            (Some(ShareKind::Screen), "screen", "second screen"),
+            (Some(ShareKind::Window), "window", "second window"),
+            (Some(ShareKind::Other), "share", "second share"),
+            (None, "share", "second share"),
+        ] {
+            assert_eq!(name(kind, ShareSlot::First), format!("Ada's {first}"));
+            assert_eq!(name(kind, ShareSlot::Second), format!("Ada's {second}"));
+            assert_eq!(
+                your_share_name(kind, ShareSlot::Second),
+                format!("Your {second}")
+            );
+        }
+    }
+
+    #[test]
+    fn two_of_one_person_get_a_tile_each_and_only_the_opened_one_plays() {
+        let (me, ada) = (UserId::new(), UserId::new());
+        let both = VoiceStateDto {
+            second_share: seat(ada, Some(Some(ShareKind::Window))).sharing,
+            ..seat(ada, Some(Some(ShareKind::Screen)))
+        };
+        let second = ShareId::new(ada, ShareSlot::Second);
+        let tiles = share_tiles(&[both], me, &HashSet::from([second]), |_| false);
+        let of = |tile: &ShareTile| (tile.id, tile.kind, tile.watching);
+        assert_eq!(
+            tiles.iter().map(of).collect::<Vec<_>>(),
+            [
+                (ada.into(), Some(ShareKind::Screen), false),
+                (second, Some(ShareKind::Window), true),
+            ]
+        );
+        assert_eq!(enlarged(Some(ada.into()), &tiles), None, "not opened");
+        assert_eq!(enlarged(Some(second), &tiles), Some(second));
     }
 }

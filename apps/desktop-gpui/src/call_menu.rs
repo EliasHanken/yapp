@@ -52,6 +52,7 @@ enum Pick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
+    ShareAnother,
     Deafen,
     Sounds,
     Games,
@@ -292,10 +293,21 @@ impl Shell {
         menu.width(WIDTH)
     }
 
-    /// What the share button's menu has besides what a press on it does: a sound alone.
+    /// What the share button's menu has besides what a press on it does: another screen beside
+    /// the one you share, and a sound alone.
     fn shares(&self) -> Option<Menu<Choice>> {
-        only_sound::offered(&self.client).then(|| {
-            let menu = Menu::new("call-share", "Share").item(self.only_sound_item());
+        let another = self.may_share_another();
+        let sound = only_sound::offered(&self.client);
+        (another || sound).then(|| {
+            let mut menu = Menu::new("call-share", "Share");
+            if another {
+                let row = MenuItem::new(Choice::Do(Act::ShareAnother), crate::share::ANOTHER);
+                menu = menu.item(row.icon(Icon::Share));
+            }
+            if !sound {
+                return menu;
+            }
+            let menu = menu.item(self.only_sound_item());
             match self.shares_only_sound() {
                 true => menu.separator().item(
                     MenuItem::new(Choice::Do(Act::StopOnlySound), only_sound::STOP)
@@ -424,6 +436,7 @@ impl Shell {
         };
         self.call_bar.menu.menu.close(window, cx);
         match act {
+            Some(Act::ShareAnother) => self.share_another(window, cx),
             Some(Act::Deafen) => self.toggle_deafen(cx),
             Some(Act::Sounds) => self.open_sounds(window, cx),
             Some(Act::Games) => self.open_games_for(self.client.voice_here(), window, cx),

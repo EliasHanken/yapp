@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use time::OffsetDateTime;
+use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, ScreenShare};
 use yapp_client_core::updater::swap::{
     CodeRequirement, Install, InstallKind, ManualReason, RealSystem,
@@ -19,6 +20,8 @@ use yapp_client_core::updater::{
     Channel, DiskTrouble, Failure, ManualWhy, Pause, Platform, TrustedKeys, UpdateCheckConfig,
     UpdateSource, UpdateStatus, Updater, UpdaterConfig, Version, this_build_source,
 };
+
+use yapp_protocol::share::ShareSlot;
 
 use crate::theme::Theme;
 
@@ -180,11 +183,17 @@ pub(crate) fn signing_note(
 }
 
 /// Why "Restart to update" waits, if it does: never in the middle of a call or a share.
-pub(crate) fn restart_blocked(call: CallState, share: &ScreenShare) -> Option<&'static str> {
-    if share.target().is_some() {
+pub(crate) fn restart_blocked(call: CallState, shares: &[ScreenShare]) -> Option<&'static str> {
+    if shares.iter().any(|share| share.target().is_some()) {
         return Some("Restart once you stop sharing your screen.");
     }
     (call != CallState::Idle).then_some("Restart once you leave the call.")
+}
+
+/// [`restart_blocked`], as things are for `client`.
+pub(crate) fn restart_waits_for(client: &ClientHandle) -> Option<&'static str> {
+    let shares = ShareSlot::BOTH.map(|slot| client.your_share(slot));
+    restart_blocked(client.call_state(), &shares)
 }
 
 /// A new version that waits for you, by what gets it.
@@ -725,7 +734,7 @@ mod tests {
             CallState::Unavailable,
         ] {
             assert_eq!(
-                restart_blocked(call, &off),
+                restart_blocked(call, std::slice::from_ref(&off)),
                 Some("Restart once you leave the call."),
                 "{call:?}"
             );
@@ -733,13 +742,13 @@ mod tests {
         assert_eq!(
             restart_blocked(
                 CallState::Connected,
-                &ScreenShare::On(ShareTarget::Screen(1))
+                &[ScreenShare::Off, ScreenShare::On(ShareTarget::Screen(1))]
             ),
             Some("Restart once you stop sharing your screen.")
         );
-        assert_eq!(restart_blocked(CallState::Idle, &off), None);
+        assert_eq!(restart_blocked(CallState::Idle, &[off]), None);
         assert_eq!(
-            restart_blocked(CallState::Idle, &ScreenShare::Stopped(ShareStop::You)),
+            restart_blocked(CallState::Idle, &[ScreenShare::Stopped(ShareStop::You)]),
             None,
             "a share that stopped doesn't hold the restart"
         );
