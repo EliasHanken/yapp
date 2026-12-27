@@ -26,10 +26,12 @@ use serde::Deserialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 use yapp_domain::{GameId, GameLabel, MAX_GAMES};
+use yapp_official_bots::Page;
 use yapp_protocol::games::GameDto;
 use yapp_web_game::package::{self, Packed};
 use yapp_web_game::page::RULES;
 
+use super::shipped::short;
 use crate::storage::{ObjectStore, PutLimits};
 
 /// The note beside a game's files.
@@ -122,17 +124,19 @@ pub(super) async fn put(
         .await?;
     let (name, version) = (note.name.clone(), note.version.clone());
     let row = (pool.clone(), digest.clone(), i64::try_from(size)?);
-    let before = received
+    let its = store.clone();
+    // To its end, also when nobody waits for it any more: the old package goes with its row.
+    let instead_of = received
         .keep(move |()| async move {
             let (pool, digest, size) = row;
-            record(&pool, &note, app, stored, size, &digest, whence).await
+            let before = record(&pool, &note, app, stored, size, &digest, whence).await?;
+            let Some((package, version)) = before else {
+                return Ok(None);
+            };
+            delete(&its, package).await;
+            anyhow::Ok(Some(version))
         })
         .await?;
-    let mut instead_of = None;
-    if let Some((package, version)) = before {
-        instead_of = Some(version);
-        delete(store, package).await;
-    }
     Ok(Added {
         name,
         version,
@@ -210,7 +214,8 @@ async fn record(
         // Anybody can write our name in a note: only our bot makes it our game.
         ensure!(
             before.as_ref().is_none_or(|before| before.app_id == app),
-            "{} here isn't the game of the bot {}: remove that one to have ours",
+            "{} here isn't the game of the bot {}: remove that one, and ours is there from the \
+             next start on",
             note.name,
             note.app.as_deref().unwrap_or_default()
         );
@@ -279,33 +284,105 @@ async fn record(
 }
 
 /// Take the game called `name` away. Apps delete what it kept when they next read the list.
-/// `None` if there is none. One whose bot is official stays away: the server doesn't bring its
-/// own at the next start ([`super::shipped`]).
+/// `None` if there is none. If it's the one of `pages`, which come with the server, it stays
+/// away: no start brings it back ([`super::shipped`]).
 pub async fn remove(
     pool: &PgPool,
     store: &ObjectStore,
+    pages: &[Page],
     name: &str,
-) -> anyhow::Result<Option<GameId>> {
+) -> anyhow::Result<Option<Removed>> {
+    #[derive(sqlx::FromRow)]
+    struct Gone {
+        id: Uuid,
+        package: Uuid,
+        name: String,
+        maker: String,
+        official: Option<String>,
+    }
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
-        "DELETE FROM games WHERE lower(name) = lower($1) RETURNING id, package, app_id",
+    let gone: Option<Gone> = sqlx::query_as(
+        "DELETE FROM games WHERE lower(name) = lower($1) RETURNING id, package, name, maker, \
+         (SELECT a.manifest_id FROM apps a WHERE a.id = app_id AND a.official) AS official",
     )
     .bind(name)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, package, app)) = row else {
+    let Some(gone) = gone else {
         return Ok(None);
     };
-    sqlx::query(
-        "INSERT INTO shipped_games_off (app) \
-         SELECT manifest_id FROM apps WHERE id = $1 AND official ON CONFLICT DO NOTHING",
-    )
-    .bind(app)
-    .execute(&mut *tx)
-    .await?;
+    let mut ours = None;
+    for page in pages {
+        let note = Note::parse(page.note)?;
+        let named = note.name.as_str().eq_ignore_ascii_case(&gone.name);
+        let has_its_bot = gone.official.as_deref() == Some(page.app);
+        if !named && !has_its_bot {
+            continue;
+        }
+        // The one a start would put its page in the place of, and no other: whoever removes
+        // another game to have ours gets it.
+        if named && has_its_bot && note.maker.as_str() == gone.maker {
+            sqlx::query("INSERT INTO shipped_games_off (app) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(page.app)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let off = "SELECT EXISTS (SELECT 1 FROM shipped_games_off WHERE app = $1)";
+        let off = sqlx::query_scalar(off).bind(page.app);
+        ours = Some(Ours {
+            name: note.name,
+            app: page.app,
+            stays_away: off.fetch_one(&mut *tx).await?,
+        });
+    }
     tx.commit().await?;
-    delete(store, package).await;
-    Ok(Some(GameId::from_uuid(id)))
+    delete(store, gone.package).await;
+    Ok(Some(Removed {
+        id: GameId::from_uuid(gone.id),
+        ours,
+    }))
+}
+
+/// A game that was taken away.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Removed {
+    pub id: GameId,
+    /// The game that comes with the server and has to do with it: it was that one, or it had its
+    /// name or its bot.
+    pub ours: Option<Ours>,
+}
+
+/// A game that comes with the server, after it or another was removed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ours {
+    pub name: GameLabel,
+    /// The id of its bot.
+    pub app: &'static str,
+    /// It's switched off, by this or since before. Else the next start puts it in.
+    pub stays_away: bool,
+}
+
+/// What [`remove`] did, to print.
+pub fn describe_removed(name: &str, removed: &Removed) -> String {
+    let mut text = format!("removed {name}\n");
+    if let Some(ours) = &removed.ours {
+        let _ = match ours.stays_away {
+            true => writeln!(
+                text,
+                "{}, which comes with this server, stays away: `admin games add --shipped {}` \
+                 brings it back",
+                ours.name,
+                short(ours.app)
+            ),
+            false => writeln!(
+                text,
+                "{}, which comes with this server, is there from the next start on, if YAPP's \
+                 bots are on. `admin games remove {}` then keeps it away",
+                ours.name, ours.name
+            ),
+        };
+    }
+    text
 }
 
 /// What [`add`] did, to print.

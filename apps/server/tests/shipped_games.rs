@@ -25,6 +25,7 @@ use yapp_server::games::{operator, shipped};
 use yapp_server::storage::ObjectStore;
 
 const PROGRAMS: &str = "games.v1,games.together.v1,games.program.v1";
+const TOGETHER: [&str; 2] = ["games.together.v1", "games.program.v1"];
 
 /// Chess with another page, as another build of the server carries it.
 fn chess(version: &str, page: &str) -> Page {
@@ -121,10 +122,11 @@ impl Here {
 
     async fn sits(&self, token: &str, channel: ChannelId, game: GameId) -> StatusCode {
         // Whoever sits is connected.
-        let _gateway = self
-            .c
-            .gateway_with(token, &["games.together.v1", "games.program.v1"])
-            .await;
+        let _gateway = self.c.gateway_with(token, &TOGETHER).await;
+        self.takes_a_seat(token, channel, game).await
+    }
+
+    async fn takes_a_seat(&self, token: &str, channel: ChannelId, game: GameId) -> StatusCode {
         let r = self.c.http.put(self.c.url("/v1/games/seat"));
         let r = r.bearer_auth(token).header(FEATURES_HEADER, PROGRAMS);
         let at = json!({ "channel_id": channel, "game_id": game });
@@ -151,9 +153,30 @@ impl Here {
         operator::add(&self.c.pool, &self.store, dir.path()).await
     }
 
-    async fn removes(&self, name: &str) -> Option<GameId> {
-        let removed = operator::remove(&self.c.pool, &self.store, name).await;
+    async fn removes(&self, name: &str) -> Option<operator::Removed> {
+        let pages = [CHESS.page.unwrap()];
+        let removed = operator::remove(&self.c.pool, &self.store, &pages, name).await;
         removed.unwrap()
+    }
+
+    /// The bots whose games are switched off.
+    async fn off(&self) -> Vec<String> {
+        shipped::switched_off(&self.c.pool).await.unwrap()
+    }
+
+    /// Waits until `n` wait for a lock on the games.
+    async fn wait_for_the_games(&self, n: i64) {
+        let sql = "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+                   WHERE d.datname = current_database() AND NOT l.granted \
+                     AND l.relation = 'games'::regclass";
+        for _ in 0..500 {
+            let waiting: i64 = (sqlx::query_scalar(sql).fetch_one(&self.c.pool).await).unwrap();
+            if waiting == n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("nobody waits");
     }
 
     /// The packages the server keeps.
@@ -225,30 +248,84 @@ async fn nobody_sits_at_it_where_it_wasnt_added(pool: PgPool) {
     assert_eq!(here.sits(&alice, general, game).await, StatusCode::OK);
 }
 
+/// Whoever sits at it gets up at once, whichever way its bot goes. What people saved is kept
+/// while the game is on their list, so it stays there, to play nowhere, as long as its bot may
+/// come back.
 #[sqlx::test(migrations = "./migrations")]
-async fn whoever_sits_at_it_gets_up_once_its_bot_is_gone(pool: PgPool) {
+async fn without_its_bot_nobody_plays_it_and_saves_stay_until_its_removed(pool: PgPool) {
+    let here = Here::new(pool, CHESS.page.unwrap()).await;
+    let alice = here.c.login("alice").await;
+    here.c.make_instance_admin("alice").await;
+    let game = GameId::from_uuid(here.stored().await[0].0);
+    let (ws, general) = (here.c.s.ws_a, here.c.s.a_general);
+    let added = here.adds_chess(&alice, ws).await.installation;
+    let _gateway = here.c.gateway_with(&alice, &TOGETHER).await;
+    let players = || here.c.srv.state().hub.players_in(general).len();
+    let sits = async || here.takes_a_seat(&alice, general, game).await;
+    let listed = async || {
+        let games = here.games(&alice).await;
+        let [chess] = &games[..] else {
+            panic!("{games:?}")
+        };
+        assert_eq!(chess.id, game);
+        (chess.only_in.clone().unwrap(), chess.comes_with_server)
+    };
+    let switch = async |on: bool| {
+        let what = if on { "enable" } else { "disable" };
+        let path = format!("/v1/installations/{}/{what}", added.id);
+        let r = here.c.http.post(here.c.url(&path)).bearer_auth(&alice);
+        assert_eq!(r.send().await.unwrap().status(), StatusCode::OK);
+    };
+    assert_eq!(sits().await, StatusCode::OK);
+    assert_eq!((listed().await, players()), ((vec![ws], true), 1));
+
+    // An instance admin takes it from everybody.
+    let app = added.app_id;
+    let r = here.c.set_killed(&alice, app, true).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(players(), 0, "killed");
+    assert_eq!(listed().await, (vec![], false));
+    assert_eq!(sits().await, StatusCode::NOT_FOUND);
+    here.c.set_killed(&alice, app, false).await;
+    assert_eq!(listed().await, (vec![ws], true));
+    assert_eq!(sits().await, StatusCode::OK);
+
+    // An admin of the community switches it off there. It's the server's as before.
+    switch(false).await;
+    assert_eq!(players(), 0, "switched off there");
+    assert_eq!(listed().await, (vec![], true));
+    assert_eq!(sits().await, StatusCode::NOT_FOUND);
+    switch(true).await;
+    assert_eq!(listed().await, (vec![ws], true));
+    assert_eq!(sits().await, StatusCode::OK);
+
+    let path = format!("/v1/installations/{}", added.id);
+    let gone = here.c.http.delete(here.c.url(&path)).bearer_auth(&alice);
+    assert!(gone.send().await.unwrap().status().is_success());
+    assert_eq!(players(), 0, "removed");
+    assert_eq!(here.games(&alice).await, []);
+}
+
+/// Killed by a command, in another program: the server hears of it by looking now and then.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_sits_gets_up_though_nobody_told_the_server(pool: PgPool) {
     let here = Here::new(pool, CHESS.page.unwrap()).await;
     let alice = here.c.login("alice").await;
     let game = GameId::from_uuid(here.stored().await[0].0);
     let general = here.c.s.a_general;
-    let added = here.adds_chess(&alice, here.c.s.ws_a).await;
-    let features = ["games.together.v1", "games.program.v1"];
-    let _gateway = here.c.gateway_with(&alice, &features).await;
-    let r = here.c.http.put(here.c.url("/v1/games/seat"));
-    let r = r.bearer_auth(&alice).header(FEATURES_HEADER, PROGRAMS);
-    let at = json!({ "channel_id": general, "game_id": game });
-    assert_eq!(r.json(&at).send().await.unwrap().status(), StatusCode::OK);
+    here.adds_chess(&alice, here.c.s.ws_a).await;
+    let _gateway = here.c.gateway_with(&alice, &TOGETHER).await;
+    let sat = here.takes_a_seat(&alice, general, game).await;
+    assert_eq!(sat, StatusCode::OK);
     let state = here.c.srv.state();
     let looks = async || {
-        yapp_server::games::seats::read_all_again(state)
-            .await
-            .unwrap();
+        let looked = yapp_server::games::seats::read_all_again(state).await;
+        looked.unwrap();
         state.hub.players_in(general).len()
     };
     assert_eq!(looks().await, 1);
-    let path = format!("/v1/installations/{}", added.installation.id);
-    let gone = here.c.http.delete(here.c.url(&path)).bearer_auth(&alice);
-    assert!(gone.send().await.unwrap().status().is_success());
+    let kill = "UPDATE apps SET killed_at = now() WHERE official";
+    sqlx::query(kill).execute(&here.c.pool).await.unwrap();
     assert_eq!(looks().await, 0);
 }
 
@@ -307,23 +384,129 @@ async fn another_makers_chess_stays(pool: PgPool) {
 }
 
 /// Another game that whoever runs the server gave our bot, under its own name or as another
-/// maker's Chess.
+/// maker's Chess. The log says to remove it to have ours: then ours is there.
 #[sqlx::test(migrations = "./migrations")]
-async fn a_game_that_has_the_bot_already_keeps_it(pool: PgPool) {
-    let mut here = Here::new(pool, chess("1", "<p>one")).await;
+async fn a_game_that_has_the_bot_already_keeps_it_until_its_removed(pool: PgPool) {
+    let page = chess("1", "<p>one");
+    let mut here = Here::with(pool, false, page).await;
+    // The bot is registered, and ours isn't there yet.
+    here = here.restarted(with_note("broken", &[])).await;
     let schach = note("1").replace("\"Chess\"", "\"Schach\"");
     let eves = note("1").replace("maker = \"YAPP\"", "maker = \"Eve\"");
-    let mut name = "Chess";
     for (theirs, called) in [(schach, "Schach"), (eves, "Chess")] {
-        here.removes(name).await.unwrap();
-        name = called;
         here.add(&theirs, "<p>theirs").await.unwrap();
-        let forget = "DELETE FROM shipped_games_off";
-        sqlx::query(forget).execute(&here.c.pool).await.unwrap();
         let before = here.stored().await;
-        here = here.restarted(chess("1", "<p>one")).await;
+        here = here.restarted(page).await;
         assert_eq!(here.stored().await, before, "{called}");
+
+        let removed = here.removes(called).await.unwrap();
+        let printed = operator::describe_removed(called, &removed);
+        assert!(printed.contains("next start"), "{called}: {printed}");
+        assert!(printed.contains("Chess"), "{called}: {printed}");
+        assert!(here.off().await.is_empty(), "{called}");
+        here = here.restarted(page).await;
+        assert_eq!(here.version().await, "1");
+        assert_ne!(here.stored().await, before, "{called}");
+        // As at first, for the next one.
+        let clear = "DELETE FROM games";
+        sqlx::query(clear).execute(&here.c.pool).await.unwrap();
     }
+    here = here.restarted(page).await;
+    let ours = here.removes("Chess").await.unwrap();
+    let printed = operator::describe_removed("Chess", &ours);
+    assert!(printed.contains("stays away"), "{printed}");
+    assert!(printed.contains("--shipped chess"), "{printed}");
+    assert_eq!(here.off().await, ["yapp.chess"]);
+    // Ours was switched off before, and removing another one doesn't change that.
+    let theirs = note("1").replace("maker = \"YAPP\"", "maker = \"Eve\"");
+    here.add(&theirs, "<p>theirs").await.unwrap();
+    let removed = here.removes("Chess").await.unwrap();
+    let printed = operator::describe_removed("Chess", &removed);
+    assert!(printed.contains("stays away"), "{printed}");
+    assert!(printed.contains("--shipped chess"), "{printed}");
+    assert_eq!(here.restarted(page).await.stored().await, []);
+}
+
+/// Removing a game that has nothing to do with ours says nothing of ours.
+#[sqlx::test(migrations = "./migrations")]
+async fn another_game_goes_without_a_word_of_ours(pool: PgPool) {
+    let here = Here::new(pool, chess("1", "<p>one")).await;
+    let snake = "name = \"Snake\"\nmaker = \"YAPP\"\nversion = \"1\"\nlicence = \"MIT\"\n";
+    here.add(snake, "<p>snake").await.unwrap();
+    let removed = here.removes("Snake").await.unwrap();
+    assert_eq!(removed.ours, None);
+    let printed = operator::describe_removed("Snake", &removed);
+    assert_eq!(printed, "removed Snake\n");
+    assert!(here.off().await.is_empty());
+}
+
+/// A start has looked whether the game is off, and whoever runs the server removes it before
+/// the start gets to write.
+#[sqlx::test(migrations = "./migrations")]
+async fn removed_while_a_start_puts_it_in_it_stays_away(pool: PgPool) {
+    let here = Here::new(pool, chess("1", "<p>one")).await;
+    let two = chess("2", "<p>two");
+    for removed_first in [true, false] {
+        let mut held = here.c.pool.begin().await.unwrap();
+        let lock = "LOCK TABLE games IN SHARE ROW EXCLUSIVE MODE";
+        sqlx::query(lock).execute(&mut *held).await.unwrap();
+        let ships = shipped::ship(&here.c.pool, &here.store, &two);
+        // Whoever waits first is first, once the lock is free.
+        let after = async |turn: i64| here.wait_for_the_games(turn).await;
+        let (shipped, removed, ()) = tokio::join!(
+            async {
+                if removed_first {
+                    after(1).await;
+                }
+                ships.await
+            },
+            async {
+                if !removed_first {
+                    after(1).await;
+                }
+                here.removes("Chess").await
+            },
+            async {
+                after(2).await;
+                held.rollback().await.unwrap();
+            },
+        );
+        assert!(removed.is_some());
+        assert_eq!(shipped.is_err(), removed_first, "{shipped:?}");
+        assert_eq!(here.stored().await, [], "removed first: {removed_first}");
+        assert_eq!(here.off().await, ["yapp.chess"]);
+        assert_eq!(here.kept().len(), 0);
+        shipped::switch_on(&here.c.pool, &here.store, &[chess("1", "<p>one")], "chess")
+            .await
+            .unwrap();
+    }
+}
+
+/// Something holds the table for as long as it likes: the start goes on without the page.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_start_doesnt_wait_for_long(pool: PgPool) {
+    let here = Here::new(pool, chess("1", "<p>one")).await;
+    let before = here.stored().await;
+    let mut config = carrying(here.dir.path(), true, chess("2", "<p>two"));
+    config.official_bots.on = false;
+    let state = AppState::with_config(here.c.pool.clone(), config);
+    let mut held = here.c.pool.begin().await.unwrap();
+    let lock = "LOCK TABLE games IN SHARE ROW EXCLUSIVE MODE";
+    sqlx::query(lock).execute(&mut *held).await.unwrap();
+    let moment = std::time::Duration::from_millis(500);
+    let ships = shipped::ship_all(&state, moment);
+    let all = tokio::time::timeout(moment * 20, ships).await;
+    assert!(all.is_ok(), "it still waits");
+    assert_eq!(here.stored().await, before);
+    // It's put in once that is possible, and the old page's file goes though nobody waits.
+    held.rollback().await.unwrap();
+    for _ in 0..500 {
+        if here.version().await == "2" && here.kept().len() == 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{:?} and {:?}", here.stored().await, here.kept());
 }
 
 /// Apps trust such a page with the names at the table: only the very page built into this
@@ -373,11 +556,9 @@ async fn only_the_page_built_into_the_server_is_said_to_come_with_it(pool: PgPoo
 /// What people saved is filed under the game's id.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_copy_approved_by_hand_is_taken_over_with_what_people_saved(pool: PgPool) {
-    let here = Here::new(pool, chess("0", "<p>zero")).await;
-    here.removes("Chess").await.unwrap();
+    // The bot is there, as it was before its page came with the server.
+    let here = Here::new(pool, with_note("broken", &[])).await;
     here.add(&note("by hand"), "<p>by hand").await.unwrap();
-    let forget = "DELETE FROM shipped_games_off";
-    sqlx::query(forget).execute(&here.c.pool).await.unwrap();
     let by_hand = here.stored().await.remove(0);
     let here = here.restarted(chess("1", "<p>one")).await;
     let ours = here.stored().await.remove(0);

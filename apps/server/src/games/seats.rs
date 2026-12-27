@@ -18,6 +18,7 @@ use yapp_protocol::http::RateLimitKind;
 
 use super::shipped;
 use crate::app::AppState;
+use crate::apps::live::installation_live;
 use crate::authz;
 use crate::blocks;
 use crate::error::AppError;
@@ -97,6 +98,15 @@ pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
+/// An app was removed or switched off somewhere: whoever sits at a game that isn't played there
+/// without it gets up now. A failed read is made good by [`read_all_again`].
+pub async fn leave_gone(state: &AppState) {
+    match whose_game_is_gone(state, &state.hub.all_at_games()).await {
+        Ok(over) => state.hub.end_held_games(&over),
+        Err(e) => tracing::warn!(error = %e, "looking for seats at games that are gone failed"),
+    }
+}
+
 /// Those of `seats` whose person may not sit there any more.
 async fn who_may_not(
     state: &AppState,
@@ -122,14 +132,18 @@ async fn whose_game_is_gone(
     if seats.is_empty() {
         return Ok(Vec::new());
     }
-    // One whose bot is official is played only where that was added ([`shipped`]).
-    const SQL: &str = "SELECT DISTINCT s.game_id, s.channel_id \
+    // One whose bot is official is played only where that was added and runs ([`shipped`]).
+    const SQL: &str = concat!(
+        "SELECT DISTINCT s.game_id, s.channel_id \
          FROM unnest($1::uuid[], $2::uuid[]) AS s(game_id, channel_id) \
          JOIN games g ON g.id = s.game_id \
          LEFT JOIN apps a ON a.id = g.app_id AND a.official \
          WHERE a.id IS NULL OR EXISTS ( \
              SELECT 1 FROM app_installations i JOIN channels c ON c.workspace_id = i.workspace_id \
-             WHERE i.app_id = a.id AND c.id = s.channel_id)";
+             WHERE i.app_id = a.id AND c.id = s.channel_id AND ",
+        installation_live!(),
+        ")",
+    );
     let (games, channels): (Vec<_>, Vec<_>) = (seats
         .iter()
         .map(|s| (s.game.as_uuid(), s.channel.as_uuid())))

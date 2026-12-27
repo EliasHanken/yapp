@@ -900,6 +900,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command: AdminCommand::Games { what, data_dir },
         } => {
             use yapp_server::games::{self, operator, shipped};
+            let pages: Vec<_> = official_bots().iter().filter_map(|b| b.page).collect();
             let pool = db::connect(&url, 2).await?;
             db::MIGRATOR.run(&pool).await?;
             let objects = data_dir.join("objects");
@@ -922,8 +923,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     let added = match (folder, shipped) {
                         (Some(folder), _) => Some(operator::add(&pool, &store, &folder).await?),
                         (None, name) => {
-                            let pages: Vec<_> =
-                                official_bots().iter().filter_map(|b| b.page).collect();
                             let name = name.unwrap_or_default();
                             shipped::switch_on(&pool, &store, &pages, &name).await?
                         }
@@ -947,9 +946,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     }
                 }
                 GamesCommand::Remove { name } => {
-                    let removed = operator::remove(&pool, &store, &name).await?;
-                    removed.with_context(|| format!("no game {name:?}"))?;
-                    println!("removed {name}");
+                    let removed = operator::remove(&pool, &store, &pages, &name).await?;
+                    let removed = removed.with_context(|| format!("no game {name:?}"))?;
+                    print!("{}", operator::describe_removed(&name, &removed));
                 }
             }
             Ok(())
