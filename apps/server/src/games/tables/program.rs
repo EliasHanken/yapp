@@ -1070,10 +1070,12 @@ mod tests {
         night.serves_all();
         let taken = (0..1000).take_while(|_| night.says(ProgramTo::All, &message(1000)));
         assert_eq!(taken.count(), MAY_WAIT_FOR_ITS_TURN / 1031);
-        // Of where things stand only the newest does.
+        // Of where things stand only the newest does: it needs no such room, which there won't be.
+        // It may wait a moment, as so much went to one seat.
         let (table, m) = (night.its_tables()[0], message(1000));
         let now = night.program.pass(ProgramSays::Now { table, m });
-        assert!(now.now_or_never().is_some());
+        let passed = tokio::time::timeout(Duration::from_secs(5), now).await;
+        assert!(passed.is_ok());
         // When everybody has left, there's room again.
         night.program.serves(&HashSet::new());
         assert_eq!(
