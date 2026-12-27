@@ -63,6 +63,17 @@ impl Table<'_> {
         }
     }
 
+    fn lantern(&mut self) -> GamePlace {
+        self.o.shell(|s, _, _| {
+            let games = s.client.games();
+            let lantern = games.iter().find(|g| g.name.as_str() == "Lantern");
+            GamePlace {
+                game: lantern.unwrap().id,
+                channel: s.channel.unwrap(),
+            }
+        })
+    }
+
     fn waits(&mut self, time: Duration) {
         self.o.cx.executor().advance_clock(time);
         self.o.cx.run_until_parked();
@@ -177,6 +188,9 @@ fn it_hears_its_keys_and_none_of_yours(cx: &mut TestAppContext) {
     t.plays();
     t.strikes("e", E, "e");
     assert_eq!(t.heard_of("key"), Vec::<Value>::new(), "you write");
+    t.o.tab_to(PLACE);
+    t.strikes("e", E, "e");
+    assert_eq!(t.heard_of("key"), Vec::<Value>::new(), "not given yet");
     t.clicks_it();
     t.heard();
     t.strikes("e", E, "e");
@@ -371,14 +385,7 @@ fn the_first_game_goes_out_as_the_second_comes(cx: &mut TestAppContext) {
         let mut t = real(cx);
         t.plays();
         t.heard();
-        let place = t.o.shell(|s, _, _| {
-            let games = s.client.games();
-            let lantern = games.iter().find(|g| g.name.as_str() == "Lantern");
-            GamePlace {
-                game: lantern.unwrap().id,
-                channel: s.channel.unwrap(),
-            }
-        });
+        let place = t.lantern();
         t.o.shell(move |s, _, cx| {
             s.client.pretend_game_now(place.game, GameNow::Opening);
             s.game_begins(place, cx);
@@ -392,6 +399,32 @@ fn the_first_game_goes_out_as_the_second_comes(cx: &mut TestAppContext) {
             s.client.pretend_game_now(place.game, GameNow::Open);
         });
         t.o.cx.run_until_parked();
+        assert_eq!(t.heard().contains(&json!("out")), comes);
+        assert_eq!(t.shown(), picture(if comes { 9 } else { 7 }));
+    }
+}
+
+/// The second has a window already and is asked in: the first stays until it comes.
+#[gpui::test]
+fn the_second_game_may_come_from_a_window_of_its_own(cx: &mut TestAppContext) {
+    for comes in [true, false] {
+        let mut t = real(cx);
+        t.plays();
+        t.heard();
+        let place = t.lantern();
+        t.o.shell(move |s, _, cx| {
+            s.client.pretend_game_now(place.game, GameNow::Open);
+            s.game_begins(place, cx);
+        });
+        t.waits(Duration::from_millis(1900));
+        assert_eq!(t.shown(), picture(7));
+        assert!(!t.heard().contains(&json!("out")));
+        if comes {
+            t.o.shell(move |s, _, _| {
+                (s.client).pretend_game_picture(place.game, picture(9), false);
+            });
+        }
+        t.waits(Duration::from_millis(200));
         assert_eq!(t.heard().contains(&json!("out")), comes);
         assert_eq!(t.shown(), picture(if comes { 9 } else { 7 }));
     }
