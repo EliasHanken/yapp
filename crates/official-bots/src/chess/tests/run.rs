@@ -334,6 +334,38 @@ async fn whoever_wants_to_be_forgotten_is_gone_at_once_and_everywhere() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_forgetting_that_wasnt_done_is_done_after_the_next_start() {
+    let keeps = Fake::new();
+    let first = json!({"ada": "q@20809", "bo": "=w@20809"});
+    keeps.state().kept.insert(settings_key(0), first.clone());
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    runs.hears(SECOND).await;
+    let player = PlayerId::try_from("ada".to_owned()).unwrap();
+    // It gets as far as writing down whom, and no further.
+    runs.keeps.state().broken = Some("chess:settings");
+    runs.events.send(Event::Forgotten { player }).await.unwrap();
+    let Runs {
+        keeps,
+        events,
+        words,
+        task,
+        ..
+    } = runs;
+    drop(events);
+    task.await.unwrap();
+    drop(words);
+    assert_eq!(keeps.state().kept[&settings_key(0)], first);
+    keeps.state().broken = None;
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    runs.hears(5 * SECOND).await;
+    assert_eq!(
+        runs.keeps.state().kept[&settings_key(0)],
+        json!({"bo": "=w@20809"})
+    );
+    assert!(without_ada(&runs.keeps), "{:?}", runs.keeps.state().kept);
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_isnt_written_yet_is_as_the_bot_ends() {
     let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
     let table = GameTableId::new();

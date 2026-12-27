@@ -8,7 +8,7 @@ use yapp_protocol::bot_storage::MAX_STORAGE_VALUE_BYTES;
 
 use super::super::desk::{Desk, Event, MOST_GAMES, MOST_READY, PlayerId, Someone, Word};
 use super::super::live::{Live, Older};
-use super::super::settings::{KEYS, People, settings_key};
+use super::super::settings::{KEYS, People, settings_key, without};
 use super::{BEAT, Duration, MINUTE, OffsetDateTime, SECOND, START};
 
 const ADA: (u8, &str) = (1, "Ada");
@@ -629,6 +629,24 @@ fn as_many_games_as_fit_are_kept_in_one_value() {
         size > MAX_STORAGE_VALUE_BYTES / 2,
         "{size}: do all twenty play?"
     );
+    assert_eq!(serde_json::to_value(&live).unwrap()["lost"], false);
+    // With as many who have to be asked it's too much: then everybody is.
+    for n in 0..MOST_READY {
+        let id = PlayerId::try_from(format!("{n:9>40}")).unwrap();
+        room.desk.unsure.push((room.channel, id));
+    }
+    let live = serde_json::to_value(room.desk.live(START + MINUTE).0).unwrap();
+    let size = live.to_string().len();
+    assert!(size <= MAX_STORAGE_VALUE_BYTES, "{size}");
+    assert_eq!(live["lost"], true);
+    assert_eq!(live["unsure"], json!([]));
+    // With fewer games there's room for them.
+    for going in room.desk.games.iter_mut().take(5) {
+        *going = None;
+    }
+    let live = serde_json::to_value(room.desk.live(START + MINUTE).0).unwrap();
+    assert_eq!(live["lost"], false);
+    assert_eq!(live["unsure"].as_array().unwrap().len(), MOST_READY);
 }
 
 #[test]
@@ -1018,12 +1036,55 @@ fn settings_of_one_that_cant_be_read_harm_no_other() {
     let mut now = stored.clone();
     now["player-Ada"] = json!(format!("q=w@{today}"));
     assert_eq!(kept, now);
-    // Whoever's couldn't be read may choose anew.
-    let (told, kept) = changed(&json!({"player-Ada": [1]}), &json!({"queen": true}));
-    assert_eq!(
-        (told, &kept["player-Ada"]),
-        (json!(null), &json!(format!("q@{today}")))
-    );
+}
+
+#[test]
+fn settings_written_in_a_later_way_arent_written_over() {
+    // The page keeps its own then.
+    for later in [
+        json!({"v": 2, "queen": true}),
+        json!([1]),
+        json!("q=w@20000.5"),
+    ] {
+        for change in [
+            json!({"queen": true}),
+            json!({"queen": false, "board": "calm"}),
+        ] {
+            let (told, kept) = changed(&json!({"player-Ada": later}), &change);
+            assert_eq!((told, kept), (json!(null), json!(null)), "{later}");
+        }
+    }
+}
+
+#[test]
+fn a_day_that_makes_no_sense_stops_nobody() {
+    for day in [i64::MIN, i64::MAX] {
+        let stored = json!({"player-Ada": format!("q@{day}")});
+        let (told, kept) = changed(&stored, &json!({"board": "warm"}));
+        assert_eq!(told["queen"], true);
+        assert!(kept["player-Ada"].as_str().unwrap().starts_with("q=w@"));
+        let mut room = Room::new();
+        let full: serde_json::Map<_, _> = (0..200)
+            .map(|n| (format!("x{n}"), format!("q@{day}").into()))
+            .collect();
+        room.desk.people = People::read(vec![Some(Value::Object(full)); KEYS]);
+        choose(&mut room, 0..1, &others());
+    }
+}
+
+#[test]
+fn whoever_is_taken_out_is_no_other_with_a_longer_number() {
+    let ann = PlayerId::try_from("ann".to_owned()).unwrap();
+    let cut = "{\"players\": [{\"id\": \"anna\", \"na";
+    for others in [json!(["anna", {"joann": "bo"}]), json!(cut), json!("ann-a")] {
+        assert_eq!(without(&others, &ann), None, "{others}");
+    }
+    let both = json!({"ann": "q@1", "anna": "q@1"});
+    assert_eq!(without(&both, &ann), Some(json!({"anna": "q@1"})));
+    let cut = json!(cut.replace("anna", "ann"));
+    for hers in [json!([{"ann": 1}]), json!({"bo": ["ann"]}), cut] {
+        assert_eq!(without(&hers, &ann), Some(json!(null)), "{hers}");
+    }
 }
 
 #[test]

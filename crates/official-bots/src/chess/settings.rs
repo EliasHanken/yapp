@@ -181,7 +181,7 @@ impl People {
     /// `None`: nothing is kept of them, or there was no room. Whoever comes was seen today.
     pub fn of(&mut self, player: &PlayerId, now: OffsetDateTime) -> Option<Names> {
         let mut one = self.one(player)?;
-        if day(now) - one.day >= ABOUT
+        if day(now).saturating_sub(one.day) >= ABOUT
             && let Some(n) = self.place(player)
         {
             one.day = day(now);
@@ -190,9 +190,13 @@ impl People {
         Some(one.names())
     }
 
-    /// They chose these, and no others.
+    /// They chose these, and no others. What a later program wrote of them, in a way of its
+    /// own, stays: the page keeps what it has.
     pub fn choose(&mut self, player: &PlayerId, chosen: &Names, now: OffsetDateTime) {
         let before = self.one(player);
+        if before.is_none() && self.place(player).is_some() {
+            return;
+        }
         let mut one = before.clone().unwrap_or_default();
         one.choose(chosen);
         one.day = before.as_ref().map_or(0, |before| before.day);
@@ -228,7 +232,7 @@ impl People {
         let all = parts.flat_map(|(n, part)| part.iter().flatten().map(move |one| (n, one)));
         let may_go = all.filter_map(|(n, (id, value))| {
             let one = One::read(value)?;
-            let may = one.only_knows() || today - one.day >= LONG_AWAY;
+            let may = one.only_knows() || today.saturating_sub(one.day) >= LONG_AWAY;
             may.then(|| (!one.only_knows(), one.day, n, id.clone()))
         });
         let (_, _, n, id) = may_go.min()?;
@@ -262,20 +266,27 @@ impl People {
     }
 }
 
-/// `value` without `player`, if they're in it. What can't be read goes as a whole.
+/// `value` without `player`, if they're in it. What can't be taken apart goes as a whole.
 pub fn without(value: &Value, player: &PlayerId) -> Option<Value> {
-    match value {
-        Value::Object(all) if all.contains_key(player.as_str()) => {
-            let mut all = all.clone();
-            all.remove(player.as_str());
-            let all = Value::Object(all);
-            Some(without(&all, player).unwrap_or(all))
-        }
-        _ => names(value, player).then_some(Value::Null),
+    if let Value::Object(all) = value
+        && all.contains_key(player.as_str())
+    {
+        let mut all = all.clone();
+        all.remove(player.as_str());
+        let all = Value::Object(all);
+        return Some(without(&all, player).unwrap_or(all));
     }
+    names(value, player).then_some(Value::Null)
 }
 
-/// Whether their number is anywhere in it.
+/// Whether their number is anywhere in it, and not only the beginning of a longer one. In a
+/// text that was to be JSON it stands in quotes.
 pub fn names(value: &Value, player: &PlayerId) -> bool {
-    value.to_string().contains(player.as_str())
+    let id = player.as_str();
+    match value {
+        Value::String(text) => text == id || text.contains(&format!("\"{id}\"")),
+        Value::Array(all) => all.iter().any(|one| names(one, player)),
+        Value::Object(all) => all.iter().any(|(key, one)| key == id || names(one, player)),
+        _ => false,
+    }
 }

@@ -478,6 +478,31 @@ const tests = {
     own.state.hear(game({ over: true, end: { why: "gave_up", winner: "w", loser: "b" } }));
     assert.equal(own.state.note, "");
   },
+  "an older premove isn't played while another is asked about"() {
+    const both = (more) => {
+      const it = thinks();
+      it.state.put("b1", "c3");
+      it.state.set("ask_moves", true);
+      it.state.put("g1", "f3");
+      assert.ok(it.state.asksMove);
+      it.said.length = 0;
+      more?.(it.state);
+      return it;
+    };
+    const { state, said, moves } = both();
+    state.act("not");
+    state.put("g1", "f3");
+    moves({ may: ["b1c3", "g1f3"] });
+    assert.deepEqual([said, state.premove, state.news], [[], null, [`${PREMOVE_GONE.asked}.`]]);
+    // The question taken back, the older one counts again.
+    const again = both((it) => it.act("not"));
+    again.moves({ may: ["b1c3", "g1f3"] });
+    assert.deepEqual(again.said.map((m) => m.move?.typed), ["b1c3"]);
+    // An offer comes with the move: it's said once.
+    const offer = both();
+    offer.moves({ offer: "b", may: ["b1c3"] });
+    assert.deepEqual([offer.state.premove, offer.state.news.filter((n) => /remove/.test(n))], [null, [`${PREMOVE_GONE.asked}.`]]);
+  },
   "without its grain the wood is plain"() {
     const was = globalThis.document;
     globalThis.ImageData = class {};
