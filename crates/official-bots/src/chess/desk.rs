@@ -11,7 +11,7 @@
 //!   seat's [`View`] is made anew, and sent if it isn't what that seat has.
 //! - It knows no time of its own: each call says what time it is when it's handled.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,12 @@ use yapp_domain::{ChannelId, GameTableId};
 use super::clock::{BEAT, Limit};
 use super::game::{Game, Refused};
 use super::position::{Piece, Side};
+use super::settings::{People, names};
 use super::words::{Asks, Gives, No, Tells, Times, View};
 
+/// So many who pressed *Play* are remembered over a stop, any others are asked again. And so
+/// many of those who have to be asked: with more, everybody is.
+pub(super) const MOST_READY: usize = 20;
 /// Games at once. All of them have to fit one stored value ([`super::live`]).
 pub const MOST_GAMES: usize = 20;
 /// Places after those, for games whose end somebody still looks at while others play. They
@@ -50,6 +54,12 @@ const LONGEST_NAME: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct PlayerId(String);
+
+impl PlayerId {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl TryFrom<String> for PlayerId {
     type Error = &'static str;
@@ -88,6 +98,9 @@ pub enum Event {
         seat: u8,
         m: String,
     },
+    /// They want to be forgotten here: nothing of theirs is kept, but for a game that goes on,
+    /// which [`Event::Left`] ends.
+    Forgotten { player: PlayerId },
     /// Somebody can't play in that channel any more. `own_choice`: they left it, or want to
     /// be forgotten. Else they were taken out.
     Left {
@@ -163,9 +176,6 @@ struct Table {
     people: Vec<Someone>,
     /// Who had White in the last game here: the next time it's the other.
     white: Option<PlayerId>,
-    /// Who may have had a game that this bot doesn't know any more. They get another only
-    /// when they ask for it.
-    asks: BTreeSet<PlayerId>,
 }
 
 /// What a seat was told last, and when.
@@ -188,11 +198,22 @@ pub struct Desk {
     /// Since when the bot isn't at its tables.
     pub(super) away: Option<OffsetDateTime>,
     serial: u64,
-    /// Since when it's at its tables without all the games there were: whoever comes now is
-    /// asked before a game begins, for as long as an end waits to be seen.
+    /// Since when it's at its tables without games of which nobody knows whose they were:
+    /// whoever comes now is asked before a game begins, for as long as an end waits to be seen.
     lost: Option<OffsetDateTime>,
+    /// Who had a game that this bot doesn't know any more, or may have. They get another only
+    /// when they ask for it, and only they have to.
+    pub(super) unsure: Vec<(ChannelId, PlayerId)>,
+    /// Who wants to be forgotten, until nothing that's kept has them any more.
+    pub(super) forgets: Vec<PlayerId>,
+    /// Who pressed *Play* and has no game yet, the last in the end: they aren't asked again
+    /// after a stop.
+    pub(super) ready: Vec<(ChannelId, PlayerId)>,
+    /// When it was last back at its tables.
+    back: OffsetDateTime,
     /// Something isn't kept yet that nobody should wait for: a game began, ended or is gone.
     pub(super) changed: bool,
+    pub(super) people: People,
     chance: fastrand::Rng,
 }
 
@@ -209,7 +230,12 @@ impl Desk {
             away: Some(now),
             serial: 0,
             lost: None,
+            unsure: Vec::new(),
+            forgets: Vec::new(),
+            ready: Vec::new(),
+            back: now,
             changed: false,
+            people: People::default(),
             chance,
         }
     }
@@ -230,11 +256,21 @@ impl Desk {
                 people,
             } => self.here(table, channel, people, now),
             Event::Said { table, seat, m } => self.said((table, seat), &m, now),
+            Event::Forgotten { player } => {
+                self.people.remove(&player);
+                self.not_ready(|_, id| *id == player);
+                self.unsure.retain(|(_, id)| *id != player);
+                // A later program's game is over for them, and this one can't end it.
+                self.newer.retain(|_, game| !names(game, &player));
+                self.changed = true;
+                self.forgets.push(player);
+            }
             Event::Left {
                 channel,
                 player,
                 own_choice,
             } => {
+                self.not_ready(|at, id| (at, id) == (channel, &player));
                 for going in self.games.iter_mut().flatten() {
                     if let Some(side) = going.side_in(channel, &player) {
                         // One that's over stays as it was.
@@ -275,6 +311,11 @@ impl Desk {
         games.filter_map(next).min()
     }
 
+    /// Whether settings have to be written. Away, another bot may keep them by now.
+    pub(super) fn has_settings(&self) -> bool {
+        self.away.is_none() && self.people.changed()
+    }
+
     /// Whether a game goes on.
     pub fn plays(&self) -> bool {
         self.games.iter().flatten().any(|g| g.ended.is_none())
@@ -285,12 +326,40 @@ impl Desk {
         self.lost = Some(now);
     }
 
-    /// Whether a bot that starts now has to know that ([`Desk::lost_some`]): not all ends
-    /// that are read are stored.
-    pub(super) fn has_lost(&self) -> bool {
-        self.lost.is_some()
-            || self.games[MOST_GAMES..].iter().any(Option::is_some)
-            || self.tables.values().any(|table| !table.asks.is_empty())
+    /// Whom a bot that starts now has to ask, and whether that's everybody. The ends that are
+    /// read at a place of [`MOST_ENDS`] aren't stored.
+    pub(super) fn has_lost(&self) -> (Vec<(ChannelId, PlayerId)>, bool) {
+        let mut whom = self.unsure.clone();
+        for going in self.games[MOST_GAMES..].iter().flatten() {
+            let looks = going.ended.map(|ended| ended.looks).into_iter().flatten();
+            for (player, looks) in going.players.iter().zip(looks) {
+                let one = (going.channel, player.id.clone());
+                if looks != Looks::Seen && !whom.contains(&one) {
+                    whom.push(one);
+                }
+            }
+        }
+        let too_many = whom.len() > MOST_READY;
+        whom.truncate(MOST_READY);
+        (whom, too_many || self.lost.is_some())
+    }
+
+    fn is_unsure(&self, channel: ChannelId, player: &PlayerId) -> bool {
+        let mut all = self.unsure.iter();
+        all.any(|(at, id)| (*at, id) == (channel, player))
+    }
+
+    /// They aren't waiting for a game any more.
+    fn not_ready(&mut self, those: impl Fn(ChannelId, &PlayerId) -> bool) {
+        let before = self.ready.len();
+        self.ready.retain(|(channel, id)| !those(*channel, id));
+        self.changed |= self.ready.len() != before;
+    }
+
+    fn is_ready(&self, channel: ChannelId, player: &PlayerId) -> bool {
+        self.ready
+            .iter()
+            .any(|(at, id)| (*at, id) == (channel, player))
     }
 
     pub(super) fn next_serial(&mut self) -> u64 {
@@ -302,7 +371,9 @@ impl Desk {
         let Some(since) = self.away.take() else {
             return;
         };
-        self.lost = self.lost.map(|_| now);
+        // While it was away nobody could come.
+        self.lost = self.lost.map(|lost| lost + (now - since));
+        self.back = now;
         for going in self.games.iter_mut().flatten() {
             going.may_call_off |= now - since >= LONG_AWAY;
             going.game.go_on(now);
@@ -322,9 +393,6 @@ impl Desk {
                     *looks = Looks::NotYet;
                 }
             }
-        }
-        if self.tables.values().any(|table| !table.asks.is_empty()) {
-            self.lost_some(now);
         }
         // Who sits where comes anew.
         self.tables.clear();
@@ -356,22 +424,34 @@ impl Desk {
         self.told.retain(|seat, _| stays(seat));
         self.asked.retain(|seat, _| stays(seat));
         let before = self.tables.remove(&table);
-        let (white, sat, mut asks) = match before {
-            Some(before) => (before.white, before.people, before.asks),
+        let (white, sat) = match before {
+            Some(before) => (before.white, before.people),
             None => Default::default(),
         };
-        asks.retain(|player| people.iter().any(|p| p.player == *player));
         if self.lost.is_some() {
             let new = people.iter().map(|p| &p.player);
             let new = new.filter(|player| !sat.iter().any(|p| p.player == **player));
-            asks.extend(new.filter(|id| !self.knows(channel, id)).cloned());
+            let new = new.filter(|id| {
+                !self.knows(channel, id)
+                    && !self.is_ready(channel, id)
+                    && !self.is_unsure(channel, id)
+            });
+            let new: Vec<_> = new.map(|id| (channel, id.clone())).collect();
+            self.unsure.extend(new);
         }
+        // Whoever got up isn't waiting any more.
+        let up = sat
+            .iter()
+            .filter(|p| !people.iter().any(|q| q.player == p.player));
+        let up: Vec<PlayerId> = up.map(|p| p.player.clone()).collect();
+        self.not_ready(|at, id| at == channel && up.contains(id));
+        self.unsure
+            .retain(|(at, id)| *at != channel || !up.contains(id));
         if !people.is_empty() {
             let new = Table {
                 channel,
                 people,
                 white,
-                asks,
             };
             self.tables.insert(table, new);
         }
@@ -431,10 +511,11 @@ impl Desk {
 
     fn said(&mut self, seat: Seat, m: &str, now: OffsetDateTime) {
         // Nobody sits there: said before they got up.
-        let Some((_, someone)) = self.someone(seat) else {
+        let Some((table, someone)) = self.someone(seat) else {
             return;
         };
         let player = someone.player.clone();
+        let channel = table.channel;
         let (since, times) = self.asked.entry(seat).or_insert((now, 0));
         if (now - *since).unsigned_abs() >= Duration::from_secs(1) {
             (*since, *times) = (now, 0);
@@ -450,9 +531,20 @@ impl Desk {
             // It's told everything as if it had just come.
             Asks::Hi => return drop(self.told.remove(&seat)),
             Asks::There => return self.word(seat, &Tells::There),
+            Asks::Settings(chosen) => return self.people.choose(&player, &chosen, now),
             Asks::Again => {
-                if let Some(table) = self.tables.get_mut(&seat.0) {
-                    table.asks.remove(&player);
+                self.unsure.retain(|one| *one != (channel, player.clone()));
+                let going = self
+                    .game_of(seat)
+                    .and_then(|(at, _)| self.games[at].as_ref());
+                if going.is_none_or(|going| going.ended.is_some())
+                    && !self.is_ready(channel, &player)
+                {
+                    if self.ready.len() >= MOST_READY {
+                        self.ready.remove(0);
+                    }
+                    self.ready.push((channel, player));
+                    self.changed = true;
                 }
             }
             _ => {}
@@ -476,6 +568,17 @@ impl Desk {
             return;
         }
         self.lost = self.lost.filter(|since| now - *since < WAITS_TO_BE_SEEN);
+        if now - self.back >= WAITS_TO_BE_SEEN {
+            let sat: Vec<_> = self.tables.values().collect();
+            let sits = |at: ChannelId, id: &PlayerId| {
+                let mut here = sat.iter().filter(|t| t.channel == at);
+                here.any(|t| t.people.iter().any(|p| p.player == *id))
+            };
+            let before = self.ready.len();
+            self.ready.retain(|(at, id)| sits(*at, id));
+            self.unsure.retain(|(at, id)| sits(*at, id));
+            self.changed |= self.ready.len() != before;
+        }
         for place in &mut self.games {
             let Some(going) = place else { continue };
             let Some(ended) = &mut going.ended else {
@@ -491,7 +594,12 @@ impl Desk {
                         if let Some((at, table)) = self.tables.iter_mut().find(|(_, t)| sits(t)) {
                             // For the next game there: sides change, also after a restart.
                             table.white = Some(white.clone());
-                            *looks = Looks::At(*at);
+                            let ready = (going.channel, &player.id);
+                            let ready = self.ready.iter().any(|(at, id)| (*at, id) == ready);
+                            *looks = match ready {
+                                true => Looks::Seen,
+                                false => Looks::At(*at),
+                            };
                         }
                     }
                     Looks::At(at) if !self.tables.get(&at).is_some_and(sits) => {
@@ -536,9 +644,12 @@ impl Desk {
                 true => [black, white],
                 false => [white, black],
             };
+            let channel = table.channel;
+            let ids = players.each_ref().map(|player| player.id.clone());
+            self.not_ready(|at, id| at == channel && ids.contains(id));
             self.games[place] = Some(Going {
                 game: Game::new(LIMIT, now),
-                channel: table.channel,
+                channel,
                 players,
                 older: 0,
                 serial,
@@ -572,7 +683,7 @@ impl Desk {
 
     fn is_asked(&self, table: GameTableId, someone: &Someone) -> bool {
         let table = self.tables.get(&table);
-        table.is_some_and(|t| t.asks.contains(&someone.player))
+        table.is_some_and(|t| self.is_unsure(t.channel, &someone.player))
     }
 
     fn free_at(&self, table: GameTableId) -> impl Iterator<Item = &Someone> {
@@ -608,10 +719,8 @@ impl Desk {
         let going = self.games[place].take()?;
         let looks = going.ended.map(|ended| ended.looks).into_iter().flatten();
         for (player, looks) in going.players.into_iter().zip(looks) {
-            if let Looks::At(table) = looks
-                && let Some(table) = self.tables.get_mut(&table)
-            {
-                table.asks.insert(player.id);
+            if let Looks::At(_) = looks {
+                self.unsure.push((going.channel, player.id));
             }
         }
         Some(place)
@@ -642,6 +751,14 @@ impl Desk {
                 at: now,
             };
             let before = self.told.insert(seat, told).map(|told| told.tells);
+            // First of all, so that its board looks right from the start.
+            if before.is_none()
+                && let Some((_, someone)) = self.someone(seat)
+            {
+                let player = someone.player.clone();
+                let settings = self.people.of(&player, now);
+                self.word(seat, &Tells::Settings(settings));
+            }
             // All moves only for a page that doesn't have them from this game.
             if let Tells::Game(view) = &mut tells
                 && !matches!(before, Some(Tells::Game(before)) if before.ply + 1 >= view.ply
@@ -737,7 +854,7 @@ impl Going {
     fn asks(&mut self, side: Side, asks: Asks, now: OffsetDateTime) -> Result<(), Refused> {
         let game = &mut self.game;
         match asks {
-            Asks::Hi | Asks::There => Ok(()),
+            Asks::Hi | Asks::There | Asks::Settings(_) => Ok(()),
             Asks::Move { typed, ply } => {
                 game.play(side, ply, &typed, now)?;
                 self.may_call_off = false;
