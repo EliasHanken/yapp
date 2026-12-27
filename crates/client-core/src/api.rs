@@ -21,6 +21,7 @@ use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
 use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -2054,6 +2055,12 @@ impl Api {
     pub(crate) async fn games(&self) -> Result<Vec<GameDto>, ApiError> {
         let r: GameListResponse = self.get_json("/v1/games").await?;
         Ok(r.games)
+    }
+
+    /// The apps whose games' programs know this account by a number.
+    pub(crate) async fn known_to(&self) -> Result<Vec<KnownToDto>, ApiError> {
+        let r: GamePlayersResponse = self.get_json("/v1/games/players").await?;
+        Ok(r.known_to)
     }
 
     /// `game`'s package, or `None` if it's longer than `at_most` bytes.
