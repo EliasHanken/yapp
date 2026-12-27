@@ -24,6 +24,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::icon_button::icon_button;
+use crate::ui::in_view::in_view;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 use crate::ui::problem::problem;
 
@@ -275,12 +276,15 @@ impl Render for KnowDialog {
                     cx.notify();
                 }),
             )
-            .child(form::dialog_header(
-                title,
-                None,
-                icon_button("know-me-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Said::NotNow))),
-                &t,
+            .child(in_view(
+                "know-me-top",
+                form::dialog_header(
+                    title,
+                    None,
+                    icon_button("know-me-close", Icon::Close, "Close (Esc)", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Said::NotNow))),
+                    &t,
+                ),
             ))
             .children(
                 [
@@ -299,14 +303,15 @@ impl Render for KnowDialog {
                 }),
             )
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
-            .child(
+            .child(in_view(
+                "know-me-answers",
                 div()
                     .debug_selector(|| "know-me-answers".to_owned())
                     .flex()
                     .flex_wrap()
                     .gap(Theme::space(2))
                     .children(buttons),
-            )
+            ))
             .when(self.to_play, |d| {
                 d.child(
                     div()

@@ -18,6 +18,7 @@ use crate::games::shell_tests::game;
 use crate::paged::Paged as _;
 use crate::settings::SettingsTab;
 use crate::shell_fixture::{Opened, open, person, workspace};
+use crate::ui::in_view::place_of_focused;
 
 fn whose(official: bool) -> Whose {
     Whose {
@@ -221,6 +222,18 @@ impl Evening<'_> {
         (self.app).shell(|s, _, _| s.toasts.showing().map(|(said, _)| said.to_string()))
     }
 
+    /// Tab to `label`, which has to be seen then in a window as low as they get.
+    fn tab_in_sight_to(&mut self, label: &str) {
+        self.app.tab_to(label);
+        self.app.cx.run_until_parked();
+        let at = (self.app.cx).update(|window, cx| place_of_focused(window, cx));
+        let at = at.unwrap_or_else(|| panic!("where {label} is isn't known"));
+        assert!(
+            at.top() >= px(0.0) && at.bottom() <= px(400.0),
+            "{label}: {at:?}"
+        );
+    }
+
     /// It's open here, in the channel.
     fn is_open(&mut self) {
         let place = self.place;
@@ -279,6 +292,16 @@ fn a_guest_is_one_until_yapp_quits(cx: &mut TestAppContext) {
     e.plays();
     e.app.run_jobs();
     assert!(!e.has("Dialog", TITLE));
+}
+
+#[gpui::test]
+fn in_a_low_window_the_question_follows_the_keys(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.app.cx.simulate_resize(size(px(560.0), px(400.0)));
+    e.plays();
+    assert!(e.is_asked());
+    e.tab_in_sight_to("Not now");
+    e.tab_in_sight_to("Close (Esc)");
 }
 
 #[gpui::test]
@@ -462,7 +485,8 @@ fn settings_list_who_knows_you_also_where_youve_left(cx: &mut TestAppContext) {
     assert!(there(&mut e), "{:#?}", tree(e.app.cx).nodes);
     let left = "Forget me here: Chess in a community you've left";
     assert!(e.has("Button", left));
-    e.app.tab_to(forget);
+    e.app.cx.simulate_resize(size(px(560.0), px(400.0)));
+    e.tab_in_sight_to(forget);
     e.app.press("enter");
     assert!(e.has("AlertDialog", "Should Lantern forget you in Kitchen?"));
     e.app.cx.simulate_keystrokes("enter");

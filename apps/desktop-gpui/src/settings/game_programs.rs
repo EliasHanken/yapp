@@ -18,6 +18,7 @@ use crate::games::knowing::{FORGET, forget_ask, forgotten, not_forgotten};
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
 
@@ -150,7 +151,10 @@ impl SettingsPanel {
                 &t,
             )),
             Remote::Loaded(all) => {
-                let rows = (all.iter().enumerate()).map(|(i, one)| self.render_knows(i, one, cx));
+                let rows = (all.iter().enumerate()).map(|(i, one)| {
+                    let row = self.render_knows(i, one, cx);
+                    in_view(("games-that-know", i), row).into_any_element()
+                });
                 card.child(
                     div()
                         .flex()
