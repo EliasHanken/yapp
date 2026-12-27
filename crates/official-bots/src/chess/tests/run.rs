@@ -8,6 +8,7 @@ use yapp_domain::{ChannelId, GameTableId};
 use super::super::desk::{Event, PlayerId, Someone, Word};
 use super::super::live::{BROKEN, LIVE, older_key};
 use super::super::run::play;
+use super::super::settings::settings_key;
 use super::{Duration, SECOND};
 use crate::kit::fake::Fake;
 
@@ -204,7 +205,11 @@ async fn older_moves_are_kept_before_live_leaves_them_out() {
 
 #[tokio::test(start_paused = true)]
 async fn what_makes_no_sense_stops_nobody_from_playing() {
-    for broken in [json!("nonsense"), json!({"v": 1, "games": 5}), json!(null)] {
+    for broken in [
+        json!("nonsense"),
+        json!({"v": 1, "games": 5}),
+        json!({"v": 1}),
+    ] {
         let keeps = Fake::new();
         keeps.state().kept.insert(LIVE.to_owned(), broken.clone());
         let mut runs = Runs::new(keeps, ChannelId::new()).await;
@@ -220,6 +225,14 @@ async fn what_makes_no_sense_stops_nobody_from_playing() {
         assert!(some(&runs.hears(SECOND).await, "\"game\""), "{broken}");
         // What was there can still be looked at.
         assert_eq!(runs.keeps.state().kept[BROKEN], broken);
+        // Broken once more, the first copy stays, and there's a second.
+        let keeps = runs.dies().await;
+        keeps.state().kept.insert(LIVE.to_owned(), json!(7));
+        let runs = Runs::new(keeps, ChannelId::new()).await;
+        tokio::time::sleep(SECOND).await;
+        let kept = runs.keeps.state().kept.clone();
+        assert_eq!(kept[BROKEN], broken);
+        assert_eq!(kept[&format!("{BROKEN}:2")], json!(7));
     }
     // If it can't be put aside, that stops nobody either.
     let keeps = Fake::new();
@@ -228,6 +241,33 @@ async fn what_makes_no_sense_stops_nobody_from_playing() {
     let mut runs = Runs::new(keeps, ChannelId::new()).await;
     runs.sit(GameTableId::new(), ["ada", "bo"]).await;
     assert!(some(&runs.hears(60 * SECOND).await, "over"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn settings_are_kept_and_not_written_all_the_time() {
+    let (table, channel) = (GameTableId::new(), ChannelId::new());
+    let mut runs = Runs::new(Fake::new(), channel).await;
+    runs.sit(table, ["ada", "bo"]).await;
+    let key = settings_key(0);
+    let mut writes = 0;
+    let mut before = None;
+    for n in 0..300 {
+        let board = ["warm", "strong"][n % 2];
+        let m = json!({"settings": {"board": board}}).to_string();
+        let said = Event::Said { table, seat: 1, m };
+        runs.events.send(said).await.unwrap();
+        runs.hears(Duration::from_millis(210)).await;
+        let now = runs.keeps.state().kept.get(&key).cloned();
+        writes += usize::from(now != before);
+        before = now;
+    }
+    // In a minute and a little.
+    assert!((1..=3).contains(&writes), "{writes}");
+    runs.hears(31 * SECOND).await;
+    let mut runs = Runs::new(runs.dies().await, channel).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    let heard = runs.hears(SECOND).await;
+    assert!(some(&heard, r#""board":"strong""#) && some(&heard, r#""board":"calm""#));
 }
 
 /// Another bot may be at the tables by then, and its games are the ones to keep.

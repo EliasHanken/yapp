@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::game::{End, Refused, Why};
 use super::notation::Unclear;
 use super::position::Side;
+use super::settings::Settings;
 
 /// Longer than anything a page of ours says.
 const LONGEST: usize = 256;
@@ -33,6 +34,8 @@ pub enum Asks {
     Claim,
     /// The bot was away for so long that nobody has to go on.
     CallOff,
+    /// How the reader wants their board, all of it.
+    Settings(Settings),
     /// Seen how it ended, and ready for another game at this table.
     Again,
 }
@@ -59,6 +62,8 @@ pub enum Tells {
     /// The bot is there.
     There,
     Game(Box<View>),
+    /// The reader's own.
+    Settings(Settings),
     /// What was asked for wasn't done.
     No(No),
 }

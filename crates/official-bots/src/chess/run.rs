@@ -19,8 +19,9 @@ use tokio::time::Instant;
 use yapp_bot::{Error, Result};
 
 use super::clock::BEAT;
-use super::desk::{Desk, Event, Word};
+use super::desk::{Desk, Event, PlayerId, Word};
 use super::live::{BROKEN, Ends, LIVE, Live, Newer, Older, older_key};
+use super::settings::{KEYS, People, settings_key};
 use crate::kit::rate::{Rate, Used};
 
 /// Where the games are kept: a few values by their keys.
@@ -51,6 +52,8 @@ const SOONER: Rate = Rate {
 };
 /// Older moves that couldn't be kept are tried again after this. Nothing waits for them.
 const OLDER_AGAIN: Duration = Duration::from_secs(30);
+/// Between two writes of settings: two a minute.
+const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
 /// Plays until `events` ends, or nobody hears the words any more.
 pub async fn play(
@@ -61,6 +64,11 @@ pub async fn play(
     let Some(mut desk) = read(keeps).await else {
         return;
     };
+    let mut settings = Vec::new();
+    for n in 0..KEYS {
+        settings.push(ask(keeps, &settings_key(n)).await);
+    }
+    desk.people = People::read(settings);
     let mut writes = Writes::new();
     let mut writing = None;
     loop {
@@ -144,10 +152,19 @@ async fn read(keeps: &impl Keeps) -> Option<Desk> {
         .or_else(later)
 }
 
-/// A copy, before [`LIVE`] is written anew. Nobody waits for it for long.
+/// A copy, before [`LIVE`] is written anew. The first one stays, it says how it began; the
+/// second is the latest. Nobody waits for it for long.
 async fn put_aside(keeps: &impl Keeps, value: &Value) {
+    let copy = async || {
+        let first = keeps.stored::<Value>(BROKEN).await?;
+        match first {
+            Some(first) if first == *value => Ok(()),
+            Some(_) => keeps.store(&format!("{BROKEN}:2"), value).await,
+            None => keeps.store(BROKEN, value).await,
+        }
+    };
     for _ in 0..3 {
-        match keeps.store(BROKEN, value).await {
+        match copy().await {
             Ok(()) => return,
             Err(e) => tracing::warn!(error = %e, "can't copy the games that can't be read"),
         }
@@ -174,12 +191,15 @@ async fn ask(keeps: &impl Keeps, key: &str) -> Option<Value> {
 enum What {
     Live(Live, Ends),
     Older(Older),
+    /// One part of them.
+    Settings(usize, BTreeMap<PlayerId, String>),
 }
 
 async fn write(keeps: &impl Keeps, what: What) -> (What, Result<()>) {
     let done = match &what {
         What::Live(live, _) => keeps.store(LIVE, live).await,
         What::Older(older) => keeps.store(&older_key(older.place), &older.moves).await,
+        What::Settings(n, part) => keeps.store(&settings_key(*n), part).await,
     };
     (what, done)
 }
@@ -189,6 +209,7 @@ struct Writes {
     /// Not again before these.
     live: Instant,
     older: Instant,
+    settings: Instant,
     /// When the games were last written, or tried to be.
     last: Option<Instant>,
     sooner: Used,
@@ -200,6 +221,7 @@ impl Writes {
         Writes {
             live: now,
             older: now,
+            settings: now,
             last: None,
             sooner: Used::default(),
         }
@@ -226,7 +248,9 @@ impl Writes {
     /// How long until there's something to write.
     fn wait(&self, desk: &Desk) -> Option<Duration> {
         let older = desk.older().map(|_| self.older);
-        let next = [self.live_at(desk), older].into_iter().flatten().min();
+        let settings = desk.has_settings().then_some(self.settings);
+        let next = [self.live_at(desk), older, settings];
+        let next = next.into_iter().flatten().min();
         next.map(|at| at.saturating_duration_since(Instant::now()))
     }
 
@@ -240,8 +264,15 @@ impl Writes {
             let (live, ends) = desk.live(now);
             return Some(What::Live(live, ends));
         }
-        let older = desk.older().filter(|_| self.older <= Instant::now())?;
-        Some(What::Older(older))
+        if let Some(older) = desk.older().filter(|_| self.older <= Instant::now()) {
+            return Some(What::Older(older));
+        }
+        if !desk.has_settings() || self.settings > Instant::now() {
+            return None;
+        }
+        self.settings = Instant::now() + SETTINGS_AT_MOST;
+        let (n, part) = desk.people.next()?;
+        Some(What::Settings(n, part))
     }
 
     fn done(
@@ -252,7 +283,7 @@ impl Writes {
         now: OffsetDateTime,
     ) -> Vec<Word> {
         let wait = done.err().map(|e| {
-            tracing::warn!(error = %e, "chess can't keep its games just now");
+            tracing::warn!(error = %e, "chess can't keep something just now");
             match e {
                 Error::Api { retry_after, .. } => retry_after.unwrap_or(BEAT).max(BEAT),
                 _ => BEAT,
@@ -261,6 +292,11 @@ impl Writes {
         match (what, wait) {
             (What::Live(_, ends), None) => return desk.kept(&ends, now),
             (What::Older(older), None) => desk.older_kept(&older),
+            (What::Settings(..), None) => {}
+            (What::Settings(n, _), Some(wait)) => {
+                desk.people.again(n);
+                self.settings = Instant::now() + wait.max(SETTINGS_AT_MOST);
+            }
             (What::Live(..), Some(wait)) => {
                 desk.changed = true;
                 self.live = Instant::now() + wait;

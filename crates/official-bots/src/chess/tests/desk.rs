@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 use yapp_domain::{ChannelId, GameTableId};
 use yapp_protocol::bot_storage::MAX_STORAGE_VALUE_BYTES;
 
-use super::super::desk::{Desk, Event, MOST_GAMES, PlayerId, Someone, Word};
+use super::super::desk::{Desk, Event, MOST_GAMES, MOST_READY, PlayerId, Someone, Word};
 use super::super::live::{Live, Older};
+use super::super::settings::{KEYS, People, settings_key};
 use super::{BEAT, Duration, MINUTE, OffsetDateTime, SECOND, START};
 
 const ADA: (u8, &str) = (1, "Ada");
@@ -26,6 +27,8 @@ struct Room {
     channel: ChannelId,
     heard: BTreeMap<(GameTableId, u8), Vec<Value>>,
     olders: BTreeMap<usize, String>,
+    /// What each seat was told of its own settings.
+    settings: Vec<(u8, Value)>,
 }
 
 impl Room {
@@ -37,7 +40,9 @@ impl Room {
             channel: ChannelId::new(),
             heard: BTreeMap::new(),
             olders: BTreeMap::new(),
+            settings: Vec::new(),
         };
+        room.desk.people = People::read(vec![None; KEYS]);
         room.happens(Event::There);
         room
     }
@@ -58,8 +63,13 @@ impl Room {
 
     fn hear(&mut self, words: Vec<Word>) {
         for word in words {
+            let m: Value = serde_json::from_str(&word.m).unwrap();
+            if let Some(settings) = m.get("settings") {
+                self.settings.push((word.seat, settings.clone()));
+                continue;
+            }
             let heard = self.heard.entry((word.table, word.seat)).or_default();
-            heard.push(serde_json::from_str(&word.m).unwrap());
+            heard.push(m);
         }
     }
 
@@ -608,6 +618,10 @@ fn as_many_games_as_fit_are_kept_in_one_value() {
             }
         };
     }
+    for n in 0..MOST_READY {
+        let id = PlayerId::try_from(format!("{n:0>40}")).unwrap();
+        room.desk.ready.push((room.channel, id));
+    }
     let (live, _) = room.desk.live(START + MINUTE);
     let size = serde_json::to_string(&live).unwrap().len();
     assert!(size <= MAX_STORAGE_VALUE_BYTES, "{size}");
@@ -863,15 +877,145 @@ fn results_left_open_dont_keep_others_from_playing_for_ever() {
 fn without_a_time_the_games_are_read_all_the_same() {
     let mut room = Room::after("e4 e5");
     let live = serde_json::to_value(room.keep()).unwrap();
-    for at in [json!("noon"), json!(null), json!(1e300), json!(i64::MAX)] {
+    let odd = [json!("noon"), json!(null), json!(1e300), json!(i64::MAX)];
+    for at in odd.map(Some).into_iter().chain([None]) {
         let mut live = live.clone();
-        live["at"] = at.clone();
+        match &at {
+            Some(at) => live["at"] = at.clone(),
+            None => drop(live.as_object_mut().unwrap().remove("at")),
+        }
         let read = Live::read(&live, room.now).unwrap();
-        let read = read.unwrap_or_else(|| panic!("{at}"));
+        let read = read.unwrap_or_else(|| panic!("{at:?}"));
         let chance = fastrand::Rng::with_seed(1);
         let desk = Desk::read(read, &BTreeMap::new(), room.now, chance).unwrap();
-        assert_eq!(desk.games.iter().flatten().count(), 1, "{at}");
+        assert_eq!(desk.games.iter().flatten().count(), 1, "{at:?}");
     }
+}
+
+#[test]
+fn whoever_pressed_play_isnt_asked_again() {
+    let stops: [fn(&mut Room); 2] = [
+        |room| {
+            room.happens(Event::Away);
+            room.wait(SECOND);
+            room.happens(Event::There);
+        },
+        |room| room.starts_again(MINUTE),
+    ];
+    for stop in stops {
+        // Asked, since a bot before this one lost something.
+        let (mut room, _) = a_full_house();
+        room.starts_again(MINUTE);
+        room.sit(&[ADA, BO]);
+        room.says(ADA, json!("again"));
+        assert_ne!(room.last(ADA), "over");
+        stop(&mut room);
+        room.sit(&[ADA, BO]);
+        assert_ne!(room.last(ADA), "over");
+        assert_eq!(room.last(BO), "over");
+        *room.desk.games.iter_mut().find(|g| g.is_some()).unwrap() = None;
+        room.says(BO, json!("again"));
+        assert_eq!(room.last(ADA)["game"]["ply"], 0);
+
+        // The same after a game of their own.
+        let mut room = Room::after("f3 e5 g4 Qh4");
+        room.keep();
+        room.says(ADA, json!("again"));
+        stop(&mut room);
+        room.sit(&[ADA, BO]);
+        assert_eq!(room.last(ADA), "waiting");
+        assert_eq!(room.last(BO)["game"]["end"]["why"], "mate");
+        // Who gets up and comes back later hasn't pressed anything.
+        room.sit(&[BO]);
+        assert_eq!(
+            serde_json::to_value(room.keep()).unwrap()["ready"],
+            json!([])
+        );
+    }
+}
+
+/// All of them, each one other than at first.
+fn others() -> Value {
+    json!({
+        "premoves": false, "knows_premoves": true, "queen": true, "ask_to_give_up": false,
+        "ask_moves": true, "goals": false, "last": false, "names": false, "board": "warm",
+    })
+}
+
+#[test]
+fn settings_are_each_players_own_and_kept() {
+    let mut room = Room::two();
+    let first = json!({
+        "premoves": true, "knows_premoves": false, "queen": false, "ask_to_give_up": true,
+        "ask_moves": false, "goals": true, "last": true, "names": true, "board": "calm",
+    });
+    assert_eq!(room.settings, [(1, first.clone()), (2, first.clone())]);
+    room.settings.clear();
+    let words = room.how_many();
+    room.says(ADA, json!({"settings": others()}));
+    assert_eq!(room.how_many(), words, "nobody hears of it");
+    // At another table, on another computer, she has them; Bo has his.
+    room.sit_at(GameTableId::new(), &[ADA, BO]);
+    assert_eq!(room.settings[..], [(1, others()), (2, first.clone())]);
+    // One key, and nothing about Bo.
+    let (n, part) = room.desk.people.next().unwrap();
+    assert_eq!((n, room.desk.people.next()), (0, None));
+    let kept = serde_json::to_value(&part).unwrap();
+    assert_eq!(kept, json!({"player-Ada": "pkqumglnw"}));
+    // As a bot reads them that starts, with a letter of a later one's.
+    let later = json!({"player-Ada": "w?"});
+    let mut stored = vec![None; KEYS];
+    stored[3] = Some(later);
+    room.desk.people = People::read(stored);
+    room.settings.clear();
+    room.says(ADA, json!("hi"));
+    assert_eq!(room.settings[0].1["board"], "warm");
+    room.says(ADA, json!({"settings": {"board": "strong"}}));
+    let kept = room.desk.people.next().unwrap();
+    assert_eq!(
+        serde_json::to_value(kept).unwrap(),
+        json!([3, {"player-Ada": "s?"}])
+    );
+    // Forgotten, there's nothing left.
+    room.happens(Event::Forgotten { player: id("Ada") });
+    let kept = room.desk.people.next().unwrap();
+    assert_eq!(serde_json::to_value(kept).unwrap(), json!([3, {}]));
+    assert!(settings_key(KEYS - 1).ends_with('4'));
+}
+
+#[test]
+fn settings_take_only_what_they_know() {
+    let mut room = Room::two();
+    for wrong in [
+        json!({"settings": {"clever": true}}),
+        json!({"settings": {"board": "glass"}}),
+        json!({"settings": {"premoves": "no"}}),
+        json!({"settings": "warm"}),
+        json!({"settings": {"board": "warm"}, "of": "Bo"}),
+    ] {
+        room.says(ADA, wrong);
+    }
+    assert!(!room.desk.people.changed());
+    // As at first is the same as never set.
+    room.says(ADA, json!({"settings": {}}));
+    assert!(!room.desk.people.changed());
+}
+
+#[test]
+fn settings_of_a_thousand_fit_and_the_next_one_harms_nobody() {
+    let mut people = People::read(vec![None; KEYS]);
+    let all = serde_json::from_value(others()).unwrap();
+    let id = |n: usize| PlayerId::try_from(format!("{n:0>40}")).unwrap();
+    for n in 0..1001 {
+        people.set(&id(n), all);
+    }
+    assert_eq!(people.of(&id(999)), all);
+    assert_ne!(people.of(&id(1000)), all);
+    for _ in 0..KEYS {
+        let part = serde_json::to_string(&people.next().unwrap().1).unwrap();
+        assert!(part.len() <= MAX_STORAGE_VALUE_BYTES, "{}", part.len());
+    }
+    assert_eq!(people.next(), None);
 }
 
 #[test]

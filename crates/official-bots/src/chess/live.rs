@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::ChannelId;
 
-use super::desk::{Desk, Ended, Going, MOST_GAMES, Player, Word};
+use super::desk::{Desk, Ended, Going, MOST_GAMES, MOST_READY, Player, Word};
 use super::game::Game;
 use super::saved::{Unread, Written};
 
@@ -34,11 +34,13 @@ pub struct Live {
     #[serde(with = "time::serde::timestamp::milliseconds")]
     at: OffsetDateTime,
     /// Each read on its own: one that's broken harms no other.
-    #[serde(default)]
     games: Vec<Value>,
     /// There were more ends to be read than are in it.
     #[serde(default)]
     lost: bool,
+    /// Who pressed *Play*, and has no game yet.
+    #[serde(default)]
+    ready: Vec<Value>,
 }
 
 /// One game. Short names: twenty have to fit.
@@ -85,8 +87,9 @@ impl Live {
         }
         let mut value = value.clone();
         let millis = now.unix_timestamp_nanos() / 1_000_000;
-        if let Some(at) = value.get_mut("at") {
-            *at = json!(i64::try_from(millis).unwrap_or_default());
+        if let Some(all) = value.as_object_mut() {
+            let at = json!(i64::try_from(millis).unwrap_or_default());
+            all.insert("at".to_owned(), at);
         }
         Ok(Live::deserialize(&value).ok())
     }
@@ -112,6 +115,10 @@ impl Desk {
         }
         // Since then nobody could play.
         let mut desk = Desk::new(live.at.min(now), chance);
+        let ready = live.ready.iter().take(MOST_READY);
+        desk.ready = ready
+            .filter_map(|r| Deserialize::deserialize(r).ok())
+            .collect();
         let mut lost = live.lost;
         for (nth, value) in live.games.into_iter().enumerate() {
             let place = value.get("n").and_then(Value::as_u64);
@@ -182,6 +189,7 @@ impl Desk {
             at: self.away.unwrap_or(now),
             games,
             lost: self.has_lost(),
+            ready: self.ready.iter().map(|ready| json!(ready)).collect(),
         };
         (live, Ends(ends))
     }
