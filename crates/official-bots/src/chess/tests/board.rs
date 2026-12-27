@@ -1,6 +1,6 @@
 //! What may be played.
 
-use super::super::position::{Position, Stuck};
+use super::super::position::{Position, Square, Stuck};
 use super::{Table, may};
 
 /// How many games of `depth` half moves there are from `position`.
@@ -102,6 +102,15 @@ fn black_castles_too_and_both_pieces_move() {
         assert_eq!(table.play(typed).unwrap(), said);
         assert_eq!(*table.game.position(), Position::at(after));
     }
+}
+
+/// The library's own way to write it is no move of ours, also where nobody typed it.
+#[test]
+fn a_king_never_takes_its_own_rook() {
+    let mut position = Position::at("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
+    let mut mv = position.moves()[0];
+    (mv.from, mv.to, mv.becomes) = (Square::E1, Square::H1, None);
+    assert_eq!(position.play(mv), None);
 }
 
 #[test]

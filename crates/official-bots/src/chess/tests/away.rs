@@ -125,6 +125,11 @@ fn a_step_over_the_end_of_that_minute_counts_only_what_is_after_it() {
     table.now += 4 * SECOND;
     table.game.tick(table.now);
     assert_eq!(table.game.left(White), 297 * SECOND);
+    // And they have been gone for those three seconds.
+    table.wait(56 * SECOND);
+    assert!(!table.game.may_claim(Black));
+    table.wait(SECOND);
+    assert!(table.game.may_claim(Black));
 }
 
 #[test]
