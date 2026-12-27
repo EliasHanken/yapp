@@ -1,6 +1,6 @@
 # Roadmap
 
-What YAPP is getting, in order. Updated 2026-12-26.
+What YAPP is getting, in order. Updated 2026-12-27.
 
 This file is the truth for **what comes and why**. Who is on what is in the
 [issues](https://github.com/EliasHanken/yapp/issues), how each feature should work in
@@ -33,12 +33,20 @@ one's look.
 
 ## Now
 
-This becomes **0.0.9**: calls and listening. On `main` since 0.0.8, with more to come in most of them:
+This becomes **0.0.9**: calls and listening. On `main` since 0.0.8:
 
 - **[The call stage](plans/2026-12-25-call-stage.md)**: your terminal is a tile, every tile has a menu, and one calm sign
-  says that you share ([#734](https://github.com/EliasHanken/yapp/issues/734), [#735](https://github.com/EliasHanken/yapp/issues/735))
+  says that you share ([#734](https://github.com/EliasHanken/yapp/issues/734), [#735](https://github.com/EliasHanken/yapp/issues/735)). One tile can be large, with the chat below it, beside it or away
+  ([#736](https://github.com/EliasHanken/yapp/issues/736)), and you put the tiles where you want them ([#738](https://github.com/EliasHanken/yapp/issues/738))
 - **[What someone shares gets quieter](plans/2026-12-26-listen-together.md)** while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710))
-- **Who watches a screen and who listens**: the server knows it. The app comes next ([#717](https://github.com/EliasHanken/yapp/issues/717), [#716](https://github.com/EliasHanken/yapp/issues/716))
+- **Share only a program's sound**, from a Mac with macOS 14.4 or later but not from Safari, and press Listen on any system
+  ([#713](https://github.com/EliasHanken/yapp/issues/713), [#714](https://github.com/EliasHanken/yapp/issues/714)). It hasn't been tried in a whole call yet
+- **Who watches a screen and who listens**, by name, for everyone in the call ([#717](https://github.com/EliasHanken/yapp/issues/717), [#716](https://github.com/EliasHanken/yapp/issues/716)). Not built yet: a sign on a
+  screen share that it has sound, before you watch it
+- **Double-click** a voice channel to join it, someone under People in Details to write to them, or a word you're writing to
+  select it ([#821](https://github.com/EliasHanken/yapp/issues/821))
+- **Less in a server's logs**: who watches whose screen is in no address, and our settings for the proxy keep ids and secret
+  links out of its logs, once a server has them ([#815](https://github.com/EliasHanken/yapp/pull/815), [#818](https://github.com/EliasHanken/yapp/pull/818))
 - **Games on Windows**, a step towards 0.0.10: the game's window has a web view of our own hold there, and games stay off until their walls have held
   in the web view people have ([#709](https://github.com/EliasHanken/yapp/issues/709))
 
@@ -57,8 +65,10 @@ Only what had been started. The rest is in the small release after it.
 
 | Epic | What people get | Plan |
 |---|---|---|
-| [#769](https://github.com/EliasHanken/yapp/issues/769) | **The call stage**: terminals as tiles, one sign that you share, one big tile with the chat beside it ([#736](https://github.com/EliasHanken/yapp/issues/736)), and tiles you arrange ([#738](https://github.com/EliasHanken/yapp/issues/738)) | [The call stage](plans/2026-12-25-call-stage.md) |
-| [#765](https://github.com/EliasHanken/yapp/issues/765) | **Listen together**: the sound of one app on a Mac, for whoever presses Listen ([#714](https://github.com/EliasHanken/yapp/issues/714)). What's shared gets quieter while people talk. You also see who's watching a screen ([#717](https://github.com/EliasHanken/yapp/issues/717)) and who listens ([#716](https://github.com/EliasHanken/yapp/issues/716)) | [Listen together](plans/2026-12-26-listen-together.md) |
+| [#769](https://github.com/EliasHanken/yapp/issues/769) | **The call stage**: terminals as tiles, one sign that you share, one big tile with the chat below it, beside it or away ([#736](https://github.com/EliasHanken/yapp/issues/736)), and tiles you arrange ([#738](https://github.com/EliasHanken/yapp/issues/738)) | [The call stage](plans/2026-12-25-call-stage.md) |
+| [#765](https://github.com/EliasHanken/yapp/issues/765) | **Listen together**: share the sound of one program from a Mac, and whoever presses Listen hears it, on any system ([#714](https://github.com/EliasHanken/yapp/issues/714)). What's shared gets quieter while people talk. You also see who's watching a screen ([#717](https://github.com/EliasHanken/yapp/issues/717)) and who listens ([#716](https://github.com/EliasHanken/yapp/issues/716)) | [Listen together](plans/2026-12-26-listen-together.md) |
+
+Also **double-clicks** ([#821](https://github.com/EliasHanken/yapp/issues/821)): a voice channel joins, for one.
 
 ### After 0.0.9: a small release for calls
 
@@ -74,7 +84,7 @@ Only what had been started. The rest is in the small release after it.
 
 | | What people get | Plan |
 |---|---|---|
-| [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel**, with a bot that rules the board and keeps ratings, friends who watch, and five computers to play. Mac and Windows first | In the issue |
+| [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel**, with a bot that rules the board and keeps ratings, friends who watch, and five computers to play. Mac and Windows first | [Chess](plans/2026-12-26-chess.md) |
 | [#804](https://github.com/EliasHanken/yapp/issues/804), [#709](https://github.com/EliasHanken/yapp/issues/709) | **Games inside YAPP**, with the chat beside them, on Mac and Windows | [Play together](plans/2026-12-25-play-together.md) |
 | [#697](https://github.com/EliasHanken/yapp/issues/697), [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699), [#703](https://github.com/EliasHanken/yapp/issues/703) | **Games that talk to their program and to each other**: a table on our server, one question before a game knows your name, and Pong for two | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#791](https://github.com/EliasHanken/yapp/issues/791) | **Made by YAPP**: a shelf with a few bots of our own, none of them on until somebody adds it | In the issue |
