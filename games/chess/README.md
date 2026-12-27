@@ -15,8 +15,8 @@ The board of YAPP's own chess (`docs/plans/2026-12-26-chess.md`). It only draws 
 - `style.css`: YAPP's colours and measures. It fills whatever room it's given, so it can stand in a window of
   its own or beside the chat.
 
-**Names:** the bot knows seats and numbers, and calls everybody "Guest 3". The app tells this page who sits where, as it
-comes with YAPP. Nothing the page says may have a name in it (`State.named`, and the check in `chess_page.mjs`).
+**Names:** the bot knows seats and numbers, and calls everybody "Guest 3". YAPP tells this page who sits where, as it
+comes with the server. Nothing the page says may have a name in it (`State.named`, and the check in `chess_page.mjs`).
 
 The pieces are our own drawings.
 

@@ -289,8 +289,9 @@ name the program can learn. So Ada sits at the table only after the question, an
   (#699). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
   name on. A yes brings no names to the pages either (section 9.1).
 - **But for a page that comes with the server** (chess): there page, program and server are one party, so the page shows
-  who sits there, as in a game without a program. The program still hears seats and numbers alone. The server says so of
-  one very package (`comes_with_server`), and the app gives names only to a window that was opened with it.
+  who sits there, as in a game without a program. The program still hears seats and numbers alone. The app says
+  which package the open window plays, and the server compares it with the page in its own program each time it would
+  give names. Once the bot is taken from everybody, nobody's page hears one any more.
 - **It isn't told which channel a table is in, and a table in a channel its bot can't see isn't there for it.** Otherwise
   someone who's kept out of a channel could follow it through a program of theirs. So a private channel's people let the
   bot in first, as for anything a bot does. A page that says something to `"program"` there is heard by nobody.

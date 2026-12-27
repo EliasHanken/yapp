@@ -26,6 +26,7 @@ use yapp_domain::{AppId, ChannelId, GameId, UserId};
 use yapp_protocol::games::GameKind;
 use yapp_server::app::Config;
 use yapp_server::games::operator;
+use yapp_server::games::shipped::Page as Shipped;
 use yapp_server::storage::ObjectStore;
 use yapp_server::testing::insert_channel;
 
@@ -1119,29 +1120,36 @@ async fn who_you_are_to_a_games_program_is_asked_once(pool: PgPool) {
     assert!(alice.is_known_to(there));
 }
 
-/// Page, program and server are one party then. Only the server's word for the very package that
-/// is open counts, never the game's id: what comes under it later may be a stranger's.
+/// The app says which package its window was opened with, if that came with the server, and the
+/// server says the names. What comes under the game's id later may be a stranger's.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn only_the_page_that_comes_with_the_server_hears_names(pool: PgPool) {
-    let env = Here::new(pool, WINDOW).await;
+    let mut config = server_config();
+    config.official_bots.pages = vec![Shipped {
+        app: "yapp.snake",
+        note: "",
+        files: &[("index.html", b"<p>snake")],
+    }];
+    let env = Here::with(pool, WINDOW, config).await;
     env.add("Snake", "<p>snake").await;
     let served = Served::new(&env).await;
     served.is_named(&env).await;
+    // As the server puts in its own.
+    let sql = "UPDATE apps SET official = true, developer_id = NULL, manifest_id = 'yapp.snake'";
+    sqlx::query(sql).execute(&env.env.pool).await.unwrap();
     let [alice, bob] = [env.env.client("alice").await, env.env.client("bob").await];
     back_online(&[&alice, &bob]).await;
     let (game, channel) = (the_game(&alice).await, env.env.s.a_general);
     the_game(&bob).await;
+    assert!(alice.games()[0].comes_with_server);
     let place = GamePlace { game, channel };
-    let says = |comes_with_server, digest: Option<&str>| {
-        let mut games = alice.games().to_vec();
+    let says = |client: &ClientHandle, comes_with_server| {
+        let mut games = client.games().to_vec();
         games[0].comes_with_server = comes_with_server;
-        if let Some(digest) = digest {
-            games[0].digest = yapp_domain::GameDigest::parse(digest).unwrap();
-        }
-        alice.pretend_games(games);
+        client.pretend_games(games);
     };
-    // To Bob's app the server says no such thing.
-    says(true, None);
+    // Bob's app wasn't told so as his window opened.
+    says(&bob, false);
     let [mut hers, mut his] = [Page::new(&env, "alice"), Page::new(&env, "bob")];
     let mut players = Vec::new();
     for (client, page) in [(&alice, &hers), (&bob, &his)] {
@@ -1154,34 +1162,25 @@ async fn only_the_page_that_comes_with_the_server_hears_names(pool: PgPool) {
     hers.says(r#""listens""#);
     hers.hears(&here(1, 1, &[(1, "Alice")])).await;
     his.says(r#""listens""#);
-    let named = here(1, 1, &[(1, "Alice"), (2, "Bob")]);
     let guests = [(1, "Guest 1"), (2, "Guest 2")];
-    hers.hears(&named).await;
+    hers.hears(&here(1, 1, &[(1, "Alice"), (2, "Bob")])).await;
     his.hears(&here(2, 1, &guests)).await;
-    // A block changes nothing, as in a game without a program.
-    alice.block(bob.user_id()).await.unwrap();
-    hers.says(r#""afresh""#);
-    hers.hears(&named).await;
+    // Told so later, it's still the window that was opened before.
+    says(&bob, true);
+    his.says(r#""afresh""#);
+    his.hears(&here(2, 1, &guests)).await;
 
-    // Another package came under it while this one is open, and then the server says no more
-    // that it's its own.
-    let digest = alice.games()[0].digest.to_string();
-    for (comes, digest) in [(true, "1".repeat(64)), (false, digest)] {
-        says(comes, Some(&digest));
-        hers.says(r#""afresh""#);
-        hers.hears(&here(1, 1, &guests)).await;
-    }
-    // Nor does one that wasn't as it opened become it.
-    alice.stop_game(game);
-    becomes(&alice, game, GameNow::Closed).await;
-    his.hears(&here(2, 2, &guests[1..])).await;
-    let plays = alice.play_game_in(place, hers.window.clone());
-    plays.await.unwrap();
-    becomes(&alice, game, GameNow::Open).await;
-    says(true, None);
-    hers.says(r#""listens""#);
-    hers.hears(&here(3, 2, &[(2, "Guest 2"), (3, "Guest 3")]))
-        .await;
+    // Its program is taken from everybody.
+    let token = served.signs_in(&env, "alice").await;
+    let path = format!("/v1/apps/{}/killed", served.app);
+    let killed = json!({ "killed": true });
+    served.asks(&env, Method::PUT, &token, &path, killed).await;
+    let gone = here(1, 1, &guests);
+    let is_told = eventually(T, || async {
+        let last = hers.heard().pop();
+        last.is_some_and(|last| last == gone || last == NOBODY)
+    });
+    assert!(is_told.await, "{:?}", hers.heard());
 }
 
 /// What it kept until then may have been the same wherever it was played.

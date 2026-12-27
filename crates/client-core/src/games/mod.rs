@@ -306,18 +306,11 @@ fn has_program(sh: &Shared, game: GameId) -> bool {
     held.plays.get(&game).is_some_and(|p| p.has_program)
 }
 
-/// Whether the page of `game` that's open is the server's own, and its program too: the server
-/// says so of the very package that is open, as it was opened and still. A page like that may
-/// hear names. What comes under the game's id later may be somebody else's.
-fn comes_with_server(sh: &Shared, game: GameId) -> bool {
+/// The package the window of `game` was opened with, if that came with the server: at a table the
+/// server compares it, and gives such a page names where others hear of guests.
+fn page_of_the_servers(sh: &Shared, game: GameId) -> Option<GameDigest> {
     let held = sh.games.lock();
-    let page = held
-        .plays
-        .get(&game)
-        .and_then(|p| p.came_with_server.as_ref());
-    let now = held.list.as_ref().map(|list| &list.playable);
-    let now = now.and_then(|list| list.iter().find(|g| g.id == game));
-    page.is_some() && now.and_then(its_own).as_ref() == page
+    held.plays.get(&game)?.came_with_server.clone()
 }
 
 /// The package of `game`, if it comes with the server.

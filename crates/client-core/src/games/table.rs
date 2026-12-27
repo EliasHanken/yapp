@@ -9,11 +9,6 @@
 //! there, and what it says goes nowhere. After a line that dropped it hears that it missed
 //! something before it hears the rest: the server keeps nothing for anybody.
 //!
-//! In a game with a program the server calls everybody "Guest 3" to every page: what a page knows,
-//! its maker's program can learn. Only a page that comes with the server hears names from this
-//! app ([`super::comes_with_server`]), as page, program and server are one party. It's to keep
-//! them from its program all the same.
-//!
 //! In a game with a program, the page that comes back to a table has to be to the program who it
 //! was before. If a yes to being known was said or taken back since, another page starts.
 
@@ -21,14 +16,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use yapp_domain::GameId;
-use yapp_protocol::game_tables::{TableHello, TableHere, TablePersonDto, close as table_close};
+use yapp_protocol::game_tables::{TableHello, TableHere, close as table_close};
 use yapp_protocol::gateway::close;
 use yapp_protocol::version::PROTOCOL_VERSION;
 use yapp_web_game::link::talk::Somebody;
@@ -36,7 +30,6 @@ use yapp_web_game::waits::Waits;
 
 use super::seats::Seated;
 use super::talk::{Ears, Heard, Said, Table, Tables, To};
-use crate::ClientEvent;
 use crate::engine::Shared;
 
 /// What may wait for a slow line. More than that, and it's opened anew.
@@ -61,7 +54,6 @@ impl Tables for AtTheServer {
         let sh = self.0.clone();
         let line = Arc::new(Line {
             sh,
-            game,
             ears,
             now: Mutex::default(),
             wanted: Notify::new(),
@@ -92,7 +84,6 @@ struct Talks {
 
 struct Line {
     sh: Arc<Shared>,
-    game: GameId,
     ears: Ears,
     now: Mutex<Now>,
     /// The page said its first word: somebody there wants to talk.
@@ -106,8 +97,6 @@ struct Line {
 struct Now {
     here: Option<TableHere>,
     waits: Option<Waits<()>>,
-    /// Who the page heard last is here.
-    told: Option<Heard>,
 }
 
 /// Why a connection is over.
@@ -138,7 +127,7 @@ impl Table for Talks {
         let Some(waits) = &mut now.waits else {
             // It's told again who is there, which is nobody.
             if said == Said::Afresh {
-                self.line.tell_who_is_here(&mut now);
+                self.line.tell_who_is_here(&now);
             }
             return;
         };
@@ -146,7 +135,7 @@ impl Table for Talks {
         let kept = match said {
             Said::Say { .. } => waits.say(line),
             Said::Now { .. } => waits.now((), line),
-            Said::Afresh => return self.line.tell_who_is_here(&mut now),
+            Said::Afresh => return self.line.tell_who_is_here(&now),
             Said::Listens => return,
         };
         if kept.is_err() {
@@ -162,46 +151,16 @@ impl Line {
     }
 
     /// Called with the lock held, so that what's told last is how it is.
-    fn tell_who_is_here(&self, now: &mut Now) {
-        let here = self.who_is_here(now);
-        now.told = Some(here.clone());
-        self.ears.hear(here);
-    }
-
-    fn who_is_here(&self, now: &Now) -> Heard {
-        match &now.here {
-            Some(here) if super::comes_with_server(&self.sh, self.game) => {
-                crate::voice::learn_unknown(&self.sh, here.people.iter().map(|p| p.user_id));
-                without_accounts(here, |person| {
-                    let who = self.sh.cache.user(person.user_id).ok().flatten();
-                    who.map(|who| who.display_name)
-                })
-            }
-            Some(here) => without_accounts(here, |_| None),
+    fn tell_who_is_here(&self, now: &Now) {
+        self.ears.hear(match &now.here {
+            Some(here) => without_accounts(here),
             None => Heard::Here {
                 me: None,
                 lead: None,
                 people: Vec::new(),
                 program: false,
             },
-        }
-    }
-
-    /// Somebody new to this app is a guest to the page until their name is there.
-    async fn tell_new_names(&self) {
-        let mut events = self.sh.events.subscribe();
-        loop {
-            match events.recv().await {
-                Ok(ClientEvent::UserChanged { .. } | ClientEvent::VoiceChanged)
-                | Err(RecvError::Lagged(_)) => {}
-                Ok(_) => continue,
-                Err(RecvError::Closed) => return std::future::pending().await,
-            }
-            let mut now = self.lock();
-            if now.here.is_some() && now.told.as_ref() != Some(&self.who_is_here(&now)) {
-                self.tell_who_is_here(&mut now);
-            }
-        }
+        });
     }
 
     async fn run(&self, game: GameId) {
@@ -225,7 +184,7 @@ impl Line {
                 let mut now = self.lock();
                 now.waits = None;
                 if now.here.take().is_some() {
-                    self.tell_who_is_here(&mut now);
+                    self.tell_who_is_here(&now);
                 }
             }
             if began.elapsed() >= HELD {
@@ -278,6 +237,7 @@ impl Line {
             protocol: PROTOCOL_VERSION,
             token: sh.api.token().expose().to_owned(),
             table: at.table,
+            page: super::page_of_the_servers(sh, at.game),
         };
         let hello = Message::Text(hello.to_line().into());
         if !matches!(timeout(sh.link_check, ws.send(hello)).await, Ok(Ok(()))) {
@@ -362,7 +322,6 @@ impl Line {
         tokio::select! {
             end = reads => end,
             end = writes => end,
-            () = self.tell_new_names() => End::Lost,
         }
     }
 
@@ -381,7 +340,7 @@ impl Line {
                 }
             }
             now.here = Some(here);
-            return self.tell_who_is_here(&mut now);
+            return self.tell_who_is_here(&now);
         }
         // Not before the server said who is there, and nothing that only the app may say.
         let said = Heard::read(line).filter(|h| matches!(h, Heard::Say { .. } | Heard::Now { .. }));
@@ -400,12 +359,11 @@ async fn gone(mut seat: watch::Receiver<Option<Seated>>, at: Seated) {
     let _ = seat.wait_for(|now| !there(now)).await;
 }
 
-/// Who is here, as a page may know it: a seat and a name. The server's, or what they're `called`.
-fn without_accounts(here: &TableHere, called: impl Fn(&TablePersonDto) -> Option<String>) -> Heard {
+/// Who is here, as a page may know it: a seat and a name.
+fn without_accounts(here: &TableHere) -> Heard {
     let people = here.people.iter().map(|person| {
         // A name is one line on the way to the page.
-        let name = called(person).unwrap_or_else(|| person.name.clone());
-        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        let name: String = person.name.chars().filter(|c| !c.is_control()).collect();
         Somebody {
             seat: person.seat,
             name: match name.is_empty() {
@@ -425,6 +383,7 @@ fn without_accounts(here: &TableHere, called: impl Fn(&TablePersonDto) -> Option
 #[cfg(test)]
 mod tests {
     use yapp_domain::UserId;
+    use yapp_protocol::game_tables::TablePersonDto;
 
     use super::*;
 
@@ -442,7 +401,7 @@ mod tests {
             })),
             program: true,
         };
-        let line = without_accounts(&here, |_| None).to_line();
+        let line = without_accounts(&here).to_line();
         let right = r#"{"here":{"me":1,"lead":3,"people":[{"seat":3,"name":"Player 3"},{"seat":1,"name":"Bo"},{"seat":7,"name":"Cy"}],"program":true}}"#;
         assert_eq!(line, right);
         // The window reads it as strictly as anything else.

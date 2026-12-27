@@ -42,6 +42,9 @@ use crate::games::programs;
 /// What `whose` apps may do, or where, has changed: their games' programs are held to it before
 /// this returns ([`programs`]), and those who see their panels are told.
 pub async fn changed(state: &AppState, whose: panels::Whose) {
+    if let panels::Whose::App(app) = whose {
+        programs::recheck_names(state, app).await;
+    }
     // Only those it's about: looking at one can take a while, and nobody waits for the others'.
     let kept = match whose {
         panels::Whose::Keeper(person, _) => programs::kept_by(state, person).await,

@@ -24,7 +24,7 @@ use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 use super::programs;
 use super::tables::TableOf;
 use crate::app::AppState;
-use crate::apps::live::installation_live;
+use crate::apps::live::{app_live, installation_live};
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
@@ -228,21 +228,25 @@ async fn get_up(
 
 /// The table of whoever has `seat`, and the number its program knows `user` by, if they said
 /// yes to one before they sat down: said there, it would tell the program who the guest at that
-/// seat was all along. From now on it may have heard of it. `None`: the game or the channel is
-/// gone.
+/// seat was all along. From now on it may have heard of it. And its program's id, if that's one of
+/// YAPP's own ([`official`]). `None`: the game or the channel is gone.
 ///
 /// Whoever calls this holds [`super::tables::Tables::numbers`] until they're at the table.
 pub(super) async fn at_the_table(
     pool: &PgPool,
     user: UserId,
     seat: &TableSeat,
-) -> Result<Option<(TableOf, Option<GamePlayerId>)>, AppError> {
+) -> Result<Option<(TableOf, Option<GamePlayerId>, Option<String>)>, AppError> {
     let mut conn = pool.acquire().await?;
     let Some(of) = table_of(&mut conn, seat.channel, seat.game).await? else {
         return Ok(None);
     };
+    let official = match of.app {
+        Some(app) => official(&mut conn, app).await?,
+        None => None,
+    };
     let Some((app, workspace)) = of.app.zip(of.workspace) else {
-        return Ok(Some((of, None)));
+        return Ok(Some((of, None, official)));
     };
     let player: Option<Uuid> = sqlx::query_scalar(
         "UPDATE game_players p SET told = true FROM app_installations i \
@@ -255,7 +259,37 @@ pub(super) async fn at_the_table(
     .bind(seat.since)
     .fetch_optional(&mut *conn)
     .await?;
-    Ok(Some((of, player.map(GamePlayerId::from_uuid))))
+    Ok(Some((of, player.map(GamePlayerId::from_uuid), official)))
+}
+
+/// The id of `app` if this server registered it itself, as one of YAPP's own, and nobody took it
+/// from everybody.
+async fn official(conn: &mut PgConnection, app: AppId) -> sqlx::Result<Option<String>> {
+    let id = concat!(
+        "SELECT a.manifest_id FROM apps a WHERE a.id = $1 AND a.official AND ",
+        app_live!()
+    );
+    let id = sqlx::query_scalar(id).bind(app.as_uuid());
+    id.fetch_optional(conn).await
+}
+
+/// `app` may have been taken from everybody: once this returns, no page of its games is told a
+/// name then.
+pub(super) async fn recheck_names(state: &AppState, app: AppId) {
+    // Whoever comes read it before that, and is at the table by now, or reads it after.
+    let _nobody_comes = state.tables.numbers.write().await;
+    let still = async {
+        let mut conn = state.pool.acquire().await?;
+        official(&mut conn, app).await
+    };
+    match still.await {
+        Ok(Some(_)) => {}
+        Ok(None) => state.tables.gives_no_names(app),
+        Err(e) => {
+            tracing::warn!(error = %e, "looking whether a game's program is ours failed");
+            state.tables.gives_no_names(app);
+        }
+    }
 }
 
 async fn table_of(

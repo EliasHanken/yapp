@@ -8,21 +8,28 @@ mod app_support;
 mod support;
 
 use std::path::Path;
+use std::time::Duration;
 
+use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
-use support::Ctx;
-use yapp_domain::{ChannelId, GameId, WorkspaceId};
+use support::{Ctx, PW, Ws};
+use tokio_tungstenite::tungstenite::Message;
+use yapp_domain::{ChannelId, GameDigest, GameId, GameTableId, WorkspaceId};
 use yapp_official_bots::{CHESS, Page};
 use yapp_protocol::apps::InstallAppResponse;
+use yapp_protocol::game_seats::GameSeatResponse;
+use yapp_protocol::game_tables::{TableHello, TableHere};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::official::OfficialAppsResponse;
 use yapp_protocol::version::FEATURES_HEADER;
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::apps::official::OfficialBots;
+use yapp_server::auth::hash_password;
 use yapp_server::games::{operator, shipped};
 use yapp_server::storage::ObjectStore;
+use yapp_server::testing::{add_member, insert_user};
 
 const PROGRAMS: &str = "games.v1,games.together.v1,games.program.v1";
 
@@ -250,6 +257,127 @@ async fn whoever_sits_at_it_gets_up_once_its_bot_is_gone(pool: PgPool) {
     let gone = here.c.http.delete(here.c.url(&path)).bearer_auth(&alice);
     assert!(gone.send().await.unwrap().status().is_success());
     assert_eq!(looks().await, 0);
+}
+
+/// Somebody's page at a table of the game.
+struct AtTable {
+    ws: Ws,
+    token: String,
+    table: GameTableId,
+}
+
+impl AtTable {
+    async fn comes(
+        here: &Here,
+        token: &str,
+        table: GameTableId,
+        page: Option<GameDigest>,
+    ) -> AtTable {
+        let url = format!("ws://{}/v1/games/table", here.c.srv.addr);
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let hello = TableHello {
+            protocol: 1,
+            token: token.to_owned(),
+            table,
+            page,
+        };
+        let hello = Message::Text(hello.to_line().into());
+        ws.send(hello).await.unwrap();
+        AtTable {
+            ws,
+            token: token.to_owned(),
+            table,
+        }
+    }
+
+    /// What those who are here are called, as it's said next. `None`: it's closed.
+    async fn next(&mut self) -> Option<Vec<String>> {
+        let next = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let text = match self.ws.next().await {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                    Some(Ok(_)) => continue,
+                };
+                if let Some(here) = text.lines().rev().find_map(TableHere::read) {
+                    return Some(here.people.into_iter().map(|p| p.name).collect());
+                }
+            }
+        });
+        next.await.expect("nobody says who is here")
+    }
+
+    /// It hears of guests alone from now on, if it's still at a table.
+    async fn hears_no_names(&mut self) {
+        let named = |names: &Vec<String>| names.iter().any(|name| !name.starts_with("Guest "));
+        while self.next().await.is_some_and(|names| named(&names)) {}
+    }
+}
+
+/// Page, program and server are one party only if the page that's open is the one in this
+/// program, and the bot is ours and not taken from everybody. What an app was told of the game
+/// earlier doesn't count.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_our_own_open_page_hears_names(pool: PgPool) {
+    let here = Here::new(pool, CHESS.page.unwrap()).await;
+    let alice = here.c.login("alice").await;
+    here.c.make_developer(&alice).await;
+    here.adds_chess(&alice, here.c.s.ws_a).await;
+    let game = here.games(&alice).await.remove(0);
+    let ours = Some(game.digest.clone());
+    let mut gateways = Vec::new();
+    let mut comes = async |name: &str, page: Option<GameDigest>| {
+        let c = &here.c;
+        if name == "dan" {
+            let user = insert_user(&c.pool, name, &hash_password(PW).unwrap()).await;
+            add_member(&c.pool, c.s.ws_a, user, "member").await;
+        }
+        let token = c.login(name).await;
+        let features = ["games.together.v1", "games.table.v1", "games.program.v1"];
+        gateways.push(c.gateway_with(&token, &features).await);
+        let sits = c.http.put(c.url("/v1/games/seat")).bearer_auth(&token);
+        let sits = sits.header(FEATURES_HEADER, format!("{PROGRAMS},games.table.v1"));
+        let at = json!({ "channel_id": c.s.a_general, "game_id": game.id });
+        let seat = sits.json(&at).send().await.unwrap();
+        assert_eq!(seat.status(), StatusCode::OK, "{name}");
+        let seat = seat.json::<GameSeatResponse>().await.unwrap().seat;
+        AtTable::comes(&here, &token, seat.table.unwrap(), page).await
+    };
+    let mut hers = comes("alice", ours.clone()).await;
+    assert_eq!(hers.next().await.unwrap(), ["Alice"]);
+    // A window that was opened with another package, though this one is offered now, and an app
+    // that doesn't say.
+    let other = GameDigest::parse(&"1".repeat(64)).unwrap();
+    let mut his = comes("bob", Some(other)).await;
+    assert_eq!(his.next().await.unwrap(), ["Guest 1", "Guest 2"]);
+    assert_eq!(hers.next().await.unwrap(), ["Alice", "Bob"]);
+    let mut dans = comes("dan", None).await;
+    assert_eq!(
+        dans.next().await.unwrap(),
+        ["Guest 1", "Guest 2", "Guest 3"]
+    );
+    assert_eq!(hers.next().await.unwrap(), ["Alice", "Bob", "Dan"]);
+
+    let app = game.program.unwrap();
+    let kill = async |killed: bool| {
+        let url = here.c.url(&format!("/v1/apps/{app}/killed"));
+        let r = here.c.http.put(url).bearer_auth(&alice);
+        let r = r.json(&json!({ "killed": killed })).send().await.unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+    };
+    kill(true).await;
+    hers.hears_no_names().await;
+    let mut again = AtTable::comes(&here, &dans.token, dans.table, ours.clone()).await;
+    again.hears_no_names().await;
+    // Put back, and then taken away where the server doesn't hear of it: it looks again whenever
+    // somebody comes.
+    kill(false).await;
+    let mut hers = comes("alice", ours.clone()).await;
+    while !hers.next().await.unwrap().contains(&"Alice".to_owned()) {}
+    let sql = "UPDATE apps SET killed_at = now() WHERE official";
+    sqlx::query(sql).execute(&here.c.pool).await.unwrap();
+    let mut again = AtTable::comes(&here, &hers.token, hers.table, ours).await;
+    again.hears_no_names().await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
