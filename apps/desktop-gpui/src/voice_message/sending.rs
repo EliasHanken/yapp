@@ -245,7 +245,7 @@ impl Shell {
             },
         });
         if !going.caption.is_empty() {
-            self.put_back_draft(timeline, &going.caption, cx);
+            self.put_back_unsent(timeline, &going.caption, cx);
         }
         let showing = self.composer_showing(timeline);
         self.put_back_answer(timeline, going.reply);

@@ -1,5 +1,6 @@
 //! Sending it, and what comes back when that fails.
 
+use gpui::EntityInputHandler as _;
 use yapp_client_core::composer::{Answer, ChipMessage};
 use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::MessageId;
@@ -110,4 +111,24 @@ fn a_reply_for_the_thread_goes_in_the_thread(cx: &mut TestAppContext) {
     let picked =
         o.update(|s, _, _| (s.composer.replying_to()).and_then(|answer| answer.thread_root()));
     assert_eq!(picked, Some(root));
+}
+
+/// An input method is in the middle of a word in the message box, so the caption can't go
+/// back there: it's there to copy.
+#[gpui::test]
+fn a_caption_that_cant_go_back_is_there_to_copy(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.recorded();
+    o.cx.simulate_input("from the train");
+    o.update(|s, window, cx| s.submit(window, cx));
+    assert_eq!(o.now(), Now::Held);
+    o.update(|s, window, cx| {
+        s.composer.input.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        });
+        s.take_back_voice_message(cx);
+    });
+    assert_eq!(o.now(), Now::Ready);
+    assert_eq!(o.typed(), "ni");
+    assert!(o.says("You had written: “from the train”"));
 }

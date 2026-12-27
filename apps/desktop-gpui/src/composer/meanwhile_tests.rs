@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::TestAppContext;
+use gpui::{EntityInputHandler as _, TestAppContext};
 use tokio::sync::oneshot;
 use yapp_domain::{ChannelKind, InstallationId, InteractionId};
 use yapp_protocol::interactions::{CommandDto, InteractRequest, InteractResponse};
@@ -227,4 +227,64 @@ fn a_message_that_wasnt_queued_comes_back(cx: &mut TestAppContext) {
     p.o.cx.simulate_input("at noon");
     p.until(|_, s, _| s.composer_notice.is_some());
     assert_eq!(p.draft(), "lunch?\nat noon");
+}
+
+/// An input method is in the middle of a word after what's in the message box: its text
+/// can't be changed then, so what comes back is there to copy instead.
+impl Plans<'_> {
+    fn compose(&mut self) {
+        self.shell(|s, window, cx| {
+            s.composer.input.update(cx, |i, cx| {
+                i.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+            })
+        });
+    }
+
+    fn can_copy(&mut self, text: &str) {
+        assert_eq!(self.draft(), "ni", "what you're writing is left alone");
+        assert!(self.o.says(&format!("You had written: “{text}”")));
+        assert!(!self.o.says("back in the composer"));
+        self.shell(|s, _, cx| s.copy_lost_edits(cx));
+        let clip = self.o.cx.update(|_, cx| cx.read_from_clipboard());
+        assert_eq!(clip.and_then(|c| c.text()).as_deref(), Some(text));
+        assert!(!self.o.says("You had written"));
+    }
+}
+
+#[gpui::test]
+fn a_refused_command_is_there_to_copy_while_you_compose(cx: &mut TestAppContext) {
+    let mut p = plans(cx);
+    p.bots.lock().unwrap().refuses = true;
+    let first = p.run_the_first();
+    p.compose();
+    drop(first);
+    p.told();
+    p.can_copy("/daily today");
+}
+
+#[gpui::test]
+fn a_message_that_wasnt_queued_is_there_to_copy_while_you_compose(cx: &mut TestAppContext) {
+    let mut p = plans(cx);
+    p.o.cx.simulate_input("lunch?");
+    let cache = p.shell(|s, _, _| s.client.cache_for_tests());
+    p.o.rt.block_on(cache.close());
+    p.o.cx.simulate_keystrokes("enter");
+    p.compose();
+    p.until(|_, s, _| s.composer_notice.is_some());
+    p.can_copy("lunch?");
+}
+
+#[gpui::test]
+fn a_message_taken_back_is_there_to_copy_while_you_compose(cx: &mut TestAppContext) {
+    let mut p = plans(cx);
+    p.o.cx.simulate_input("lunch?");
+    p.o.cx.simulate_keystrokes("enter");
+    let says = |s: &Shell, what: &str| {
+        (s.toasts.showing()).is_some_and(|(said, _)| said.starts_with(what))
+    };
+    p.until(|_, s, _| says(s, "Sending"));
+    p.compose();
+    p.shell(|s, window, cx| s.undo_toast(window, cx));
+    p.until(|_, s, _| says(s, "Not sent"));
+    p.can_copy("lunch?");
 }

@@ -64,9 +64,13 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(TakeBack::Taken(text))) => {
-                        this.put_back_draft(timeline, &text, cx);
+                        let back = this.put_back_unsent(timeline, &text, cx);
                         this.put_back_answer(timeline, answered);
-                        this.show_toast("Not sent: back in the composer", None, cx);
+                        let said = match back {
+                            true => "Not sent: back in the composer",
+                            false => "Not sent",
+                        };
+                        this.show_toast(said, None, cx);
                     }
                     Ok(Ok(TakeBack::TooLate)) => this.show_toast("Already sent", None, cx),
                     Ok(Ok(TakeBack::ChannelGone)) => {

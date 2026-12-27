@@ -1,6 +1,7 @@
 //! What you had written in an edit whose message was deleted: it goes into the message box
 //! of that chat or thread if nothing is there, and else a notice has it to copy, until you do
-//! or close it. Nothing of it is sent, or copied, by itself.
+//! or close it. Nothing of it is sent, or copied, by itself. The same notice has what wasn't
+//! sent and couldn't go back into its message box.
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, StatefulInteractiveElement as _, Window,
@@ -18,10 +19,15 @@ use crate::shell::Shell;
 use crate::unsent::excerpt;
 
 const DELETED: &str = "The message you were editing was deleted.";
+const NOT_BACK: &str =
+    "What wasn't sent couldn't go back in the message box while you were typing.";
 
-/// What edits had, whose messages were deleted.
+/// What edits had, whose messages were deleted, and what wasn't sent and found no way back
+/// into its message box.
 #[derive(Default)]
 pub(crate) struct LostEdits {
+    /// What became of them, each said once.
+    why: Vec<&'static str>,
     /// Their words, and the chat or thread each was in.
     wrote: Vec<(Timeline, String)>,
     /// What else you changed in them, which is gone.
@@ -39,12 +45,22 @@ impl LostEdits {
         };
         let files = (!edit.removed.is_empty()).then_some("its files");
         self.join(LostEdits {
+            why: vec![DELETED],
             wrote: wrote
                 .map(|text| (place, text.to_owned()))
                 .into_iter()
                 .collect(),
             gone: gif.into_iter().chain(files).collect(),
         });
+    }
+
+    /// `text`, which wasn't sent from `place` and isn't in its message box.
+    fn not_back(place: Timeline, text: &str) -> Self {
+        LostEdits {
+            why: vec![NOT_BACK],
+            wrote: vec![(place, text.to_owned())],
+            gone: Vec::new(),
+        }
     }
 
     /// Their words, to copy.
@@ -54,6 +70,11 @@ impl LostEdits {
     }
 
     fn join(&mut self, more: LostEdits) {
+        for why in more.why {
+            if !self.why.contains(&why) {
+                self.why.push(why);
+            }
+        }
         self.wrote.extend(more.wrote);
         for what in more.gone {
             if !self.gone.contains(&what) {
@@ -62,12 +83,11 @@ impl LostEdits {
         }
     }
 
-    /// The note: that the message was deleted, `then` what became of your words, and what
-    /// is gone.
+    /// The note: why they're here, `then` what became of your words, and what is gone.
     fn note(&self, then: Option<String>) -> String {
         let gone =
             (!self.gone.is_empty()).then(|| format!("Gone with it: {}.", self.gone.join(" and ")));
-        let parts = [Some(DELETED.to_owned()), then, gone];
+        let parts = [Some(self.why.join(" ")), then, gone];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 }
@@ -109,6 +129,23 @@ impl Shell {
     /// `edit` is about to go with its message, and the keys may be in it.
     pub(crate) fn mind_keys_of(&mut self, edit: Vec<FocusHandle>) {
         self.keys_of_lost.edit = edit;
+    }
+
+    /// `text` wasn't sent from `timeline`: put it back in its draft, or, if an input method is
+    /// in the middle of a word there, keep it in the notice to copy. Whether it's back.
+    pub(crate) fn put_back_unsent(
+        &mut self,
+        timeline: Timeline,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let back = self.put_back_draft(timeline, text, cx);
+        if !back {
+            let lost = LostEdits::not_back(timeline, text);
+            self.lost_edits.get_or_insert_default().join(lost);
+            cx.notify();
+        }
+        back
     }
 
     /// Say what became of what `lost` edits had in `place`, which is open.
@@ -243,7 +280,7 @@ impl Shell {
         any
     }
 
-    /// What an edit had that found no room in the message box, to copy. It has no time to be
+    /// What found no room in the message box, to copy. It has no time to be
     /// gone by, as nothing else has it.
     pub(crate) fn render_lost_edits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lost = self.lost_edits.as_ref()?;
@@ -297,7 +334,7 @@ impl Shell {
         }
     }
 
-    fn copy_lost_edits(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn copy_lost_edits(&mut self, cx: &mut Context<Self>) {
         if let Some(lost) = self.lost_edits.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(lost.text()));
             self.show_toast("Copied", None, cx);

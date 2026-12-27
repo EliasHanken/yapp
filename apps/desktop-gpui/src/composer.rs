@@ -462,7 +462,7 @@ impl Shell {
                     Ok(Err(e)) => s.show_failure_in(at, "Not queued", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
-                s.put_back_draft(timeline, &draft, cx);
+                s.put_back_unsent(timeline, &draft, cx);
                 // Keep answering, unless another reply was begun or the composer moved
                 // on meanwhile (a reply answers a message in its own timeline).
                 if let Some(composer) = s.composer_showing(timeline).and_then(|t| s.composer_mut(t))

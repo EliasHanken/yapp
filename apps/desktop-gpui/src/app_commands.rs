@@ -515,7 +515,7 @@ impl Shell {
                     Ok(Err(e)) => s.show_failure_in(target, "Not sent to the app", &e, cx),
                     Err(e) => s.show_problem_in(target, format!("Not sent to the app: {e}")),
                 }
-                s.put_back_draft(Timeline::Channel(channel), &sent, cx);
+                s.put_back_unsent(Timeline::Channel(channel), &sent, cx);
             });
         })
         .detach();
