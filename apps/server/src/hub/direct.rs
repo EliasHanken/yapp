@@ -98,9 +98,7 @@ impl Hub {
         {
             let mut inner = self.write();
             let peer = inner.direct_peer(user, session, channel);
-            let Some(peer) = peer.filter(|(peer, _)| *peer == to) else {
-                return None;
-            };
+            let peer = peer.filter(|(peer, _)| *peer == to)?;
             // A seat taken again starts without one, also from the same device.
             if inner.seats.offered_direct(user) == Some((channel, session, peer)) {
                 return Some(DirectOffer::StillOffered);
