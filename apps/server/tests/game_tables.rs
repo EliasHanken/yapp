@@ -3,6 +3,9 @@
 //! ends somebody's place there. Real connections, several players at once.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
+mod programs;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -21,13 +24,14 @@ use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::Instrument;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, GameId, GameTableId, UserId};
+use yapp_domain::{ChannelId, GameId, GameLabel, GameTableId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, GameSeatResponse};
 use yapp_protocol::game_tables::{MOST_AT_A_TABLE, TableHello, TableHere, close as table_close};
 use yapp_protocol::gateway::close;
 use yapp_protocol::http::OpenDirectResponse;
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
+use yapp_server::games::tables::{Comes, Over, TableOf};
 use yapp_server::testing::{add_channel_member, add_member, insert_channel, insert_user};
 use yapp_web_game::link::talk::{LONGEST_NOW, LONGEST_SAY, MESSAGES_A_SECOND};
 
@@ -37,6 +41,7 @@ const APP: &[&str] = &[
     "directory.v1",
     "games.together.v1",
     "games.table.v1",
+    "games.program.v1",
 ];
 /// Long enough for something that was sent to have come.
 const QUIET: Duration = Duration::from_millis(300);
@@ -1148,11 +1153,21 @@ async fn a_session_revoked_on_the_way_in_doesnt_get_there(pool: PgPool) {
     assert!(out.status().is_success());
     assert!(seat().is_none(), "looked at after it");
     // Looked at a moment earlier, it's worth nothing either.
-    let at = state
-        .tables
-        .come(table, looked_before, bob.user, "Bob".into());
-    let at = at.unwrap();
-    assert_eq!(at.over().await, yapp_server::games::tables::Over::GotUp);
+    let of = TableOf {
+        channel: e.general,
+        game: e.game,
+        name: GameLabel::parse("Pong").unwrap(),
+        app: None,
+        workspace: Some(e.c.s.ws_a),
+    };
+    let who = Comes {
+        seat: looked_before,
+        user: bob.user,
+        name: "Bob".into(),
+        player: None,
+    };
+    let at = state.tables.come(table, of, who).unwrap();
+    assert_eq!(at.over().await, Over::GotUp);
     alices.sends(say(ALL, "1")).await;
     // It gets as far as the server; of him she may still hear who's here.
     while alices.next(QUIET).await.is_some() {}

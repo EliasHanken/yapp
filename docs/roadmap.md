@@ -87,6 +87,8 @@ Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yap
 [#771](https://github.com/EliasHanken/yapp/issues/771): easy hosting for others, help on the first day, pictures and a short video on GitHub, a signed Windows
 installer (its price first), one page for running a community ([#167](https://github.com/EliasHanken/yapp/issues/167)), and the last steps of the beta ([#463](https://github.com/EliasHanken/yapp/issues/463)).
 
+**Sign in with GitHub or Google** ([#854](https://github.com/EliasHanken/yapp/issues/854)), GitHub first. An invite is still needed, and accounts are never matched by email.
+
 Also **many made-up people in the test lab** ([#747](https://github.com/EliasHanken/yapp/issues/747)), to learn how many one server can carry.
 
 ### 0.1: the first public version
@@ -355,6 +357,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Keys, in detail (2026-12-23, delegated) | One table holds every key, and tooltips and ⌘K read it. A key does its thing once per press unless the table says it repeats: moving, deleting and new lines do. A row of kinds or categories is one Tab stop, and its arrows switch at once. Enter on a GIF puts it in the message, ⌘Enter sends it. E on a message goes to the reactions. Space never starts a share, and Escape doesn't close recovery codes that are shown | A held key can't send, delete or undo twice, and the coming Shortcuts page has one source | Holding ⌘V pastes once. On X11 a held key is told by a missing key-up, which nobody tried on a real desktop | Someone uses YAPP on X11, or people choose their own keys |
 | The call card and a narrow window (2026-12-22, delegated) | Mute and Leave stay in the bar while the card is shown. The card's picture of a share changes twice a second. In a narrow window Send is an arrow, and a thread and the chat share the room there is | What you need most is always in the same place, and a small picture needs no more | Two pictures a second look jerky | People watch shares in the card |
 | Passkeys on our own domain (founder 2026-12-22) | They start on a name of a domain we own already. If YAPP gets another domain later, people add their passkey once more. The password stays, always | Waiting for the final name would hold it up for no gain | A passkey belongs to its domain, so everyone does it again | There's a domain for YAPP |
+| Signing in with GitHub or Google (founder 2026-12-27) | In 0.0.12, GitHub first. An account may have no password once its recovery codes are saved, which replaces "the password stays, always" above. A company's own sign-in through OpenID Connect is free for everyone | New people have one password less to make up. Paying for a way to sign in would keep small groups from the safer one | Whoever loses both GitHub and the recovery codes needs the server's owner ([#847](https://github.com/EliasHanken/yapp/issues/847)) | People lose accounts this way |
 | Versions instead of months (2026-12-23, delegated) | The roadmap and the milestones say 0.0.5, 0.0.6, Next, Later and Play, and no months | A month reads as a promise, and the order changes more often than we thought | Nobody can plan around a date | People outside need one |
 | What goes into 0.0.5, and what comes after (founder 2026-12-23) | 0.0.5 stays small: events with channel access and sections, ways back, menus, fields, the update button, signing in, mute and photos. Then a community's own look, then the calls and sound work as 0.0.6 | What people meet every day comes out sooner, and the big changes to calls get more time for checking | Much finished work waits a version longer, and has to be kept in step with `main` | 0.0.5 is out |
 | YAPP stays with you on Windows comes first after 0.0.6 (founder 2026-12-23) | Then a bell on a voice room, and videos in the chat. Panels, the calendar feed, shares for games, meeting guests and two calls at once can wait | On Windows, closing the window ends YAPP, and then no call, message or reminder arrives. Most friends use Windows | An app that stays after you close it annoys some people, so it says so once and has a switch. Panels, which others could build on, come later | Someone asks to build on panels, or to invite a guest |
@@ -569,7 +572,7 @@ when official hosting launches; nothing here is built in M1.
    80–85%). AGENT.md keeps payments out of early milestones.
 4. **Services for self-hosters**: encrypted off-site backups, voice/video relay (TURN),
    uptime monitoring, one-click updates.
-5. **Organisations**: SSO, audit logs, retention controls, support agreements, dedicated
+5. **Organisations**: help with setting up a company's own sign-in, audit logs, retention controls, support agreements, dedicated
    deployments.
 
 **Never:** ads, selling data, degraded voice quality, paywalled privacy or security, or

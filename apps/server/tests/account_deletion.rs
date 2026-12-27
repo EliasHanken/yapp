@@ -594,6 +594,7 @@ const KEPT: &[(&str, &str)] = &[
 ];
 
 const EMPTIED: &[(&str, &str)] = &[
+    ("game_players", "user_id"),
     ("sessions", "user_id"),
     ("memberships", "user_id"),
     ("read_states", "user_id"),
@@ -769,6 +770,13 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     let alice = c.login("alice").await;
     let panel = "[[widgets]]\nid = \"scores\"\nslot = \"channel.panel\"\ntitle = \"Scores\"\n";
     let app = (c.bot_app(&alice, "com.example.game", &["widgets"], panel)).await;
+    // A game's program knows him by a number, and has heard of it.
+    sqlx::query("INSERT INTO game_players (installation_id, user_id, told) VALUES ($1, $2, true)")
+        .bind(app.installation.id.as_uuid())
+        .bind(c.s.bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO app_panels (installation_id, panel_id, channel_id, added_by) \
          VALUES ($1, 'scores', $2, $3)",

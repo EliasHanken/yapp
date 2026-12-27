@@ -191,6 +191,15 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.let_go_of_the_chip(cx)),
             )
+            // With Ctrl down by then, macOS's left button comes up as the right one.
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| this.let_go_of_the_chip(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| this.let_go_of_the_chip(cx)),
+            )
             .on_click(cx.listener(|this, click, _, cx| {
                 // The mouse held it for as long as it was down.
                 if popover::pressed_at(click).is_none() {

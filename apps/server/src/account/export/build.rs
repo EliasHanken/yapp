@@ -86,6 +86,8 @@ pub(super) async fn build(state: &AppState, id: Uuid, user: UserId) -> Result<u6
     json_file(&mut zip, made_at, "ai_tokens", ai_tokens).await?;
     let passkeys = crate::passkeys::for_export(pool, user).await?;
     json_file(&mut zip, made_at, "passkeys", passkeys).await?;
+    let players = crate::games::players::for_export(pool, user).await?;
+    json_file(&mut zip, made_at, "game_players", players).await?;
     zip.finish().await.map_err(internal)
 }
 
