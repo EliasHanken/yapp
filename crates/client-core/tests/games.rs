@@ -191,6 +191,30 @@ async fn a_game_is_played_inside_the_app_and_out_of_it(pool: PgPool) {
     assert_eq!(alice.game_picture(game), None, "nobody asked for a place");
 }
 
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_friend_sees_a_game_that_is_inside_the_app(pool: PgPool) {
+    let here = Here::new(pool, INSIDE).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&alice).await;
+    let channel = here.env.s.a_general;
+    let inside = Place::new(520.0, 300.0, 2.0);
+    let begins = |seen_in| alice.begin_game(game, seen_in, inside, here.window.clone());
+
+    begins(Some(channel)).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    assert!(
+        alice.game_picture(game).is_some(),
+        "its picture comes first"
+    );
+    sees(&bob, channel, &[(game, vec![alice.user_id()])]).await;
+    // Begun again by yourself: it stays where it is, and nobody sees it any more.
+    begins(None).await.unwrap();
+    sees(&bob, channel, &[]).await;
+    assert!(alice.game_picture(game).is_some());
+}
+
 /// Writes down what it's asked, beside itself.
 const LISTENS: &str = r#"#!/bin/sh
 read -r start
@@ -560,6 +584,30 @@ async fn who_isnt_in_the_channel_sees_nothing_until_they_are(pool: PgPool) {
 
     alice.add_channel_member(den, bob.user_id()).await.unwrap();
     sees(&bob, den, &hers).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_you_like_games_is_remembered_on_this_device(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = env.config(env.origin(), "alice");
+    let alice = env.client("alice").await;
+    assert!(!alice.games_go_out(), "until you choose");
+    alice.shutdown().await;
+    for out in [true, false] {
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        alice.keep_games_out(out);
+        alice.shutdown().await;
+
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.games_go_out(), out, "another run");
+        alice.shutdown().await;
+    }
 }
 
 // ---- a table (`games.table.v1`) --------------------------------------------------------
