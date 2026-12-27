@@ -527,6 +527,69 @@ fn the_first_game_hears_that_it_lost_the_keys(cx: &mut TestAppContext) {
     assert_eq!(t.heard_of("keys"), [json!(false)]);
 }
 
+/// It began anew, and nobody drew while it was closed: this program knows nothing yet.
+#[gpui::test]
+fn a_new_program_is_told_all_of_it_again(cx: &mut TestAppContext) {
+    let mut t = real(cx);
+    t.plays();
+    t.clicks_it();
+    t.strikes("e", E, "e");
+    t.heard();
+    t.has_picture(picture(8));
+    assert_eq!(t.heard_of("shown"), [json!(true)]);
+    t.o.shell(|_, _, cx| cx.notify());
+    assert_eq!(t.heard(), Vec::<Value>::new(), "once");
+    t.o.comes_up("e");
+    assert_eq!(
+        t.heard(),
+        Vec::<Value>::new(),
+        "the last one had that press"
+    );
+}
+
+/// A game with a program closes and begins anew where others see it now. It's still the one you
+/// popped out.
+#[gpui::test]
+fn one_that_begins_anew_elsewhere_is_yours_there(cx: &mut TestAppContext) {
+    for out in [true, false] {
+        let mut t = real(cx);
+        t.plays();
+        if out {
+            t.o.tab_to("Pop out");
+            t.o.press("enter");
+        }
+        let (game, general) = (t.game.id, t.general);
+        t.goes_to(general);
+        t.o.shell(move |s, _, cx| {
+            s.client.pretend_game_has_a_program(game);
+            let place = GamePlace {
+                game,
+                channel: general,
+            };
+            s.client.pretend_shown_game(None);
+            s.game_begins(place, cx);
+        });
+        t.goes(GameNow::Closed);
+        t.waits(Duration::from_millis(2100));
+        t.o.shell(move |s, _, _| {
+            s.client.pretend_shown_game(Some(GamePlace {
+                game,
+                channel: general,
+            }))
+        });
+        t.goes(GameNow::Opening);
+        if !out {
+            t.has_picture(picture(8));
+        }
+        t.goes(GameNow::Open);
+        assert_eq!(t.large(), !out);
+        if out {
+            let row = t.row("You are playing Chess. In its own window");
+            assert_eq!(row, ["Show Chess", "Put Chess back", "Leave Chess"]);
+        }
+    }
+}
+
 /// Each has its own two seconds, and only the one you pressed Play for comes to the front.
 #[gpui::test]
 fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {

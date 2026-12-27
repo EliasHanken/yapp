@@ -146,6 +146,11 @@ impl Shell {
             return;
         }
         self.game_inside.real.begins(place.game);
+        if self.client.starts_afresh_at(place) {
+            // It closes first: what begins then takes the place.
+            self.game_inside.coming = Some(place);
+            return;
+        }
         // Begun where others see it, say: it was open in a window of its own.
         let open = self.client.game_now(place.game) == GameNow::Open;
         if open && self.game_inside.game() != Some(place.game) && !self.game_inside.out {

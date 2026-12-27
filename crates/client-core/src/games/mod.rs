@@ -584,7 +584,7 @@ impl ClientHandle {
     /// Whether the window of `game` has to be another one to be played at `place`. With a program
     /// it is unless others see it there now: what its page remembers and stored elsewhere, or
     /// before you got up, would tell the program who sits there.
-    fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
+    pub fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
         let is_open = self.game_now(place.game).is_on();
         let has_program = has_program(&self.shared, place.game);
         is_open && has_program && self.shown_game() != Some(place)
@@ -702,6 +702,14 @@ impl ClientHandle {
         }
         self.shared.game_seats.game_is(game, now);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game });
+    }
+
+    /// Pretend that `game`, a pretended one, was opened as one that has a program.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_has_a_program(&self, game: GameId) {
+        if let Some(playing) = self.shared.games.lock().plays.get_mut(&game) {
+            playing.has_program = true;
+        }
     }
 
     /// Pretend the window of `game`, a pretended one, said that this is its picture inside the

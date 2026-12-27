@@ -16,7 +16,7 @@ use gpui::{
     IntoElement as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, ScrollEvent, Styled as _, Task, Window, canvas, div,
 };
-use yapp_client_core::game_inside::{Place, ToPage};
+use yapp_client_core::game_inside::{PictureId, Place, ToPage};
 use yapp_client_core::{ClientHandle, GameNow};
 use yapp_domain::GameId;
 
@@ -61,6 +61,8 @@ pub(super) struct Real {
 /// What a game's program knows, so that it's told only what changed.
 struct Told {
     game: GameId,
+    /// Once it's there. Another one is another program's: the game began anew.
+    picture: Option<PictureId>,
     place: Option<Place>,
     shown: Option<bool>,
     keys: bool,
@@ -234,6 +236,7 @@ impl Shell {
             self.game_inside.real.told = None;
             return self.game_inside.real.hands.let_go();
         };
+        let picture = self.client.game_picture(game);
         let large = self.large_game_here() == Some(game) && !self.page_open();
         let inside = &mut self.game_inside;
         let shown = large && window.is_visible() && !inside.real.out_of_sight;
@@ -242,15 +245,22 @@ impl Shell {
             && inside.area.is_focused(window)
             && window.is_window_active();
         let real = &mut inside.real;
-        let told = match &mut real.told {
-            Some(told) if told.game == game => told,
-            told => told.insert(Told {
-                game,
-                place: None,
-                shown: None,
-                keys: false,
-            }),
-        };
+        let is_another = real.told.as_ref().is_some_and(|told| {
+            let begun_anew = |shown| picture.is_some_and(|picture| picture != shown);
+            told.game != game || told.picture.is_some_and(begun_anew)
+        });
+        if is_another {
+            real.told = None;
+            real.hands.let_go();
+        }
+        let told = real.told.get_or_insert(Told {
+            game,
+            picture: None,
+            place: None,
+            shown: None,
+            keys: false,
+        });
+        told.picture = picture.or(told.picture);
         let place = real.drawn.map(|(_, place)| place);
         if place.is_some() && told.place != place {
             told.place = place;
