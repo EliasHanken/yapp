@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -19,8 +19,9 @@ use tokio::time::Instant;
 use yapp_bot::{Error, Result};
 
 use super::clock::BEAT;
-use super::desk::{Desk, Event, Word};
-use super::live::{BROKEN, Ends, LIVE, Live, Newer, Older, older_key};
+use super::desk::{Desk, Event, PlayerId, Word};
+use super::live::{BROKEN, BROKEN_AGAIN, Ends, LIVE, Live, Newer, Older, older_key};
+use super::settings::{KEYS, Part, People, settings_key, without};
 use crate::kit::rate::{Rate, Used};
 
 /// Where the games are kept: a few values by their keys.
@@ -39,6 +40,8 @@ pub trait Keeps: Send + Sync {
     ) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// Who has to be forgotten still, so that a stop in the middle doesn't end it.
+const FORGETS: &str = "chess:forgets";
 /// How often a value is asked for again that can't be read just now.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 /// Between two writes of the games, however much happens.
@@ -51,6 +54,10 @@ const SOONER: Rate = Rate {
 };
 /// Older moves that couldn't be kept are tried again after this. Nothing waits for them.
 const OLDER_AGAIN: Duration = Duration::from_secs(30);
+/// For so long it tries to keep the rest as it ends.
+const AT_THE_END: Duration = Duration::from_secs(10);
+/// Between two writes of settings: two a minute.
+const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
 /// Plays until `events` ends, or nobody hears the words any more.
 pub async fn play(
@@ -61,6 +68,16 @@ pub async fn play(
     let Some(mut desk) = read(keeps).await else {
         return;
     };
+    let mut settings = Vec::new();
+    for n in 0..KEYS {
+        settings.push(ask(keeps, &settings_key(n)).await);
+    }
+    desk.people = People::read(settings);
+    // Begun before a stop: all of it once more.
+    let forgets = ask(keeps, FORGETS).await.unwrap_or_default();
+    for player in Vec::deserialize(forgets).unwrap_or_default() {
+        desk.handle(Event::Forgotten { player }, keeps.now());
+    }
     let mut writes = Writes::new();
     let mut writing = None;
     loop {
@@ -70,7 +87,7 @@ pub async fn play(
             if writes.due(&desk) {
                 let said = desk.tick(now);
                 if say(&words, said).await.is_err() {
-                    return;
+                    break;
                 }
             }
             writing = writes
@@ -86,7 +103,7 @@ pub async fn play(
         let said = tokio::select! {
             event = events.recv() => match event {
                 Some(event) => desk.handle(event, keeps.now()),
-                None => return,
+                None => break,
             },
             (what, done) = async {
                 match writing.as_mut() {
@@ -102,8 +119,26 @@ pub async fn play(
             }
         };
         if say(&words, said).await.is_err() {
-            return;
+            break;
         }
+    }
+    // What isn't written yet, before it goes.
+    let last = async {
+        if let Some(writing) = writing {
+            let (what, done) = writing.await;
+            writes.done(&mut desk, what, done, keeps.now());
+        }
+        while let Some(what) = writes.last(&mut desk, keeps.now()) {
+            let (what, done) = write(keeps, what).await;
+            let failed = done.is_err();
+            writes.done(&mut desk, what, done, keeps.now());
+            if failed {
+                tokio::time::sleep(AT_MOST).await;
+            }
+        }
+    };
+    if tokio::time::timeout(AT_THE_END, last).await.is_err() {
+        tracing::warn!("chess ended before all was kept");
     }
 }
 
@@ -144,10 +179,20 @@ async fn read(keeps: &impl Keeps) -> Option<Desk> {
         .or_else(later)
 }
 
-/// A copy, before [`LIVE`] is written anew. Nobody waits for it for long.
+/// A copy, before [`LIVE`] is written anew. The first one stays, it says how it began; the
+/// second is the latest. Nobody waits for it for long.
 async fn put_aside(keeps: &impl Keeps, value: &Value) {
+    let copy = async || {
+        let first = keeps.stored::<Value>(BROKEN).await?;
+        let first = first.filter(|first| !first.is_null());
+        match first {
+            Some(first) if first == *value => Ok(()),
+            Some(_) => keeps.store(BROKEN_AGAIN, value).await,
+            None => keeps.store(BROKEN, value).await,
+        }
+    };
     for _ in 0..3 {
-        match keeps.store(BROKEN, value).await {
+        match copy().await {
             Ok(()) => return,
             Err(e) => tracing::warn!(error = %e, "can't copy the games that can't be read"),
         }
@@ -174,14 +219,46 @@ async fn ask(keeps: &impl Keeps, key: &str) -> Option<Value> {
 enum What {
     Live(Live, Ends),
     Older(Older),
+    /// One part of them.
+    Settings(usize, Part),
+    /// They're taken out of all that's kept, and the games are written without them.
+    Forget(Vec<PlayerId>, Option<(Live, Ends)>),
 }
 
 async fn write(keeps: &impl Keeps, what: What) -> (What, Result<()>) {
     let done = match &what {
         What::Live(live, _) => keeps.store(LIVE, live).await,
         What::Older(older) => keeps.store(&older_key(older.place), &older.moves).await,
+        What::Settings(n, part) => keeps.store(&settings_key(*n), part).await,
+        What::Forget(players, live) => {
+            let live = live.as_ref().map(|(live, _)| live);
+            forget(keeps, players, live).await
+        }
     };
     (what, done)
+}
+
+/// As it's kept now, not as this bot knows it: so it's right also for what can't be read, and
+/// while another bot is at the tables.
+async fn forget(keeps: &impl Keeps, players: &[PlayerId], live: Option<&Live>) -> Result<()> {
+    keeps.store(FORGETS, &players).await?;
+    let broken = [BROKEN, BROKEN_AGAIN].map(str::to_owned);
+    for key in (0..KEYS).map(settings_key).chain(broken) {
+        let Some(value) = keeps.stored::<Value>(&key).await? else {
+            continue;
+        };
+        let mut rest = None;
+        for player in players {
+            rest = without(rest.as_ref().unwrap_or(&value), player).or(rest);
+        }
+        if let Some(rest) = rest {
+            keeps.store(&key, &rest).await?;
+        }
+    }
+    if let Some(live) = live {
+        keeps.store(LIVE, live).await?;
+    }
+    keeps.store(FORGETS, &Vec::<PlayerId>::new()).await
 }
 
 /// When what is written.
@@ -189,9 +266,13 @@ struct Writes {
     /// Not again before these.
     live: Instant,
     older: Instant,
+    settings: Instant,
+    forgets: Instant,
     /// When the games were last written, or tried to be.
     last: Option<Instant>,
     sooner: Used,
+    /// The games were written for the last time.
+    ended: bool,
 }
 
 impl Writes {
@@ -200,8 +281,11 @@ impl Writes {
         Writes {
             live: now,
             older: now,
+            settings: now,
+            forgets: now,
             last: None,
             sooner: Used::default(),
+            ended: false,
         }
     }
 
@@ -226,11 +310,18 @@ impl Writes {
     /// How long until there's something to write.
     fn wait(&self, desk: &Desk) -> Option<Duration> {
         let older = desk.older().map(|_| self.older);
-        let next = [self.live_at(desk), older].into_iter().flatten().min();
+        let settings = desk.has_settings().then_some(self.settings);
+        let forgets = (!desk.forgets.is_empty()).then_some(self.forgets);
+        let next = [self.live_at(desk), older, settings, forgets];
+        let next = next.into_iter().flatten().min();
         next.map(|at| at.saturating_duration_since(Instant::now()))
     }
 
     fn next(&mut self, desk: &mut Desk, now: OffsetDateTime) -> Option<What> {
+        if !desk.forgets.is_empty() && self.forgets <= Instant::now() {
+            self.last = Some(Instant::now());
+            return Some(Writes::forget(desk, now));
+        }
         if self.due(desk) {
             let early = self.last.is_some_and(|last| last.elapsed() < BEAT);
             if early {
@@ -240,8 +331,42 @@ impl Writes {
             let (live, ends) = desk.live(now);
             return Some(What::Live(live, ends));
         }
-        let older = desk.older().filter(|_| self.older <= Instant::now())?;
-        Some(What::Older(older))
+        if let Some(older) = desk.older().filter(|_| self.older <= Instant::now()) {
+            return Some(What::Older(older));
+        }
+        if !desk.has_settings() || self.settings > Instant::now() {
+            return None;
+        }
+        self.settings = Instant::now() + SETTINGS_AT_MOST;
+        let (n, part) = desk.people.next()?;
+        Some(What::Settings(n, part))
+    }
+
+    /// Away, another bot may keep its games by now.
+    fn forget(desk: &mut Desk, now: OffsetDateTime) -> What {
+        let live = desk.away.is_none().then(|| desk.live(now));
+        What::Forget(desk.forgets.clone(), live)
+    }
+
+    /// What's still open as the bot ends, whenever it would be due.
+    fn last(&mut self, desk: &mut Desk, now: OffsetDateTime) -> Option<What> {
+        if !desk.forgets.is_empty() {
+            return Some(Writes::forget(desk, now));
+        }
+        // Away, another bot may keep the rest by now.
+        if desk.away.is_some() {
+            return None;
+        }
+        if let Some((n, part)) = desk.people.next() {
+            return Some(What::Settings(n, part));
+        }
+        // Once more while a game goes on: a move may be missing in it.
+        if desk.changed || (desk.plays() && !self.ended) {
+            self.ended = true;
+            let (live, ends) = desk.live(now);
+            return Some(What::Live(live, ends));
+        }
+        None
     }
 
     fn done(
@@ -252,7 +377,7 @@ impl Writes {
         now: OffsetDateTime,
     ) -> Vec<Word> {
         let wait = done.err().map(|e| {
-            tracing::warn!(error = %e, "chess can't keep its games just now");
+            tracing::warn!(error = %e, "chess can't keep something just now");
             match e {
                 Error::Api { retry_after, .. } => retry_after.unwrap_or(BEAT).max(BEAT),
                 _ => BEAT,
@@ -261,6 +386,19 @@ impl Writes {
         match (what, wait) {
             (What::Live(_, ends), None) => return desk.kept(&ends, now),
             (What::Older(older), None) => desk.older_kept(&older),
+            (What::Settings(..), None) => {}
+            (What::Forget(done, live), None) => {
+                desk.forgets.retain(|one| !done.contains(one));
+                return live.map_or_else(Vec::new, |(_, ends)| desk.kept(&ends, now));
+            }
+            (What::Forget(..), Some(wait)) => {
+                desk.changed = true;
+                self.forgets = Instant::now() + wait;
+            }
+            (What::Settings(n, _), Some(wait)) => {
+                desk.people.again(n);
+                self.settings = Instant::now() + wait.max(SETTINGS_AT_MOST);
+            }
             (What::Live(..), Some(wait)) => {
                 desk.changed = true;
                 self.live = Instant::now() + wait;

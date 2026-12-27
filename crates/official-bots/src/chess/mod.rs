@@ -12,6 +12,7 @@
 //! - [`desk`]: who plays whom at which table, and what each of them hears.
 //! - [`words`]: what a page says and hears.
 //! - [`live`]: how the games are kept, so that they outlive a stop of the bot.
+//! - [`settings`]: how everybody wants their board.
 //! - [`run`]: the desk with a clock and somewhere to keep things.
 
 mod clock;
@@ -22,6 +23,7 @@ mod notation;
 mod position;
 mod run;
 mod saved;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod words;
