@@ -20,12 +20,18 @@ pub(crate) struct Company {
     server_has: AtomicBool,
     /// Likewise sharing only sound, and listening.
     server_has_sounds: AtomicBool,
-    /// What it said last, whichever call that was about.
-    said: Mutex<Option<VoiceCompanyDto>>,
+    /// What it said last, and in which of your stays ([`crate::voice::Voices::stay`]).
+    said: Mutex<Option<Said>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Said {
+    stay: u64,
+    now: VoiceCompanyDto,
 }
 
 impl Company {
-    fn said(&self) -> MutexGuard<'_, Option<VoiceCompanyDto>> {
+    fn said(&self) -> MutexGuard<'_, Option<Said>> {
         self.said.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -59,17 +65,16 @@ pub(crate) fn received(sh: &std::sync::Arc<Shared>, now: VoiceCompanyDto) {
     crate::voice::learn_unknown(sh, people.copied());
     let mut yours = now.sounds.iter().filter(|s| s.user_id == sh.user.id);
     sh.calls.only_sound_seen(yours.next());
-    let changed = sh.calls.company.said().as_ref() != Some(&now);
-    if changed {
-        *sh.calls.company.said() = Some(now);
+    // Of an earlier stay in the same room, it says nothing of now. The word on the new seat is
+    // followed by a list of its own.
+    let Some(stay) = sh.voice.stay_spoken_of() else {
+        return;
+    };
+    let said = Some(Said { stay, now });
+    let before = std::mem::replace(&mut *sh.calls.company.said(), said);
+    if before != *sh.calls.company.said() {
         let _ = sh.events.send(ClientEvent::VoiceChanged);
     }
-}
-
-/// The gateway says where your seat is, and next who is with whom there: what it said before may
-/// be of an earlier time in the same room.
-pub(crate) fn seat_said(sh: &Shared) {
-    *sh.calls.company.said() = None;
 }
 
 /// Out of every call, nothing of the last one is held.
@@ -81,10 +86,11 @@ pub(crate) fn forget_the_past(sh: &Shared) {
 
 /// `look` at what the server says of your call; `None` while that isn't known.
 fn here<R>(sh: &Shared, look: impl FnOnce(&VoiceCompanyDto) -> R) -> Option<R> {
-    let known = sh.voice.seats_known() && !sh.voice.seat_word_due();
-    let room = sh.voice.here().filter(|_| known)?;
+    let (room, stay) = sh.voice.here_now();
+    let room = room.filter(|_| sh.voice.seats_known())?;
     let said = sh.calls.company.said();
-    said.as_ref().filter(|s| s.channel_id == room).map(look)
+    let said = said.as_ref().filter(|s| s.stay == stay)?;
+    (said.now.channel_id == room).then(|| look(&said.now))
 }
 
 /// Who watches `user`'s share; `None` while that isn't known.

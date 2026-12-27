@@ -786,8 +786,9 @@ struct CallsInner {
     only_sound_since: Option<OffsetDateTime>,
     /// The sound you asked to listen to.
     listening: Option<listening::Listening>,
-    /// The shares you asked to watch (see [`share::still_watchable`]).
+    /// The shares you asked to watch (see [`share::still_watchable`]), in the stay counted next.
     watching: share::Watching,
+    watching_in: u64,
     /// How loud each person's shares play, once read or set.
     share_volumes: HashMap<UserId, ShareVolume>,
     /// How the app shows your own share now; `None` while it doesn't.
@@ -1128,15 +1129,31 @@ impl Calls {
         self.lock().share.clone()
     }
 
-    pub(crate) fn watching(&self) -> HashSet<UserId> {
-        self.lock().watching.keys().copied().collect()
+    /// The shares you watch in this `stay`.
+    fn watching(&self, stay: u64) -> HashSet<UserId> {
+        let state = self.lock();
+        let watching = (state.watching_in == stay).then(|| state.watching.keys().copied());
+        watching.into_iter().flatten().collect()
     }
 
-    /// Change the shares you watch with `change`, the set locked throughout, so the app
-    /// (a click) and the driver (pruning) can't undo each other. Returns what `change`
-    /// returns.
-    pub(crate) fn update_watching<R>(&self, change: impl FnOnce(&mut share::Watching) -> R) -> R {
-        change(&mut self.lock().watching)
+    /// Change the shares you watch in this `stay` ([`crate::voice::Voices::stay`]) with `change`,
+    /// the set locked throughout, so the app (a click) and the driver (pruning) can't undo each
+    /// other. Those of an earlier stay are over, and a change meant for one changes nothing.
+    /// Returns what `change` returns.
+    pub(crate) fn update_watching<R>(
+        &self,
+        stay: u64,
+        change: impl FnOnce(&mut share::Watching) -> R,
+    ) -> R {
+        let mut state = self.lock();
+        if stay < state.watching_in {
+            return change(&mut share::Watching::new());
+        }
+        if stay > state.watching_in {
+            state.watching_in = stay;
+            state.watching.clear();
+        }
+        change(&mut state.watching)
     }
 
     pub(crate) fn engine(&self) -> Option<&Arc<dyn CallEngine>> {
@@ -1291,31 +1308,30 @@ impl ClientHandle {
         if sh.blocks.contains(user) {
             return;
         }
-        let shown = sh.voice.here().and_then(|room| {
+        let (here, stay) = sh.voice.here_now();
+        let shown = here.and_then(|room| {
             let people = sh.voice.in_channel(room);
             people.into_iter().find(|seat| seat.user_id == user)
         });
         let since = shown.and_then(|seat| seat.sharing).map(|share| share.since);
         let opened = |watching: &mut share::Watching| watching.insert(user, since) != Some(since);
-        if sh.calls.update_watching(opened) {
+        if sh.calls.update_watching(stay, opened) {
             sh.calls.command(CallCommand::Follow);
         }
     }
 
     /// Stop receiving `user`'s screen share.
     pub fn unwatch_share(&self, user: UserId) {
-        if self
-            .shared
-            .calls
-            .update_watching(|watching| watching.remove(&user).is_some())
-        {
-            self.shared.calls.command(CallCommand::Follow);
+        let sh = &self.shared;
+        let closed = |watching: &mut share::Watching| watching.remove(&user).is_some();
+        if sh.calls.update_watching(sh.voice.stay(), closed) {
+            sh.calls.command(CallCommand::Follow);
         }
     }
 
     /// The shares you watch now.
     pub fn watched_shares(&self) -> HashSet<UserId> {
-        self.shared.calls.watching()
+        self.shared.calls.watching(self.shared.voice.stay())
     }
 
     /// Show your own share at `size` (`None`: it isn't shown): its frames come as
@@ -1653,15 +1669,15 @@ mod tests {
             let (calls, done) = (calls.clone(), done.clone());
             std::thread::spawn(move || {
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                    calls.update_watching(|watching| watching.retain(|_, _| true));
+                    calls.update_watching(0, |watching| watching.retain(|_, _| true));
                 }
             })
         };
         for user in &users {
-            calls.update_watching(|watching| watching.insert(*user, None));
+            calls.update_watching(0, |watching| watching.insert(*user, None));
         }
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         pruning.join().unwrap();
-        assert_eq!(calls.watching().len(), users.len(), "every click counted");
+        assert_eq!(calls.watching(0).len(), users.len(), "every click counted");
     }
 }

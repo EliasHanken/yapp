@@ -4,6 +4,7 @@
 use super::*;
 use yapp_domain::SessionId;
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::version::VOICE_COMPANY;
 
 const WATCHING: &str = "/v1/voice/watching";
@@ -227,6 +228,200 @@ async fn back_in_the_room_what_was_said_of_it_before_is_over(pool: PgPool) {
     call.proxy.hold_gateway(false);
     assert!(call.seen_by(&[b]).await);
     assert!(eventually(T, || async { receives() }).await);
+}
+
+impl Shown {
+    /// Bob watches, and is out of the lounge and in again by `out_and_in`; nothing he did there
+    /// before counts. `held`: the gateway has said none of it yet.
+    async fn nothing_is_left_of_before(&self, held: bool) {
+        let (a, b) = (self.a(), self.b());
+        assert!(eventually(T, || async { self.on_bob.placed() == 2 }).await);
+        let nobody = || async { self.alice.share_watchers(a).as_deref() == Some(&[]) };
+        assert!(eventually(T, nobody).await, "he left");
+        if !held {
+            assert!(self.bob_sees_it().await && self.seen_by(&[]).await);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let receives = || self.on_bob.watches(1, a);
+        assert!(!receives(), "he hasn't opened it");
+        assert!(self.bob.watched_shares().is_empty());
+        let told = || self.proxy.asked_for(&format!("PUT {WATCHING}"));
+        assert_eq!(told(), 1, "nor does the server hear so");
+        if held {
+            assert_eq!(self.bob.share_watchers(a), None, "what was so then");
+            self.bob.watch_share(a);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!receives(), "the server wasn't told in this stay");
+            self.proxy.hold_gateway(false);
+        } else {
+            self.bob.watch_share(a);
+        }
+        assert!(self.seen_by(&[b]).await);
+        assert!(eventually(T, || async { receives() }).await);
+        assert_eq!((told(), self.on_bob.placed()), (2, 2));
+    }
+}
+
+/// The other room's call hadn't even connected: he left the lounge all the same.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_glance_into_another_room_ends_what_you_watched(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    call.bob.watch_share(call.a());
+    assert!(call.seen_by(&[call.b()]).await && call.comes_to_receive(true).await);
+    let studio = call.studio().await;
+
+    call.proxy.hold_gateway(true);
+    let _held = call.on_bob.hold_connecting();
+    join(&call.bob, studio).await;
+    assert!(call.on_bob.comes_to_connect().await);
+    join(&call.bob, call.lounge).await;
+    call.nothing_is_left_of_before(true).await;
+}
+
+/// Out and in again while the call from before still hangs up.
+async fn out_and_in_again(pool: PgPool, held: bool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    call.bob.watch_share(call.a());
+    assert!(call.seen_by(&[call.b()]).await && call.comes_to_receive(true).await);
+
+    call.proxy.hold_gateway(held);
+    let over = call.on_bob.hold_hanging_up();
+    call.bob.leave_voice().await.unwrap();
+    assert!(call.on_bob.comes_to_hang_up().await);
+    join(&call.bob, call.lounge).await;
+    if held {
+        assert_eq!(call.bob.share_watchers(call.a()), None, "what was so then");
+    }
+    over.send(()).unwrap();
+    call.nothing_is_left_of_before(held).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn out_and_in_again_ends_what_you_watched(pool: PgPool) {
+    out_and_in_again(pool, false).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn out_and_in_again_before_the_gateway_says_so_ends_what_you_watched(pool: PgPool) {
+    out_and_in_again(pool, true).await;
+}
+
+/// Opened again before the app has looked at the new stay: what the server was told in the one
+/// before doesn't count.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn opened_again_at_once_the_server_is_told_again_first(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+
+    call.proxy.hold_gateway(true);
+    let over = call.on_bob.hold_hanging_up();
+    call.bob.leave_voice().await.unwrap();
+    assert!(call.on_bob.comes_to_hang_up().await);
+    join(&call.bob, call.lounge).await;
+    call.bob.watch_share(a);
+    over.send(()).unwrap();
+    assert!(eventually(T, || async { call.on_bob.placed() == 2 }).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let receives = || call.on_bob.watches(1, a);
+    assert!(!receives(), "the server wasn't told in this stay");
+    assert!(call.bob.watched_shares().contains(&a), "it's to come");
+    call.proxy.hold_gateway(false);
+    assert!(call.seen_by(&[b]).await);
+    assert!(eventually(T, || async { receives() }).await);
+}
+
+/// However his name came there, he's named for what he opens only once he has said so.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_name_already_there_doesnt_stand_for_telling(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    assert!(call.seen_by(&[]).await);
+    call.proxy.set_holding_downstream(true);
+    let mut list = VoiceCompanyDto::none(call.lounge);
+    list.shares.push(WatchedShareDto {
+        user_id: a,
+        watchers: vec![b],
+    });
+    call.bob.pretend_company(list);
+    call.bob.watch_share(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!call.receives(), "the server hasn't answered");
+    call.proxy.set_holding_downstream(false);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+}
+
+/// Out and in again so fast that the app's call never saw it: it's another stay all the same.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stay_the_call_never_saw_end_is_over_too(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+    let studio = call.studio().await;
+    let seats = call.bob.voice_in(call.lounge);
+    // Nothing else runs between the two.
+    call.bob.pretend_in_voice(studio, vec![]);
+    call.bob.pretend_in_voice(call.lounge, seats);
+    call.bob.pretend_company(VoiceCompanyDto::none(call.lounge));
+    assert!(eventually(T, || async { call.on_bob.placed() == 2 }).await);
+    assert!(call.on_bob.with(0, |c| c.hung_up));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!call.on_bob.watches(1, a));
+    assert!(call.bob.watched_shares().is_empty());
+}
+
+/// A list still on its way from before comes ahead of the word on the new seat, which has a list
+/// of its own after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_list_from_before_your_seat_isnt_of_now(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    call.proxy.hold_gateway(true);
+    join(&call.bob, call.studio().await).await;
+    join(&call.bob, call.lounge).await;
+    let mut list = VoiceCompanyDto::none(call.lounge);
+    list.shares.push(WatchedShareDto {
+        user_id: a,
+        watchers: vec![b],
+    });
+    call.bob.pretend_company(list.clone());
+    assert_eq!(call.bob.share_watchers(a), None);
+    let seat = ServerFrame::VoiceSeat {
+        channel_id: Some(call.lounge),
+    };
+    call.bob.pretend_server_says(seat).await;
+    assert_eq!(call.bob.share_watchers(a), None, "it was of before");
+    list.shares[0].watchers.clear();
+    call.bob.pretend_company(list);
+    assert_eq!(call.bob.share_watchers(a).as_deref(), Some(&[][..]));
+}
+
+/// The seat was held for him, or is taken back: the same stay, in the same call.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_comes_back_to_their_seat_goes_on_watching(pool: PgPool) {
+    let mut call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+
+    cut_off(&call.proxy, &call.bob).await;
+    assert!(call.receives());
+    call.proxy.set_accepting(true);
+    back_online(&[&call.bob]).await;
+    assert!(call.seen_by(&[b]).await && call.receives());
+
+    let told = || call.proxy.asked_for(&format!("PUT {WATCHING}"));
+    let before = told();
+    call.env.stop_server().await;
+    gone_offline(&[&call.alice, &call.bob]).await;
+    call.env.start_server_with(config(&call.media)).await;
+    let seen = || async { call.alice.share_watchers(a).as_deref() == Some(&[b]) };
+    assert!(eventually(BACK, seen).await, "{}", call.bob.voice_debug());
+    assert!(told() > before, "the server had forgotten");
+    assert!(call.receives() && call.bob.watched_shares().contains(&a));
+    assert_eq!(call.on_bob.placed(), 1, "one call all along");
 }
 
 /// Whoever is named can be named: those this app doesn't know yet are looked up.
