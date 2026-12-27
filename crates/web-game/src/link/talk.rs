@@ -332,6 +332,16 @@ impl Allowance {
     /// As [`Self::take`], for whoever can wait: how long until this one may pass. `None`: it
     /// just did.
     pub fn wait_for(&mut self, bytes: usize, now: Instant) -> Option<Duration> {
+        let wait = self.until(bytes, now);
+        if wait.is_none() {
+            self.messages -= 1.0;
+            self.bytes -= bytes as f64;
+        }
+        wait
+    }
+
+    /// As [`Self::wait_for`], and it takes nothing: `None` if one of `bytes` may pass at `now`.
+    pub fn until(&mut self, bytes: usize, now: Instant) -> Option<Duration> {
         let since = self
             .at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
@@ -341,8 +351,6 @@ impl Allowance {
         self.messages = gathered(self.messages, self.a_second.0);
         self.bytes = gathered(self.bytes, self.a_second.1);
         if self.messages >= 1.0 && self.bytes >= bytes {
-            self.messages -= 1.0;
-            self.bytes -= bytes;
             return None;
         }
         // Never for one that is larger than all the room there is: it waits for good, a little

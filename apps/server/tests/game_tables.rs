@@ -969,3 +969,187 @@ async fn what_is_said_at_a_table_is_in_no_log(pool: PgPool) {
         assert!(!said.contains(secret), "{secret} is in the log");
     }
 }
+
+// ---- shared by many --------------------------------------------------------------------
+
+/// Sixteen who say large things, over real connections: what the table sends in a second.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_full_table_sends_so_much_and_everybody_has_their_turn(pool: PgPool) {
+    let config = Config {
+        // Reading as slowly as all this takes isn't being gone.
+        game_table_ping: Duration::from_millis(200),
+        game_table_silent: Duration::from_millis(1500),
+        ..Config::default()
+    };
+    let e = Evening::with(pool, config).await;
+    let mut tables = Vec::new();
+    for n in 0..MOST_AT_A_TABLE {
+        let next = e.newcomer(&format!("p{n}")).await;
+        let (table, seat) = e.plays(&next).await;
+        tables.push((next, table, seat));
+    }
+    let everyone: Vec<u8> = (1..=16).collect();
+    let mut last = tables.pop().unwrap();
+    let mut sees = tables.remove(0);
+    sees.1.sees(&everyone, "all came").await;
+
+    // Fourteen say four large ones each, all at once: 13 MB, of 2 MB a second.
+    let large = long(LONGEST_SAY);
+    let each = LONGEST_SAY * 15;
+    let start = Instant::now();
+    let mut reads = Vec::new();
+    for (player, mut table, seat) in tables {
+        let line = say(ALL, &large);
+        reads.push(tokio::spawn(async move {
+            for _ in 0..4 {
+                table.sends(line.clone()).await;
+            }
+            // Everybody hears everything: nobody is cut off for it.
+            let mut heard = 0;
+            while heard < 4 * 13 + 1 {
+                table.hears().await;
+                heard += 1;
+            }
+            (player, table, seat)
+        }));
+    }
+    // The last one says theirs once the others are waiting.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    last.1.sends(say(ALL, &large)).await;
+    let theirs = tokio::spawn(async move {
+        for _ in 0..4 * 14 {
+            last.1.hears().await;
+        }
+        last
+    });
+    let (mut place, mut below) = (None, None);
+    for n in 0..4 * 14 + 1 {
+        let line = sees.1.hears().await;
+        if line.starts_with(&format!(r#"{{"say":{{"from":{{"seat":{}}}"#, 16)) {
+            place = Some(n);
+        }
+        if (n + 1) * each <= 2 << 20 {
+            below = Some(start.elapsed());
+        }
+    }
+    let all = start.elapsed();
+    let place = place.expect("the last one was heard");
+    println!("just below {below:?}, all after {all:?}, the last one's was number {place}");
+    assert!(below.unwrap() < Duration::from_secs(1), "just below");
+    let least = (4 * 14 + 1) * each / (2 << 20) - 1;
+    assert!(all >= Duration::from_secs(least as u64 - 1), "just above");
+    // The ones that went before they asked, and one of everybody else's.
+    assert!(place <= 10 + 14 + 2, "{place} came first");
+    for read in reads {
+        read.await.unwrap();
+    }
+    theirs.await.unwrap();
+}
+
+/// Whoever says too much is read more slowly, and what shows that they're there with it.
+#[sqlx::test(migrations = "./migrations")]
+async fn waiting_for_the_server_is_not_being_gone(pool: PgPool) {
+    let config = Config {
+        game_table_ping: Duration::from_millis(50),
+        game_table_silent: Duration::from_millis(250),
+        ping_interval: Duration::from_millis(50),
+        idle_timeout: Duration::from_millis(250),
+        ..Config::default()
+    };
+    let e = Evening::with(pool, config).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let (alices, a) = e.plays(&alice).await;
+    let (mut bobs, _) = e.plays(&bob).await;
+    // Alice's own app answers all the while.
+    let (mut to, mut from) = alices.ws.split();
+    let reads = tokio::spawn(async move { while let Some(Ok(_)) = from.next().await {} });
+    let large = long(LONGEST_SAY);
+    for _ in 0..8 {
+        to.send(Message::Text(say(ALL, &large).into()))
+            .await
+            .unwrap();
+    }
+    // Four go at once, and half a second passes before each of the others.
+    for n in 0..8 {
+        let line = bobs.next(T).await.unwrap().unwrap();
+        match TableHere::read(&line) {
+            Some(here) => assert_eq!(here.people.len(), 2, "after {n}"),
+            None => assert!(line.starts_with(&said(a, &large)[..30])),
+        }
+    }
+    assert!(!reads.is_finished(), "she's still there");
+}
+
+/// A computer that fell asleep: its line stands, and nothing answers.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_leader_who_sleeps_leads_no_longer_than_it_takes_to_notice(pool: PgPool) {
+    let config = Config {
+        game_table_ping: Duration::from_millis(200),
+        game_table_silent: Duration::from_millis(1000),
+        ..Config::default()
+    };
+    let e = Evening::with(pool, config).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    // Alone at a table nobody waits for her: nobody asks more often than for the chat.
+    let (alices, _) = e.plays(&alice).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(e.c.srv.state().tables.count(), (1, 0), "alone she stays");
+    let (mut bobs, b) = e.plays(&bob).await;
+    let slept = Instant::now();
+    bobs.hears_nothing("just below, she's there").await;
+    bobs.sees(&[b], "alice sleeps").await;
+    let gone = slept.elapsed();
+    assert!(gone > Duration::from_millis(900), "{gone:?}");
+    assert!(gone < Duration::from_millis(2500), "{gone:?}");
+    // Now he leads, and stays: he answers.
+    bobs.sends(say(LEAD, "1")).await;
+    assert_eq!(bobs.hears().await, said(b, "1"));
+    drop(alices);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_has_three_connections_at_once(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let bob = e.player("bob").await;
+    let table = e.sits(&bob, e.general).await.table.unwrap();
+    let places = &e.c.srv.state().table_places;
+    // Two that are on their way out, as with a line that takes no goodbye.
+    let two = [(); 2].map(|()| places.take(bob.user).unwrap());
+    let mut third = e.connect(&bob.token, table).await;
+    third.here().await;
+    let mut fourth = e.connect(&bob.token, table).await;
+    let code = fourth.is_closed("just above").await;
+    assert_eq!(code, Some(close::TOO_MANY_CONNECTIONS));
+    third.hears_nothing("it stays as it was").await;
+    drop(two);
+    let mut next = e.connect(&bob.token, table).await;
+    next.here().await;
+}
+
+/// Signed in when asked, and signed out before the seat is looked at, or right after.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_session_revoked_on_the_way_in_doesnt_get_there(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let (mut alices, _) = e.plays(&alice).await;
+    let table = e.sits(&bob, e.general).await.table.unwrap();
+    let state = e.c.srv.state();
+    let signed_in = yapp_server::auth::authenticate(&state.pool, &bob.token).await;
+    let session = signed_in.unwrap().session_id;
+    let seat = || state.hub.seat_at_table(bob.user, session, table);
+    let looked_before = seat().expect("he sits there");
+    let out = e.c.http.delete(e.c.url("/v1/sessions/current"));
+    let out = out.bearer_auth(&bob.token).send().await.unwrap();
+    assert!(out.status().is_success());
+    assert!(seat().is_none(), "looked at after it");
+    // Looked at a moment earlier, it's worth nothing either.
+    let at = state
+        .tables
+        .come(table, looked_before, bob.user, "Bob".into());
+    let at = at.unwrap();
+    assert_eq!(at.over().await, yapp_server::games::tables::Over::GotUp);
+    alices.sends(say(ALL, "1")).await;
+    // It gets as far as the server; of him she may still hear who's here.
+    while alices.next(QUIET).await.is_some() {}
+    assert!(at.take(usize::MAX).is_empty());
+}

@@ -3,8 +3,8 @@
 //! [`yapp_protocol::game_tables`], and who hears what is decided in [`super::tables`].
 //!
 //! Reading and writing go on beside each other, so a player whose line takes nothing is still
-//! heard. Each connection waits only for itself: for its own line, or because its own player
-//! says too much.
+//! heard. A connection waits for its own line, because its own player says too much, or for its
+//! turn when a table or all of them have sent all they may.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -12,6 +12,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
+use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use time::OffsetDateTime;
@@ -21,7 +22,7 @@ use yapp_protocol::gateway::close;
 use yapp_protocol::version;
 use yapp_web_game::link::talk::{Allowance, LONGEST_SAID, Said};
 
-use super::tables::{AtTable, Over};
+use super::tables::{AtTable, Over, Slot};
 use crate::app::AppState;
 use crate::auth;
 use crate::client_addr::Client;
@@ -120,7 +121,7 @@ async fn come(state: &AppState, hello: &TableHello) -> Result<Here, u16> {
 /// Pass on what's said until one of them is gone.
 async fn talk(socket: WebSocket, state: &AppState, here: Here) {
     let (mut to, mut from) = socket.split();
-    let seen = Mutex::new(Instant::now());
+    let seen = Seen::default();
     let code = tokio::select! {
         // First whatever ends it: from that moment nothing more is passed on, either way.
         biased;
@@ -145,31 +146,15 @@ async fn talk(socket: WebSocket, state: &AppState, here: Here) {
 
 /// Hear what their page says until they're gone, or say something no app of ours does: the
 /// code to close with then.
-async fn read(
-    from: &mut SplitStream<WebSocket>,
-    at: &AtTable,
-    seen: &Mutex<Instant>,
-) -> Option<u16> {
+async fn read(from: &mut SplitStream<WebSocket>, at: &AtTable, seen: &Seen) -> Option<u16> {
     let mut may_say = Allowance::new(ROOM);
-    // Where they stand, while the table has sent all it may, and when to try again: only the
-    // newest is kept.
-    let mut stands: Option<Said> = None;
-    let mut again = Instant::now();
+    // Where they stand, until it's their turn at the table: only the newest is kept.
+    let stands = Slot::default();
+    let mut passing: Passing<'_> = None;
     loop {
-        let next = tokio::select! {
-            biased;
-            () = sleep_until(again), if stands.is_some() => {
-                if let Some(said) = stands.take()
-                    && let Err(wait) = at.say(&said, std::time::Instant::now())
-                {
-                    again = Instant::now() + wait;
-                    stands = Some(said);
-                }
-                continue;
-            }
-            next = from.next() => next,
-        };
-        *seen.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        seen.now_we_listen();
+        let next = beside(&mut passing, from.next()).await;
+        seen.now_they_wait();
         let text = match next {
             Some(Ok(Message::Text(text))) => text,
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -177,24 +162,69 @@ async fn read(
             Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
         };
         // Whoever says too much waits here, before it's even read: nobody else does.
-        while let Some(wait) = may_say.wait_for(text.len(), std::time::Instant::now()) {
-            sleep(wait).await;
+        while let Some(wait) = may_say.wait_for(text.len(), Instant::now().into_std()) {
+            beside(&mut passing, sleep(wait)).await;
         }
         match Said::read(&text) {
             Ok(said @ Said::Now { .. }) => {
-                again = Instant::now();
-                stands = Some(said);
+                *stands.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
+                if passing.is_none() {
+                    passing = Some(Box::pin(at.pass(&stands)));
+                }
             }
             Ok(said @ Said::Say { .. }) => {
                 // Where they stood when they said it goes first.
-                for said in stands.take().into_iter().chain([said]) {
-                    while let Err(wait) = at.say(&said, std::time::Instant::now()) {
-                        sleep(wait).await;
-                    }
+                if let Some(before) = passing.take() {
+                    before.await;
                 }
+                at.pass(&Slot::new(Some(said))).await;
             }
             Ok(_) | Err(_) => return Some(close::BAD_FRAME),
         }
+    }
+}
+
+/// Something of theirs on its way to the others. It may have its turn already, and then those
+/// after it wait: it's never left lying, but goes on [`beside`] whatever else is done.
+type Passing<'a> = Option<BoxFuture<'a, ()>>;
+
+async fn beside<T>(passing: &mut Passing<'_>, other: impl Future<Output = T>) -> T {
+    let mut other = std::pin::pin!(other);
+    loop {
+        let Some(goes) = passing else {
+            return other.await;
+        };
+        tokio::select! {
+            biased;
+            () = goes => *passing = None,
+            done = &mut other => return done,
+        }
+    }
+}
+
+/// Since when we listen to them without hearing anything. `None`: they said something that we
+/// haven't passed on yet. What they say after it isn't read, a sign of life neither, so they
+/// aren't silent then.
+#[derive(Default)]
+struct Seen(Mutex<Option<Instant>>);
+
+impl Seen {
+    fn set(&self, to: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = to;
+    }
+
+    fn now_we_listen(&self) {
+        self.set(Some(Instant::now()));
+    }
+
+    fn now_they_wait(&self) {
+        self.set(None);
+    }
+
+    /// Whether something came from them since `asked`, or they wait for us.
+    fn answered(&self, asked: Instant) -> bool {
+        let since = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        since.is_none_or(|since| since >= asked)
     }
 }
 
@@ -203,11 +233,14 @@ async fn write(
     to: &mut SplitSink<WebSocket, Message>,
     state: &AppState,
     at: &AtTable,
-    seen: &Mutex<Instant>,
+    seen: &Seen,
 ) {
     let limit = state.config.send_timeout;
-    let mut ping = tokio::time::interval(state.config.ping_interval);
-    ping.tick().await;
+    let (often, seldom) = (state.config.game_table_ping, state.config.ping_interval);
+    let mut look = tokio::time::interval(often);
+    look.tick().await;
+    // The last time they were asked for a sign of life, and whether it's still to come.
+    let (mut asked, mut waits) = (Instant::now(), false);
     let mut gathers_until = Instant::now();
     loop {
         tokio::select! {
@@ -225,12 +258,18 @@ async fn write(
                 }
                 gathers_until = Instant::now() + GATHERS;
             }
-            _ = ping.tick() => {
-                let silent = seen.lock().unwrap_or_else(PoisonError::into_inner).elapsed();
+            _ = look.tick() => {
+                waits &= !seen.answered(asked);
+                if waits && asked.elapsed() >= state.config.game_table_silent {
+                    return;
+                }
+                // Others may wait for them, above all if they lead. Alone, nobody does.
+                if waits || !at.has_company() && asked.elapsed() < seldom {
+                    continue;
+                }
+                (asked, waits) = (Instant::now(), true);
                 let ping = Message::Ping(Default::default());
-                if silent > state.config.idle_timeout
-                    || !matches!(timeout(limit, to.send(ping)).await, Ok(Ok(())))
-                {
+                if !matches!(timeout(limit, to.send(ping)).await, Ok(Ok(()))) {
                     return;
                 }
             }

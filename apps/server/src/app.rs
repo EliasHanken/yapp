@@ -180,6 +180,12 @@ pub struct Config {
     pub game_tables_per_user: (usize, Duration),
     /// Games' tables with more than one person, on the whole server.
     pub most_game_tables: usize,
+    /// What those tables send in a second, all together, in bytes.
+    pub game_tables_send: usize,
+    /// How often somebody at a table with others is asked for a sign of life, and how long it
+    /// may take: whoever leads and is gone is waited for no longer than that.
+    pub game_table_ping: Duration,
+    pub game_table_silent: Duration,
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -318,6 +324,9 @@ impl Default for Config {
             game_seats_per_user: (20, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
             most_game_tables: crate::games::tables::MOST_TABLES,
+            game_tables_send: crate::games::tables::ALL_SEND,
+            game_table_ping: Duration::from_secs(5),
+            game_table_silent: Duration::from_secs(15),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -487,7 +496,10 @@ impl AppState {
             hub: Arc::new(Hub::new(config.gateway_queue)),
             gateway_places: Places::new(config.gateways_per_account),
             gateway_waiting: Places::new(config.gateways_waiting_per_address),
-            tables: crate::games::tables::Tables::new(config.most_game_tables),
+            tables: crate::games::tables::Tables::new(
+                config.most_game_tables,
+                config.game_tables_send,
+            ),
             table_places: Places::new(crate::games::table_line::MOST_AN_ACCOUNT),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,

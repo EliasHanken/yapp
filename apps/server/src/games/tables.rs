@@ -7,6 +7,10 @@
 //! takes to put a line in 15 queues: nothing is written to a connection, read from the database
 //! or waited for under it. So one player's dead line fills that player's queue and no other.
 //!
+//! What may be sent in a second is limited, for each table and for all of them. Whoever has to
+//! wait for that waits in turn ([`AtTable::pass`]): one message of each player's, and one of
+//! each table's, so a large one isn't kept back by many small ones of others.
+//!
 //! What's said is in these queues and nowhere else: never read, stored or logged.
 
 use std::collections::HashMap;
@@ -14,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{GameTableId, UserId};
 use yapp_protocol::game_tables::{TableHere, TablePersonDto};
@@ -30,12 +35,25 @@ pub const MOST_WAITS: usize = 512 * 1024;
 /// What a table sends in a second, to everybody at it together. Sixteen people who walk take a
 /// fifth of it. Without this limit sixteen who say all they may would make it eight megabytes.
 pub const TABLE_SENDS: usize = 2 * 1024 * 1024;
+/// What all tables send in a second together. Ten people who walk are 88 KB/s, so [`MOST_TABLES`]
+/// of those are 1.8 MB: this is twice that, no more than two tables that do all they can, and
+/// 34 Mbit/s of a line that calls need too. Whoever runs the server can set another number.
+pub const ALL_SEND: usize = 4 * 1024 * 1024;
+/// The least of it that works: the longest message to a full table has to fit in one second.
+pub const ALL_SEND_LEAST: usize = 256 * 1024;
+
+/// What waits for its turn to be passed on. A newer one may take its place until then.
+pub type Slot = Mutex<Option<Said>>;
 
 /// All tables somebody is connected to.
 #[derive(Debug)]
 pub struct Tables {
     most: usize,
+    a_table_sends: usize,
     held: Mutex<Held>,
+    sends: Mutex<Allowance>,
+    /// Held by whoever passes something on, first come, first served.
+    turn: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -47,7 +65,11 @@ struct Held {
 }
 
 #[derive(Debug)]
-struct Table(Mutex<There>);
+struct Table {
+    state: Mutex<There>,
+    /// As [`Tables::turn`], for those at this table.
+    turn: tokio::sync::Mutex<()>,
+}
 
 #[derive(Debug)]
 struct There {
@@ -96,10 +118,19 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Tables {
-    pub fn new(most: usize) -> Arc<Tables> {
+    /// At most `most` tables with more than one person, which send `all_send` bytes a second
+    /// together.
+    pub fn new(most: usize, all_send: usize) -> Arc<Tables> {
+        Tables::that_send(most, TABLE_SENDS, all_send)
+    }
+
+    fn that_send(most: usize, a_table_sends: usize, all_send: usize) -> Arc<Tables> {
         Arc::new(Tables {
             most,
+            a_table_sends,
             held: Mutex::default(),
+            sends: Mutex::new(sends(all_send)),
+            turn: tokio::sync::Mutex::default(),
         })
     }
 
@@ -115,11 +146,11 @@ impl Tables {
         let mut held = lock(&self.held);
         let held = &mut *held;
         let there = held.tables.get(&table).cloned();
-        let there = there.unwrap_or_else(|| Arc::new(Table::empty()));
+        let there = there.unwrap_or_else(|| Arc::new(Table::empty(self.a_table_sends)));
         let line = Arc::<Line>::default();
         let id = held.next;
         {
-            let mut state = lock(&there.0);
+            let mut state = lock(&there.state);
             // Another connection of theirs, and whoever got up and is on their way out.
             let out = |p: &Person| {
                 p.user == user || p.seat.number == seat.number || p.seat.over.is_cancelled()
@@ -159,7 +190,7 @@ impl Tables {
         let Some(there) = held.tables.get(&table).cloned() else {
             return;
         };
-        let mut state = lock(&there.0);
+        let mut state = lock(&there.state);
         let was_shared = state.people.len() > 1;
         if !state.remove(|p| p.id == id) {
             return;
@@ -179,14 +210,20 @@ impl Tables {
     }
 }
 
+/// So many bytes a second. As many messages as they like: each seat has its own limit for those.
+fn sends(bytes: usize) -> Allowance {
+    Allowance::of(Duration::from_secs(1), (1e9, bytes as f64))
+}
+
 impl Table {
-    fn empty() -> Table {
-        // As many messages as they like: each seat has its own limit for those.
-        let sends = (1e9, TABLE_SENDS as f64);
-        Table(Mutex::new(There {
-            people: Vec::new(),
-            sends: Allowance::of(Duration::from_secs(1), sends),
-        }))
+    fn empty(sends_a_second: usize) -> Table {
+        Table {
+            state: Mutex::new(There {
+                people: Vec::new(),
+                sends: sends(sends_a_second),
+            }),
+            turn: tokio::sync::Mutex::default(),
+        }
     }
 }
 
@@ -254,9 +291,39 @@ pub struct AtTable {
 }
 
 impl AtTable {
-    /// Pass `said` on to whoever it's for. If the table has sent all it may just now, nobody
-    /// got it, and this is how long to wait before trying again.
-    pub fn say(&self, said: &Said, now: Instant) -> Result<(), Duration> {
+    /// Pass on what's in `slot`, the newest there is once it's their turn. It's their turn after
+    /// those at this table who came before, and then after the tables that did.
+    pub async fn pass(&self, slot: &Slot) {
+        let _turn = self.there.turn.lock().await;
+        // What only this table waits for holds up no other.
+        while let Some(wait) = self.has_to_wait(slot, false) {
+            sleep(wait).await;
+        }
+        let _turn = self.tables.turn.lock().await;
+        while let Some(wait) = self.has_to_wait(slot, true) {
+            sleep(wait).await;
+        }
+    }
+
+    /// How long what's in `slot` has to wait. If it hasn't, and it's to `go`, it went.
+    fn has_to_wait(&self, slot: &Slot, go: bool) -> Option<Duration> {
+        let mut slot = lock(slot);
+        let wait = self.say(slot.as_ref()?, go, Instant::now()).err();
+        if go && wait.is_none() {
+            *slot = None;
+        }
+        wait
+    }
+
+    /// Whether anybody else is at the table.
+    pub fn has_company(&self) -> bool {
+        lock(&self.there.state).people.len() > 1
+    }
+
+    /// Pass `said` on to whoever it's for, if it's to `go`, or only see whether the table would
+    /// let it. If too much was sent just now, nobody got it, and this is how long to wait
+    /// before trying again.
+    fn say(&self, said: &Said, go: bool, now: Instant) -> Result<(), Duration> {
         let number = self.seat.number;
         let from = Who::Seat(number);
         let (to, heard) = match said {
@@ -266,7 +333,7 @@ impl AtTable {
         };
         let is_now = heard.now_from().is_some();
         let line: Arc<str> = heard.to_line().into();
-        let mut there = lock(&self.there.0);
+        let mut there = lock(&self.there.state);
         let there = &mut *there;
         if !there.people.iter().any(|p| p.id == self.id && p.is_here()) {
             return Ok(());
@@ -286,9 +353,17 @@ impl AtTable {
         if hear_it == 0 {
             return Ok(());
         }
-        if let Some(wait) = there.sends.wait_for(hear_it * line.len(), now) {
+        let bytes = hear_it * line.len();
+        if let Some(wait) = there.sends.until(bytes, now) {
             return Err(wait);
         }
+        if !go {
+            return Ok(());
+        }
+        if let Some(wait) = lock(&self.tables.sends).wait_for(bytes, now) {
+            return Err(wait);
+        }
+        there.sends.take(bytes, now);
         for person in there.people.iter_mut().filter(|p| is_for(p)) {
             let line = line.clone();
             person.hear(|waits| match is_now {
@@ -307,7 +382,7 @@ impl AtTable {
     /// The next of what waits for them, `most` bytes or a single line that is longer. Empty:
     /// nothing does.
     pub fn take(&self, most: usize) -> Vec<Arc<str>> {
-        let mut there = lock(&self.there.0);
+        let mut there = lock(&self.there.state);
         let me = there.people.iter_mut().find(|p| p.id == self.id);
         let me = me.filter(|me| me.is_here());
         me.map(|me| me.waits.take(most)).unwrap_or_default()
@@ -383,12 +458,15 @@ mod tests {
 
         fn says(&self, to: To, json: &str) {
             let m = Message::new(json).unwrap();
-            assert_eq!(self.at.say(&Said::Say { to, m }, Instant::now()), Ok(()));
+            assert_eq!(
+                self.at.say(&Said::Say { to, m }, true, Instant::now()),
+                Ok(())
+            );
         }
 
         fn stands(&self, json: &str) {
             let m = Message::new(json).unwrap();
-            assert_eq!(self.at.say(&Said::Now { m }, Instant::now()), Ok(()));
+            assert_eq!(self.at.say(&Said::Now { m }, true, Instant::now()), Ok(()));
         }
 
         fn over(&self) -> Option<Over> {
@@ -406,7 +484,7 @@ mod tests {
 
     /// Three at one table, who have heard who is there.
     fn three() -> (Arc<Tables>, GameTableId, [Player; 3]) {
-        let (tables, table) = (Tables::new(MOST_TABLES), GameTableId::new());
+        let (tables, table) = (Tables::new(MOST_TABLES, ALL_SEND), GameTableId::new());
         let three = [1, 2, 3].map(|number| comes(&tables, table, number));
         three.iter().for_each(|p| drop(p.at.take(usize::MAX)));
         (tables, table, three)
@@ -481,7 +559,7 @@ mod tests {
 
     #[test]
     fn the_app_is_told_who_is_who() {
-        let (tables, table) = (Tables::new(MOST_TABLES), GameTableId::new());
+        let (tables, table) = (Tables::new(MOST_TABLES, ALL_SEND), GameTableId::new());
         let (a, b) = (comes(&tables, table, 4), comes(&tables, table, 5));
         let heard = b.at.take(usize::MAX);
         assert_eq!(heard.len(), 1);
@@ -562,7 +640,7 @@ mod tests {
 
     #[test]
     fn a_table_sends_only_so_much_in_a_second() {
-        let (tables, table) = (Tables::new(MOST_TABLES), GameTableId::new());
+        let (tables, table) = (Tables::new(MOST_TABLES, ALL_SEND), GameTableId::new());
         let people: Vec<_> = (1..=16).map(|n| comes(&tables, table, n)).collect();
         let m = Message::new(&format!("\"{}\"", "x".repeat(LONGEST_SAY - 2))).unwrap();
         let said = |to| Said::Say { to, m: m.clone() };
@@ -571,22 +649,22 @@ mod tests {
         let fit = TABLE_SENDS / (15 * size);
         let talks = &people[0].at;
         for _ in 0..fit {
-            assert_eq!(talks.say(&said(To::All), start), Ok(()), "just below");
+            assert_eq!(talks.say(&said(To::All), true, start), Ok(()), "just below");
             people.iter().for_each(|p| drop(p.at.take(usize::MAX)));
         }
-        let wait = talks.say(&said(To::All), start).unwrap_err();
+        let wait = talks.say(&said(To::All), true, start).unwrap_err();
         assert!(wait <= Duration::from_secs(1), "{wait:?}");
         assert_eq!(people[1].hears(), [""; 0], "nobody got it");
         // To one it still fits, and to all again after that wait.
-        assert_eq!(talks.say(&said(To::Seat(2)), start), Ok(()));
+        assert_eq!(talks.say(&said(To::Seat(2)), true, start), Ok(()));
         let later = start + wait * 2 + Duration::from_millis(20);
-        assert_eq!(talks.say(&said(To::All), later), Ok(()));
+        assert_eq!(talks.say(&said(To::All), true, later), Ok(()));
         assert_eq!(people[1].hears().len(), 2);
     }
 
     #[test]
     fn only_so_many_tables_have_more_than_one_person() {
-        let tables = Tables::new(2);
+        let tables = Tables::new(2, ALL_SEND);
         let ids = [(); 3].map(|()| GameTableId::new());
         // Alone at one doesn't count.
         let _alone = ids.map(|id| comes(&tables, id, 1));
@@ -614,5 +692,81 @@ mod tests {
         assert_eq!(tables.count(), (1, 1));
         drop(three);
         assert_eq!(tables.count(), (0, 0));
+    }
+
+    /// A message of 16 KB for everybody, while others say small ones without end: how long it
+    /// took. `crowd` and `large` are at the same table, or at two.
+    async fn goes_through(crowd: &[Player], large: &Player) -> Option<Duration> {
+        let slot = |size: usize| {
+            let m = Message::new(&format!("\"{}\"", "x".repeat(size - 2))).unwrap();
+            Mutex::new(Some(Said::Say { to: To::All, m }))
+        };
+        let small = crowd.iter().map(|one| async {
+            loop {
+                one.at.pass(&slot(500)).await;
+                drop(one.at.take(usize::MAX));
+                tokio::task::yield_now().await;
+            }
+        });
+        let start = Instant::now();
+        let one = async {
+            // Whatever could go at once is gone by then.
+            sleep(Duration::from_millis(300)).await;
+            large.at.pass(&slot(LONGEST_SAY)).await;
+        };
+        tokio::select! {
+            _ = futures_util::future::join_all(small) => None,
+            () = one => Some(start.elapsed()),
+            () = sleep(Duration::from_secs(8)) => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn at_a_table_everybody_has_their_turn() {
+        let (tables, table) = (
+            Tables::that_send(2, 64 * 1024, ALL_SEND),
+            GameTableId::new(),
+        );
+        let [large, crowd @ ..] = [1, 2, 3, 4].map(|n| comes(&tables, table, n));
+        let took = goes_through(&crowd, &large).await;
+        assert!(took.is_some_and(|t| t < Duration::from_secs(3)), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn every_table_has_its_turn() {
+        let tables = Tables::that_send(2, TABLE_SENDS, 48 * 1024);
+        let [one, other] = [(); 2].map(|()| GameTableId::new());
+        let crowd = [1, 2, 3].map(|n| comes(&tables, one, n));
+        let [large, _hears, _too] = [1, 2, 3].map(|n| comes(&tables, other, n));
+        let took = goes_through(&crowd, &large).await;
+        assert!(took.is_some_and(|t| t < Duration::from_secs(3)), "{took:?}");
+    }
+
+    #[test]
+    fn all_tables_together_send_only_so_much_in_a_second() {
+        let m = Message::new(&format!("\"{}\"", "x".repeat(LONGEST_SAY - 2))).unwrap();
+        let size = say(1, m.text()).len();
+        let tables = Tables::new(MOST_TABLES, 100 * size + 10);
+        let two = [(); 2].map(|()| {
+            let table = GameTableId::new();
+            [1, 2].map(|n| comes(&tables, table, n))
+        });
+        let start = Instant::now();
+        let said = Said::Say { to: To::All, m };
+        let goes = |n: usize, at| two[n % 2][0].at.say(&said, true, at);
+        for n in 0..100 {
+            assert_eq!(goes(n, start), Ok(()), "just below");
+            drop(two[n % 2][1].at.take(usize::MAX));
+        }
+        for n in 0..2 {
+            assert!(goes(n, start).is_err(), "just above, at either table");
+            assert_eq!(two[n][1].hears(), [""; 0]);
+        }
+        assert_eq!(goes(0, start + Duration::from_millis(50)), Ok(()));
+    }
+
+    #[test]
+    fn the_longest_message_to_a_full_table_fits_in_the_least_a_server_may_send() {
+        const { assert!((LONGEST_SAY + 64) * 15 <= ALL_SEND_LEAST) };
     }
 }
