@@ -195,6 +195,9 @@ body {
   content: "!"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px;
   border: 1.5px solid; border-radius: 50%; font-size: 10px; line-height: 1;
 }
+.beside.next { display: flex; align-items: center; gap: 6px; text-align: left; }
+.beside.next svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--focus); stroke-width: 2; stroke-linecap: round; }
+.beside.next b { color: var(--text); font-weight: 600; }
 .beside.warn { color: var(--warning); }
 .beside.end { color: var(--text); font-weight: 600; }
 .beside.alone { width: 100%; text-align: center; color: var(--muted); }
@@ -219,6 +222,7 @@ body {
 /* The latest at the right once they don't fit, the first at the left until then. */
 #moves span { flex: none; margin-right: auto; }
 #moves strong { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+#moves p { flex: 1; margin: 0; line-height: 16px; white-space: normal; color: var(--soft); }
 #moves b { font-weight: 500; padding: 0 3px; border-radius: 4px; }
 #moves i { font-style: normal; color: var(--muted); }
 #moves .now { background: var(--selected); font-weight: 650; }
@@ -258,10 +262,12 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 .picked { --wide: var(--picked-wide); }
 .ring { --wide: var(--ring-wide); --more: 2; }
 .check { --wide: var(--check-wide); }
+.next { --wide: var(--next-wide); --more: 2; }
 .cursor { --wide: 1.8; }
 .mark { stroke: var(--ink); stroke-width: calc(var(--wide) * 1px); }
 .edge { stroke: var(--edge); stroke-width: calc((var(--wide) + var(--more)) * 1px); }
 .mark.check { stroke: var(--check); }
+.mark.next { stroke: var(--next); stroke-dasharray: 6.5 3.25; stroke-dashoffset: 3.25; }
 .dot { fill: var(--ink); stroke: var(--edge); stroke-width: 1.6; }
 .sign { fill: var(--check); stroke: var(--edge); stroke-width: 1.4; }
 .bang { stroke: #fff; stroke-width: 2; stroke-linecap: round; }
@@ -297,6 +303,7 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 .boards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 6px; }
 .boards button { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px; }
 .boards [aria-checked="true"] { border-color: var(--strong); box-shadow: inset 0 0 0 1px var(--strong); font-weight: 600; }
+.row small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; }
 .sample { width: 36px; height: 36px; border-radius: 5px; flex: none; }
 .row {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px;
@@ -323,7 +330,7 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 
 /* Narrow: the last moves above the buttons, and what's said on a line of its own, which is
    there also when nothing is. */
-@container game (max-width: 440px) and (min-height: 401px) {
+@container game (max-width: 480px) and (min-height: 401px) {
   #layout { --board: min(100cqw - 16px, (100cqh - 256px) * 386 / var(--tall, 375)); width: calc(100cqw - 16px); }
   #foot { flex-wrap: wrap; height: 60px; align-content: flex-start; }
   #moves { flex: 0 0 100%; height: 20px; }
@@ -335,7 +342,7 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
   .says .beside { text-align: left; }
 }
 /* Low: the board and the clocks, the rest beside it. */
-@container game (max-height: 480px) and (min-width: 441px), (max-height: 400px) {
+@container game (max-height: 480px) and (min-width: 481px), (max-height: 400px) {
   #layout {
     --board: min((100cqh - 16px) * 386 / var(--tall, 375), 100cqw - 190px);
     width: calc(100cqw - 16px);

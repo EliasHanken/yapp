@@ -88,6 +88,14 @@ const NOT_DONE = {
   offered_already: "You've offered a draw already",
 };
 
+/** Why a premove is gone. Nothing for whoever took it back. */
+const PREMOVE_GONE = {
+  impossible: "Your premove isn't possible any more",
+  line: "The line was gone. Your premove is taken back",
+  offer: "Your premove is taken back",
+};
+const PREMOVE_IS = "This is played as soon as it's your turn. Esc takes it back.";
+
 function which(moves) {
   return `Which one? ${moves.join(" or ")}`;
 }

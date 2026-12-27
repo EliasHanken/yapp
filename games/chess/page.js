@@ -8,6 +8,7 @@ const board = new Board(
   {
     goals: (name) => state.goals(name),
     put: (from, to) => state.put(from, to),
+    takesBack: (name) => state.takesBack(name),
   },
   () => draw(),
 );
@@ -36,6 +37,9 @@ function face(name) {
   return `<span class="face" style="--hue:${hue}" aria-hidden="true">${safe(first)}</span>`;
 }
 
+const TIMER =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4M12 14l3-3"/><circle cx="12" cy="14" r="8"/></svg>';
+
 const ORDER = "qrbnp";
 
 function player(side, actions) {
@@ -45,8 +49,9 @@ function player(side, actions) {
   // What one took were the other's pieces.
   const pieces = took.map((p) => picture(side === "w" ? p : p.toUpperCase(), "8 5 29 34"));
   const beside = state.beside(side);
+  const strong = beside?.strong ? ` <b>${safe(beside.strong)}</b>` : "";
   const words = beside
-    ? `<span class="beside ${beside.mark}">${safe(beside.text)}</span>`
+    ? `<span class="beside ${beside.mark}">${strong && TIMER}<span>${safe(beside.text)}${strong}</span></span>`
     : "";
   const goes = game.turn === side && !game.over;
   return (
@@ -86,19 +91,23 @@ const EMPTY = {
 
 /** Whether a move was asked about when it was last drawn. */
 let asked = false;
+/** The premove that was told of last. */
+let premove = null;
 
 function draw() {
   const { game } = state;
   const you = game?.you ?? "w";
   const actions = state.actions();
+  const explains = actions.foot.some((action) => action.id === "got_it");
   document.body.classList.toggle("away", state.away && state.where !== "coming");
   if (game) {
     fill(byId("them"), player(other(you), actions.them));
     fill(byId("you"), player(you, actions.you));
     const asks = state.asksMove
-      ? `Play ${safe(state.asksMove.words)}?`
+      ? `${state.mayPremove ? "Next:" : "Play"} ${safe(state.asksMove.words)}?`
       : state.asksToGiveUp && "Give up this game?";
-    fill(byId("moves"), asks ? `<strong>${asks}</strong>` : moveList(state.moves));
+    const says = asks ? `<strong>${asks}</strong>` : explains && `<p>${PREMOVE_IS}</p>`;
+    fill(byId("moves"), says || moveList(state.moves));
   } else {
     const silent = state.silentSince !== null;
     const says = !state.there
@@ -113,7 +122,7 @@ function draw() {
   const more = game
     ? '<button data-act="more" class="more" aria-label="More" aria-haspopup="menu" title="More">⋯</button>'
     : '<button data-act="settings">Settings</button>';
-  const asks = state.asksMove || state.asksToGiveUp;
+  const asks = state.asksMove || state.asksToGiveUp || explains;
   fill(byId("actions"), `${asks || game ? "" : more}${actions.foot.map(button).join("")}${!asks && game ? more : ""}`);
   document.body.dataset.board = state.settings.board;
   // What doesn't fit fades out at the left.
@@ -121,7 +130,7 @@ function draw() {
   const wide = moves.firstElementChild?.offsetWidth > moves.clientWidth;
   moves.classList.toggle("more", wide && !asks);
 
-  const move = state.sent ?? state.asksMove;
+  const move = state.ahead;
   const last = game?.last ?? null;
   const all = state.shown();
   const king = game?.turn === "w" ? "K" : "k";
@@ -130,10 +139,15 @@ function draw() {
     last: move?.from ? move.from + move.to : last,
     still: Boolean(move),
     settings: state.settings,
+    next: state.nextSquares,
     check: game?.check && !move?.from ? nameOf(all.indexOf(king)) : null,
     you,
     label: game ? `The board. ${state.moves.length ? `Last move: ${aloud(state.moves.at(-1))}` : ""}` : "An empty board",
   });
+  if (state.premove !== premove) {
+    tell(state.premove ? `Premove: ${state.premove.words}. Esc takes it back.` : "Your premove is taken back.");
+  }
+  premove = state.premove;
   showChoice();
   if (state.asksMove && !asked) byId("actions").querySelector(".main").focus();
   asked = Boolean(state.asksMove);
@@ -201,14 +215,26 @@ function tell(text) {
   line.textContent = line.textContent === text ? `${text}\u00a0` : text;
 }
 
+let saidPremove = false;
 function tellWhatHappened(what) {
   const { game } = state;
+  // What it says of a premove is in there.
+  premove = state.premove;
   const news = state.news.join(" ");
   if (what === "end") return tell(`${ending(game.end, game.names)}.`);
   if (what !== "move") return news && tell(news);
+  const mine = game.turn !== game.you;
+  // It was said already, with the move before it.
+  if (mine && saidPremove) {
+    saidPremove = false;
+    return news && tell(news);
+  }
   const by = game.turn === game.you ? game.names[at(other(game.you))] : "You";
   const next = game.turn === game.you && !game.over ? ` Your turn, ${clock(state.left(game.you))}.` : "";
-  tell(`${by}: ${aloud(game.said)}.${next}${news && ` ${news}`}`);
+  const also = news && ` ${news}`;
+  saidPremove = Boolean(state.premoved);
+  if (saidPremove) return tell(`${by}: ${aloud(game.said)}.${also} You: ${state.premoved}.`);
+  tell(`${by}: ${aloud(game.said)}.${also}${next}`);
 }
 
 function act(id) {
@@ -246,6 +272,8 @@ document.addEventListener(
 document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
   if (event.target.closest?.("#settings")) return;
+  // It takes a premove back, and does nothing else.
+  if (state.takesBack()) return draw();
   // A right-click by keyboard has no place of its own.
   openMenu(board.svg, event.clientX || event.clientY ? event : null);
 });
@@ -300,13 +328,20 @@ document.addEventListener("keydown", (event) => {
       const next = all.indexOf(document.activeElement) + (step[0] || step[1]);
       all[(next + all.length) % all.length].focus();
       event.preventDefault();
-    } else if (key === "Backspace" || key === "Tab") {
+    } else if (["Backspace", "Tab", "Escape"].includes(key)) {
       state.choose(null);
       closeMenu();
       draw();
       event.preventDefault();
     }
     return;
+  }
+  // In YAPP this key never comes: it takes the keys from the game, and that's noticed below.
+  if (key === "Escape") {
+    if (state.takesBack()) draw();
+    else if (document.querySelector(".menu")) closeMenu();
+    else closeSettings();
+    return event.preventDefault();
   }
   if (key === "s" || key === "S") {
     if (state.choosing) closeSettings();
@@ -336,7 +371,7 @@ document.addEventListener("keydown", (event) => {
     board.enter();
   } else if (key === "Backspace") {
     if (state.typed) state.takeBackLetter();
-    else board.putDown();
+    else if (!state.takesBack()) board.putDown();
     draw();
   } else if (/^[a-hknqrox1-80=+#-]$/i.test(key)) {
     state.type(key);
@@ -364,6 +399,11 @@ function moveInSettings(across, down) {
   }
 }
 
+// Nothing is played while somebody is busy elsewhere, and Esc takes the keys away too.
+addEventListener("blur", () => {
+  if (state.takesBack()) draw();
+});
+
 // Another width: the list of moves may fit now, or no longer.
 addEventListener("resize", draw);
 
@@ -386,7 +426,11 @@ setInterval(tick, 250);
 let seconds = 0;
 setInterval(() => {
   seconds += 1;
-  if (state.passes()) tell("Chess isn't answering. The clocks stand still.");
+  if (state.passes()) {
+    // What became of a premove is said once the bot is back.
+    premove = state.premove;
+    tell("Chess isn't answering. The clocks stand still.");
+  }
   if (seconds % 5 === 0) state.asksAgain();
   // "First move within", and whatever else changes by itself.
   draw();

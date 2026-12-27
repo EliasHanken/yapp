@@ -8,6 +8,8 @@ const ASK_AFTER = 3_000;
 const SILENT_AFTER = 3_000;
 /** A move without an answer for so long may be lost. */
 const LOST_AFTER = 3_000;
+/** What a premove is has been read after so long. */
+const READ_AFTER = 4_000;
 /** The bot away for so long: nobody has to go on. */
 const LONG_AWAY = 10 * 60_000;
 
@@ -47,6 +49,15 @@ class State {
     this.asksToGiveUp = false;
     /** A move to be asked about first: {from, to, becomes, words}, or {typed, words}. */
     this.asksMove = null;
+    /**
+     * The next move, made while the other thinks: {from, to, becomes, words, ply, at}. It's only
+     * here, and nobody hears of it before it's played.
+     */
+    this.premove = null;
+    /** Its words, if the move on its way was one. */
+    this.premoved = "";
+    /** Taken back over a gap, and not said yet. */
+    this.lostPremove = false;
     this.settings = { ...FIRST };
     /** Their page is open. */
     this.choosing = false;
@@ -67,11 +78,15 @@ class State {
     const was = this.there;
     this.there = Boolean(me);
     if (this.there && !was) this.afresh();
-    if (!this.there) Object.assign(this, { sent: null, asksMove: null });
+    if (!this.there) {
+      this.dropPremove("line");
+      Object.assign(this, { sent: null, asksMove: null });
+    }
   }
 
   /** Ask for everything, as a page that has nothing. */
   afresh() {
+    this.dropPremove("line");
     this.sent = null;
     this.heardAt = this.now();
     this.askedAt = this.now();
@@ -109,6 +124,7 @@ class State {
     if (this.settings[name] === value) return;
     this.settings = { ...this.settings, [name]: value };
     this.unsaved = true;
+    if (!this.settings.premoves) this.dropPremove();
   }
 
   backToFirst() {
@@ -126,11 +142,16 @@ class State {
 
   /** No game any more, but `where`. */
   leaves(where) {
+    this.dropPremove();
     Object.assign(this, { where, game: null, moves: [], sent: null, asksMove: null, then: null });
   }
 
   stands(game) {
     const before = this.game;
+    const { premove } = this;
+    // It's only played on a move that arrives as it happens.
+    const next = !game.moves && before && game.ply === before.ply + 1;
+    const same = !game.moves && before && game.ply === before.ply && game.board === before.board;
     if (game.moves) this.moves = game.moves;
     else if (game.ply === this.moves.length + 1) this.moves = [...this.moves, game.said];
     else if (game.ply !== this.moves.length) return void this.afresh() ?? "";
@@ -140,9 +161,19 @@ class State {
     this.seen = false;
     this.then = null;
     this.news = this.changes(before, game);
+    this.premoved = "";
     const moved = !before || before.ply !== game.ply || before.board !== game.board;
     if (moved) {
       Object.assign(this, { sent: null, note: "", becomes: null, asksMove: null });
+    }
+    if (this.lostPremove) this.saysPremoveGone("line");
+    if (premove && game.over) this.dropPremove();
+    else if (premove && game.offer === other(game.you) && before.offer !== game.offer) {
+      this.dropPremove("offer");
+    } else if (premove && next) this.playsPremove();
+    else if (premove && !same) {
+      this.dropPremove("line");
+      this.saysPremoveGone("line");
     }
     // The whole game, and the move isn't in it: it was lost. If it's only late, the bot takes
     // no second one for the same board.
@@ -155,6 +186,54 @@ class State {
     }
     if (game.end && !before?.end) return "end";
     return moved && before && game.ply === before.ply + 1 ? "move" : "";
+  }
+
+  /** It's the player's turn. What the bot lets them play decides. */
+  playsPremove() {
+    const { premove, game } = this;
+    const typed = premove.from + premove.to + (premove.becomes ?? "");
+    if (game.ply !== premove.ply + 1 || !this.myTurn || !game.may.includes(typed)) {
+      return this.dropPremove("impossible");
+    }
+    this.dropPremove();
+    this.plays(premove);
+    this.premoved = premove.words;
+  }
+
+  /** There's none any more. `why` is one of [`PREMOVE_GONE`], if nobody asked for that. */
+  dropPremove(why) {
+    const { premove } = this;
+    this.premove = null;
+    if (!premove) return;
+    if (this.now() - premove.at >= READ_AFTER) this.knowsPremoves();
+    if (why === "line") this.lostPremove = true;
+    else if (why) this.saysPremoveGone(why);
+  }
+
+  saysPremoveGone(why) {
+    this.lostPremove = false;
+    this.note = PREMOVE_GONE[why];
+    this.news.push(`${this.note}.`);
+  }
+
+  /** The player doesn't want it any more. Whether there was one. */
+  takesBack(name = null) {
+    if (!this.premove || (name && this.premove.from !== name)) return false;
+    this.dropPremove();
+    return true;
+  }
+
+  /** Nobody has to be told again. */
+  knowsPremoves() {
+    if (this.settings.knows_premoves) return;
+    this.set("knows_premoves", true);
+    if (!this.choosing) this.closeSettings();
+  }
+
+  get mayPremove() {
+    const { game } = this;
+    const thinks = Boolean(game) && !game.over && !this.away && !this.sent && game.turn !== game.you;
+    return thinks && this.settings.premoves;
   }
 
   /** What others see at a glance: an offer, and whether the other is there. */
@@ -202,6 +281,7 @@ class State {
     if (this.askedAt !== null) {
       if (now - this.askedAt < SILENT_AFTER) return false;
       this.silentSince = now;
+      this.dropPremove("line");
       // The move goes back to the hand.
       Object.assign(this, { sent: null, asksMove: null });
       return true;
@@ -255,6 +335,12 @@ class State {
 
   /** Where the piece on `from` may go. */
   goals(from) {
+    if (this.mayPremove) {
+      const all = squares(this.game.board);
+      const piece = all[place(from)];
+      const mine = piece !== "." && (piece === piece.toUpperCase()) === (this.game.you === "w");
+      return mine ? reach(all, from) : [];
+    }
     if (!this.myTurn) return [];
     const mine = this.game.may.filter((mv) => mv.startsWith(from));
     return [...new Set(mine.map((mv) => mv.slice(2, 4)))];
@@ -263,7 +349,7 @@ class State {
   /** The player puts the piece on `from` on `to`. Whether it goes. */
   put(from, to) {
     if (!this.goals(from).includes(to)) return false;
-    if (this.game.may.some((mv) => mv.startsWith(from + to) && mv.length === 5)) {
+    if (this.isPromotion(from, to)) {
       this.becomes = { from, to };
       if (this.settings.queen) this.choose("q");
       return true;
@@ -272,16 +358,21 @@ class State {
     return true;
   }
 
+  isPromotion(from, to) {
+    if (this.myTurn) return this.game.may.some((mv) => mv.startsWith(from + to) && mv.length === 5);
+    return squares(this.game.board)[place(from)].toLowerCase() === "p" && /[18]/.test(to[1]);
+  }
+
   /** What the pawn becomes: "q", "r", "b" or "n". Nothing: it stays. */
   choose(piece) {
     const { becomes } = this;
     this.becomes = null;
-    if (!becomes || !piece || !this.myTurn) return;
+    if (!becomes || !piece || !(this.myTurn || this.mayPremove)) return;
     if (becomes.typed) this.send(`${becomes.typed}=${piece}`, { typed: becomes.typed });
     else this.means({ ...becomes, becomes: piece });
   }
 
-  /** Played, or asked about first. */
+  /** Played now or as soon as it can be, or asked about first. */
   means(move) {
     this.note = "";
     if (!this.settings.ask_moves) return this.plays(move);
@@ -292,6 +383,14 @@ class State {
 
   plays({ from, to, becomes, typed }) {
     this.asksMove = null;
+    if (this.mayPremove) {
+      const words = moveInWords(squares(this.game.board), from, to, becomes);
+      const move = becomes ? { from, to, becomes } : { from, to };
+      this.dropPremove();
+      this.premove = { ...move, words, ply: this.game.ply, at: this.now() };
+      return;
+    }
+    if (!this.myTurn) return;
     if (typed) this.send(typed, { typed });
     else this.send(from + to + (becomes ?? ""), becomes ? { from, to, becomes } : { from, to });
   }
@@ -319,13 +418,31 @@ class State {
     this.typed = "";
     if (!typed) return;
     if (this.myTurn) this.means({ typed });
+    else if (this.mayPremove) {
+      const read = premoveTyped(squares(this.game.board), this.game.you, typed);
+      if (read.no) this.note = NOT_DONE[read.no];
+      else if (read.which) this.note = which(read.which);
+      else if (read.becomes) this.means(read);
+      else this.put(read.from, read.to);
+    }
     else this.note = NOT_DONE.not_your_turn;
+  }
+
+  /** The move that's on the board before the bot said so. A premove isn't. */
+  get ahead() {
+    return this.sent ?? (this.myTurn ? this.asksMove : null);
+  }
+
+  /** The two squares of the premove, also while it's asked about. */
+  get nextSquares() {
+    const next = this.premove ?? (this.mayPremove ? this.asksMove : null);
+    return next ? [next.from, next.to] : [];
   }
 
   /** How the pieces stand for the player: a move on its way, or asked about, is on the board already. */
   shown() {
     const all = squares(this.game?.board ?? START);
-    const move = this.sent ?? this.asksMove;
+    const move = this.ahead;
     if (move?.from) {
       const { from, to, becomes } = move;
       const piece = all[place(from)];
@@ -374,7 +491,15 @@ class State {
       const label = game.claim === "win" ? "Claim the win" : "End it as a draw";
       them.push({ id: "wait", label: "Wait" }, { id: "claim", label, main: true });
     }
+    if (this.premove && !this.settings.knows_premoves) {
+      const foot = [
+        { id: "got_it", label: "Got it", main: true },
+        { id: "no_premoves", label: "Turn off premoves" },
+      ];
+      return { them, you: [{ id: "back", label: "Take back" }], foot };
+    }
     const you = game.may_call_off ? [{ id: "call_off", label: "Call it off" }] : [];
+    if (this.premove) you.push({ id: "back", label: "Take back" });
     const foot = [
       { id: "offer", label: "Offer a draw", off: !game.may_offer || theirs },
       { id: "ask", label: "Give up" },
@@ -391,6 +516,12 @@ class State {
     else if (id === "ask") this.say("give_up");
     else if (id === "play") this.plays(this.asksMove);
     else if (id === "not") this.asksMove = null;
+    else if (id === "back") this.takesBack();
+    else if (id === "got_it") this.knowsPremoves();
+    else if (id === "no_premoves") {
+      this.set("premoves", false);
+      this.knowsPremoves();
+    }
     else if (id === "go_on") this.asksToGiveUp = false;
     else if (id === "wait") this.waits = true;
     else if (id === "later") this.callsOff = true;
@@ -420,6 +551,7 @@ class State {
     }
     if (mine && this.typed) return { text: this.typed, mark: "typed" };
     if (mine && this.note) return { text: this.note, mark: "warn" };
+    if (mine && this.premove) return { text: "Next:", strong: this.premove.words, mark: "next" };
     if (!mine && game.offer === side) return { text: "Offers a draw", mark: "" };
     if (!mine && game.awaited) return { text: "Not back yet", mark: "warn" };
     if (!mine && game.gone) return { text: "Lost the connection", mark: "warn" };

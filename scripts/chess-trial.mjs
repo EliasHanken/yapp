@@ -7,6 +7,8 @@
 // it's a browser, and there's no YAPP round it. Type into the terminal:
 //   stop    the bot is gone, as when it crashes       start   and back
 //   away    the bot loses its line to the tables      there   and back
+//   2 e5    seat 2 plays e5 in five seconds: time to click back into the other page, since a
+//           premove is taken back as soon as its page loses the keys
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -17,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FILES = [
-  "index.html", "style.css", "words.js", "settings.js", "state.js", "grain.js", "board.js", "page.js",
+  "index.html", "style.css", "words.js", "settings.js", "premoves.js", "state.js", "grain.js", "board.js", "page.js",
 ];
 const KINDS = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
 const POLICY =
@@ -25,7 +27,7 @@ const POLICY =
   "img-src 'self' data:; connect-src 'self'";
 
 /** `keep`: the file the games are in. `program`: the example, if it's built. `log` hears who
- * sits there each time that's said. Answers {port, stop, start, tell, there, close}. */
+ * sits there each time that's said. Answers {port, stop, start, tell, there, plays, close}. */
 export async function trial({ port = 0, keep, program, log = () => {} } = {}) {
   const pages = new Map();
   let bot = null;
@@ -41,7 +43,17 @@ export async function trial({ port = 0, keep, program, log = () => {} } = {}) {
     tell("there");
     people();
   };
-  const hears = (seat, line) => pages.get(seat)?.answer.write(`data: ${line}\n\n`);
+  /** How many half moves were played, as a page heard it last. */
+  let ply = 0;
+  const hears = (seat, line) => {
+    ply = Number(/"ply":(\d+)/.exec(line)?.[1] ?? ply);
+    pages.get(seat)?.answer.write(`data: ${line}\n\n`);
+  };
+  /** A move as that seat's page would send it. */
+  const plays = (seat, typed) => {
+    const line = JSON.stringify({ say: { to: "program", m: { move: { typed, ply } } } });
+    tell({ posted: { seat, line } });
+  };
 
   function start() {
     if (bot) return;
@@ -117,18 +129,20 @@ export async function trial({ port = 0, keep, program, log = () => {} } = {}) {
     server.closeAllConnections();
     server.close();
   };
-  return { port: server.address().port, start, stop, tell, there, close };
+  return { port: server.address().port, start, stop, tell, there, plays, close };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const keep = process.argv[2] ?? join(tmpdir(), `chess-trial-${process.pid}.json`);
   const runs = await trial({ keep });
   const at = (seat, name) => `http://127.0.0.1:${runs.port}/?seat=${seat}&name=${name}`;
-  console.log(`Ada: ${at(1, "Ada")}\nBo:  ${at(2, "Bo")}\nThen: stop, start, away, there`);
+  console.log(`Ada: ${at(1, "Ada")}\nBo:  ${at(2, "Bo")}\nThen: stop, start, away, there, or "2 e5"`);
   createInterface({ input: process.stdin }).on("line", (line) => {
     if (line === "stop") runs.stop();
     else if (line === "start") runs.start();
     else if (line === "away") runs.tell(line);
     else if (line === "there") runs.there();
+    const [, seat, typed] = /^([12]) (\S+)$/.exec(line) ?? [];
+    if (seat) setTimeout(() => runs.plays(Number(seat), typed), 5_000);
   });
 }

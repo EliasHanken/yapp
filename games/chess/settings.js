@@ -19,6 +19,7 @@ const BOARDS = { calm: "Calm", strong: "Strong", warm: "Warm" };
 
 /** What can be switched on and off, in this order. */
 const ROWS = [
+  { name: "premoves", label: "Premoves", more: "Your next move, made while the other thinks" },
   { name: "queen", label: "Always promote to a queen" },
   { name: "ask_to_give_up", label: "Ask before giving up" },
   { name: "ask_moves", label: "Ask before each move" },
@@ -56,9 +57,9 @@ function settingsPage(settings) {
     );
   });
   const rows = ROWS.map(
-    ({ name, label }) =>
+    ({ name, label, more }) =>
       `<button class="row" role="switch" aria-checked="${settings[name]}" data-act="turn:${name}">` +
-      `<span>${label}</span><i class="switch"></i></button>`,
+      `<span>${label}${more ? `<small>${more}</small>` : ""}</span><i class="switch"></i></button>`,
   );
   return (
     '<header><h2>Settings</h2><button data-act="done">Done</button></header>' +

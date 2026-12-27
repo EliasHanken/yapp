@@ -51,7 +51,7 @@ const LOOKS = {
 };
 
 class Board {
-  /** `ask` is what it needs to know: goals(from), put(from, to), mine(square). */
+  /** `ask` is what it needs to know: goals(from), put(from, to), takesBack(from). */
   constructor(ask, changed) {
     Object.assign(this, { ask, changed });
     this.picked = null;
@@ -76,7 +76,7 @@ class Board {
     this.svg.addEventListener("pointercancel", () => this.drop());
   }
 
-  /** `game`: {all, last, check, you, label, still, settings}. */
+  /** `game`: {all, last, check, you, label, still, settings, next}. */
   draw(game) {
     this.game = game;
     const { settings } = game;
@@ -124,6 +124,7 @@ class Board {
             `<path class="bang" d="M${x + 38.5} ${y + 2.6}v4.6M${x + 38.5} ${y + 10}v.1"/>`,
         );
       }
+      if (game.next?.includes(name)) over.push(mark(frame(x, y, 3), "next"));
       if (n === this.cursor) over.push(mark(frame(x, y, 5.5), "cursor"));
     }
     const names = settings.names && [...Array(8).keys()].map((i) => {
@@ -201,6 +202,7 @@ class Board {
   press(name) {
     this.dropped = null;
     if (this.picked && name !== this.picked && this.ask.put(this.picked, name)) this.picked = null;
+    else if (this.ask.takesBack(name)) this.picked = null;
     else this.picked = name !== this.picked && this.ask.goals(name).length ? name : null;
   }
 
