@@ -1,8 +1,10 @@
 //! What games keep, a store for each account and game. A game's own program (`games.program.v1`)
 //! could know somebody again by what its page stored. So a game that has one keeps things apart
 //! for each community, only where you said yes to being known there, and in a new store once you
-//! took that back. As a guest it keeps nothing: the store goes with the window. The game window makes and deletes
-//! them: on a Mac they're the system's, elsewhere a folder. Here is which there are.
+//! took that back. As a guest it keeps nothing: the store goes with the window.
+//!
+//! The game window makes and deletes them: on a Mac they're the system's, elsewhere a folder.
+//! Here is which there are.
 //!
 //! Two names stand for a store: an empty file among the account's own, which goes when the
 //! account signs out or the server takes the game away, and a folder in `game-stores`. A
@@ -136,8 +138,8 @@ fn entries(folder: &Path) -> Result<Vec<(String, std::path::PathBuf)>> {
         .collect()
 }
 
-/// The stores under `stores` that no account here has, and nobody plays with. An error if that can't be told: then
-/// none is forgotten.
+/// The stores under `stores` that no account here has, and nobody plays with. An error if that
+/// can't be told: then none is forgotten.
 fn lost(data_dir: &Path, stores: &Path) -> Result<Vec<StoreId>> {
     let mut lost: Vec<StoreId> = entries(stores)?
         .iter()
