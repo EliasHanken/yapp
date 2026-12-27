@@ -137,6 +137,11 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   void set_recording_silent(bool silent);
   bool recording_silent() const;
 
+  /// YAPP patch: whether playing, or recording, was asked for and not stopped
+  /// since. libwebrtc asks once, and doesn't ask again if that failed.
+  bool playout_asked() const;
+  bool recording_asked() const;
+
   /// Control whether playout goes through Platform ADM speakers.
   ///
   /// When disabled (default), playout uses synthetic mode - remote audio is
@@ -309,6 +314,9 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // State tracking
   bool playing_ RTC_GUARDED_BY(worker_thread_) = false;
   bool recording_ RTC_GUARDED_BY(worker_thread_) = false;
+  // YAPP patch: also after setting it up failed, when the two above stay false
+  bool playout_asked_ RTC_GUARDED_BY(worker_thread_) = false;
+  bool recording_asked_ RTC_GUARDED_BY(worker_thread_) = false;
 
   // Control flags
   // When false (default), recording operations are no-ops (NativeAudioSource mode)

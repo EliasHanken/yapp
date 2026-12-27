@@ -292,6 +292,11 @@ pub mod native {
         fn set_adm_recording_silent(&self, silent: bool);
         /// YAPP patch: whether that's asked for now.
         fn adm_recording_silent(&self) -> bool;
+        /// YAPP patch: whether playing was asked for and not stopped since, also where the
+        /// device couldn't be opened: libwebrtc doesn't try that again by itself.
+        fn adm_playout_asked(&self) -> bool;
+        /// YAPP patch: the same, for recording.
+        fn adm_recording_asked(&self) -> bool;
 
         // ADM playout control
         // When disabled (default), playout uses synthetic mode - remote audio is
@@ -453,6 +458,14 @@ pub mod native {
 
         fn adm_recording_silent(&self) -> bool {
             self.handle.adm_recording_silent()
+        }
+
+        fn adm_playout_asked(&self) -> bool {
+            self.handle.adm_playout_asked()
+        }
+
+        fn adm_recording_asked(&self) -> bool {
+            self.handle.adm_recording_asked()
         }
 
         fn set_adm_playout_enabled(&self, enabled: bool) {

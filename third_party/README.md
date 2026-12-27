@@ -76,6 +76,10 @@ webrtc-sys (C++ glue and its cxx bridges):
   in its list, and once it failed to open a device it holds none and refuses to start
   until one is set again. For a device that went away under a call
   (`crates/media-livekit/src/lost.rs`). They say no on other systems.
+- `adm_proxy.{h,cpp}`, `audio_device_controller.{h,cpp,rs}`: `adm_playout_asked` and
+  `adm_recording_asked`, whether libwebrtc asked to play or record and didn't stop since.
+  It asks once: where the device can't be opened then, nothing else tells that from one
+  that isn't in use. For the same `lost.rs`.
 - `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
   after its lock. Upstream does so under it, and if it's then the last to hold one, it
   waits for the signaling thread, which may be waiting for that lock: the call stood still
@@ -116,6 +120,7 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::set_adm_recording_silent(bool)` and `adm_recording_silent()`.
 - `PeerConnectionFactoryExt::set_playout_device_to_default()` and
   `set_recording_device_to_default()`.
+- `PeerConnectionFactoryExt::adm_playout_asked()` and `adm_recording_asked()`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
 - `native::capture_processing::frames_captured()` and

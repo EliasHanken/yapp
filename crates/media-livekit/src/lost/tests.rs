@@ -15,6 +15,8 @@ struct Pretend {
     picked: Option<&'static str>,
     gone: HashMap<String, u64>,
     set_up: bool,
+    /// libwebrtc asked for it, whether or not it could be opened.
+    meant: bool,
     /// The device sound really goes through.
     sounds_on: Option<&'static str>,
     /// Pieces of sound that went through, as many as in half a second between two looks.
@@ -40,11 +42,20 @@ impl Computer {
         self.0.lock().unwrap()
     }
 
-    /// libwebrtc starts it by itself, as for a call's first voice.
+    /// libwebrtc starts it by itself, as for a call's first voice or as you unmute. Where
+    /// there is no device, that fails, and it isn't tried again.
     fn starts(&self) {
         let mut is = self.is();
-        is.set_up = true;
+        is.meant = true;
         is.sounds_on = is.wanted();
+        is.set_up = is.sounds_on.is_some();
+    }
+
+    fn is_muted(&self) {
+        let mut is = self.is();
+        is.meant = false;
+        is.set_up = false;
+        is.sounds_on = None;
     }
 
     fn goes(&self, device: &str) {
@@ -96,6 +107,10 @@ impl Endpoint for Computer {
 
     fn runs(&mut self) -> bool {
         self.is().set_up
+    }
+
+    fn meant(&mut self) -> bool {
+        self.is().meant
     }
 
     fn through(&mut self) -> u64 {
@@ -348,9 +363,64 @@ fn one_muted_before_the_next_try_is_left_alone() {
     for _ in 0..STILL {
         reviver.look();
     }
-    computer.is().set_up = false;
+    computer.is_muted();
     for _ in 0..100 {
         assert_eq!(reviver.look(), None);
     }
     assert_eq!(computer.restarts(), 3);
+}
+
+/// Muted as the headset goes, and unmuted before it's back: there was nothing to open then.
+#[test]
+fn a_headset_that_was_away_as_you_unmuted_is_opened_when_its_back() {
+    let computer = Computer::with(&[LAPTOP, AIRPODS]);
+    computer.is().picked = Some(AIRPODS);
+    let mut reviver = call_on(&computer);
+    computer.is_muted();
+    computer.goes(AIRPODS);
+    assert_eq!(reviver.look(), None);
+    computer.starts();
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.restarts(), 0, "nothing to start it on");
+    computer.comes_back(AIRPODS);
+    assert_eq!(computer.sounds_on(), None, "it doesn't come back by itself");
+    assert_eq!(reviver.look(), None);
+    assert_eq!(computer.sounds_on(), Some(AIRPODS));
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.restarts(), 1);
+}
+
+/// The call had nothing to open from its start.
+#[test]
+fn a_headset_that_comes_after_you_joined_is_opened() {
+    let computer = Computer::with(&[]);
+    let mut reviver = call_on(&computer);
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    computer.comes_back(AIRPODS);
+    assert_eq!(reviver.look(), None);
+    assert_eq!(computer.sounds_on(), Some(AIRPODS));
+}
+
+#[test]
+fn one_muted_again_before_the_headset_is_back_stays_closed() {
+    let computer = Computer::with(&[AIRPODS]);
+    let mut reviver = call_on(&computer);
+    computer.is_muted();
+    computer.goes(AIRPODS);
+    computer.starts();
+    for _ in 0..100 {
+        reviver.look();
+    }
+    computer.is_muted();
+    computer.comes_back(AIRPODS);
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.restarts(), 0);
 }

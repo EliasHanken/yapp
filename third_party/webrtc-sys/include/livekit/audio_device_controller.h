@@ -74,6 +74,8 @@ class AudioDeviceController {
   // YAPP patch: silence in place of the microphone, whose device stays closed
   void set_adm_recording_silent(bool silent) const;
   bool adm_recording_silent() const;
+  bool adm_playout_asked() const;
+  bool adm_recording_asked() const;
 
   // ADM playout control
   void set_adm_playout_enabled(bool enabled) const;

@@ -369,6 +369,17 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().adm_recording_silent()
     }
 
+    /// YAPP patch: whether playing was asked for and not stopped since, also where the
+    /// device couldn't be opened: libwebrtc doesn't try that again by itself.
+    pub fn adm_playout_asked(&self) -> bool {
+        self.sys_handle.audio_device().adm_playout_asked()
+    }
+
+    /// YAPP patch: [`Self::adm_playout_asked`], for recording.
+    pub fn adm_recording_asked(&self) -> bool {
+        self.sys_handle.audio_device().adm_recording_asked()
+    }
+
     /// Control whether ADM playout (speakers) is enabled.
     ///
     /// When disabled (default), playout uses synthetic mode - remote audio is

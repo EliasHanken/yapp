@@ -282,6 +282,22 @@ bool AdmProxy::recording_silent() const {
   });
 }
 
+// YAPP patch
+bool AdmProxy::playout_asked() const {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return playout_asked_;
+  });
+}
+
+// YAPP patch
+bool AdmProxy::recording_asked() const {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return recording_asked_;
+  });
+}
+
 void AdmProxy::set_playout_enabled(bool enabled) {
   RunOnWorker([this, enabled] {
     RTC_DCHECK_RUN_ON(worker_thread_);
@@ -494,6 +510,7 @@ int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
 int32_t AdmProxy::InitPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    playout_asked_ = true;  // YAPP patch
     if (IsPlatformPlayoutActive()) {
       return platform_adm_->InitPlayout();
     }
@@ -530,6 +547,7 @@ int32_t AdmProxy::RecordingIsAvailable(bool* available) {
 int32_t AdmProxy::InitRecording() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    recording_asked_ = true;  // YAPP patch
     auto* adm = RecordingAdm();
     if (!adm) {
       // Recording not available (no platform ADM or recording disabled)
@@ -554,6 +572,7 @@ bool AdmProxy::RecordingIsInitialized() const {
 int32_t AdmProxy::StartPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    playout_asked_ = true;  // YAPP patch
     playing_ = true;
 
     if (IsPlatformPlayoutActive()) {
@@ -570,6 +589,7 @@ int32_t AdmProxy::StartPlayout() {
 int32_t AdmProxy::StopPlayout() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    playout_asked_ = false;  // YAPP patch
     playing_ = false;
 
     // Stop both ADMs
@@ -596,6 +616,7 @@ bool AdmProxy::Playing() const {
 int32_t AdmProxy::StartRecording() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    recording_asked_ = true;  // YAPP patch
     auto* adm = RecordingAdm();
     if (!adm) {
       // Recording not available - return success to avoid breaking WebRTC
@@ -609,6 +630,7 @@ int32_t AdmProxy::StartRecording() {
 int32_t AdmProxy::StopRecording() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    recording_asked_ = false;  // YAPP patch
     recording_ = false;
 
     auto* adm = RecordingAdm();

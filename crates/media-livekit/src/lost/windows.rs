@@ -198,6 +198,10 @@ impl Endpoint for OnWindows<'_> {
         devices::runs(self.kind)
     }
 
+    fn meant(&mut self) -> bool {
+        devices::meant(self.kind)
+    }
+
     fn through(&mut self) -> u64 {
         match self.kind {
             DeviceKind::Input => capture_processing::frames_captured(),

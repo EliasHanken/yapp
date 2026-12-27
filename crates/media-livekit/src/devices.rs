@@ -94,6 +94,18 @@ pub(crate) fn runs(kind: DeviceKind) -> bool {
     }
 }
 
+/// Whether libwebrtc asked for `kind` and hasn't stopped it since, also where it couldn't be
+/// opened ([`runs`] says no then). Not a microphone that's muted.
+#[cfg(target_os = "windows")]
+pub(crate) fn meant(kind: DeviceKind) -> bool {
+    let runtime = LkRuntime::instance();
+    let factory = runtime.pc_factory();
+    match kind {
+        DeviceKind::Input => factory.adm_recording_asked() && !factory.adm_recording_silent(),
+        DeviceKind::Output => factory.adm_playout_asked(),
+    }
+}
+
 /// What the device is called that carries the sound of a program you share on macOS
 /// (`crate::capture`'s `mac_programs`). Only this app sees it, but there it's among the
 /// microphones: it's left out of the lists by this name.

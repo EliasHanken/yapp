@@ -13,6 +13,9 @@
 //! - It opens the default device as it is then, and doesn't follow it to another.
 //! - Once it failed to open a device it holds none, and refuses to start until one is
 //!   set again. So each restart sets it, also when it's the default.
+//! - It opens a device once, when the first voice comes or you unmute, and doesn't try
+//!   again if that fails (`audio/audio_state.cc`): unmute while the headset is away, and
+//!   nobody heard you once it was back.
 //! - Both threads also end when the device says nothing for half a second
 //!   (`WAIT_TIMEOUT`), or closes the stream, though it never went away. A Bluetooth headset
 //!   likely does that as it changes between its mode for music and the one for calls, which
@@ -25,8 +28,9 @@
 //! it was opened on, or when that one has been away meanwhile ([`Reviver`]). Windows says
 //! when a device goes, so one that was back before the next look counts too. While there is
 //! no such device, nothing is tried. It also starts one again that says it runs while no
-//! sound has gone through it for [`STILL`] looks, whatever the reason. A restart that fails
-//! is told to client-core once ([`CallEvent::DeviceRestarted`]) and tried again, as in
+//! sound has gone through it for [`STILL`] looks, whatever the reason, and one that was to
+//! run and doesn't ([`Endpoint::meant`]) after as many. A restart that fails is told to
+//! client-core once ([`CallEvent::DeviceRestarted`]) and tried again, as in
 //! [`crate::playout`].
 //!
 //! With no pick, the call moves to whatever is Windows' default for calls meanwhile, such
@@ -47,7 +51,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{Watching, watch};
 
-/// How many looks in a row nothing may go through a device that runs before it's started
+/// How many looks in a row nothing may go through a device that is to run before it's started
 /// again: over a second. libwebrtc's threads give up after half a second without a word
 /// from the device, and a start can take a while with a Bluetooth headset.
 const STILL: u32 = 3;
@@ -62,6 +66,9 @@ pub(crate) trait Endpoint {
     fn times_gone(&mut self, id: &str) -> u64;
     /// Whether libwebrtc has it set up. It says so of one that stopped by itself, too.
     fn runs(&mut self) -> bool;
+    /// Whether libwebrtc asked for it and hasn't stopped it since. If it doesn't run then,
+    /// it couldn't be opened, and libwebrtc doesn't try again.
+    fn meant(&mut self) -> bool;
     /// How much sound has gone through it, silence included: it grows while its thread lives.
     fn through(&mut self) -> u64;
     /// How a switch by the person went, if there was one since this was last asked.
@@ -88,7 +95,7 @@ pub(crate) struct Reviver<E> {
     backoff: Backoff,
     /// How much sound had gone through it at the last look.
     through: u64,
-    /// Looks in a row at which it ran and no more had.
+    /// Looks in a row at which it was to run and no more had.
     still: u32,
     /// What there was at the last look: something new is a new chance.
     seen: Option<On>,
@@ -146,9 +153,11 @@ impl<E: Endpoint> Reviver<E> {
         if !self.owed {
             if !self.endpoint.runs() {
                 // It opens what is there when it starts.
-                self.on = now;
-                self.still = 0;
-                return None;
+                self.on.clone_from(&now);
+                if !self.endpoint.meant() {
+                    self.still = 0;
+                    return None;
+                }
             }
             if now == self.on && self.still < STILL {
                 return None;

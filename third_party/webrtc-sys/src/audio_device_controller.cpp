@@ -279,6 +279,16 @@ bool AudioDeviceController::adm_recording_silent() const {
   return adm_proxy_->recording_silent();
 }
 
+// YAPP patch
+bool AudioDeviceController::adm_playout_asked() const {
+  return adm_proxy_->playout_asked();
+}
+
+// YAPP patch
+bool AudioDeviceController::adm_recording_asked() const {
+  return adm_proxy_->recording_asked();
+}
+
 void AudioDeviceController::set_adm_playout_enabled(bool enabled) const {
   adm_proxy_->set_playout_enabled(enabled);
 }

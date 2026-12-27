@@ -249,3 +249,20 @@ fn lets_go_while_looked_up(factory: &PeerConnectionFactory, receiver: &RtpReceiv
     });
     peer.close();
 }
+
+/// How a device that couldn't be opened is told from one that isn't in use: this factory has
+/// no microphone.
+#[test]
+fn what_was_asked_for_is_known_until_its_stopped_though_it_doesnt_run() {
+    let factory = PeerConnectionFactory::default();
+    let asked = || (factory.adm_playout_asked(), factory.adm_recording_asked());
+    assert_eq!(asked(), (false, false));
+    factory.init_recording();
+    assert!(!factory.recording_is_initialized());
+    assert_eq!(asked(), (false, true));
+    factory.init_playout();
+    assert_eq!(asked(), (true, true));
+    factory.stop_recording();
+    factory.stop_playout();
+    assert_eq!(asked(), (false, false));
+}
