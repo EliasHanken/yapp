@@ -336,6 +336,39 @@ fn signed_out_while_the_window_is_away_the_icon_says_so(cx: &mut TestAppContext)
     assert!(!clock.closes(), "closing quits");
 }
 
+/// Windows starts YAPP, before anyone's chat is there.
+#[gpui::test]
+fn started_by_windows_the_window_stays_away_only_with_an_icon_to_open_it(cx: &mut TestAppContext) {
+    let begins = |clock: &mut ByTheClock<'_>| {
+        clock.asked.borrow_mut().window_hidden = true;
+        assert!(clock.o.cx.update(|_, cx| begin_away(cx)));
+    };
+    let mut clock = at_home(cx);
+    begins(&mut clock);
+    for _ in 0..2 * MISSING {
+        clock.after(LOOK_EVERY);
+    }
+    assert!(clock.is_away());
+    assert!(clock.notified().is_empty(), "nobody closed anything");
+    clock.told(Told::Pressed(Press::Open));
+    assert!(!clock.is_away());
+
+    begins(&mut clock);
+    clock.o.cx.update(|_, cx| chosen(false, cx));
+    clock.o.cx.run_until_parked();
+    assert!(!clock.is_away(), "it was chosen that YAPP doesn't stay");
+    assert!(clock.asked.borrow().in_front, "as any app that starts");
+
+    clock.o.cx.update(|_, cx| chosen(true, cx));
+    clock.asked.borrow_mut().lost = true;
+    begins(&mut clock);
+    for _ in 0..MISSING {
+        assert!(clock.is_away());
+        clock.after(LOOK_EVERY);
+    }
+    assert!(!clock.is_away(), "no icon came");
+}
+
 /// You opened the menu in one call, and are in another by the time you choose.
 #[gpui::test]
 fn the_menu_is_about_the_call_it_was_opened_in(cx: &mut TestAppContext) {

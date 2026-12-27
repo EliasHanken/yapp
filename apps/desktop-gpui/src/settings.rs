@@ -424,6 +424,8 @@ impl SettingsPanel {
             // Its tab shows once the page knows a workspace allows AI tools.
             subs.push(cx.observe(page, |_, _, cx| cx.notify()));
         }
+        // It may have been turned off in Windows since.
+        crate::startup::look(cx);
         let voice = voice::VoicePage::new(theme, cx);
         let video = cx.new(|cx| video::VideoPage::new(rt.clone(), client.clone(), theme, cx));
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
@@ -1601,6 +1603,53 @@ mod tests {
                 crate::form::testing::run_jobs_until(&rt, cx, |_| client.stay_prefs().on == on);
             assert!(kept, "{on}");
         }
+    }
+
+    #[gpui::test]
+    fn starting_with_windows_is_off_until_chosen_and_stays_off_if_windows_says_so(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Notifications);
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let mut nodes = tree.nodes.iter();
+            let node = nodes.find(|n| {
+                n.label
+                    .as_ref()
+                    .is_some_and(|l| l.starts_with(find::STARTS))
+            })?;
+            Some((node.label.clone()?, node.toggled.as_deref() == Some("True")))
+        };
+        let choose = |on, view: &Entity<SettingsPanel>, cx: &mut VisualTestContext| {
+            view.update(cx, |panel, cx| panel.choose_to_start(on, cx));
+            redraw(view, cx);
+        };
+        assert_eq!(row(cx), None, "nothing to choose where it can't");
+        let list = cx.update(|_, cx| crate::startup::tests::pretend(cx));
+        redraw(&view, cx);
+        assert_eq!(row(cx).map(|r| r.1), Some(false));
+        choose(true, &view, cx);
+        assert!(list.on.get());
+        assert_eq!(row(cx).map(|r| r.1), Some(true));
+
+        list.off_in_windows.set(true);
+        cx.update(|_, cx| crate::startup::look(cx));
+        redraw(&view, cx);
+        let (says, on) = row(cx).expect("still there");
+        assert!(
+            says.contains("You turned this off in Windows") && !on,
+            "{says}"
+        );
+
+        list.off_in_windows.set(false);
+        list.refuses.set(true);
+        cx.update(|_, cx| crate::startup::look(cx));
+        redraw(&view, cx);
+        choose(true, &view, cx);
+        assert!(has_label(
+            cx,
+            "Couldn't change what starts with Windows: no"
+        ));
     }
 
     #[gpui::test]

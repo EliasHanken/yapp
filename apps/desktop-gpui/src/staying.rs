@@ -219,6 +219,8 @@ struct Staying {
     shown: Option<Shows>,
     /// The window is away, and this sees to it that it can come back.
     away: Option<Task<()>>,
+    /// Nobody has seen the window yet: Windows started YAPP.
+    unseen: bool,
     _told: Task<()>,
 }
 
@@ -271,6 +273,7 @@ fn begin(taskbar: Rc<dyn Taskbar>, mut told: mpsc::UnboundedReceiver<Told>, cx: 
         chat: None,
         shown: None,
         away: None,
+        unseen: false,
         _told: listening,
     });
     cx.on_app_quit(|cx| {
@@ -359,6 +362,11 @@ fn refresh(cx: &mut App) {
         ..Shows::default()
     };
     let shows = on.then(|| shell.map_or_else(signed_out, |s| s.read(cx).by_the_clock()));
+    if shows.is_none() && cx.global::<Staying>().away.is_some() {
+        // Signed out at the start, or it was chosen that YAPP doesn't stay. Later, as whoever
+        // says so may have the window in hand.
+        cx.defer(come_back);
+    }
     if cx.global::<Staying>().shown == shows {
         return;
     }
@@ -426,6 +434,19 @@ fn goes(window: &Window, cx: &mut App) -> bool {
     true
 }
 
+/// Windows starts YAPP: its window, which isn't open yet, is away from the start. It comes
+/// as soon as it's known that nobody is signed in or that YAPP doesn't stay, and also if the
+/// icon doesn't appear in time. Whether it's away: not where there can be no icon.
+pub(crate) fn begin_away(cx: &mut App) -> bool {
+    let Some(taskbar) = cx.try_global::<Staying>().map(|s| s.taskbar.clone()) else {
+        return false;
+    };
+    let watched = watch(taskbar, cx);
+    let staying = cx.global_mut::<Staying>();
+    (staying.away, staying.unseen) = (Some(watched), true);
+    true
+}
+
 /// Have the window come back once the icon is gone for good.
 fn watch(taskbar: Rc<dyn Taskbar>, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
@@ -457,10 +478,14 @@ fn come_back(cx: &mut App) {
     if staying.away.take().is_none() {
         return;
     }
-    log::warn!("the icon by the clock is gone, so the window is back");
+    log::warn!("no icon by the clock to come back from, so the window is back");
     let taskbar = staying.taskbar.clone();
+    // The first time it opens as any app does. GPUI gives it its size only with the keys.
+    let in_front = std::mem::take(&mut staying.unseen);
     if let Some(main) = lifecycle::main_window(cx) {
-        let _ = main.update(cx, |_, window, cx| taskbar.show_window(window, false, cx));
+        let _ = main.update(cx, |_, window, cx| {
+            taskbar.show_window(window, in_front, cx)
+        });
     }
 }
 
@@ -470,7 +495,7 @@ pub(crate) fn come_forward(window: &mut Window, cx: &mut App) {
         return window.activate_window();
     }
     let staying = cx.global_mut::<Staying>();
-    staying.away = None;
+    (staying.away, staying.unseen) = (None, false);
     let taskbar = staying.taskbar.clone();
     taskbar.show_window(window, true, cx);
 }

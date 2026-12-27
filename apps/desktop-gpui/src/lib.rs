@@ -216,6 +216,7 @@ mod small_moves;
 mod soundboard;
 mod sounds;
 mod stage;
+mod startup;
 mod status;
 mod status_sentence;
 mod staying;
@@ -367,6 +368,7 @@ pub fn run() {
         }
         screen_lock::watch(cx);
         staying::start(cx);
+        startup::install(cx);
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
@@ -376,6 +378,8 @@ pub fn run() {
             games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
+        // Started by Windows, it goes straight to its icon, if it can come back from there.
+        let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
@@ -383,6 +387,7 @@ pub fn run() {
                 window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
                 display_id,
                 focus: true,
+                show: shows,
                 ..Default::default()
             },
             move |window, cx| {
@@ -396,7 +401,9 @@ pub fn run() {
             }
         })
         .detach();
-        cx.activate(true);
+        if shows {
+            cx.activate(true);
+        }
     });
     drop(rt);
 }
