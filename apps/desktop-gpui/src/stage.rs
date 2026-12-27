@@ -1,25 +1,27 @@
 //! The call stage (M2a slice 8, Workbench look #169): an open conversation's call, at
 //! the top of the main area above its messages. One tile for everything in it, all of one
-//! shape and as large as the room allows (`stage/tile_size.rs`): a person's face with the
-//! speaking ring, or their camera in its place (`camera_view.rs`); others' screen shares
-//! and your own (`watching.rs`); shared terminals; and, faded, whoever in the conversation
-//! isn't in the call yet (`ringing`). The tiles of your own call keep their order, so
-//! whoever comes stands last (`stage/order.rs`). The call's controls are under them
+//! shape and as large as the room allows (`stage/tile_size.rs`), or twice that where you made
+//! it bigger: a person's face with the speaking ring, or their camera in its place
+//! (`camera_view.rs`); others' screen shares and your own (`watching.rs`); shared terminals;
+//! and, faded, whoever in the conversation isn't in the call yet (`ringing`). The tiles of
+//! your own call keep their order, so whoever comes stands last (`stage/order.rs`), and you
+//! can arrange them yourself (`stage/moving.rs`). The call's controls are under them
 //! (`call_controls.rs`); before you join, who's in it and Join. It folds down to a strip of
 //! faces. After the name, a tile has small signs of what isn't as usual (`stage/signs.rs`),
-//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small marker for when you're
-//! looking elsewhere.
+//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small
+//! marker for when you're looking elsewhere.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    container_query, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Render, Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
-use yapp_client_core::call::CallState;
+use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -27,26 +29,37 @@ use crate::call_controls::BarPlace;
 use crate::call_delay::{self, Connection, StageFigures, connection_words};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
+use crate::person_menu::MenuPlace;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
 use crate::theme::Theme;
+use crate::ui::in_view::{follow, in_view};
 use crate::voice::speaking_ring;
-use crate::watching::ShareTile;
 
+mod arrange;
+mod kinds;
+mod large;
+mod moving;
 mod order;
 mod ringing;
+mod shared_tile;
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 mod shown_size;
 mod signs;
+mod tile_menu;
 mod tile_size;
 
-use order::{Order, Stands};
+use arrange::LaidOut;
+pub(crate) use kinds::{TileAction, TileId};
+use moving::Arranging;
+use order::Order;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
 use shown_size::{Next, ShownSize};
 use signs::Sign;
+pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
 #[cfg(test)]
 pub(crate) use tile_size::SMALLEST_TERMINAL;
 pub(crate) use tile_size::{Detail, TileSize, chat_floor};
@@ -107,10 +120,27 @@ pub(crate) struct Standing {
     /// How much of the window's height it takes once you've dragged its edge (`None`: the
     /// usual share), kept on this computer.
     share: Option<f32>,
+    /// Where you want the chat of your call, once you've chosen (`chat_place.rs`); kept on
+    /// this computer too.
+    pub(crate) chat: Option<ChatPlace>,
+    /// Something in the chat is wanted though a call has its room: it's there for now.
+    pub(crate) chat_asked_for: bool,
+    /// The others' tiles are drawn along something large (`stage/large.rs`), and these
+    /// people's aren't scrolled out of sight there.
+    strip: Option<Vec<UserId>>,
+    /// How far that strip is scrolled.
+    strip_scroll: ScrollHandle,
+    /// And the tiles, where a crowd doesn't fit.
+    crowd_scroll: ScrollHandle,
     /// How many columns the tiles stood in last, which stay at a border.
     columns: Option<usize>,
     /// The order of your call's tiles.
     order: Order,
+    /// And how you arrange them.
+    arranging: Arranging,
+    /// What the keys are on when they're on a tile. Kept, as the tiles aren't drawn while
+    /// one is large, and the keys go back to it.
+    keys: HashMap<TileId, FocusHandle>,
     /// How big a tile of your call is, as told to what sends its picture.
     pub(crate) shown: ShownSize,
     /// Looks at the size again once it has rested.
@@ -118,14 +148,69 @@ pub(crate) struct Standing {
 }
 
 impl Standing {
-    /// `share` is what was kept of the stage's height.
-    pub(crate) fn new(share: Option<f32>) -> Self {
+    /// `share` is what was kept of the stage's height, `chat` of where the chat
+    /// goes, and `rooms` of how their tiles stood.
+    pub(crate) fn new(share: Option<f32>, chat: Option<ChatPlace>, rooms: ArrangedRooms) -> Self {
         Standing {
             share,
+            chat,
+            chat_asked_for: false,
+            strip: None,
+            strip_scroll: ScrollHandle::new(),
+            crowd_scroll: ScrollHandle::new(),
             columns: None,
             order: Order::default(),
+            arranging: Arranging::new(rooms),
+            keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
+        }
+    }
+
+    /// Whether the others' tiles are drawn along something large.
+    pub(crate) fn has_strip(&self) -> bool {
+        self.strip.is_some()
+    }
+
+    /// Whose tiles are in sight there; `None` where there are none.
+    pub(crate) fn seen_along(&self) -> Option<&[UserId]> {
+        self.strip.as_deref()
+    }
+
+    /// You watch the share `id` from now on: its tile is bigger by itself.
+    fn watched(&mut self, id: TileId) {
+        self.order.watch(id);
+    }
+
+    /// Only the shares of `users` are still watched.
+    pub(crate) fn only_watched(&mut self, users: &HashSet<UserId>) {
+        (self.order).only_watched(|id| matches!(id, TileId::Share(user) if users.contains(&user)));
+    }
+
+    /// The tiles are these now.
+    fn keep_keys(&mut self, ids: &[TileId], cx: &App) {
+        self.keys.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.keys.entry(*id).or_insert_with(|| cx.focus_handle());
+        }
+    }
+
+    /// The tile that has `keys`.
+    pub(crate) fn tile_with(&self, keys: &FocusHandle) -> Option<TileId> {
+        let mut tiles = self.keys.iter();
+        tiles.find(|(_, tile)| *tile == keys).map(|(id, _)| *id)
+    }
+
+    /// What has the keys while they're on the tile `id`.
+    pub(crate) fn keys_of(&self, id: TileId) -> Option<FocusHandle> {
+        self.keys.get(&id).cloned()
+    }
+
+    /// `drawn`, the tile `id`, has its own; Tab goes to it if it's the stage's stop.
+    pub(crate) fn with_keys(&self, drawn: Stateful<Div>, id: TileId) -> Stateful<Div> {
+        match self.keys.get(&id) {
+            Some(keys) => drawn.track_focus(&keys.clone().tab_stop(self.is_stop(id))),
+            None => drawn,
         }
     }
 }
@@ -160,32 +245,20 @@ struct Tile {
 /// What has a tile.
 #[derive(Debug, Clone)]
 enum OnStage {
-    Share(ShareTile),
-    Terminal(UserId),
+    /// A screen, a window or a terminal.
+    Shared(TileId),
     Person(VoiceStateDto),
     /// Someone in the conversation who isn't in its call.
     Ghost(UserId, Ghost),
 }
 
 impl OnStage {
-    /// What it's known by, wherever it stands.
-    fn stands(&self) -> Stands {
+    fn id(&self) -> TileId {
         match self {
-            OnStage::Share(tile) => Stands::Share(tile.user),
-            OnStage::Terminal(user) => Stands::Terminal(*user),
-            OnStage::Person(state) => Stands::Person(state.user_id),
-            OnStage::Ghost(user, _) => Stands::Person(*user),
+            OnStage::Shared(id) => *id,
+            OnStage::Person(state) => TileId::Person(state.user_id),
+            OnStage::Ghost(user, _) => TileId::Person(*user),
         }
-    }
-
-    /// The name its place is kept under, for the glide to it.
-    fn place_id(&self) -> SharedString {
-        let (kind, user) = match self.stands() {
-            Stands::Share(user) => ("share", user),
-            Stands::Terminal(user) => ("terminal", user),
-            Stands::Person(user) => ("person", user),
-        };
-        SharedString::from(format!("stage-place-{kind}-{user}"))
     }
 }
 
@@ -267,15 +340,20 @@ pub(crate) fn tile_label(size: TileSize, t: &Theme) -> Div {
 }
 
 impl Shell {
-    /// The open conversation's stage, if it has one (see [`stage_mode`]).
+    /// The open conversation's stage, if it has one (see [`stage_mode`]). `fills` says that
+    /// the chat isn't under it: all the room is its.
     pub(crate) fn render_stage(
         &mut self,
+        fills: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.fixture {
             return None;
         }
+        self.stage_look.strip = None;
+        self.stage_look.follow_keys(window, cx);
+        self.stage_look.not_laid_out();
         let channel = self.channel?;
         let yours = self.client.voice_here();
         self.stage_look.order.keep_for(yours);
@@ -293,12 +371,8 @@ impl Shell {
         let people = self.client.voice_in(channel);
         let mode = stage_mode(voice_room, here, !people.is_empty())?;
         // Others' shares are watched from inside the call only.
-        let shares = match mode {
-            StageMode::Live => self.share_tiles_in(&people),
-            StageMode::Preview => Vec::new(),
-        };
-        let terminals = match mode {
-            StageMode::Live => self.terminal_tiles_in(&people),
+        let shared = match mode {
+            StageMode::Live => self.shared_tiles_in(&people),
             StageMode::Preview => Vec::new(),
         };
         let t = self.theme;
@@ -357,62 +431,23 @@ impl Shell {
                     cx,
                 )),
             false => {
-                let tall = f32::from(window.viewport_size().height);
-                let share = self.stage_look.share.unwrap_or(STAGE_SHARE);
-                // What it asks for: it gives way to the chat's floor (`shell.rs`), which
-                // gives way in turn once this is as short as it gets.
-                stage
-                    .h(px(stage_height(share, tall)))
-                    .min_h(px(STAGE_MIN))
-                    .flex_shrink(GIVES_WAY)
-                    .relative()
-                    // Drag its bottom edge to resize it; its share of the window is kept on
-                    // this computer.
-                    .on_drag_move(
-                        cx.listener(|this, e: &DragMoveEvent<StageDrag>, window, cx| {
-                            let wanted = f32::from(e.event.position.y - e.bounds.top());
-                            let tall = f32::from(window.viewport_size().height);
-                            this.drag_stage_to(stage_share(wanted, tall), cx);
-                        }),
-                    )
-                    .child(
-                        // The grab handle: a small bar at the bottom edge that shows it can be
-                        // dragged, and lights up under the pointer. The band is wider than the
-                        // bar, so it's easy to catch.
-                        div()
-                            .id("stage-edge")
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom(px(-5.0))
-                            .h(px(10.0))
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .cursor(CursorStyle::ResizeUpDown)
-                            .group("stage-edge")
-                            .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview))
-                            .child(
-                                div()
-                                    .w(px(36.0))
-                                    .h(px(4.0))
-                                    .rounded_full()
-                                    .bg(c.line)
-                                    .group_hover("stage-edge", |s| s.bg(c.accent)),
-                            ),
-                    )
+                let stage = match mode {
+                    StageMode::Live => self.chat_place_by_right_click(stage, cx),
+                    StageMode::Preview => stage,
+                };
+                self.over_the_chat(stage, !fills, window, cx)
                     .p(Theme::space(4))
                     .gap(Theme::space(3))
                     .child(self.render_stage_tiles(
                         channel,
                         mode,
                         people.clone(),
-                        shares,
-                        terminals,
+                        shared,
                         ghosts,
                         cx,
                     ))
                     .children(declined.map(|line| div().flex().justify_center().child(line)))
+                    .children(self.render_said())
                     .child(
                         div()
                             .flex()
@@ -428,6 +463,74 @@ impl Shell {
             }
         };
         Some(element.into_any_element())
+    }
+
+    /// `stage`, as high as it's to be: all the room there is, or, `over` the chat, its share
+    /// of the window, which its bottom edge is dragged to change and which is kept on this
+    /// computer.
+    fn over_the_chat(
+        &self,
+        stage: Stateful<Div>,
+        over: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if !over {
+            return stage.flex_1().min_h_0().relative();
+        }
+        let c = self.theme.colors;
+        let tall = f32::from(window.viewport_size().height);
+        let share = self.stage_look.share.unwrap_or(STAGE_SHARE);
+        // The grab handle: a small bar at the bottom edge that shows it can be dragged, and
+        // lights up under the pointer. The band is wider than the bar, so it's easy to catch.
+        let edge = div()
+            .id("stage-edge")
+            .debug_selector(|| "stage-edge".into())
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(-5.0))
+            .h(px(10.0))
+            .flex()
+            .justify_center()
+            .items_center()
+            .cursor(CursorStyle::ResizeUpDown)
+            .group("stage-edge")
+            .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview))
+            .child(
+                div()
+                    .w(px(36.0))
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(c.line)
+                    .group_hover("stage-edge", |s| s.bg(c.accent)),
+            );
+        // What it asks for: it gives way to the chat's floor (`shell.rs`), which gives way in
+        // turn once this is as short as it gets.
+        stage
+            .flex_none()
+            .h(px(stage_height(share, tall)))
+            .min_h(px(STAGE_MIN))
+            .flex_shrink(GIVES_WAY)
+            .relative()
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<StageDrag>, window, cx| {
+                    let wanted = f32::from(e.event.position.y - e.bounds.top());
+                    let tall = f32::from(window.viewport_size().height);
+                    this.drag_stage_to(stage_share(wanted, tall), cx);
+                }),
+            )
+            .child(edge)
+    }
+
+    /// What's shared in `people`'s call, which is yours: screens and windows, then
+    /// terminals, your own of each first.
+    fn shared_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<TileId> {
+        let shares = self.share_tiles_in(people).into_iter();
+        let terminals = self.terminal_tiles_in(people).into_iter();
+        (shares.map(|share| TileId::Share(share.user)))
+            .chain(terminals.map(TileId::Terminal))
+            .collect()
     }
 
     /// Who isn't in the call in `channel` yet, beside `people` who are: a conversation's
@@ -506,8 +609,7 @@ impl Shell {
         channel: ChannelId,
         mode: StageMode,
         people: Vec<VoiceStateDto>,
-        shares: Vec<ShareTile>,
-        terminals: Vec<UserId>,
+        shared: Vec<TileId>,
         ghosts: Vec<(UserId, Ghost)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -521,21 +623,8 @@ impl Shell {
                 .child(self.nobody_shown(channel))
                 .into_any_element();
         }
-        let listed = (shares.into_iter().map(OnStage::Share))
-            .chain(terminals.into_iter().map(OnStage::Terminal))
-            .chain(people.into_iter().map(OnStage::Person))
-            .chain(
-                ghosts
-                    .into_iter()
-                    .map(|(user, ghost)| OnStage::Ghost(user, ghost)),
-            );
-        let mut tiles: Vec<OnStage> = listed.collect();
         let live = mode == StageMode::Live;
-        if live {
-            let stands: Vec<Stands> = tiles.iter().map(OnStage::stands).collect();
-            let order = self.stage_look.order.follow(channel, &stands);
-            tiles.sort_by_key(|tile| order.iter().position(|at| *at == tile.stands()));
-        }
+        let tiles = self.standing(channel, live, people, shared, ghosts, cx);
         div()
             .relative()
             .flex_1()
@@ -550,6 +639,36 @@ impl Shell {
             .into_any_element()
     }
 
+    /// What has a tile, in the order they stand. In your own call (`live`) that's kept.
+    fn standing(
+        &mut self,
+        channel: ChannelId,
+        live: bool,
+        people: Vec<VoiceStateDto>,
+        shared: Vec<TileId>,
+        ghosts: Vec<(UserId, Ghost)>,
+        cx: &App,
+    ) -> Vec<OnStage> {
+        let listed = (shared.into_iter().map(OnStage::Shared))
+            .chain(people.into_iter().map(OnStage::Person))
+            .chain(
+                ghosts
+                    .into_iter()
+                    .map(|(user, ghost)| OnStage::Ghost(user, ghost)),
+            );
+        let mut tiles: Vec<OnStage> = listed.collect();
+        let ids: Vec<TileId> = match live {
+            true => tiles.iter().map(OnStage::id).collect(),
+            false => Vec::new(),
+        };
+        self.stage_look.keep_keys(&ids, cx);
+        if live {
+            let order = self.stage_look.in_order(channel, &ids);
+            tiles.sort_by_key(|tile| order.iter().position(|at| *at == tile.id()));
+        }
+        tiles
+    }
+
     /// `tiles` in `room`, each in its place. `live` says it's your own call's stage, whose
     /// pictures are sent and received at the size they're shown here.
     fn stage_tiles_in(
@@ -560,31 +679,42 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let grid = Grid::fitting(room, tiles.len(), self.stage_look.columns);
-        self.stage_look.columns = Some(grid.columns());
-        let size = grid.cell();
-        if live {
-            self.tiles_are(size, window, cx);
+        let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
+        let bigger = |id: &TileId| live && self.stage_look.is_bigger(*id);
+        let bigger: Vec<bool> = ids.iter().map(bigger).collect();
+        let grid = Grid::fitting(room, &bigger, self.stage_look.columns);
+        if !self.stage_look.carries_tile() {
+            self.stage_look.columns = Some(grid.columns());
         }
-        let cameras = self.drawn_cameras();
-        // In your call, where the server passes round trips.
-        let figures = self.call_figures.stage.clone();
+        let sizes: Vec<TileSize> = (0..tiles.len()).map(|nth| grid.size(nth)).collect();
+        if live {
+            let columns = self.stage_look.columns;
+            (self.stage_look).is_laid_out(LaidOut::Stage { room, columns }, &ids);
+            // As they're drawn: with all of them bigger, none is.
+            let sized = ids.iter().copied().zip(sizes.iter().copied());
+            let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
+            self.tiles_are(grid.cell(), larger, window, cx);
+        }
         let gliding = Gliding::default();
-        let placed = tiles.iter().enumerate().map(|(nth, tile)| {
-            let drawn = match tile {
-                OnStage::Share(share) => self.render_share_tile(*share, size, cx),
-                OnStage::Terminal(user) => self.render_terminal_tile(*user, size, cx),
-                OnStage::Person(state) => {
-                    self.render_person_tile(state, &cameras, figures.as_ref(), size, cx)
-                }
-                OnStage::Ghost(user, ghost) => self.render_ghost_tile(*user, *ghost, size, cx),
-            };
-            let (left, top) = grid.place(nth);
-            let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
-            gliding.row(tile.place_id().into(), nth, placed)
-        });
+        let drawn = self.render_tiles(tiles, &sizes, live, cx);
+        let crowd = !grid.fits();
+        let placed = tiles
+            .iter()
+            .zip(drawn)
+            .enumerate()
+            .map(|(nth, (tile, drawn))| {
+                let (left, top) = grid.place(nth);
+                let drawn = match crowd {
+                    true => in_view(tile.id().part("in-crowd"), drawn).into_any_element(),
+                    false => drawn,
+                };
+                let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
+                gliding.row(tile.id().part("stage-place").into(), nth, placed)
+            });
         let placed: Vec<_> = placed.collect();
+        let scroll = self.stage_look.crowd_scroll.clone();
         let list = div()
+            .when(crowd, |d| d.on_children_prepainted(follow(&scroll)))
             .id("stage-tiles")
             .debug_selector(|| "stage-tiles".into())
             .role(Role::List)
@@ -592,18 +722,18 @@ impl Shell {
             .size_full();
         match grid.fits() {
             true => list
-                .relative()
-                .child(gliding.top_mark())
-                .children(placed)
+                .child(
+                    self.takes_tiles(div().relative().size_full(), cx)
+                        .child(gliding.top_mark())
+                        .children(placed),
+                )
                 .into_any_element(),
             // A crowd that doesn't fit scrolls, from the top.
             false => list
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(grid.height()))
+                    self.takes_tiles(div().relative().w_full().h(px(grid.height())), cx)
                         .child(gliding.top_mark())
                         .children(placed),
                 )
@@ -611,12 +741,46 @@ impl Shell {
         }
     }
 
-    /// The tiles of your call's stage are `size` now. What's sent and received for them
-    /// follows: at once the first time, then once the size has rested, so that dragging the
-    /// window's edge doesn't ask for another picture with every frame.
-    fn tiles_are(&mut self, size: TileSize, window: &Window, cx: &mut Context<Self>) {
+    /// Each of `tiles`, as big as `sizes` say. Those of your own call (`live`) can be moved.
+    fn render_tiles(
+        &mut self,
+        tiles: &[OnStage],
+        sizes: &[TileSize],
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let cameras = self.drawn_cameras();
+        // In your call, where the server passes round trips.
+        let figures = self.call_figures.stage.clone();
+        let drawn = tiles.iter().zip(sizes).map(|(tile, size)| {
+            let drawn = match tile {
+                OnStage::Shared(id) => self.render_shared_tile(*id, *size, cx),
+                OnStage::Person(state) => {
+                    self.render_person_tile(state, &cameras, figures.as_ref(), *size, cx)
+                }
+                OnStage::Ghost(user, ghost) => self.render_ghost_tile(*user, *ghost, *size, cx),
+            };
+            match live {
+                true => self.movable(tile.id(), drawn, cx).into_any_element(),
+                false => drawn,
+            }
+        });
+        drawn.collect()
+    }
+
+    /// The tiles of your call's stage are `size` now, and some `larger`, each its own. What's
+    /// sent and received for them follows: at once the first time, then once the size has
+    /// rested, so that dragging the window's edge doesn't ask for another picture with every
+    /// frame.
+    fn tiles_are(
+        &mut self,
+        size: TileSize,
+        larger: Vec<(TileId, TileSize)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
-        match self.stage_look.shown.see(size, now) {
+        match self.stage_look.shown.see(size, larger, now) {
             Next::Same => {}
             Next::Tell => {
                 self.follow_cameras(window);
@@ -640,7 +804,7 @@ impl Shell {
     fn render_person_tile(
         &mut self,
         state: &VoiceStateDto,
-        cameras: &std::collections::HashSet<UserId>,
+        cameras: &HashSet<UserId>,
         figures: Option<&StageFigures>,
         size: TileSize,
         cx: &mut Context<Self>,
@@ -691,7 +855,8 @@ impl Shell {
             MouseButton::Right,
             cx.listener(move |this, press, window, cx| {
                 cx.stop_propagation();
-                this.open_person_menu(menu_for.clone(), press, window, cx)
+                let place = MenuPlace::Stage(menu_for.id);
+                this.person_right_clicked(menu_for.clone(), place, press, window, cx)
             }),
         );
         self.face_with_menu_key(place, person, cx)
@@ -704,12 +869,14 @@ impl Shell {
             (None, Some(_)) => Some(Icon::Terminal),
             (None, None) => None,
         };
+        let sound = self.sound_in_words(state.user_id).is_some();
         let volume = self.volume_in_words(state.user_id).map(|_| Sign::Volume);
         let connection = connection.and_then(|connection| connection.sign);
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
             .chain(self.aside_mark(state).map(|_| Sign::Aside))
             .chain(sharing.map(Sign::Sharing))
+            .chain(sound.then_some(Sign::Sound))
             .chain(connection.map(Sign::Connection))
             .collect()
     }
@@ -743,6 +910,11 @@ impl Shell {
             Sign::Volume => self.volume_sign(place, who, high),
             Sign::Aside => self.render_aside_sign(place, who, size, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
+            Sign::Sound => {
+                let sign = div().debug_selector(move || format!("{place}-sound-{who}"));
+                let sign = sign.child(icon(Icon::Sounds, high, c.muted));
+                Some(sign.flex_none().into_any_element())
+            }
             Sign::Connection(_) => {
                 call_delay::render_sign("connection", who, connection?, high, &t)
             }
@@ -837,14 +1009,20 @@ impl Shell {
         let why = tile.ghost.filter(|_| size.roomy()).map(Ghost::line);
         let label =
             self.render_person_label("tile", &tile.person, tile.signs, tile.connection, why, size);
+        let sound = match tile.ghost {
+            None => self.render_sound_on_tile(who, size, cx),
+            Some(_) => Vec::new(),
+        };
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))
+            .map(|d| self.stage_look.with_keys(d, TileId::Person(who)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                    let place = MenuPlace::Stage(menu_for.id);
+                    this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                 }),
             )
             .role(Role::ListItem)
@@ -856,8 +1034,11 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            // The face stands clear of the label.
+            // The face stands clear of the label, and of a sound they share.
             .when(detail != Detail::Sign, |d| d.pb(px(LABEL_ROOM)))
+            .when(size.roomy() && !sound.is_empty(), |d| {
+                d.pt(px(crate::listen_together::strip_room(size)))
+            })
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.panel)
@@ -865,8 +1046,13 @@ impl Shell {
             .border_color(frame)
             .focus_visible(|s| s.border_color(c.focus_ring))
             .when(tile.ghost.is_some(), |d| d.opacity(0.55))
-            .child(speaking_ring(picture, face, tile.level, ring))
-            .children(label);
+            .child(
+                div()
+                    .debug_selector(move || format!("face-{who}"))
+                    .child(speaking_ring(picture, face, tile.level, ring)),
+            )
+            .children(label)
+            .children(sound);
         self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
     }
@@ -909,7 +1095,8 @@ impl Shell {
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            this.open_person_menu(menu_for.clone(), press, window, cx)
+                            let place = MenuPlace::Stage(menu_for.id);
+                            this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
                     .m(px(1.0))

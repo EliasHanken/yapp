@@ -256,6 +256,11 @@ pub const GAMES: &str = "games.v1";
 /// connections that name this.
 pub const GAMES_TOGETHER: &str = "games.together.v1";
 
+/// Tables of games ([`crate::game_tables`]): `GET /v1/games/table`, and `table` in
+/// [`crate::game_seats`]. An app that doesn't name it, and one at an older server, plays and is
+/// seen playing as before, and its games talk to nobody.
+pub const GAMES_TABLE: &str = "games.table.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -348,6 +353,20 @@ pub const PANELS_2: &str = "panels.v2";
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
 
+/// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
+/// /v1/voice/watching`, and the `voice.company` frame, which reaches only the
+/// devices in the call that name this. An app that names it says so before it receives
+/// someone's share, and tells its person first that the others see it. A server without it
+/// has no such routes; an app without it is answered as on an unknown route, and the others
+/// see that it doesn't say.
+pub const VOICE_COMPANY: &str = "voice.company.v1";
+/// Sharing only sound in a call, and listening to it ([`crate::company`]): `PUT` and `DELETE
+/// /v1/voice/only-sound` and `/v1/voice/listening`, `sounds` in the `voice.company` frame and
+/// `only_sound` when a seat is taken back. An app that names it plays such a sound only while
+/// the server says that its person shares one, and only to whoever asked to listen. A server
+/// without it has no such routes; an app without it is answered as on an unknown route.
+pub const VOICE_LISTEN: &str = "voice.listen.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -412,6 +431,9 @@ pub const FEATURES: &[&str] = &[
     LINES_LIVE,
     PANEL_CHARTS,
     PANELS_2,
+    VOICE_COMPANY,
+    VOICE_LISTEN,
+    GAMES_TABLE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

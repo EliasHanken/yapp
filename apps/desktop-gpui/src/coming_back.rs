@@ -15,6 +15,10 @@ use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::ChannelId;
 
 use crate::shell::Shell;
+use crate::watch_and_talk::chat_place::Chat;
+
+/// How wide the window is at least where the details are beside the chat.
+const DETAILS_FROM: f32 = 900.0;
 
 /// Where you were reading in a channel: the row at the top of the list, and how much of
 /// it was scrolled past.
@@ -80,8 +84,20 @@ impl Shell {
         channels.any(|c| c.id == channel) || self.directs.iter().any(|d| d.id == channel)
     }
 
-    /// Show or hide the details panel, and keep it so.
+    /// Whether the details can be beside the chat: not in a narrow window, nor where a
+    /// thread, something large or the chat beside a call has the room.
+    pub(crate) fn room_for_details(&self) -> bool {
+        self.window_is.width >= DETAILS_FROM
+            && self.thread.is_none()
+            && !self.watching_large()
+            && !matches!(self.chat_is(), Some(Chat::Beside(_)))
+    }
+
+    /// Show or hide the details panel, and keep it so. Where it has no room, say that.
     pub(crate) fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        if !self.room_for_details() {
+            return self.show_toast("There's no room for the details now", None, cx);
+        }
         self.left_at.details_open = !self.left_at.details_open;
         self.going_on.forget();
         self.keep_left_at();

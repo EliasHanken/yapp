@@ -25,9 +25,10 @@ end.
 | `firewall-rules.json` | The Hetzner Cloud firewall: 80, 443, 7881/tcp, 50000–60000/udp, ICMP. Never 22 | `hcloud firewall create --rules-file` |
 | `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
 | `box/set-names.sh` | The names the server answers on: a new one beside the old one, and an old one gone only when told (section 11) | On the server as root; `setup.sh` runs it |
-| `Caddyfile`, `Caddyfile.updates`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
+| `Caddyfile`, `Caddyfile.updates`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials, query strings, ids or secret paths | `/etc/caddy/` |
 | `livekit.yaml`, `systemd/livekit.service` | LiveKit on its documented ports, TURN off, no secrets in the file | `/etc/livekit/`, `/etc/systemd/system/` |
 | `systemd/yapp-bots.service`, `systemd/yapp-bots.conf`, `box/setup-bots.sh` | YAPP's official bots beside the server: a user of their own that reaches the server on this machine and nothing else, and the folder their key goes in | `/etc/systemd/system/`, `/etc/tmpfiles.d/` |
+| `box/games-word.py`, `box/setup-games.sh`, `systemd/yapp-games-word.*` | The word every app reads about web games: in which web views the walls held, and what is turned off (below, "Games: on and off") | On the server, hourly as `yapp-games`; by hand as root |
 | `systemd/yapp-server.service` | The YAPP server on 127.0.0.1:7171 behind Caddy, sandboxed, blind to the backup's credentials | `/etc/systemd/system/` |
 | `box/deploy.sh`, `box/rollback.sh` | Deploy a CI-built release (SHA-256 checked, unpacked as root's, backup first); go back | On the server |
 | `box/backup-nightly.sh`, `box/borg-env.sh`, `box/borg.sh`, `systemd/yapp-backup.*` | A nightly Borg archive (database and uploads) on a Storage Box, as the `yapp-backup` user, with an append-only key | On the server |
@@ -396,9 +397,41 @@ database. The team's data must go in **before** that, while the database is stil
   unit. Until then the server runs as before, without them, and Settings › Apps says it
   isn't running YAPP's bots. To turn them off, put `YAPP_NO_OFFICIAL_BOTS=1` in `yapp.env` and restart
   the server. Logs: `journalctl -u yapp-bots`.
+- **Games: on and off.** To turn web games off for one system, in the apps people already
+  have:
+
+  ```sh
+  ssh ops@yapp-1 sudo /opt/yapp/current/deployment/hetzner/box/games-word.py off windows
+  ```
+
+  or `off macos`. It says what apps read from then on, and fails loudly if one of our addresses doesn't say "off".
+  Apps ask every three hours, so all that run have heard it by then. A game that is open stays open.
+  An app that can't reach us keeps games for up to a week on Windows. On a Mac it keeps them until it has
+  heard "off" (ADR-0021). It stays off, whatever the attack runs say, until `… games-word.py auto windows`.
+  Without it, Windows follows the runs by itself: every hour
+  `yapp-games-word.timer` asks GitHub how they went. `… games-word.py show` prints the
+  word, and `journalctl -u yapp-games-word` says why something didn't come. A run that lacks a result counts as not
+  clean too, and the journal names it. **Read the run's log on GitHub first.** Only if it failed through a mistake of the
+  trial's own, now mended, or GitHub broke it off: `… games-word.py explained <number>`, with the number from the journal
+  or from the run's address. That leaves out all of the run, what went wrong in it too, so write in ADR-0021's plan why.
+  "More runs than can be read" in the journal, time after time: find out who starts them; removing
+  `/var/lib/yapp-games/results.json` then counts anew from nothing. A server set up before this gets its place once: `sudo
+  /opt/yapp/current/deployment/hetzner/box/setup-games.sh`, and the Caddyfile (next point).
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo
   /opt/yapp/current/deployment/hetzner/box/set-names.sh site.conf`, with the `site.conf`
-  from step 5. It keeps every name being served and restarts Caddy, so apps reconnect.
+  from step 5. It keeps every name being served. The server's own Caddy checks the new file
+  first; if it finds a mistake, nothing changes. Then the script puts the file in place,
+  reloads Caddy and looks whether every name that answered before still does. If not, it
+  puts the old file back, restarts Caddy with it, says so and exits with 1. Its last words
+  are either "Caddy answers with the new files" and "Served: …", or what went wrong. The
+  old files stay as `Caddyfile.before` and `site.env.before` in `/etc/caddy`. If the
+  machine goes down in the middle, run the same command again: it knows that the new file
+  wasn't seen to work, and keeps the one from before it. Two runs at once are refused. Apps
+  reconnect by themselves within moments: a reload ends their open connections too, but
+  leaves no time in which nobody can connect. If the reload itself fails, Caddy goes on
+  with the old file; `--restart` at the end of the command restarts it instead.
+  `site.conf` is gone? `sudo sed 's/,.*//' /etc/caddy/site.env > site.conf` makes it anew
+  from the main names; the old ones are remembered.
   Don't copy the file by hand: that loses the updates name (section 11).
 - **LiveKit:** pinned to 1.14.0, the version the project tests against. Upgrading means
   changing `LIVEKIT_VERSION` and both digests in `box/setup.sh`, from the GitHub release
@@ -406,7 +439,8 @@ database. The team's data must go in **before** that, while the database is stil
   `sounds_that_were_never_sent_leave_no_place_to_take` against the new version: side talk
   goes by how 1.14 gives a track its place (`crates/media-livekit/src/announcing.rs`).
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
-  14 days. Caddy's logs keep paths but never query strings.
+  14 days. Caddy's logs show which route was asked for, with "…" for every id,
+  secret and query string (the Caddyfile says which).
 
 ## 11. Moving to a new domain
 
@@ -418,7 +452,8 @@ the server moves from `chat.example.org` to `chat.example.com`.
    `updates`, pointing at the server's two addresses. At Cloudflare, each one **DNS
    only** (grey cloud): its proxy doesn't carry calls. Leave the old name's records alone.
 2. **[Lead]** Put the new names in `site.conf` and run `set-names.sh`. It takes a
-   minute, restarts only Caddy (apps reconnect), and never touches the database:
+   minute, restarts only Caddy (apps reconnect), puts the old names back if Caddy doesn't
+   answer with the new ones, and never touches the database:
 
    ```sh
    printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nUPDATES_DOMAIN=%s\nACME_EMAIL=%s\n' \
@@ -512,7 +547,7 @@ Each of these is an assumption in the files above, not a checked fact:
    tokens at `info`; whether it also offers the Tailscale address as a candidate
    (harmless, but tidy to exclude).
 7. Caddy: the admin socket (`admin unix//run/caddy/admin.sock`) with `caddy reload` from
-   the packaged unit; the `{args[0]}` snippet syntax; that the `regexp` log filter also
+   the packaged unit (if it fails, `set-names.sh` leaves the old file in use and says so); the `{args[0]}` snippet syntax; that the `regexp` log filter also
    covers request URIs in Caddy's error logs (the default logger);
    `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed);
    certificates for two names at once, and systemd passing on a `site.env` line with two

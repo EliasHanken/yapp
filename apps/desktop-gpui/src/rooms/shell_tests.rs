@@ -353,6 +353,35 @@ fn a_room_that_ends_under_a_page_says_what_you_hadnt_sent_over_it(cx: &mut TestA
     assert!(unsaid.is_empty(), "{unsaid:#?}");
 }
 
+/// An edit you left there unfinished is said too.
+#[gpui::test]
+fn a_room_that_ends_while_youre_elsewhere_says_what_an_edit_had(cx: &mut TestAppContext) {
+    let (mut o, list) = Opened::at(cx, |_| {
+        two_workspaces(|ws| room(ws, "adas-room", ChannelKind::Public, UserId::new()))
+    });
+    let [lobby, room] = [0, 1].map(|i| list.workspaces[1].channels[i].id);
+    o.listed(&list);
+    let (_, local) = wrote(&mut o, room, "before", false);
+    let shell = o.shell.clone();
+    (o.cx).update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.select_channel(room, cx);
+            let view = s.client.open_channel(room).unwrap();
+            let at = view.position_of(local).unwrap().unwrap();
+            let mut row = view.rows(at..at + 1).unwrap()[0].clone();
+            row.id = Some(MessageId::new());
+            s.start_edit(ComposeTarget::Channel, &row, window, cx);
+            let input = s.editing.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_text("a better word", cx));
+            s.select_channel(lobby, cx);
+        })
+    });
+    o.cx.run_until_parked();
+    o.listed(&without_the_last(list));
+    let said = o.toast();
+    assert!(said.contains("a better word"), "{said}");
+}
+
 #[gpui::test]
 fn undo_doesnt_say_sent_of_what_went_with_its_channel(cx: &mut TestAppContext) {
     let (mut o, list) = Opened::at(cx, |_| {

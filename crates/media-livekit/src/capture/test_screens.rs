@@ -8,14 +8,16 @@
 //! number of the frame, and a bar that crosses once a second. Drawn at its own size and
 //! then scaled down to what is sent, as a real capture is. Each has a quiet tone of its own
 //! for its sound, played nowhere here: once the person turns it on, whoever opens the share
-//! gets it.
+//! gets it. Two programs have a tone too, to share without a picture.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _};
-use yapp_client_core::call::{SharePicking, ShareSource, ShareSupport, ShareTarget, SoundOf};
+use yapp_client_core::call::{
+    OnlySoundSupport, ProgramSound, SharePicking, ShareSource, ShareSupport, ShareTarget, SoundOf,
+};
 
 use super::pattern::{StopOnDrop, at_pace};
 use super::{
@@ -75,6 +77,9 @@ const ALL: [Drawn; 3] = [
     },
 ];
 
+/// The programs whose sound can be shared alone, by number, and the tone each plays.
+const PROGRAMS: [(u64, &str, f64); 2] = [(1, "Test player", 660.0), (2, "Test browser", 880.0)];
+
 impl TestScreens {
     /// Every share of one fails with `error`.
     pub fn failing(error: CaptureError) -> Self {
@@ -112,6 +117,20 @@ impl ScreenSource for TestScreens {
         }
         let drawn = ALL.iter().find(|drawn| drawn.target == target);
         Ok(Box::new(*drawn.ok_or(CaptureError::NotFound)?))
+    }
+
+    fn programs_support(&self) -> OnlySoundSupport {
+        OnlySoundSupport::Here
+    }
+
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        let offered = |(id, name, _)| ProgramSound::new(id, name);
+        Ok(PROGRAMS.into_iter().map(offered).collect())
+    }
+
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        let (.., hz) = PROGRAMS.into_iter().find(|(program, ..)| *program == id)?;
+        Some(Arc::new(Tone { hz }))
     }
 }
 
@@ -443,6 +462,19 @@ mod tests {
             let opened = screens.open(real, &|| true);
             assert_eq!(opened.err(), Some(CaptureError::NotFound), "{real:?}");
         }
+    }
+
+    #[test]
+    fn each_program_offered_has_a_name_and_a_sound() {
+        let screens = TestScreens::default();
+        assert_eq!(screens.programs_support(), OnlySoundSupport::Here);
+        let offered = screens.programs().unwrap();
+        assert_eq!(offered.len(), PROGRAMS.len());
+        for program in offered {
+            assert!(program.name.is_some_and(|name| name.starts_with("Test ")));
+            assert!(screens.program_sound(program.id).is_some());
+        }
+        assert!(screens.program_sound(3).is_none());
     }
 
     #[test]

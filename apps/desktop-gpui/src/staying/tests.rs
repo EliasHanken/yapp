@@ -144,6 +144,7 @@ fn quiet_call() -> InCall {
         press: MicrophonePress::Unmute,
         screen: false,
         terminal: false,
+        sound: false,
     }
 }
 
@@ -156,8 +157,10 @@ fn the_tip_and_the_menus_first_line_say_whats_on() {
         press: MicrophonePress::Mute,
         screen: true,
         terminal: true,
+        sound: true,
     };
-    let says = "In a call · microphone on, sharing your screen, sharing your terminal";
+    let says = "In a call · microphone on, sharing your screen, sharing your terminal, sharing \
+                a sound";
     let shows = Shows {
         signed_out: false,
         news: true,
@@ -223,6 +226,12 @@ fn the_first_time_it_says_what_goes_on() {
     for (screen, terminal) in [(true, false), (false, true), (true, true)] {
         assert!(says(screen, terminal).contains("still sharing"));
     }
+    let only_sound = InCall {
+        sound: true,
+        ..quiet_call()
+    };
+    let said = still_here(Some(only_sound)).title;
+    assert_eq!(said, "YAPP keeps running", "it ends with the window");
 }
 
 #[gpui::test]
@@ -408,6 +417,7 @@ fn your_call_and_share_go_on_and_your_camera_turns_off(cx: &mut TestAppContext) 
         press: MicrophonePress::Mute,
         screen: true,
         terminal: false,
+        sound: false,
     };
     assert_eq!(clock.call(), goes_on);
     assert!(client.screen_share().target().is_some());

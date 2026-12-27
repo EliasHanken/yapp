@@ -1,6 +1,8 @@
 //! Reacting to a list being scrolled, and scrolling one to a row.
 
-use gpui::{App, Context, ListScrollEvent, ListState, WeakEntity, Window};
+use gpui::{
+    App, Context, FollowMode, ListOffset, ListScrollEvent, ListState, WeakEntity, Window, px,
+};
 
 /// Scroll `state` so row `ix` is in view. A list following its newest row would snap
 /// back to it on the next frame, so it stops following (it follows again once you
@@ -12,14 +14,41 @@ pub(crate) fn reveal(state: &ListState, ix: usize) {
 
 /// Whether row `ix` is known to be on screen (laid out, not above or below the view).
 pub(crate) fn on_screen(state: &ListState, ix: usize) -> bool {
-    state.item_is_above_viewport(ix) == Some(false)
-        && state.item_is_below_viewport(ix) == Some(false)
+    let is_there = || {
+        state.item_is_above_viewport(ix) == Some(false)
+            && state.item_is_below_viewport(ix) == Some(false)
+    };
+    let Some(newest) = at_its_end(state) else {
+        return is_there();
+    };
+    // There it counts from under its newest row, so every row is "above". Have it count from
+    // its first row in view for a moment, which scrolling down to the newest does.
+    let follows = state.is_following_tail();
+    state.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: px(0.),
+    });
+    state.scroll_to_reveal_item(newest);
+    let is_there = is_there();
+    state.scroll_to_end();
+    if follows {
+        state.set_follow_mode(FollowMode::Tail);
+    }
+    is_there
 }
 
-/// [`reveal`] row `ix` only if it isn't on screen, so a list following its newest row
-/// keeps following while the row is in view.
+/// The newest row of `state`, if it's scrolled to its end.
+fn at_its_end(state: &ListState) -> Option<usize> {
+    let count = state.item_count();
+    let newest = count.checked_sub(1)?;
+    (state.logical_scroll_top().item_ix >= count).then_some(newest)
+}
+
+/// [`reveal`] row `ix` only if it isn't on screen. A list at its end always does: a row that's
+/// whole in view stays where it is, with the list following on, and one that's cut off at the
+/// top is shown whole.
 pub(crate) fn reveal_if_hidden(state: &ListState, ix: usize) {
-    if !on_screen(state, ix) {
+    if at_its_end(state).is_some() || !on_screen(state, ix) {
         reveal(state, ix);
     }
 }
@@ -66,7 +95,7 @@ pub(crate) fn after_scroll<T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{after_scroll, reveal};
+    use super::{after_scroll, on_screen, reveal, reveal_if_hidden};
     use gpui::{
         Context, FollowMode, IntoElement, ListAlignment, ListState, Render, ScrollDelta,
         ScrollEvent, TestAppContext, Window, div, list, point, prelude::*, px, size,
@@ -143,6 +172,39 @@ mod tests {
         draw(cx);
 
         assert_eq!(state.logical_scroll_top().item_ix, 2, "row 2 is in view");
+        assert!(!state.is_following_tail());
+    }
+
+    /// Five of twenty rows fit. Asking where one is moves nothing.
+    #[gpui::test]
+    fn at_its_newest_row_a_list_knows_which_are_on_screen(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(20, ListAlignment::Bottom, px(10.));
+        state.set_follow_mode(FollowMode::Tail);
+        let feed = cx.new(|_| Feed {
+            state: state.clone(),
+            saw_tail: None,
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            let view = feed.clone();
+            cx.draw(
+                point(px(0.), px(0.)),
+                size(px(100.), px(90.)),
+                move |_, _| view.into_any_element(),
+            );
+        };
+        draw(cx);
+        let seen: Vec<usize> = (0..20).filter(|ix| on_screen(&state, *ix)).collect();
+        assert_eq!(seen, [15, 16, 17, 18, 19], "the first is cut off");
+        assert!(state.is_following_tail());
+        // One that's whole keeps the list where it is; the one cut off is shown whole.
+        reveal_if_hidden(&state, 17);
+        draw(cx);
+        assert!(state.is_following_tail());
+        reveal_if_hidden(&state, 15);
+        draw(cx);
+        let top = state.logical_scroll_top();
+        assert_eq!((top.item_ix, top.offset_in_item), (15, px(0.)));
         assert!(!state.is_following_tail());
     }
 }

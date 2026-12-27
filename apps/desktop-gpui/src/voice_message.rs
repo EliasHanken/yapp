@@ -33,7 +33,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, FocusHandle, Task, Window};
+use gpui::{Context, FocusHandle, Task, Window};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::call::{CallQuiet, QuietCall};
@@ -43,7 +43,6 @@ use yapp_protocol::voice_messages::VoiceDto;
 
 use crate::composer::{ComposeTarget, notice_line};
 use crate::confirm::{Confirmation, asks};
-use crate::escape::Layer;
 use crate::mic_test::streams;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
@@ -268,32 +267,23 @@ impl Shell {
     /// Whether `target`'s composer is there to see: in a window that shows, with no dialog,
     /// page or enlarged share over it, and not replaced by a note saying why you can't
     /// write.
-    pub(crate) fn composer_is_shown(
-        &self,
-        target: ComposeTarget,
-        window: &Window,
-        cx: &App,
-    ) -> bool {
-        let replaced = target == ComposeTarget::Channel
-            && (self.is_open(Layer::EnlargedShare, cx) || self.thread_covers_the_chat());
+    pub(crate) fn composer_is_shown(&self, target: ComposeTarget, window: &Window) -> bool {
         window.is_visible()
-            && !self.window_covered()
+            && self.box_takes_keys(target)
             && !self.chat_put_away()
-            && !replaced
-            && self.timeline_of(target).is_some()
-            && self.may_write_here()
+            && !self.behind_your_call(target)
     }
 
     /// Whether you can see the voice message, whatever is happening to it.
-    fn voice_message_is_shown(&self, window: &Window, cx: &App) -> bool {
+    fn voice_message_is_shown(&self, window: &Window) -> bool {
         (self.voice_messages.now.as_ref())
             .and_then(|voice| self.composer_showing(voice.timeline))
-            .is_some_and(|target| self.composer_is_shown(target, window, cx))
+            .is_some_and(|target| self.composer_is_shown(target, window))
     }
 
     /// The window shows, or doesn't: hidden, minimized or behind another app's.
     pub(crate) fn mind_voice_message_sight(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.voice_message_is_shown(window, cx) {
+        if !self.voice_message_is_shown(window) {
             self.voice_message_out_of_sight(cx);
         }
     }
@@ -335,7 +325,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.may_record_in(target) || !self.composer_is_shown(target, window, cx) {
+        if !self.may_record_in(target) || !self.composer_is_shown(target, window) {
             return;
         }
         let Some(timeline) = self.timeline_of(target) else {

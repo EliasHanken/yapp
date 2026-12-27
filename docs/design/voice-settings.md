@@ -5,7 +5,7 @@ Settings → This device → Voice, in six sections, top to bottom:
 | Section | What's there |
 |---|---|
 | Input | Microphone dropdown; the live input meter; "Test my mic" |
-| Output | Speakers dropdown; "Make everyone equally loud" (on by default): "Turns quiet people up and loud people down, only for you. Shared screens and YAPP's own sounds stay as they are." |
+| Output | Speakers dropdown; "Make everyone equally loud" (on by default): "Turns quiet people up and loud people down, only for you. Shared screens and YAPP's own sounds stay as they are."; "Quieter while people talk" (on by default): "The sound of a screen someone shares steps back while anyone you hear talks, and comes back when they stop. Only for you." |
 | Noise suppression | Off / Standard / Strong, one line on the chosen level and the delay it adds ("Adds about 30 ms of delay", from `NoiseSuppression::added_delay`, checked against the measured chains), and in a call whether it runs ("Strong: on in this call") or what runs instead, and why ("Strong couldn't keep up on this computer, using Standard. It tries again in a while.") |
 | Mode | Open mic / Push to talk, a line on each, and the key |
 | Calls | "Leave when I'm alone" (on by default) |
@@ -82,6 +82,10 @@ Settings → This device → Voice, in six sections, top to bottom:
   that's up. How it works and its numbers: `crates/media-livekit/src/even/`. It never
   touches shared screens' sound or the app's own sounds, and stores nothing about
   anyone.
+- **Quieter while people talk:** wired to client-core (`quieter_shares`,
+  `set_quieter_shares`): kept on this device, on by default, applied at once to a call
+  that's up. The menu of a share you watch has it too, under the share's volume. How it
+  works and its numbers: `crates/media-livekit/src/quieter.rs`.
 - **Leave when I'm alone:** wired to client-core (`leaves_when_alone`,
   `set_leaves_when_alone`): kept on this device, on by default. You leave a call two
   minutes after the others have left, or after ten if nobody came. For the last 30

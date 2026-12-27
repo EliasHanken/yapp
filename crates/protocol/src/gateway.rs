@@ -166,7 +166,8 @@ pub enum ServerFrame {
     #[serde(rename = "voice.disconnected")]
     VoiceDisconnected { by: UserId, channel_id: ChannelId },
     /// What you may send in the voice room you're in changed, or is less than usual as
-    /// you come in or connect again (`voice.host.v1`). To the device in the call only.
+    /// you come in or connect again (`voice.host.v1`): then before `voice.snapshot`. To the
+    /// device in the call only.
     /// `sources` is all you may send now; `reason` says why it isn't everything, and
     /// `until` when that ends, if known. The server has already muted you, or ended your
     /// share or camera, where you may not go on; nothing opens again by itself when you
@@ -212,6 +213,10 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         pings: Vec<crate::ping::VoicePingDto>,
     },
+    /// Who watches a shared screen in your call, who shares only sound there and who
+    /// listens (`voice.company.v1`, see [`crate::company`]).
+    #[serde(rename = "voice.company")]
+    VoiceCompany(crate::company::VoiceCompanyDto),
     /// Someone in your call, maybe you, played one of its workspace's sounds
     /// (`soundboard.v1`, see [`crate::soundboard`]): play your copy now, as your person
     /// wants to hear it. Only to the device in the call, never again later, and never
@@ -603,6 +608,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.left",
     "voice.seat",
     "voice.pings",
+    "voice.company",
     "voice.moved",
     "voice.disconnected",
     "voice.rights",

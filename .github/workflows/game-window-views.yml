@@ -1,0 +1,138 @@
+# The game window attacks itself (apps/game-window/trial/run.py) with the web views Windows
+# has now and will have soon: they change without us, and a wall can go with that (ADR-0021).
+# Twice a day, so a change is known while it's in Edge's previews, weeks before people get it.
+#
+# "image" is what GitHub's Windows came with, often one behind. "stable" is what people have.
+# What it finds is in the log, and in short in the name of an artifact, which anybody can list:
+#
+#   held_walls-1_159.0.4402.78_5-of-5_stable_windows-latest_try-1
+#
+# Our server reads those of the runs by the clock and tells the apps where games may be played
+# (deployment/hetzner/box/games-word.py). This workflow has no secret and may write nothing.
+name: game-window-views
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/game-window-views.yml
+      - apps/game-window/src/locks/windows.rs
+      - apps/game-window/src/locks/windows/**
+      - crates/web-game/src/held.rs
+      - apps/game-window/src/locks/settings.rs
+      - apps/game-window/trial/web_view.ps1
+  schedule:
+    # Twice: twenty clean ones of each over two days are what a web view needs.
+    - cron: "30 3,15 * * *"
+  workflow_dispatch:
+    inputs:
+      times:
+        description: How often each is attacked, 1 to 10
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-window-views-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # By the clock also the walls people have already, where main has others since: a new web view
+  # must be tried with those too, or games stop for everybody who has the newest release.
+  what:
+    name: What to attack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - id: look
+        run: |
+          walls() { git show "$1:crates/web-game/src/held.rs" 2>/dev/null | sed -n 's/^pub const WALLS: u32 = \([0-9]*\);$/\1/p'; }
+          code='[{"name":"","ref":""}]'
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            released=$(git tag --list 'desktop-v[0-9]*' --sort=-version:refname | grep -xEm1 'desktop-v[0-9]+(\.[0-9]+){2}' || true)
+            # The commit it names now. From here on only that: what is looked at is what runs.
+            commit=
+            if [ -n "$released" ]; then commit=$(git rev-parse --verify "refs/tags/$released^{commit}"); fi
+            # And only one that is on main too.
+            if [ -n "$commit" ] && git merge-base --is-ancestor "$commit" HEAD; then
+              theirs=$(walls "$commit")
+              if [ -n "$theirs" ] && [ "$theirs" != "$(walls HEAD)" ]; then
+                code="[{\"name\":\"\",\"ref\":\"\"},{\"name\":\" ($released)\",\"ref\":\"$commit\"}]"
+              fi
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+  attack:
+    needs: what
+    name: ${{ matrix.where.view }} on ${{ matrix.where.os }}${{ matrix.code.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        code: ${{ fromJSON(needs.what.outputs.code) }}
+        where:
+          - { os: windows-latest, view: image }
+          - { os: windows-latest, view: stable }
+          - { os: windows-latest, view: beta }
+          - { os: windows-latest, view: dev }
+          - { os: windows-latest, view: canary }
+          - { os: windows-2022, view: image }
+          - { os: windows-2022, view: stable }
+    runs-on: ${{ matrix.where.os }}
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      PYTHONUTF8: "1"
+      TIMES: ${{ inputs.times || (github.event_name == 'schedule' && '5' || '2') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A commit, or nothing for the one this run is about.
+          ref: ${{ matrix.code.ref || github.sha }}
+      - run: cargo build --locked -p yapp-game --features trial
+      - name: Put the web view there
+        shell: pwsh
+        run: apps/game-window/trial/web_view.ps1 ${{ matrix.where.view }}
+      - name: Attack it
+        id: attack
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          [[ $TIMES =~ ^([1-9]|10)$ ]] || { echo "times: 1 to 10"; exit 2; }
+          walls=$(sed -n 's/^pub const WALLS: u32 = \([0-9]*\);$/\1/p' crates/web-game/src/held.rs)
+          oldest=$(sed -n 's/^pub const OLDEST_WEBVIEW: u32 = \([0-9]*\);$/\1/p' crates/web-game/src/held.rs)
+          # The walls aren't tried where no game opens at all, so our server must not count it.
+          if [ "${TRIAL_WEB_VIEW%%.*}" -lt "$oldest" ]; then VIEW=refused; fi
+          clean=0
+          # Written down before each run: one that never ends isn't clean.
+          say() { echo "held_walls-${walls}_${TRIAL_WEB_VIEW}_${clean}-of-${TIMES}_${VIEW}_${OS}_try-${GITHUB_RUN_ATTEMPT}" > held.txt; }
+          say
+          for ((run = 1; run <= TIMES; run++)); do
+            echo "=== run $run of $TIMES"
+            # One that isn't clean doesn't stop the rest: once or always is the question then.
+            if python -u -B apps/game-window/trial/run.py; then clean=$((clean + 1)); say; fi
+          done
+          echo "WebView2 $TRIAL_WEB_VIEW ($VIEW) on $OS: $clean of $TIMES clean" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$clean" = "$TIMES" ]
+        env:
+          VIEW: ${{ matrix.where.view }}
+          OS: ${{ matrix.where.os }}
+      - name: What to say of it
+        id: held
+        if: always() && steps.attack.outcome != 'skipped'
+        shell: bash
+        run: echo "name=$(cat held.txt)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.held.outcome == 'success'
+        with:
+          name: ${{ steps.held.outputs.name }}
+          path: held.txt
+          retention-days: 90

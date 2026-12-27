@@ -28,10 +28,13 @@ use yapp_protocol::http::{MemberDto, UserDto};
 use crate::aside::AsideAction;
 use crate::friends::FriendAction;
 use crate::icons::Icon;
+use crate::listen_together;
+use crate::only_sound;
 use crate::person_volume;
 use crate::pop_out::place_menu;
 use crate::running::actions_for;
 use crate::share_volume;
+use crate::stage::{TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
@@ -82,10 +85,19 @@ pub enum PersonAction {
     Volume(PersonVolume),
     /// Mute them for yourself only, or (`false`) hear them again.
     MuteForMe(bool),
+    /// Hear the sound they share without a picture, or (`false`) no longer (`listen_together.rs`).
+    Listen(bool),
+    /// Share another program's sound in place of yours, or stop sharing it.
+    AnotherSound,
+    StopSound,
     /// How loud the sound of their share is for you, likewise on a slider of its own.
     ShareVolume(ShareVolume),
+    /// Have the sound of every share get quieter while people talk, or (`false`) not.
+    QuieterShares(bool),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
+    /// What a tile offers, whatever is on it: their camera larger, or back.
+    Tile(TileAction),
     /// Their tile of your call into a small window over other apps, or back.
     PopOut,
     PutBack,
@@ -294,7 +306,9 @@ pub fn person_menu(
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
-            PersonAction::ShareVolume(volume) => menu.slider(share_volume::slider(volume)),
+            PersonAction::ShareVolume(volume) => {
+                menu.slider(share_volume::slider(volume, PersonAction::ShareVolume))
+            }
             _ => menu.item(item(action, user, places)),
         };
     }
@@ -317,9 +331,13 @@ enum Group {
 
 fn group(action: PersonAction) -> Group {
     match action {
-        PersonAction::Volume(_)
+        PersonAction::Listen(_)
+        | PersonAction::AnotherSound
+        | PersonAction::StopSound
+        | PersonAction::Volume(_)
         | PersonAction::MuteForMe(_)
         | PersonAction::ShareVolume(_)
+        | PersonAction::QuieterShares(_)
         | PersonAction::MuteSounds
         | PersonAction::UnmuteSounds => Group::Hearing,
         PersonAction::Message
@@ -327,7 +345,10 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::Join(_)
         | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
-        PersonAction::PopOut | PersonAction::PutBack | PersonAction::GoToTile => Group::Tile,
+        PersonAction::Tile(_)
+        | PersonAction::PopOut
+        | PersonAction::PutBack
+        | PersonAction::GoToTile => Group::Tile,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
@@ -345,6 +366,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::Tile(tile) => return tile_item(tile, PersonAction::Tile),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
         PersonAction::PutBack => place_menu::PUT_BACK,
         PersonAction::GoToTile => place_menu::GO_TO,
@@ -384,10 +406,22 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::KeepOutFor => (Icon::Limited, "Change how long…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
+        PersonAction::Listen(true) => {
+            let item = MenuItem::new(action, listen_together::LISTEN).icon(Icon::Sounds);
+            let item = item.detail(listen_together::SHOWS_SHORT);
+            return item.shortcut(crate::keys::LISTEN.shown());
+        }
+        PersonAction::Listen(false) => {
+            let item = MenuItem::new(action, listen_together::STOP).icon(Icon::Silent);
+            return item.shortcut(crate::keys::LISTEN.shown());
+        }
+        PersonAction::AnotherSound => (Icon::Sounds, only_sound::ANOTHER),
+        PersonAction::StopSound => (Icon::StopSharing, only_sound::STOP),
         // These are sliders, not items ([`person_menu`]): their rows' words, if ever.
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
         PersonAction::ShareVolume(_) => (Icon::Voice, "Their share's sound"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
+        PersonAction::QuieterShares(on) => return share_volume::quieter_item(on, action),
         PersonAction::Voice(action) => {
             return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);
         }
@@ -395,7 +429,10 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
     let item = MenuItem::new(action, label).icon(glyph);
     match action {
         PersonAction::CopyUsername => item.detail(format!("@{}", user.username)),
-        PersonAction::Block | PersonAction::Remove | PersonAction::Ban => item.danger(),
+        PersonAction::Block
+        | PersonAction::Remove
+        | PersonAction::Ban
+        | PersonAction::StopSound => item.danger(),
         PersonAction::Friend(friend) if friend.is_danger() => item.danger(),
         _ => item,
     }

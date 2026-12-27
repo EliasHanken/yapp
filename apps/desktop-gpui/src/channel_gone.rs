@@ -31,7 +31,7 @@ const CALL_JUST_ENDED: Duration = Duration::from_secs(10);
 
 /// How long the notice stays when it says what you hadn't sent: there's more to read, and
 /// it's nowhere else.
-const UNSENT_SHOWN_FOR: Duration = Duration::from_secs(12);
+pub(crate) const UNSENT_SHOWN_FOR: Duration = Duration::from_secs(12);
 
 /// What went, as far as this app can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,7 +199,7 @@ impl Shell {
         let cut_off = self.last_call.cut_off(|c| !known(c), now);
         let open = self.channel.filter(|c| !known(*c));
         let edit = open.and_then(|c| Some((c, self.put_writing_away(c, cx)?)));
-        let mut left = self.take_left_behind(before, edit, &known);
+        let mut left = self.take_left_behind(before, edit, &known, cx);
         // What covers it may lead straight to another channel, so then a notice says it too.
         let covered = self.covered();
         let on_page = open.filter(|_| !covered);

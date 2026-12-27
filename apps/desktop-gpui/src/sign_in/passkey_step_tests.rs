@@ -29,7 +29,12 @@ struct Page<'a> {
 
 fn page(cx: &mut TestAppContext) -> Page<'_> {
     cx.update(crate::keys::bind_keys);
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    // Its jobs run here, on the test's thread, and only when a test runs them (`until`): one
+    // that ends on a thread of its own would wake the form in the middle of a test.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     // Nothing listens there: this form asks nobody.
     let nowhere = Url::parse("http://127.0.0.1:9").unwrap();

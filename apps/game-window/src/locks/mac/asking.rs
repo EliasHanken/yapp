@@ -22,6 +22,7 @@ use objc2_foundation::{NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString
 use objc2_web_kit::WKWebView;
 
 use super::TellWindow;
+use crate::locks::Answer;
 use crate::window::Event;
 
 /// What the bar says, and what a screen reader says as it comes.
@@ -52,22 +53,6 @@ unsafe extern "C" {
     );
     static NSAccessibilityAnnouncementRequestedNotification: &'static NSString;
     static NSAccessibilityAnnouncementKey: &'static NSString;
-}
-
-/// What somebody can answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
-    Wait,
-    Close,
-}
-
-impl Answer {
-    fn other(self) -> Answer {
-        match self {
-            Answer::Wait => Answer::Close,
-            Answer::Close => Answer::Wait,
-        }
-    }
 }
 
 struct Ivars {

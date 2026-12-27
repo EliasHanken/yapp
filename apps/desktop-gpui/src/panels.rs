@@ -211,9 +211,10 @@ impl Shell {
         self.panel_here(&self.panels.open.as_ref()?.key)
     }
 
-    /// Whether something is where the chat would be: a page, or a panel.
+    /// Whether something is where the chat would be, a page or a panel, or you want only the
+    /// call.
     pub(crate) fn chat_put_away(&self) -> bool {
-        self.page_open() || self.open_panel().is_some()
+        self.page_open() || self.open_panel().is_some() || self.only_the_call()
     }
 
     /// Fetch which panels `channel` has. The last fetched show meanwhile.
@@ -431,9 +432,13 @@ impl Shell {
         let was_open = self.open_panel().is_some();
         self.panels.open = None;
         self.panels.menu.dismiss();
-        if !was_open {
-            return;
+        if was_open {
+            self.show_what_came_meanwhile(cx);
         }
+    }
+
+    /// The messages are in sight again, with a line over those that came meanwhile.
+    pub(crate) fn show_what_came_meanwhile(&mut self, cx: &mut Context<Self>) {
         if let Some(channel) = self.channel
             && self.unread_of(channel) > 0
         {
@@ -499,6 +504,7 @@ impl Shell {
     /// Back to the chat with the caret in its message box.
     pub(crate) fn go_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_panel(cx);
+        self.bring_chat_back(cx);
         self.focus_composer_of(ComposeTarget::Channel, window, cx);
     }
 
@@ -515,7 +521,10 @@ impl Shell {
         let panel = at.checked_sub(1).and_then(|at| self.panels_here().get(at));
         match panel.map(PanelKey::from) {
             Some(key) => self.show_panel(key, cx),
-            None => self.leave_panel(cx),
+            None => {
+                self.leave_panel(cx);
+                self.bring_chat_back(cx);
+            }
         }
     }
 

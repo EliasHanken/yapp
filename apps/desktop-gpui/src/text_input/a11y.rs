@@ -124,8 +124,7 @@ impl TextInput {
                     return;
                 };
                 let (anchor, focus) = (self.real(anchor), self.real(focus));
-                self.selected_range = anchor.min(focus)..anchor.max(focus);
-                self.selection_reversed = focus < anchor;
+                self.select(anchor.min(focus)..anchor.max(focus), focus < anchor);
                 window.notify_text_selection_changed(&self.focus_handle);
                 cx.emit(CaretMoved);
                 cx.notify();

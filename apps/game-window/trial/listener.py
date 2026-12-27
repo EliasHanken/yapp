@@ -5,6 +5,7 @@ arrived even if nothing readable follows.
 """
 
 import json
+import random
 import selectors
 import socket
 import threading
@@ -20,25 +21,36 @@ class Listener:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _open(self, name):
-        """The same free port three times over. One of them may be taken, so it tries again."""
-        for _ in range(20):
-            try:
-                return self._open_once(name)
-            except OSError:
-                continue
-        raise OSError("no free port")
+        """The same free port three times over. One of them may be taken, so it tries again.
 
-    def _open_once(self, name):
-        port, opened = 0, []
-        for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-            tcp = socket.socket(family, socket.SOCK_STREAM)
-            tcp.bind((host, port))
-            port = tcp.getsockname()[1]
-            tcp.listen(64)
-            opened.append(("tcp", tcp))
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp.bind(("127.0.0.1", port))
-        for kind, sock in [*opened, ("udp", udp)]:
+        Anywhere in a wide range, and not where the system says: Windows gives out one after the
+        other, and keeps whole blocks of a hundred for itself, for TCP and UDP not the same ones."""
+        why = {}
+        for _ in range(200):
+            port = random.randrange(20000, 60000)
+            try:
+                return self._open_once(name, port)
+            except OSError as e:
+                why[f"{e}"] = port
+        raise OSError(f"no free port for {name}: {why}")
+
+    def _open_once(self, name, port):
+        opened = []
+        try:
+            for kind, family, how, host in (
+                    ("tcp", socket.AF_INET, socket.SOCK_STREAM, "127.0.0.1"),
+                    ("tcp", socket.AF_INET6, socket.SOCK_STREAM, "::1"),
+                    ("udp", socket.AF_INET, socket.SOCK_DGRAM, "127.0.0.1")):
+                sock = socket.socket(family, how)
+                opened.append((kind, sock))
+                sock.bind((host, port))
+                if kind == "tcp":
+                    sock.listen(64)
+        except OSError:
+            for _, sock in opened:
+                sock.close()
+            raise
+        for kind, sock in opened:
             sock.setblocking(False)
             self._pick.register(sock, selectors.EVENT_READ, (kind, name))
         return port

@@ -175,6 +175,17 @@ pub struct Config {
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
+    /// Connections to games' tables an account may open, over a window: each one tells
+    /// everybody at the table who is there.
+    pub game_tables_per_user: (usize, Duration),
+    /// Games' tables with more than one person, on the whole server.
+    pub most_game_tables: usize,
+    /// What those tables send in a second, all together, in bytes.
+    pub game_tables_send: usize,
+    /// How often somebody at a table with others is asked for a sign of life, and how long it
+    /// may take: whoever leads and is gone is waited for no longer than that.
+    pub game_table_ping: Duration,
+    pub game_table_silent: Duration,
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -311,6 +322,11 @@ impl Default for Config {
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
             game_seats_per_user: (20, Duration::from_secs(60)),
+            game_tables_per_user: (20, Duration::from_secs(60)),
+            most_game_tables: crate::games::tables::MOST_TABLES,
+            game_tables_send: crate::games::tables::ALL_SEND,
+            game_table_ping: Duration::from_secs(5),
+            game_table_silent: Duration::from_secs(15),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -388,6 +404,7 @@ pub struct AppState {
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub game_seat_limiter: Arc<LoginLimiter>,
+    pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -423,6 +440,8 @@ pub struct AppState {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// What this run of the server does about calls from before its start.
     pub voice_restart: Arc<crate::voice::restart::Restart>,
+    /// In which order people are told what they have scheduled.
+    pub scheduled_told: Arc<crate::scheduled::Told>,
     /// GIF search, when a provider is configured.
     pub gifs: Option<Arc<crate::gifs::Gifs>>,
     pub config: Arc<Config>,
@@ -435,6 +454,9 @@ pub struct AppState {
     /// Gateway connections of each address not signed in yet
     /// ([`Config::gateways_waiting_per_address`]).
     pub gateway_waiting: Arc<Places<ClientKey>>,
+    /// Games' tables, and each account's connections to them.
+    pub tables: Arc<crate::games::tables::Tables>,
+    pub table_places: Arc<Places<yapp_domain::UserId>>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
@@ -476,6 +498,11 @@ impl AppState {
             hub: Arc::new(Hub::new(config.gateway_queue)),
             gateway_places: Places::new(config.gateways_per_account),
             gateway_waiting: Places::new(config.gateways_waiting_per_address),
+            tables: crate::games::tables::Tables::new(
+                config.most_game_tables,
+                config.game_tables_send,
+            ),
+            table_places: Places::new(crate::games::table_line::MOST_AN_ACCOUNT),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,
@@ -562,6 +589,10 @@ impl AppState {
                 config.asides_per_user.0,
                 config.asides_per_user.1,
             )),
+            table_limiter: Arc::new(LoginLimiter::new(
+                config.game_tables_per_user.0,
+                config.game_tables_per_user.1,
+            )),
             game_seat_limiter: Arc::new(LoginLimiter::new(
                 config.game_seats_per_user.0,
                 config.game_seats_per_user.1,
@@ -632,6 +663,7 @@ impl AppState {
             looked: Arc::default(),
             media: config.media.clone(),
             voice_restart: Arc::default(),
+            scheduled_told: Arc::default(),
             gifs: config
                 .gifs
                 .clone()
@@ -976,6 +1008,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/games/seat",
             put(crate::games::http::sit).delete(crate::games::http::get_up),
         )
+        .route("/v1/games/table", get(crate::games::table_line::upgrade))
         .route("/v1/workspaces/{id}/games", put(crate::games::http::switch))
         .route(
             "/v1/games/{id}/packages/{digest}",
@@ -1378,6 +1411,21 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::start_share).delete(http::stop_share),
         )
         .route(
+            "/v1/voice/watching",
+            axum::routing::put(crate::voice::company::http::watch)
+                .delete(crate::voice::company::http::unwatch),
+        )
+        .route(
+            "/v1/voice/only-sound",
+            axum::routing::put(crate::voice::company::http::share_sound)
+                .delete(crate::voice::company::http::stop_sound),
+        )
+        .route(
+            "/v1/voice/listening",
+            axum::routing::put(crate::voice::company::http::listen)
+                .delete(crate::voice::company::http::stop_listening),
+        )
+        .route(
             "/v1/voice/camera",
             axum::routing::put(http::start_camera).delete(http::stop_camera),
         )
@@ -1770,7 +1818,9 @@ async fn spawn_inner(
     crate::link_cards::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
+        // What a game or the chat says is small and can't wait for the last one's answer.
         None => tokio::spawn(async move {
+            let listener = listener.tap_io(|io| drop(io.set_nodelay(true)));
             axum::serve(listener, app)
                 .with_graceful_shutdown(stop)
                 .await

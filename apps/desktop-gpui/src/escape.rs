@@ -7,9 +7,10 @@
 //! Escape and every other shortcut reach the shell through what has the keys. When that
 //! leaves the screen (the composer, under an enlarged camera), the shell takes them.
 
-use gpui::{Context, Window};
+use gpui::{Context, FocusHandle, Focusable as _, Window};
 
 use crate::shell::Shell;
+use crate::stage::TileId;
 
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +129,19 @@ impl Layer {
     }
 }
 
+impl Shell {
+    /// What's open and may give the message box the keys as it closes.
+    pub(crate) fn open_beside_the_box(&self, cx: &gpui::App) -> Vec<Layer> {
+        let leaves_them = |l: &Layer| {
+            use Layer::*;
+            l.in_composer() || matches!(l, Carried | QuickReactions | Selection | Highlight)
+        };
+        (Layer::TOP_FIRST.into_iter())
+            .filter(|l| !leaves_them(l) && self.is_open(*l, cx))
+            .collect()
+    }
+}
+
 /// The topmost open layer, by `open`.
 pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
     Layer::TOP_FIRST.into_iter().find(|l| open(*l))
@@ -137,6 +151,15 @@ pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
 /// a message list closes, past a reply or a GIF the composer holds.
 pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<Layer> {
     topmost(|l| !l.in_composer() && open(l))
+}
+
+/// What had the keys before something was enlarged.
+pub(crate) struct KeysBefore {
+    keys: FocusHandle,
+    /// The tile it was, if it was one: it isn't drawn meanwhile, and may never be again.
+    tile: Option<TileId>,
+    /// It's in the chat, where they go back once that is in sight.
+    in_chat: bool,
 }
 
 impl Shell {
@@ -151,29 +174,61 @@ impl Shell {
     /// Whether the open channel's messages are out of sight: behind any of those, under a
     /// page, or with something enlarged, a panel or a thread in their place. Nothing there is read
     /// meanwhile.
-    pub(crate) fn channel_covered(&self, cx: &gpui::App) -> bool {
-        self.window_covered()
-            || self.chat_put_away()
-            || self.thread_covers_the_chat()
-            || self.is_open(Layer::EnlargedShare, cx)
+    pub(crate) fn channel_covered(&self) -> bool {
+        self.window_covered() || self.chat_put_away() || !self.chat_in_sight()
     }
 
     /// Give the keys back to what had them before a share or camera was enlarged, once
     /// none is, unless something else took them meanwhile.
     pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A terminal keeps them with the chat beside it, to be scrolled with.
-        let large = self.is_open(Layer::EnlargedShare, cx) || self.opened_terminal_here().is_some();
-        if self.keys_before_enlarged.is_none() || large {
+        let Some(before) = &self.keys_before_enlarged else {
+            return;
+        };
+        // A terminal keeps them with the chat beside it, to be scrolled with; a tile has them
+        // back once it's on the stage again.
+        let waits = self.is_open(Layer::EnlargedShare, cx)
+            || self.opened_terminal_here().is_some()
+            || (self.watching_large() && before.tile.is_some())
+            || (before.in_chat && self.chat_unseen());
+        if waits {
             return;
         }
+        // A tile that went, with a share that ended, would leave them on nothing.
+        let gone = before.tile.is_some_and(|tile| self.brings(tile).is_none());
         // A terminal has them itself; what was drawn last still has it.
         let in_terminal =
             (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
-            && (in_terminal || self.focus.is_focused(window))
+            && !gone
+            && (in_terminal || self.over_picture.has_keys() || self.focus.is_focused(window))
         {
-            cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
+            cx.defer_in(window, move |_, window, cx| window.focus(&before.keys, cx));
         }
+    }
+
+    /// What has the `keys` now gets them back once nothing is large ([`Self::return_keys`]).
+    pub(crate) fn keep_for_later(&mut self, keys: Option<FocusHandle>, cx: &gpui::App) {
+        self.keys_before_enlarged = keys.map(|keys| KeysBefore {
+            tile: self.stage_look.tile_with(&keys),
+            in_chat: self.is_in_chat(&keys, cx),
+            keys,
+        });
+    }
+
+    /// Whether `keys` are the message box's, the messages' or an edit's.
+    pub(crate) fn is_in_chat(&self, keys: &FocusHandle, cx: &gpui::App) -> bool {
+        let edit = self.editing.as_ref().map(|edit| &edit.input);
+        let mut written = edit.into_iter().chain([&self.composer.input]);
+        *keys == self.list_focus || written.any(|input| input.focus_handle(cx) == *keys)
+    }
+
+    /// Whether Escape can close `layer`: it's open, and nothing you were writing in a chat
+    /// you can't see now, nor an edit scrolled out of sight.
+    fn closes(&self, layer: Layer, window: &Window, cx: &gpui::App) -> bool {
+        let written = layer == Layer::Edit || (layer.in_composer() && layer != Layer::Recording);
+        let unseen = (written && self.chat_unseen())
+            || (layer == Layer::Edit && !self.edit_may_go(window, cx));
+        self.is_open(layer, cx) && !unseen
     }
 
     /// Escape away from the composer (on a message list): close the topmost open thing
@@ -183,7 +238,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(layer) = topmost_outside_composer(|l| self.is_open(l, cx)) else {
+        let Some(layer) = topmost_outside_composer(|l| self.closes(l, window, cx)) else {
             return false;
         };
         self.close(layer, window, cx);
@@ -192,9 +247,14 @@ impl Shell {
 
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(layer) = topmost(|l| self.is_open(l, cx)) else {
+        let Some(mut layer) = topmost(|l| self.closes(l, window, cx)) else {
             return false;
         };
+        // You write in the message box, not in the edit: what's there goes first.
+        if layer == Layer::Edit && self.editing.as_ref().is_some_and(|e| !e.typing_here) {
+            let in_the_box = topmost(|l| l.in_composer() && self.closes(l, window, cx));
+            layer = in_the_box.unwrap_or(layer);
+        }
         self.close(layer, window, cx);
         true
     }

@@ -122,7 +122,9 @@ it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_C
 
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
 the two `YAPP_TLS_*` lines and run `serve --bind 127.0.0.1:7171 --trusted-proxy
-127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`.
+127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`,
+and on `/v1/games/table` for games people play together. All of those together send at most
+4 MB a second; set `YAPP_MAX_GAMES_KB_PER_SECOND` to less if your line is slow (at least 256).
 
 Every connection then comes from the proxy, so `--trusted-proxy` tells the server to take
 the client's address from the `X-Forwarded-For` header the proxy adds. Without it, the
@@ -140,6 +142,11 @@ the login limit for all, and a network one person signed in from would count as 
   isn't read.
 - `tailscale serve` also sends `Tailscale-User-Login` and similar identity headers. YAPP
   ignores them: people sign in to YAPP with their own accounts.
+- The proxy's own log can say more than YAPP's, which has no request paths: the ids in them, beside
+  the IP address, say whom somebody blocks or befriends and whose terminal they watch, and what follows
+  `/i/`, `/v1/hooks/` and `/passkeys/`, or a `?`, can be secret. Leave those out of its access log and
+  its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
+  again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.
@@ -390,6 +397,20 @@ From server 0.0.9 with app 0.0.8, people in a channel see who plays which game t
 that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and
 admins can turn it off for their channels, under Games on the Channels page; people can still
 play by themselves.
+
+From app 0.0.9, with a server newer than 0.0.9, everyone in a call sees who in it watches a
+shared screen. People who can read the channel but aren't in the call don't. The server keeps it
+in memory only, not in the database, its own log or an export, until the person stops
+watching or leaves, or the share ends. Someone whose connection breaks stays named for as long as
+their seat is held, up to 30 seconds after the server notices, also for what the same person shares
+next. After a restart the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
+app that is, not whether they do. There's no switch to turn this off.
+
+The same goes for who shares only the sound of a program, which program, and who listens. It takes
+the right to share and to speak. After a restart that sound goes on, if the person may still share it.
+**Listen isn't a lock:** what someone shares is open to everyone in the call. An app up to 0.0.8 plays
+that sound to whoever watches the same person's screen (up to 0.0.3 even without that). The call
+reads whose app that is and that they may hear it, not whether they do.
 
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people

@@ -9,6 +9,7 @@
 //!   gateway. It keeps nothing on disk and reaches nothing but the server on this
 //!   machine; what a bot must remember goes in its storage on the server.
 
+pub mod chess;
 mod game_night;
 mod kit;
 mod run;

@@ -1135,6 +1135,31 @@ async fn a_device_that_connects_again_is_told_how_its_offer_stands(pool: PgPool)
     nothing_direct(&mut phone_ws, "it isn't in the call").await;
 }
 
+/// As one connects while the other joins, both ask for it: the second time changes nothing.
+/// Joining again is another seat, and does.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_offer_that_stands_isnt_made_again(pool: PgPool) {
+    let c = of_people_who_talk(pool, config()).await;
+    let (alice, bob, mut alice_ws, mut bob_ws, dm) = c.two_who_talk().await;
+    c.join(&alice, dm).await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "both are in it").await;
+    for (user, other) in [(c.s.alice, c.s.bob), (c.s.bob, c.s.alice)] {
+        let session: uuid::Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+            .bind(user.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        let session = yapp_domain::SessionId::from_uuid(session);
+        let again = c.srv.state().hub.offer_direct(user, session, dm, other);
+        assert_eq!(again, Some(DirectOffer::StillOffered));
+    }
+    nothing_direct(&mut alice_ws, "she knows").await;
+    nothing_direct(&mut bob_ws, "so does he").await;
+    assert_eq!(c.join(&bob, dm).await, Some(DirectOffer::Offered));
+    offered(&mut alice_ws, dm, "his device is new in it").await;
+}
+
 /// The change is made, and the app that asked for it is gone before the server got round
 /// to the call.
 #[sqlx::test(migrations = "./migrations")]

@@ -16,12 +16,10 @@ use yapp_protocol::aside::{AsideTo, MAX_ASIDE};
 use yapp_protocol::http::RateLimitKind;
 
 use super::rights;
+use super::turn::OVERTAKEN;
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::{AsideRefused, TalkRefused};
-
-/// To a request that crossed a later one: what that said stands.
-const OVERTAKEN: AppError = AppError::Conflict("you asked for something else since");
 
 /// Whether others may talk aside to `user`.
 pub async fn reachable(pool: &PgPool, user: UserId) -> Result<bool, AppError> {

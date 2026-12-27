@@ -53,6 +53,9 @@ pub enum Command {
     LeaveVoice,
     ShareScreen,
     ShareTerminal,
+    /// Of a program, without a picture; the other while one is shared.
+    ShareOnlySound,
+    ShareAnotherSound,
     Games,
     StopSharing,
     /// Leave only the share or camera you watch, or bring the rest back.
@@ -62,7 +65,11 @@ pub enum Command {
     TurnCameraOn,
     TurnCameraOff,
     StopTerminal,
-    /// Camera, screen and terminal at once.
+    StopOnlySound,
+    /// To what someone else shares so.
+    Listen,
+    StopListening,
+    /// Camera, screen, terminal and that sound at once.
     StopEverything,
     /// Fold the open call away, or show it again.
     FoldCall,
@@ -91,7 +98,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 58] = [
+    pub(crate) const ALL: [Command; 63] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -122,6 +129,8 @@ impl Command {
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::ShareTerminal,
+        Command::ShareOnlySound,
+        Command::ShareAnotherSound,
         Command::Games,
         Command::StopSharing,
         Command::OnlyPicture,
@@ -130,6 +139,9 @@ impl Command {
         Command::TurnCameraOff,
         Command::Camera,
         Command::StopTerminal,
+        Command::StopOnlySound,
+        Command::Listen,
+        Command::StopListening,
         Command::StopEverything,
         Command::FoldCall,
         Command::PopOut,
@@ -185,6 +197,8 @@ impl Command {
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::ShareTerminal => crate::terminal_start::LABEL,
+            Command::ShareOnlySound => crate::only_sound::LABEL,
+            Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
             Command::StopSharing => "Stop sharing your screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
@@ -193,6 +207,9 @@ impl Command {
             Command::TurnCameraOn => "Turn on your camera",
             Command::TurnCameraOff => "Turn off your camera",
             Command::StopTerminal => "Stop sharing your terminal",
+            Command::StopOnlySound => crate::only_sound::STOP,
+            Command::Listen => "Listen to the sound someone shares",
+            Command::StopListening => crate::listen_together::STOP,
             Command::StopEverything => "Stop everything you're sending",
             Command::FoldCall => "Fold the call away, or show it again",
             Command::PopOut => "Pop out a tile of the call",
@@ -251,6 +268,9 @@ impl Command {
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
+            Command::ShareOnlySound | Command::ShareAnotherSound => {
+                "music song audio program app spotify listen together stream"
+            }
             Command::Games => "games fun arcade puzzle",
             Command::StopSharing => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
@@ -259,6 +279,9 @@ impl Command {
             Command::TurnCameraOn => "video webcam start",
             Command::TurnCameraOff => "video webcam stop end",
             Command::StopTerminal => "shell console yapp-term end",
+            Command::StopOnlySound => "music song audio listen together end",
+            Command::Listen => "music song audio hear together",
+            Command::StopListening => "music song audio hear together end quiet",
             Command::StopEverything => "camera screen share terminal end private privacy",
             Command::FoldCall => "hide stage smaller strip unfold",
             Command::PopOut => {
@@ -299,6 +322,7 @@ impl Command {
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
             Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
+            Command::Listen | Command::StopListening => Some(keys::LISTEN.shown()),
             Command::StopEverything => Some(keys::STOP_EVERYTHING.shown()),
             Command::InComposer(builtin) => builtin.keys,
             Command::NewChannel
@@ -325,6 +349,9 @@ impl Command {
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
             | Command::ShareTerminal
+            | Command::ShareOnlySound
+            | Command::ShareAnotherSound
+            | Command::StopOnlySound
             | Command::Games
             | Command::StopTerminal
             | Command::CaptureScreen
@@ -376,13 +403,17 @@ impl Command {
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
+            Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
             Command::StopSharing => Icon::StopSharing,
-            Command::OnlyPicture => Icon::Enlarge,
+            Command::OnlyPicture => Icon::FullScreen,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera | Command::TurnCameraOn => Icon::Camera,
             Command::TurnCameraOff => Icon::CameraOn,
             Command::StopTerminal => Icon::TerminalShared,
+            Command::StopOnlySound => Icon::StopSharing,
+            Command::Listen => Icon::Listening,
+            Command::StopListening => Icon::Silent,
             Command::StopEverything => Icon::StopSharing,
             Command::FoldCall => Icon::FoldCall,
             Command::PopOut => Icon::OpenExternally,
@@ -405,7 +436,10 @@ impl Command {
     pub fn ends_what_runs(self) -> bool {
         matches!(
             self,
-            Command::TurnCameraOff | Command::StopSharing | Command::StopTerminal
+            Command::TurnCameraOff
+                | Command::StopSharing
+                | Command::StopTerminal
+                | Command::StopOnlySound
         )
     }
 
@@ -421,6 +455,11 @@ impl Command {
             Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
             Command::ShareTerminal => here.terminal,
+            Command::ShareOnlySound => here.only_sound && !here.sharing_only_sound,
+            Command::ShareAnotherSound => here.only_sound && here.sharing_only_sound,
+            Command::StopOnlySound => here.sharing_only_sound,
+            Command::Listen => here.more_to_hear,
+            Command::StopListening => here.listening,
             Command::Games => here.games,
             Command::AddPanel => here.panels,
             Command::StopSharing => here.sharing,
@@ -431,7 +470,10 @@ impl Command {
             Command::TurnCameraOff => here.camera_now == Some(CameraAction::TurnOff),
             Command::StopTerminal => here.terminal_runs,
             Command::StopEverything => {
-                here.sharing || here.terminal_runs || Command::TurnCameraOff.fits(here)
+                here.sharing
+                    || here.terminal_runs
+                    || here.sharing_only_sound
+                    || Command::TurnCameraOff.fits(here)
             }
             Command::FoldCall => here.call_open,
             Command::PopOut => here.can_pop_out,

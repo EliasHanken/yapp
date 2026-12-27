@@ -690,7 +690,7 @@ fn resuming_strong_sends_nothing_from_before_the_pause() {
 
 /// Counts allocations made on threads that ask it to, and says where the first was.
 #[allow(unsafe_code)]
-pub(super) mod counting {
+pub(crate) mod counting {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::backtrace::Backtrace;
     use std::cell::{Cell, RefCell};
@@ -741,7 +741,7 @@ pub(super) mod counting {
     static ALLOCATOR: Counting = Counting;
 
     /// Allocations and frees on this thread while `f` runs, and where the first was.
-    pub(in crate::noise) fn during(f: impl FnOnce()) -> (usize, Option<String>) {
+    pub(crate) fn during(f: impl FnOnce()) -> (usize, Option<String>) {
         COUNT.with(|c| c.set(Some(0)));
         f();
         let count = COUNT.with(|c| c.replace(None)).unwrap_or(0);

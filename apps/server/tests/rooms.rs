@@ -1062,17 +1062,32 @@ async fn an_end_begun_is_finished_without_whoever_asked(pool: PgPool) {
     let room = c.room(&bob, c.s.ws_a, false).await.id;
     let file = c.stored(&bob, room).await;
     let mut alices = c.gateway_with(&alice, VOICE).await;
-    // Committing takes a while.
+    // Committing takes as long as the test holds this lock.
     for sql in [
         "CREATE FUNCTION linger() RETURNS trigger LANGUAGE plpgsql \
-         AS 'BEGIN PERFORM pg_sleep(1); RETURN NULL; END'",
+         AS 'BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END'",
         "CREATE CONSTRAINT TRIGGER linger AFTER DELETE ON channels \
          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION linger()",
     ] {
         sqlx::query(sql).execute(&c.pool).await.unwrap();
     }
-    let hung_up = tokio::time::timeout(Duration::from_millis(500), c.end(&bob, room)).await;
-    assert!(hung_up.is_err());
+    let mut held = c.pool.begin().await.unwrap();
+    let lock = sqlx::query("SELECT pg_advisory_xact_lock(1)");
+    lock.execute(&mut *held).await.unwrap();
+    let committing = async || {
+        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                       WHERE datname = current_database() AND wait_event = 'advisory')";
+        let waiting = sqlx::query_scalar::<_, bool>(waiting);
+        waiting.fetch_one(&c.pool).await.unwrap()
+    };
+    // Bob's app hangs up in the middle of it, whenever that is.
+    tokio::select! {
+        ended = c.end(&bob, room) => panic!("ended before it could be: {ended}"),
+        begun = comes_true(committing) => assert!(begun, "it never began"),
+    }
+    // Time for the server to notice. Were it too short, the test would only see less.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    held.commit().await.unwrap();
     told_to_refetch(&mut alices).await;
     assert!(!c.sees(&alice, room).await);
     c.file_gone(&file).await;
@@ -1153,6 +1168,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_presence: false,
         wants_voice: true,
         wants_terminals: false,
+        wants_company: false,
         wants_asides: false,
         wants_typing: false,
         wants_directory: false,

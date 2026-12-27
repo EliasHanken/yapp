@@ -65,10 +65,10 @@ enum Seat {
 }
 
 /// Counts a live gateway task for as long as it is held.
-struct TaskGauge(std::sync::Arc<AtomicUsize>);
+pub(crate) struct TaskGauge(std::sync::Arc<AtomicUsize>);
 
 impl TaskGauge {
-    fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
+    pub(crate) fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Ordering::Relaxed);
         Self(counter.clone())
     }
@@ -194,6 +194,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
+    let wants_company = features.iter().any(|f| f == version::VOICE_COMPANY);
     let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
     let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let wants_events = features.iter().any(|f| f == version::EVENTS);
@@ -246,6 +247,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_voice_host,
         wants_soundboard,
         wants_terminals,
+        wants_company,
         wants_asides,
         wants_passkeys,
         wants_events,
@@ -313,6 +315,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
             // A connection killed while resuming (its access changed) gets no snapshot of
             // channels it may no longer read; it reconnects and gets a fresh one.
             if wants_voice && !kill.is_killed() {
+                // Before the seats: once it has those, an app lets in what nothing was said
+                // of. Changes since registering are queued behind it.
+                if wants_voice_host && let Some(held_back) = hub.held_back(user, session.session_id)
+                {
+                    send_frame(socket, &held_back, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
+                }
                 // Like presence: fresh, with changes since registering queued behind it.
                 let channels: Vec<ChannelId> = readable.keys().copied().collect();
                 let states = hub.voice_states(&channels);
@@ -323,6 +333,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+                hub.knows_voice(conn);
                 let channel_id = hub.voice_seat_here(user, session.session_id);
                 send_frame(
                     socket,
@@ -331,15 +342,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
-                // What holds you back in it, if anything does; queued like any change.
-                if wants_voice_host {
-                    hub.tell_rights_again(user, session.session_id);
-                }
                 if wants_direct_calls {
                     direct_calls::connected(state, user, session.session_id);
                 }
                 if wants_terminals {
                     hub.tell_watchers_again(user, session.session_id);
+                }
+                if wants_company {
+                    hub.tell_company_again(user, session.session_id);
                 }
             }
             if wants_games_together && let Some(seats) = hub.games_shown_to(conn) {
@@ -641,7 +651,7 @@ fn kill_code(reason: KillReason) -> u16 {
 }
 
 /// Wait until a session that ends `at` has.
-async fn expired(at: time::OffsetDateTime) {
+pub(crate) async fn expired(at: time::OffsetDateTime) {
     let left = (at - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
     tokio::time::sleep(Duration::try_from(left).unwrap_or_default()).await;
 }

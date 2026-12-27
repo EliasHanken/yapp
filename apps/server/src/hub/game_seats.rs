@@ -14,9 +14,10 @@ use std::sync::{Mutex, PoisonError};
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, GameId, MAX_GAME_SEATS, SessionId, UserId};
-use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
+use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TableWish};
 use yapp_protocol::gateway::ServerFrame;
 
+use super::game_tables::{GameTables, Place};
 use super::voice::Outbox;
 use super::{Conn, ConnId, EncodedFrame, Hub, Inner, encode};
 
@@ -30,6 +31,9 @@ struct GameSeat {
     /// Set while the device has no connection: the timer that may end the seat carries this
     /// number, so one from an earlier drop does nothing.
     dropped: Option<u64>,
+    /// Their place at a table, from an app that knows tables. Dropped, whoever talks there on
+    /// the strength of it is out.
+    place: Option<Place>,
 }
 
 impl GameSeat {
@@ -39,6 +43,7 @@ impl GameSeat {
             channel_id: self.channel,
             game: self.game.clone(),
             since: self.since,
+            table: self.place.as_ref().map(|place| place.table),
         }
     }
 
@@ -72,6 +77,19 @@ pub enum GameSeatRefused {
     Full,
     /// Since they asked, that device got up, or a later request of theirs got a seat.
     Overtaken,
+    /// No table of that id, for that game in that channel.
+    NoSuchTable,
+    /// As many people as there can be sit at that table.
+    TableFull,
+}
+
+/// What an app that sits somebody down says about tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WantedTable {
+    /// It knows of none.
+    None,
+    /// Which one it wants, if it says.
+    One(Option<TableWish>),
 }
 
 #[derive(Default)]
@@ -83,9 +101,16 @@ pub(super) struct GameSeats {
     /// The turn in which each device last got up, with a seat or without, while it's
     /// connected. Behind its own lock, so that getting up without a seat holds up nobody.
     got_up: Mutex<HashMap<SessionId, u64>>,
+    tables: GameTables,
 }
 
 impl GameSeats {
+    /// The place at a table `user`'s device `session` holds.
+    pub(super) fn place_of(&self, user: UserId, session: SessionId) -> Option<&Place> {
+        let seat = self.by_user.get(&user)?;
+        seat.place.as_ref().filter(|_| seat.session == session)
+    }
+
     fn players_in(&self, channel: ChannelId) -> impl Iterator<Item = UserId> {
         let there = self
             .by_user
@@ -209,6 +234,20 @@ impl Hub {
         game: SeatGameDto,
         turn: u64,
     ) -> Result<GameSeatDto, GameSeatRefused> {
+        self.sit_at_table(user, session, channel, game, turn, WantedTable::None)
+    }
+
+    /// [`Self::sit_at_game`], at the table `wanted` says.
+    pub fn sit_at_table(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        game: SeatGameDto,
+        turn: u64,
+        wanted: WantedTable,
+    ) -> Result<GameSeatDto, GameSeatRefused> {
+        let at = (channel, game.id);
         let mut out = Outbox::default();
         let shown = {
             let mut guard = self.write();
@@ -222,20 +261,47 @@ impl Hub {
             if seats.overtaken(user, session, turn) {
                 return Err(GameSeatRefused::Overtaken);
             }
-            let mut before = None;
-            if let Some(held) = seats.by_user.get_mut(&user) {
-                if (held.channel, held.game.id) == (channel, game.id) {
-                    held.session = session;
-                    held.dropped = None;
-                    held.turn = turn;
-                    seats.sat.insert(user, turn);
-                    return Ok(held.shown(user));
+            let held = seats.by_user.get(&user);
+            let before = held.map(|held| held.channel);
+            let same = held.filter(|held| (held.channel, held.game.id) == at);
+            let table = same.and_then(|held| Some(held.place.as_ref()?.table));
+            let wanted = match wanted {
+                WantedTable::None => None,
+                WantedTable::One(wish) => Some(seats.tables.choose(at, table, wish)?),
+            };
+            if same.is_some()
+                && let Some(held) = seats.by_user.get_mut(&user)
+            {
+                let another_device = std::mem::replace(&mut held.session, session) != session;
+                held.dropped = None;
+                held.turn = turn;
+                match (&mut held.place, wanted) {
+                    // Where they were: the device that had it, if it's another, is out.
+                    (Some(place), Some(Some(table))) if place.table == table => {
+                        if another_device {
+                            place.taken_over();
+                        }
+                    }
+                    (place, wanted) => {
+                        let next = wanted.map(|table| seats.tables.sit(table, at));
+                        if let Some(was) = std::mem::replace(place, next) {
+                            seats.tables.get_up(was);
+                        }
+                    }
                 }
-                before = Some(held.channel);
+                let shown = held.shown(user);
+                seats.sat.insert(user, turn);
+                if shown.table != table {
+                    out.tell_who_plays(inner, channel, &ServerFrame::GameJoined(shown.clone()));
+                }
+                drop(guard);
+                self.finish_voice(out);
+                return Ok(shown);
             }
             if before != Some(channel) && seats.players_in(channel).count() >= MAX_GAME_SEATS {
                 return Err(GameSeatRefused::Full);
             }
+            let place = wanted.map(|table| seats.tables.sit(table, at));
             let seat = GameSeat {
                 channel,
                 session,
@@ -243,9 +309,13 @@ impl Hub {
                 since: OffsetDateTime::now_utc(),
                 turn,
                 dropped: None,
+                place,
             };
             let shown = seat.shown(user);
-            seats.by_user.insert(user, seat);
+            let before_it = seats.by_user.insert(user, seat);
+            if let Some(place) = before_it.and_then(|seat| seat.place) {
+                seats.tables.get_up(place);
+            }
             seats.sat.insert(user, turn);
             if let Some(old) = before.filter(|old| *old != channel) {
                 out.tell_who_plays(inner, old, &left(user, old));
@@ -366,11 +436,14 @@ impl Hub {
             inner.game_seats.by_user.retain(|user, seat| {
                 let stays = !over(*user, seat);
                 if !stays {
-                    gone.push((*user, seat.channel));
+                    gone.push((*user, seat.channel, seat.place.take()));
                 }
                 stays
             });
-            for (user, channel) in gone {
+            for (user, channel, place) in gone {
+                if let Some(place) = place {
+                    inner.game_seats.tables.get_up(place);
+                }
                 out.tell_who_plays(inner, channel, &left(user, channel));
             }
         }

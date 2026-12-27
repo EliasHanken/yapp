@@ -146,11 +146,11 @@ fn a_game_that_draws_too_many_different_characters_is_ended(cx: &mut TestAppCont
 #[gpui::test]
 fn a_game_takes_the_keys_only_from_its_own_dialog(cx: &mut TestAppContext) {
     let (mut app, dialog) = playing(cx);
-    app.cx.simulate_keystrokes("cmd-j");
+    app.shell(|s, window, cx| s.ask_to_sign_out(window, cx));
     app.cx.run_until_parked();
     let elsewhere = app.cx.update(|window, cx| window.focused(cx));
     let own = app.shell(|_, window, cx| dialog.read(cx).focus.contains_focused(window, cx));
-    assert!(elsewhere.is_some() && !own, "the list has the keys");
+    assert!(elsewhere.is_some() && !own, "the question has the keys");
     hear(&mut app, &dialog, BoxNews::Opened);
     app.cx.simulate_keystrokes("w");
     assert_eq!(told(&mut app, &dialog), []);

@@ -12,9 +12,9 @@ use std::time::Instant;
 use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
-    CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OpenCamera,
-    PersonVolumes, Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames,
-    SharePicking, ShareSupport, YourCamera,
+    CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OnlySoundSupport,
+    OpenCamera, PersonVolumes, Picture, PretendCall, PreviewRequest, ProgramSound, SelfView,
+    ShareFrame, ShareFrames, SharePicking, ShareSupport, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, Level, Role, Standing, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -42,9 +42,19 @@ pub(crate) struct OneCamera {
     slow: Arc<Mutex<Option<Vec<CameraHold>>>>,
     /// Whether this computer can share a window or a screen too.
     shares: bool,
+    /// The programs whose sound it can share, if it can share any.
+    programs: Option<Arc<Mutex<Vec<&'static str>>>>,
 }
 
 impl OneCamera {
+    /// It shares the sound of `programs`, which play now.
+    pub(crate) fn that_shares_the_sound_of(programs: Arc<Mutex<Vec<&'static str>>>) -> Self {
+        OneCamera {
+            programs: Some(programs),
+            ..OneCamera::that_shares()
+        }
+    }
+
     pub(crate) fn that_shares() -> Self {
         OneCamera {
             shares: true,
@@ -87,6 +97,24 @@ impl CallEngine for OneCamera {
             support.picking = SharePicking::List;
         }
         support
+    }
+
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        match self.programs {
+            Some(_) => OnlySoundSupport::Here,
+            None => OnlySoundSupport::NotHere("Not on this computer.".into()),
+        }
+    }
+
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
+        let programs = self.programs.as_ref().expect("asked only where it can");
+        let programs = programs.lock().unwrap().clone().into_iter();
+        let sound = |name: &str| {
+            let id = name.bytes().map(u64::from).sum();
+            ProgramSound::new(id, name)
+        };
+        let programs = programs.map(sound).collect();
+        Box::pin(async move { Ok(programs) })
     }
 
     fn preview_camera(
@@ -316,6 +344,39 @@ fn a_new_picture_leaves_an_open_menu_open(cx: &mut TestAppContext) {
             call.cx.run_until_parked();
         }
         assert_eq!(call.menu(), Some(place));
+    }
+}
+
+/// Nor the messages: an edit among them is still one you see, so Escape in the empty message
+/// box closes it. Under a page it isn't, and stays.
+#[gpui::test]
+fn escape_closes_an_edit_you_see_while_the_pictures_move(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 3);
+    let user = call.cameras[1];
+    for under_a_page in [false, true] {
+        call.shell(|s, window, cx| {
+            let list = s.list.as_mut().expect("messages");
+            let newest = list.row(list.len() - 1).expect("the newest");
+            s.start_edit(ComposeTarget::Channel, &newest, window, cx);
+            let input = s.editing.as_ref().expect("editing").input.clone();
+            input.update(cx, |input, cx| input.set_text("Better words", cx));
+            s.focus_composer(window, cx);
+            if under_a_page {
+                s.open_requests(window, cx);
+                assert!(s.page_open());
+            }
+        });
+        // The first key after the mouse has all drawn again.
+        call.cx.simulate_keystrokes("left");
+        for _ in 0..3 {
+            call.picture(user, frame((320, 180)));
+            call.cx.run_until_parked();
+        }
+        call.cx.simulate_keystrokes("escape");
+        call.cx.run_until_parked();
+        let open = call.shell(|s, _, _| s.editing.is_some());
+        assert_eq!(open, under_a_page, "under a page: {under_a_page}");
     }
 }
 

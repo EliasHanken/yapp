@@ -53,6 +53,8 @@ pub enum TerminalWatch {
 /// A terminal you watch.
 #[derive(Debug)]
 struct Watched {
+    /// Your stay in which you asked ([`crate::voice::Voices::stay`]): it's over with that.
+    stay: u64,
     share: TerminalId,
     state: TerminalWatch,
     view: View,
@@ -66,8 +68,9 @@ struct Watched {
 }
 
 impl Watched {
-    fn of(share: TerminalId) -> Watched {
+    fn of(share: TerminalId, stay: u64) -> Watched {
         Watched {
+            stay,
             share,
             state: TerminalWatch::Opening,
             view: View::default(),
@@ -170,6 +173,7 @@ fn forget(sh: &Shared, keep: impl Fn(UserId, &Watched) -> bool) {
 /// You want to watch what `user` shares now.
 pub(super) fn watch(sh: &Shared, user: UserId) {
     let watching = &sh.calls.terminals.watching;
+    let stay = sh.voice.stay();
     let (Some(begin), Some(share)) = (watching.begin.get(), shared_by(sh, user)) else {
         return;
     };
@@ -178,10 +182,10 @@ pub(super) fn watch(sh: &Shared, user: UserId) {
     }
     {
         let mut all = watching.lock();
-        if (all.get(&user)).is_some_and(|w| w.share == share && !w.is_over()) {
+        if (all.get(&user)).is_some_and(|w| (w.share, w.stay) == (share, stay) && !w.is_over()) {
             return;
         }
-        if let Some(before) = all.insert(user, Watched::of(share)) {
+        if let Some(before) = all.insert(user, Watched::of(share, stay)) {
             before.end.cancel();
         }
     }
@@ -240,7 +244,10 @@ pub(super) async fn run(sh: Arc<Shared>) {
             woke = wake.recv() => match woke {
                 Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
                 | Err(broadcast::error::RecvError::Lagged(_)) => {
-                    forget(&sh, |user, w| shared_by(&sh, user) == Some(w.share));
+                    let stay = sh.voice.stay();
+                    forget(&sh, |user, w| {
+                        w.stay == stay && shared_by(&sh, user) == Some(w.share)
+                    });
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -377,11 +384,17 @@ fn take(watched: &mut Watched, packet: &[u8], up: bool) {
 #[cfg(feature = "testing")]
 pub(super) fn pretend(sh: &Shared, user: UserId, packets: Vec<Vec<u8>>) {
     let share = shared_by(sh, user).unwrap_or_else(TerminalId::new);
-    let mut watched = Watched::of(share);
+    let mut watched = Watched::of(share, sh.voice.stay());
     for packet in packets {
         take(&mut watched, &packet, true);
     }
     sh.calls.terminals.watching.lock().insert(user, watched);
+}
+
+#[cfg(feature = "testing")]
+pub(super) fn pretend_begins(sh: &Shared) {
+    let (begin, _) = mpsc::unbounded_channel();
+    let _ = sh.calls.terminals.watching.begin.set(begin);
 }
 
 #[cfg(test)]

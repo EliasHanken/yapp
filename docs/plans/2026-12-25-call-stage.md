@@ -142,6 +142,11 @@ seconds of good (guesses, to be tried).
 
 ## 5. One sign that you're sharing
 
+> **Built otherwise in 0.0.9 (#735):** the fallback named below, a line on top of the page, not a sign on the call's
+> card. In the side bar it's easily overlooked, and it must not be; one calm line takes the place of the two bars, for
+> all that's shared, also on the call itself. Its button is **Stop both** when both are out, not "all": your camera has a button of its own. Its menu has the notes and a Stop for each. Only the picture: as below, a
+> chip in the corner, and one bar at the bottom.
+
 | You look at | You see |
 |---|---|
 | The call | No sign. **Stop sharing stands on your own tiles all the time**, not only on hover. If a tile is too small for the button (under 96 x 54), or the stage is folded, the sign stays |
@@ -421,7 +426,7 @@ Mac). This starts from there: a face, a camera, a share or a terminal is the sam
 | Looks | Only the picture, with rounded corners and the label. **No title bar.** With the pointer on it: Bring back, Corner, Close, and a grip to resize |
 | Size | 240 wide at first, 160 to 640, the shape of what's in it |
 | By hand | Drag it anywhere. Let go near a corner and it snaps there, 16 from the edges |
-| By keys | From its place on the stage: shift and an arrow sends it to the next corner, + and - change its size. **Not in the window itself, because it never has the keys** |
+| By keys | Its place on the stage is a tile as the others: shift and an arrow moves the place, + and - size it. The window's own corner and size are in its menu, by keys too: **Go to its window**, in the place's menu and the search, gives it the keys; a press never does |
 | The game | A press on the window doesn't take the front or the keys from the game. With the pointer caught by the game nothing changes |
 | Remembered | Corner and size for each screen, on this computer. A screen that's gone: the same corner of the main one |
 | How many | One at first. A second joins it, stacked along the same edge |
@@ -457,6 +462,10 @@ shared with quick capture, `camera_view.rs` (who's looked at now has two windows
 ### Slice 5: large, bigger, the chat beside (M)
 
 Large as a tile state with the strip; bigger; chat below, beside, away.
+**Built in #736:** large with the strip, and the chat's place. What is large keeps the others' real tiles along it; where
+there is no room for them (a stage under 360 x 260) their faces stand by the call's buttons. Until you choose, the chat is
+beside what is large and below the tiles, as before; the choice then holds for both. A thread or a panel you open is shown
+though you chose only the call. **Bigger** (2 x 2 cells) moved to slice 6: it is a size that is kept with the order.
 Files: `watch_and_talk.rs`, `watching.rs`, `stage.rs`, `camera_view.rs`.
 **Meets head on:** Play together's place beside the chat (a game becomes one more thing in `watching_large()`). **After
 its slice 2b**, and the game comes in as a kind. Building both at once means building it twice.
@@ -465,6 +474,10 @@ its slice 2b**, and the game comes in as a kind. Building both at once means bui
 
 Dragging, the corner, keys, the sentence, Tidy, undo, remembering. New `stage/arrange.rs` (pure, tested without drawing),
 `stage/remembered.rs`; `small_moves.rs`, `keys/table.rs`.
+**Built in #738.** What moves is in `stage/moving.rs`, the order in `stage/order.rs`, and what's remembered in
+client-core's `call/arranged.rs`. Two tiles change places, by keys, by drag and from the menu (**Move the tile**). Where
+bigger tiles are close together, sometimes no such change takes a tile the way you ask: it stays, and it's said. A share
+you start to watch is bigger by itself while you watch; that isn't kept for the next time.
 
 ### Slice 7: light and reactions (S, then M)
 

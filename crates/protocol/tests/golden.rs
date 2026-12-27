@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::PANELS_2),
+        Some(&yapp_protocol::version::GAMES_TABLE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -549,6 +549,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
     assert_eq!(yapp_protocol::version::APPS_MAKE, "apps.make.v1");
     assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
+    assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
 }
@@ -1581,6 +1582,7 @@ fn voice_types() {
                 kind: Some(yapp_protocol::share::ShareKind::Window),
                 since: datetime!(2026-12-22 18:00:00 UTC),
             }),
+            only_sound: None,
         },
     );
     let muted = VoiceStateDto {

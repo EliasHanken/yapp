@@ -50,24 +50,53 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             people,
             cameras,
             share,
+            sound: false,
+            terminal: false,
             weak,
             aside: false,
             out: false,
             folded: false,
             chip: false,
+            watched: false,
+            theirs: false,
+            plays: false,
+            yours_plays: false,
         }))
     };
     let both = MadeUpCall {
         people: 4,
         cameras: false,
         share: false,
+        sound: false,
+        terminal: false,
         weak: false,
         aside: true,
         out: true,
         folded: false,
         chip: false,
+        watched: false,
+        theirs: false,
+        plays: false,
+        yours_plays: false,
     };
     assert_eq!(one("call 4 out aside"), Ok(Step::Call(both)));
+    let shares = MadeUpCall {
+        share: true,
+        sound: true,
+        terminal: true,
+        aside: false,
+        out: false,
+        ..both
+    };
+    assert_eq!(one("call 4 sound terminal"), Ok(Step::Call(shares)));
+    let sounds = MadeUpCall {
+        plays: true,
+        yours_plays: true,
+        aside: false,
+        out: false,
+        ..both
+    };
+    assert_eq!(one("call 4 plays yours-plays"), Ok(Step::Call(sounds)));
     assert_eq!(one("call 9"), call(9, false, false, false));
     assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
     assert_eq!(one("call 25 cameras"), call(25, true, false, false));

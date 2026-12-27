@@ -1,0 +1,269 @@
+//! The desk with its storage, in made-up time and with the real one's limits.
+
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use yapp_domain::{ChannelId, GameTableId};
+
+use super::super::desk::{Event, PlayerId, Someone, Word};
+use super::super::live::{BROKEN, LIVE, older_key};
+use super::super::run::play;
+use super::{Duration, SECOND};
+use crate::kit::fake::Fake;
+
+struct Runs {
+    keeps: Fake,
+    events: mpsc::Sender<Event>,
+    words: mpsc::Receiver<Word>,
+    task: JoinHandle<()>,
+    channel: ChannelId,
+}
+
+impl Runs {
+    async fn new(keeps: Fake, channel: ChannelId) -> Runs {
+        let (events, happens) = mpsc::channel(64);
+        let (says, words) = mpsc::channel(1024);
+        let on = keeps.clone();
+        let task = tokio::spawn(async move { play(&on, happens, says).await });
+        events.send(Event::There).await.unwrap();
+        Runs {
+            keeps,
+            events,
+            words,
+            task,
+            channel,
+        }
+    }
+
+    async fn sit(&self, table: GameTableId, names: [&str; 2]) {
+        let people = [(1, names[0]), (2, names[1])].map(|(seat, name)| Someone {
+            seat,
+            player: PlayerId::try_from(name.to_owned()).unwrap(),
+            name: name.to_owned(),
+        });
+        let channel = self.channel;
+        let people = people.to_vec();
+        let here = Event::Here {
+            table,
+            channel,
+            people,
+        };
+        self.events.send(here).await.unwrap();
+    }
+
+    /// Whoever's turn it is at `table` plays `typed`; both seats ask, and one may.
+    async fn move_at(&self, table: GameTableId, typed: &str, ply: usize) {
+        for seat in [1, 2] {
+            let m = json!({"move": {"typed": typed, "ply": ply}}).to_string();
+            self.events
+                .send(Event::Said { table, seat, m })
+                .await
+                .unwrap();
+        }
+    }
+
+    /// What was said within `long`.
+    async fn hears(&mut self, long: Duration) -> Vec<String> {
+        let until = tokio::time::Instant::now() + long;
+        let mut heard = Vec::new();
+        while let Ok(word) = tokio::time::timeout_at(until, self.words.recv()).await {
+            let Some(word) = word else { break };
+            heard.push(word.m);
+        }
+        heard
+    }
+
+    /// As when the process is killed.
+    async fn dies(self) -> Fake {
+        self.task.abort();
+        let _ = self.task.await;
+        self.keeps
+    }
+}
+
+fn some(heard: &[String], what: &str) -> bool {
+    heard.iter().any(|m| m.contains(what))
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_crash_the_game_goes_on_and_two_seconds_are_lost_at_most() {
+    let (table, channel) = (GameTableId::new(), ChannelId::new());
+    let mut runs = Runs::new(Fake::new(), channel).await;
+    runs.sit(table, ["ada", "bo"]).await;
+    runs.move_at(table, "e4", 0).await;
+    runs.move_at(table, "e5", 1).await;
+    runs.hears(100 * SECOND + Duration::from_millis(300)).await;
+    let keeps = runs.dies().await;
+    tokio::time::sleep(300 * SECOND).await;
+
+    let mut runs = Runs::new(keeps, channel).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    let heard = runs.hears(SECOND).await;
+    let game = heard
+        .iter()
+        .find(|m| m.contains("\"game\""))
+        .expect("the game");
+    let game: serde_json::Value = serde_json::from_str(game).unwrap();
+    assert_eq!(game["game"]["moves"], json!(["e4", "e5"]));
+    let left = game["game"]["left"][0].as_u64().unwrap();
+    assert!((499_000..=502_100).contains(&left), "{left}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_is_told_right_after_its_kept() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    let table = GameTableId::new();
+    runs.sit(table, ["ada", "bo"]).await;
+    runs.hears(SECOND).await;
+    for (ply, typed) in ["f3", "e5", "g4", "Qh4"].into_iter().enumerate() {
+        runs.move_at(table, typed, ply).await;
+    }
+    runs.keeps.state().slow = Duration::from_millis(500);
+    let heard = runs.hears(Duration::from_millis(400)).await;
+    assert!(some(&heard, r#""over":true"#) && !some(&heard, r#""why":"mate""#));
+    // One write may be on its way already.
+    let heard = runs.hears(Duration::from_millis(1100)).await;
+    assert!(some(&heard, r#""why":"mate""#), "{heard:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn twenty_games_for_an_hour_stay_within_the_servers_limit() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    let tables: Vec<GameTableId> = (0..20).map(|_| GameTableId::new()).collect();
+    for (n, table) in tables.iter().enumerate() {
+        let names = [format!("w{n}"), format!("b{n}")];
+        runs.sit(*table, [&names[0], &names[1]]).await;
+    }
+    // Quiet moves with a pawn now and then; each game makes eight half moves a minute.
+    let mut ply = 0;
+    for pawn in ["a", "b", "c", "d", "e", "h"] {
+        let round = [
+            "Nf3",
+            "Nf6",
+            "Ng1",
+            "Ng8",
+            &format!("{pawn}3"),
+            &format!("{pawn}6"),
+        ];
+        for typed in round.map(str::to_owned) {
+            for table in &tables {
+                runs.move_at(*table, &typed, ply).await;
+            }
+            ply += 1;
+            runs.hears(Duration::from_millis(7500)).await;
+        }
+    }
+    // They stop, and all twenty end by time in the same moments.
+    runs.hears(700 * SECOND).await;
+    let state = runs.keeps.state();
+    assert_eq!(state.not_stored, 0);
+    let live = &state.kept[LIVE];
+    assert_eq!(live["games"].as_array().unwrap().len(), 20);
+    assert!(live["games"][0]["game"]["end"].is_array(), "{live}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn older_moves_are_kept_before_live_leaves_them_out() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    runs.keeps.state().broken = Some("chess:older");
+    let table = GameTableId::new();
+    runs.sit(table, ["ada", "bo"]).await;
+    let mut ply = 0;
+    for pawn in ["a", "b", "c", "d", "e", "h", "g"] {
+        for typed in [
+            "Nf3",
+            "Nf6",
+            "Ng1",
+            "Ng8",
+            &format!("{pawn}3"),
+            &format!("{pawn}6"),
+        ] {
+            runs.move_at(table, typed, ply).await;
+            runs.hears(Duration::from_millis(200)).await;
+            ply += 1;
+        }
+    }
+    runs.hears(10 * SECOND).await;
+    let whole = |keeps: &Fake| {
+        let state = keeps.state();
+        state.kept[LIVE]["games"][0]["older"].as_u64()
+    };
+    assert_eq!(whole(&runs.keeps), Some(0));
+    runs.keeps.state().broken = None;
+    runs.hears(70 * SECOND).await;
+    assert_eq!(whole(&runs.keeps), Some(40));
+    assert!(runs.keeps.state().kept.contains_key(&older_key(0)));
+    let keeps = runs.dies().await;
+    // Broken, they harm their own game only.
+    keeps.state().kept.insert(older_key(0), json!(5));
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    runs.sit(GameTableId::new(), ["ada", "cleo"]).await;
+    // Ada's game is gone, so nobody is put into another.
+    assert!(some(&runs.hears(SECOND).await, "over"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_makes_no_sense_stops_nobody_from_playing() {
+    for broken in [json!("nonsense"), json!({"v": 1, "games": 5}), json!(null)] {
+        let keeps = Fake::new();
+        keeps.state().kept.insert(LIVE.to_owned(), broken.clone());
+        let mut runs = Runs::new(keeps, ChannelId::new()).await;
+        let table = GameTableId::new();
+        runs.sit(table, ["ada", "bo"]).await;
+        // Their game may be among the lost: they're asked first.
+        assert!(some(&runs.hears(SECOND).await, "over"), "{broken}");
+        for seat in [1, 2] {
+            let m = json!("again").to_string();
+            let again = Event::Said { table, seat, m };
+            runs.events.send(again).await.unwrap();
+        }
+        assert!(some(&runs.hears(SECOND).await, "\"game\""), "{broken}");
+        // What was there can still be looked at.
+        assert_eq!(runs.keeps.state().kept[BROKEN], broken);
+    }
+    // If it can't be put aside, that stops nobody either.
+    let keeps = Fake::new();
+    keeps.state().kept.insert(LIVE.to_owned(), json!(5));
+    keeps.state().broken = Some(BROKEN);
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    assert!(some(&runs.hears(60 * SECOND).await, "over"));
+}
+
+/// Another bot may be at the tables by then, and its games are the ones to keep.
+#[tokio::test(start_paused = true)]
+async fn away_from_its_tables_it_writes_nothing_anew() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    runs.hears(10 * SECOND).await;
+    runs.events.send(Event::Away).await.unwrap();
+    runs.hears(SECOND).await;
+    let others = json!({"v": 1, "at": 0, "games": []});
+    let live = LIVE.to_owned();
+    runs.keeps.state().kept.insert(live, others.clone());
+    runs.hears(60 * SECOND).await;
+    assert_eq!(runs.keeps.state().kept[LIVE], others);
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_waits_for_its_storage_and_writes_over_nothing_it_couldnt_read() {
+    let keeps = Fake::new();
+    // Its shape is its own.
+    let newer = json!({"v": 2, "games": {"clever": true}});
+    keeps.state().kept.insert(LIVE.to_owned(), newer.clone());
+    let runs = Runs::new(keeps, ChannelId::new()).await;
+    tokio::time::sleep(60 * SECOND).await;
+    assert!(
+        runs.task.is_finished(),
+        "a later program's games aren't ours"
+    );
+    assert_eq!(runs.keeps.state().kept[LIVE], newer);
+
+    let keeps = Fake::new();
+    keeps.state().down = true;
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    assert_eq!(runs.hears(60 * SECOND).await, [""; 0]);
+    runs.keeps.state().down = false;
+    assert!(some(&runs.hears(60 * SECOND).await, "\"game\""));
+}

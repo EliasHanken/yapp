@@ -433,7 +433,7 @@ fn stop_for(why: &ShareStop) -> CameraStop {
 /// Why a camera the server stopped showing ends.
 pub(super) fn stop_of(why: Refusal) -> CameraStop {
     match why {
-        Refusal::NotAllowed => CameraStop::NotAllowed,
+        Refusal::NotAllowed | Refusal::Elsewhere => CameraStop::NotAllowed,
         Refusal::Full => CameraStop::Full,
     }
 }
