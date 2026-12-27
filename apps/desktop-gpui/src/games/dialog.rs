@@ -35,6 +35,8 @@ pub(super) enum Asks {
     Dismiss,
     /// This game was started, to be seen in that channel or by nobody else.
     Began(GameId, Option<ChannelId>),
+    /// It doesn't start: the server or this app refused.
+    Refused(GameId),
     /// Bring it to the front.
     Show(GameId),
 }
@@ -182,8 +184,8 @@ impl GamesDialog {
         match act {
             Act::JustMe => {
                 self.pressed = Some(game);
-                self.run(client.play_game(game, games), cx);
                 cx.emit(Asks::Began(game, None));
+                self.run(client.play_game(game, games), Some(game), cx);
             }
             Act::Show => {
                 self.pressed = Some(game);
@@ -192,24 +194,27 @@ impl GamesDialog {
             Act::PlayIn(channel) => {
                 self.pressed = Some(game);
                 let place = GamePlace { game, channel };
-                self.run(client.play_game_in(place, games), cx);
                 cx.emit(Asks::Began(game, Some(channel)));
+                self.run(client.play_game_in(place, games), Some(game), cx);
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
-            Act::DeleteSaves => {
-                self.run(async move { client.forget_saves(game, &games).await }, cx)
-            }
+            Act::DeleteSaves => self.run(
+                async move { client.forget_saves(game, &games).await },
+                None,
+                cx,
+            ),
         }
         // The button may be gone in a moment, and the keys with it.
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Do `job`, and say it here if it fails.
+    /// Do `job`, which `starts` a game if that's said, and say it here if it fails.
     fn run(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        starts: Option<GameId>,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
@@ -222,6 +227,9 @@ impl GamesDialog {
             };
             let _ = this.update(cx, |this, cx| {
                 this.error = Some(errors::sentence(&failed));
+                if let Some(game) = starts {
+                    cx.emit(Asks::Refused(game));
+                }
                 cx.notify();
             });
         })

@@ -240,6 +240,10 @@ impl Shell {
             }),
         )
         .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+            if this.game_inside.hears() {
+                // That key is the game's.
+                return cx.propagate();
+            }
             this.tile_menu.keyed(by_keys.clone(), window, cx);
             cx.notify();
         }))
@@ -341,6 +345,10 @@ impl Shell {
             (TileAction::PopOut, TileId::Game(_)) => self.pop_game_out(window, cx),
             (TileAction::Leave | TileAction::Close, _) => self.leave_your_game(window, cx),
             (TileAction::Chat(place), _) => self.place_chat(place, window, cx),
+            (TileAction::Back, TileId::Game(_)) => {
+                self.back_beside_the_others(cx);
+                self.keys_after_you_closed(window, cx);
+            }
             (TileAction::Back, _) => self.back_beside_the_others(cx),
             (TileAction::PopOut, TileId::Share(_)) => self.pop_out(Target::Share(user), cx),
             (TileAction::PopOut, TileId::Person(_)) => self.pop_out(Target::Person(user), cx),
@@ -376,7 +384,9 @@ impl Shell {
     /// The Menu key or ⇧F10 while something is large and the keys are on nothing in the
     /// window: its menu. Whether there is one.
     pub(crate) fn large_menu_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let on_nothing = self.picture_alone() || self.focus.is_focused(window);
+        // A game that has your keys has this one too.
+        let on_nothing =
+            !self.game_inside.hears() && (self.picture_alone() || self.focus.is_focused(window));
         let large = self.large_tile().filter(|_| on_nothing);
         match large {
             None => return false,

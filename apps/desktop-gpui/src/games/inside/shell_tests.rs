@@ -4,8 +4,8 @@
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::call::ChatPlace;
-use yapp_client_core::{GameNow, GamePlace, GameStop};
-use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
+use yapp_client_core::{GameNow, GamePlace, GameStop, KnownSounds};
+use yapp_domain::{ChannelId, ChannelMedium, GameId, Role, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::GameDto;
 use yapp_protocol::http::UserDto;
@@ -13,7 +13,10 @@ use yapp_protocol::http::UserDto;
 use crate::a11y_tree::tree;
 use crate::games::shell_tests::game;
 use crate::palette::Command;
+use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+use crate::stage::MenuOf;
+use crate::stage::TileId;
 use crate::watch_and_talk::tests::{press, seat, shows};
 
 /// Northside's #chess, with chess to play and Bo sitting at it, #general and a voice room.
@@ -106,6 +109,16 @@ impl Table<'_> {
     fn goes_to(&mut self, channel: ChannelId) {
         self.o.shell(move |s, _, cx| s.select_channel(channel, cx));
         self.o.cx.run_until_parked();
+    }
+
+    fn clicks_it(&mut self) {
+        let middle = self.at("game-area").center();
+        press(&mut self.o, middle, 1);
+        self.o.cx.run_until_parked();
+    }
+
+    fn keys_on_its_place(&mut self) -> bool {
+        (self.o).shell(|s, window, _| s.game_inside.has_keys(window))
     }
 
     fn large(&mut self) -> bool {
@@ -366,7 +379,7 @@ fn its_tile_opens_by_keyboard_and_has_its_menu(cx: &mut TestAppContext) {
     t.in_a_call();
     t.o.press("escape");
     let me = t.o.shell(|s, _, _| s.client.user_id());
-    t.o.keys_to_tile(crate::stage::TileId::Game(me));
+    t.o.keys_to_tile(TileId::Game(me));
     t.o.press("shift-f10");
     for row in ["Enlarge", "Pop out", "Leave"] {
         assert!(t.has("MenuItem", row), "{row}");
@@ -442,9 +455,7 @@ fn that_it_stopped_is_said_in_its_place_with_a_way_on(cx: &mut TestAppContext) {
     t.o.tab_to("Play Chess again");
     t.o.press("enter");
     let game = t.game.id;
-    let tried = |s: &mut crate::shell::Shell| {
-        s.client.game_now(game) == GameNow::Stopped(GameStop::NotFetched)
-    };
+    let tried = |s: &mut Shell| s.client.game_now(game) == GameNow::Stopped(GameStop::NotFetched);
     assert!(t.o.until(tried), "there's no server to get it from");
     t.o.cx.run_until_parked();
     assert!(t.large());
@@ -455,9 +466,10 @@ fn that_it_stopped_is_said_in_its_place_with_a_way_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn closed_by_itself_it_leaves_nothing_behind(cx: &mut TestAppContext) {
+fn put_away_and_closed_by_itself_it_leaves_nothing_behind(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.begins();
+    t.o.press("escape");
     t.goes(GameNow::Closed);
     assert!(!t.large());
     t.goes(GameNow::Open);
@@ -470,8 +482,7 @@ fn play_too_and_the_list_open_it_in_its_place(cx: &mut TestAppContext) {
     t.o.tab_to("Play Chess too");
     t.o.press("enter");
     let game = t.game.id;
-    let tried =
-        move |s: &mut crate::shell::Shell| matches!(s.client.game_now(game), GameNow::Stopped(_));
+    let tried = move |s: &mut Shell| matches!(s.client.game_now(game), GameNow::Stopped(_));
     assert!(t.o.until(tried));
     t.o.cx.run_until_parked();
     assert!(t.large());
@@ -593,4 +604,330 @@ fn without_the_switch_a_game_has_its_own_window(cx: &mut TestAppContext) {
     assert!(!t.large());
     let own = "You and Bo are playing Chess. In its own window";
     assert_eq!(t.row(own), ["Show Chess", "Leave Chess"]);
+}
+
+/// What happens by itself never puts you in a text box: Enter would send what's in it.
+#[gpui::test]
+fn it_ends_and_your_moves_dont_get_into_the_draft(cx: &mut TestAppContext) {
+    for ends in [GameNow::Closed, GameNow::Stopped(GameStop::Crashed)] {
+        for narrow in [true, false] {
+            let mut t = table(cx);
+            t.begins();
+            t.write("draft");
+            match narrow {
+                true => t.o.cx.simulate_resize(size(px(720.0), px(600.0))),
+                false => t.o.press("cmd-shift-f"),
+            }
+            t.o.cx.run_until_parked();
+            t.clicks_it();
+            assert!(shows(&mut t.o, "keys-to-game"));
+            t.goes(ends);
+            t.write("e5");
+            t.o.press("enter");
+            assert_eq!(t.written(), "draft", "{ends:?}, narrow: {narrow}");
+            assert!(t.large() && t.keys_on_its_place(), "{ends:?}");
+            assert!(t.has("Button", "Play Chess again"));
+            // You close it: that's you, so you write again.
+            t.o.press("escape");
+            if t.large() {
+                t.o.press("escape");
+            }
+            assert!(!t.large());
+            t.write("!");
+            assert_eq!(t.written(), "draft!");
+        }
+    }
+}
+
+/// Also under a dialog that you close afterwards.
+#[gpui::test]
+fn a_dialog_over_one_that_ended_gives_the_keys_to_its_place(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.write("draft");
+    t.clicks_it();
+    t.o.shell(|s, window, cx| s.run_command(Command::Games, window, cx));
+    t.o.cx.run_until_parked();
+    t.goes(GameNow::Closed);
+    t.o.press("escape");
+    t.write("e5");
+    assert_eq!(t.written(), "draft");
+    assert!(t.keys_on_its_place());
+}
+
+#[gpui::test]
+fn play_again_leaves_the_keys_on_its_place(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.write("draft");
+    t.goes(GameNow::Closed);
+    assert!(t.has("Status", "It closed"));
+    t.o.tab_to("Play Chess again");
+    t.o.press("enter");
+    t.o.press("enter");
+    t.write("e5");
+    assert_eq!(t.written(), "draft");
+    assert!(t.keys_on_its_place());
+}
+
+/// One that others saw is seen again.
+#[gpui::test]
+fn played_again_its_seen_as_before(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.goes(GameNow::Closed);
+    t.o.shell(|s, _, _| s.client.pretend_shown_game(None));
+    t.o.tab_to("Play Chess again");
+    t.o.press("enter");
+    let place = t.o.shell(|s, _, _| s.client.shown_game());
+    assert_eq!(place.map(|p| p.game), Some(t.game.id));
+}
+
+/// However you put it away.
+#[gpui::test]
+fn put_away_after_the_call_you_write_again(cx: &mut TestAppContext) {
+    for by in ["escape", "Put away", "Leave", "Pop out"] {
+        for call_ends in [true, false] {
+            let mut t = table(cx);
+            t.in_a_call();
+            t.o.press("escape");
+            let me = t.o.shell(|s, _, _| s.client.user_id());
+            t.o.keys_to_tile(TileId::Game(me));
+            t.o.press("enter");
+            assert!(t.large());
+            if call_ends {
+                t.o.shell(|s, _, cx| {
+                    s.client.pretend_left_call();
+                    cx.notify();
+                });
+                t.o.cx.run_until_parked();
+                assert!(t.large());
+            }
+            match by {
+                "escape" => t.o.press("escape"),
+                row => {
+                    t.o.press("shift-f10");
+                    let row = match row {
+                        "Put away" => t.at("menu: Put away"),
+                        "Leave" => t.at("menu: Leave"),
+                        _ => t.at("menu: Pop out"),
+                    };
+                    press(&mut t.o, row.center(), 1);
+                }
+            }
+            t.o.cx.run_until_parked();
+            assert!(!t.large(), "{by}");
+            let tile = !call_ends && matches!(by, "escape" | "Put away");
+            if tile {
+                let on = t.o.shell(|s, window, cx| {
+                    let on = window.focused(cx);
+                    on.and_then(|keys| s.stage_look.tile_with(&keys))
+                });
+                assert_eq!(on, Some(TileId::Game(me)), "{by}");
+                continue;
+            }
+            t.write("Hi");
+            assert_eq!(t.written(), "Hi", "{by}, the call ended: {call_ends}");
+        }
+    }
+}
+
+/// One that isn't on the list, or that you may not play while you try out a role.
+#[gpui::test]
+fn a_game_thats_refused_leaves_yours_where_it_is(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    let place = GamePlace {
+        game: GameId::new(),
+        channel: t.chess,
+    };
+    for alone in [true, false] {
+        t.o.shell(move |s, window, cx| match alone {
+            true => s.play_unseen(place, cx),
+            false => s.do_with_game(crate::games::words::Act::PlayToo, place, window, cx),
+        });
+        assert!(t.o.until(|s| s.toasts.showing().is_some()), "it's said");
+        t.o.cx.run_until_parked();
+        assert!(t.large() && t.has("Region", "Chess, the game"));
+    }
+    // One that comes to nothing moves nothing either.
+    t.o.shell(|s, _, cx| {
+        let games = s.client.games();
+        let lantern = games.iter().find(|g| g.name.as_str() == "Lantern");
+        let place = GamePlace {
+            game: lantern.unwrap().id,
+            ..place
+        };
+        s.play_unseen(place, cx);
+    });
+    let tried = |s: &mut Shell| {
+        let games = s.client.games();
+        let mut nows = games.iter().map(|g| s.client.game_now(g.id));
+        nows.any(|now| matches!(now, GameNow::Stopped(_)))
+    };
+    assert!(t.o.until(tried));
+    t.o.cx.run_until_parked();
+    assert!(t.large() && t.has("Region", "Chess, the game"));
+}
+
+/// The sounds, a card, the search and a menu have your keys only meanwhile.
+#[gpui::test]
+fn what_lay_over_it_gives_the_keys_back_to_the_game(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    let lounge = t.lounge;
+    t.in_a_call();
+    t.o.shell(move |s, _, _| {
+        s.client.pretend_server_has_soundboard(true);
+        let none = KnownSounds::Known(Vec::new().into());
+        (s.client).pretend_call_sounds(s.workspaces[0].id, &[lounge], none);
+    });
+    type Opens = fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>);
+    let over: [(&str, Opens); 4] = [
+        ("sounds", |s, window, cx| s.toggle_sounds(window, cx)),
+        ("card", |s, window, cx| {
+            let me = s.client.user();
+            let by = crate::profile_card::Opener::ProfileBar;
+            s.open_profile_card(me, by, Default::default(), window, cx)
+        }),
+        ("search", |s, window, cx| s.toggle_search(window, cx)),
+        ("menu", |s, window, cx| {
+            let me = TileId::Game(s.client.user_id());
+            let of = MenuOf::tile(&s.brings(me).unwrap());
+            s.tile_menu.keyed(of, window, cx);
+            cx.notify();
+        }),
+    ];
+    for (what, open) in over {
+        t.clicks_it();
+        assert!(shows(&mut t.o, "keys-to-game"), "{what}");
+        t.o.shell(open);
+        t.o.cx.run_until_parked();
+        assert!(!shows(&mut t.o, "keys-to-game"), "{what} has them");
+        t.o.press("escape");
+        assert!(shows(&mut t.o, "keys-to-game"), "after the {what}");
+        t.write("e4");
+        assert_eq!(t.written(), "", "{what}");
+    }
+    // You write: they aren't the game's any more, whatever closes then.
+    t.o.shell(|s, window, cx| s.focus_composer(window, cx));
+    t.o.cx.run_until_parked();
+    t.o.shell(|s, window, cx| s.toggle_search(window, cx));
+    t.o.press("escape");
+    t.write("Hi");
+    assert_eq!(t.written(), "Hi");
+}
+
+#[gpui::test]
+fn only_escape_and_command_stay_ours_while_it_has_the_keys(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.clicks_it();
+    let chess = Some(t.chess);
+    let ctrl_is_ours = !cfg!(target_os = "macos");
+    for keys in [
+        "alt-up",
+        "alt-down",
+        "alt-shift-up",
+        "alt-shift-down",
+        "shift-escape",
+        "tab",
+        "shift-tab",
+        "shift-f10",
+        "ctrl-k",
+    ] {
+        if keys == "ctrl-k" && ctrl_is_ours {
+            continue;
+        }
+        t.o.press(keys);
+        let there = t.o.shell(|s, _, _| (s.channel, s.has_modal()));
+        assert_eq!(there, (chess, false), "{keys}");
+        assert!(shows(&mut t.o, "keys-to-game"), "{keys}");
+        assert!(
+            !t.o.shell(|s, _, _| s.tile_menu.target().is_some()),
+            "{keys}"
+        );
+    }
+    t.o.press(if ctrl_is_ours { "ctrl-k" } else { "cmd-k" });
+    assert!(t.o.shell(|s, _, _| s.has_modal()));
+    t.o.press("escape");
+    // With only the picture too.
+    t.o.press("cmd-shift-f");
+    assert!(shows(&mut t.o, "keys-to-game") && !shows(&mut t.o, "chat-beside"));
+    t.o.press("shift-f10");
+    assert!(!t.o.shell(|s, _, _| s.tile_menu.target().is_some()));
+    t.o.press("cmd-shift-f");
+    t.o.press("escape");
+    assert!(t.large() && !shows(&mut t.o, "keys-to-game"));
+    // They're YAPP's again.
+    t.o.press("alt-down");
+    assert_ne!(t.o.shell(|s, _, _| s.channel), chess);
+}
+
+/// The second takes the place once it's open, and doesn't get the keys you gave the first.
+#[gpui::test]
+fn the_second_game_takes_the_place_once_its_open(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.write("draft");
+    t.clicks_it();
+    let place = t.o.shell(|s, _, _| {
+        let games = s.client.games();
+        let lantern = games.iter().find(|g| g.name.as_str() == "Lantern");
+        GamePlace {
+            game: lantern.unwrap().id,
+            channel: s.channel.unwrap(),
+        }
+    });
+    t.o.shell(move |s, _, cx| {
+        s.client.pretend_game_now(place.game, GameNow::Fetching);
+        s.game_begins(place, cx);
+    });
+    t.o.cx.run_until_parked();
+    assert!(t.has("Region", "Chess, the game") && shows(&mut t.o, "keys-to-game"));
+    t.o.shell(move |s, _, _| s.client.pretend_game_now(place.game, GameNow::Open));
+    t.o.cx.run_until_parked();
+    assert!(t.has("Region", "Lantern, the game"));
+    assert!(t.keys_on_its_place() && !shows(&mut t.o, "keys-to-game"));
+    t.write("e5");
+    assert_eq!(t.written(), "draft");
+}
+
+/// The message box comes back into sight beside it: that isn't where you are any more.
+#[gpui::test]
+fn a_wider_window_leaves_the_keys_with_the_game(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.write("draft");
+    t.o.cx.simulate_resize(size(px(720.0), px(600.0)));
+    t.o.cx.run_until_parked();
+    t.clicks_it();
+    t.o.cx.simulate_resize(size(px(1200.0), px(800.0)));
+    t.o.cx.run_until_parked();
+    assert!(shows(&mut t.o, "chat-beside") && shows(&mut t.o, "keys-to-game"));
+    t.write("e5");
+    assert_eq!(t.written(), "draft");
+}
+
+/// Opened from its tile, and then the call and its tiles are gone.
+#[gpui::test]
+fn the_keys_never_go_to_a_tile_that_isnt_drawn(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.in_a_call();
+    t.o.press("escape");
+    let me = t.o.shell(|s, _, _| s.client.user_id());
+    t.o.keys_to_tile(TileId::Game(me));
+    t.o.press("enter");
+    t.o.shell(|s, _, cx| {
+        s.client.pretend_left_call();
+        cx.notify();
+    });
+    t.o.cx.run_until_parked();
+    t.goes_to(t.chess);
+    t.goes_to(t.lounge);
+    t.goes_to(t.chess);
+    let on = t.o.shell(|s, window, cx| {
+        let on = window.focused(cx);
+        on.and_then(|keys| s.stage_look.tile_with(&keys))
+    });
+    assert_eq!(on, None);
 }

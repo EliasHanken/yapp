@@ -465,8 +465,11 @@ impl Shell {
             Act::Stop | Act::Leave => self.client.stop_game(game),
             Act::Close => self.client.keep_game_to_yourself(),
         }
-        // The button goes with what it did, or becomes another: the keys go where you write.
-        if !matches!(act, Act::Show | Act::PutBack) {
+        // The button goes with what it did, or becomes another: the keys go where you write, or
+        // stay in the game's place if you're there.
+        let in_place = act == Act::PlayAgain && self.stay_in_its_place(game, window, cx);
+        let elsewhere = matches!(act, Act::Show | Act::PutBack);
+        if !elsewhere && !in_place {
             self.focus_composer(window, cx);
         }
         cx.notify();
@@ -492,13 +495,14 @@ impl Shell {
             return;
         };
         let playing = self.client.play_game_in(place, games.clone());
-        self.start_game(playing, cx);
         self.game_begins(place, cx);
+        self.start_game(place.game, playing, cx);
     }
 
-    /// Run `playing`, which starts a game, and say why if it can't.
+    /// Run `playing`, which starts `game`, and say why if it can't.
     pub(super) fn start_game(
         &self,
+        game: GameId,
         playing: impl Future<Output = Result<(), ClientError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -511,6 +515,7 @@ impl Shell {
                 Err(e) => e.to_string(),
             };
             let _ = this.update(cx, |this, cx| {
+                this.game_refused(game);
                 this.show_toast(errors::sentence(&failed), None, cx);
             });
         })

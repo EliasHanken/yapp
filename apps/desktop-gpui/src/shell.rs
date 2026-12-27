@@ -3610,7 +3610,6 @@ impl Render for Shell {
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
         self.settle_over_picture(window, cx);
-        self.settle_game_inside(window);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
@@ -3623,10 +3622,14 @@ impl Render for Shell {
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
         self.settle_edit(window, cx);
+        self.settle_game_inside(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
-            .key_context("Shell")
+            .key_context(match self.game_inside.hears() {
+                true => crate::keys::GAME_HAS_THEM,
+                false => crate::keys::SHELL,
+            })
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
             .capture_key_up(cx.listener(|this, ev, _, cx| {

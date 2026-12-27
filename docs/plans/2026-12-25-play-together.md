@@ -213,7 +213,9 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
   has put you on the game's place without giving it your keys.
 - **One surface.** The channel's header goes over the game and the chat, with one hairline between them.
 - **A panel or a thread** shares the chat's place, as it does beside a large share, and the game stays.
-- **One game at a time inside.** Beginning another gives the first a window of its own.
+- **One game at a time inside.** Beginning another gives the first a window of its own, once the other is open. One that's
+  refused or comes to nothing moves nothing.
+- **It closed by itself** while it was large: its place says so, with Play again, as when it stopped. Put away, it's gone.
 - **Not known to YAPP yet,** though they're in the pictures' bar: what kind of game it is ("10 min, for fun") and how many
   watch. They come with chess itself.
 

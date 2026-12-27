@@ -41,7 +41,8 @@ fn in_its_place(now: GameNow) -> Option<String> {
         GameNow::Fetching => Some("Getting it…".to_owned()),
         GameNow::Opening => Some("Opening…".to_owned()),
         GameNow::Stopped(stop) => Some(why(stop)),
-        GameNow::Open | GameNow::Closed => None,
+        GameNow::Closed => Some("It closed".to_owned()),
+        GameNow::Open => None,
     }
 }
 
@@ -138,14 +139,13 @@ impl Shell {
     /// Escape in our bar or in the game: first the keys come back, then it's put away.
     fn escape_in_game(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         cx.notify();
-        if std::mem::take(&mut self.game_inside.given) {
-            return self.keys_to_the_chat(window, cx);
+        if self.take_keys_back(window, cx) {
+            return;
         }
         self.escape_outside_composer(window, cx);
-        // From its tile, it's the tile that gets them back.
-        let goes_back = self.keys_before_enlarged.is_some();
-        if self.large_game_here().is_none() && !goes_back {
-            self.keys_to_the_chat(window, cx);
+        // From a button of our bar, which isn't there any more.
+        if self.large_game_here().is_none() {
+            self.keys_after_you_closed(window, cx);
         }
     }
 
@@ -271,21 +271,18 @@ impl Shell {
                 cx.listener(|this, _, window, cx| {
                     // Every press there is the game's.
                     cx.stop_propagation();
-                    window.focus(&this.game_inside.area, cx);
-                    this.game_inside.given = true;
-                    cx.notify();
+                    this.give_keys(window, cx);
                 }),
             )
-            .on_key_down(cx.listener(|this, press: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, press: &KeyDownEvent, window, cx| {
                 let keys = press.keystroke.modifiers;
-                let ours = keys.platform || keys.control || press.keystroke.key == "tab";
-                match this.game_inside.given {
-                    true if ours => {}
+                match this.game_inside.hears {
+                    // Those YAPP keeps ([`crate::keys::GAME_HAS_THEM`]).
+                    true if keys.secondary(cx) => {}
                     true => cx.stop_propagation(),
                     false if press.keystroke.key == "enter" && !keys.modified() => {
-                        this.game_inside.given = true;
                         cx.stop_propagation();
-                        cx.notify();
+                        this.give_keys(window, cx);
                     }
                     false => {}
                 }
@@ -319,7 +316,16 @@ impl Shell {
                     this.do_with_game(Act::PlayAgain, place, window, cx)
                 }))
         });
+        let c = t.colors;
         div()
+            .id("game-says-how")
+            // The keys stay here when it ends: Play again is one Tab further.
+            .role(Role::Group)
+            .aria_label(name.clone())
+            .track_focus(&self.game_inside.area)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(c.focus_ring))
             .flex_1()
             .min_h_0()
             .px(Theme::space(4))

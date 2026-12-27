@@ -355,6 +355,7 @@ impl Shell {
                     self.game_begins(GamePlace { game, channel }, cx);
                 }
             }
+            Asks::Refused(game) => self.game_refused(game),
             Asks::Show(game) => {
                 if self.game_inside.game() == Some(game) {
                     self.close_modal(window, cx);
