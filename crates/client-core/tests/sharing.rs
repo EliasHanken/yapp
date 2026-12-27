@@ -40,7 +40,7 @@ use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// A device is online again after an outage.
 const BACK: Duration = Duration::from_secs(35);
 const WINDOW: ShareTarget = ShareTarget::Window(7);
@@ -155,6 +155,10 @@ struct FakeEngine {
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     /// The next share to be stopped is over once this says so.
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next call is connected once this says so.
+    connecting: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next call to be hung up is over once this says so.
+    hanging_up: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     /// Why the sound of one program can't be shared here, if it can't.
     no_programs: Arc<Mutex<Option<String>>>,
     /// Times it was asked which programs play.
@@ -224,6 +228,7 @@ impl CallEngine for FakeEngine {
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
         Box::pin(async move {
+            said(&self.connecting).await;
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 events: Some(events),
@@ -238,6 +243,7 @@ impl CallEngine for FakeEngine {
                     shares_show_us: self.shares_show_us.clone(),
                     sound_of: self.sound_of.clone(),
                     stopping: self.stopping.clone(),
+                    hanging_up: self.hanging_up.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -254,6 +260,17 @@ struct FakeCall {
     shares_show_us: Arc<AtomicBool>,
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    hanging_up: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+}
+
+/// Returns once `word` says so, if there is one to wait for.
+fn said(word: &Mutex<Option<oneshot::Receiver<()>>>) -> impl Future<Output = ()> + Send + use<> {
+    let word = word.lock().unwrap().take();
+    async move {
+        if let Some(word) = word {
+            let _ = word.await;
+        }
+    }
 }
 
 impl FakeCall {
@@ -284,7 +301,7 @@ impl Call for FakeCall {
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
         self.with(|c| c.hung_up = true);
-        Box::pin(async {})
+        Box::pin(said(&self.hanging_up))
     }
 
     fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
@@ -312,12 +329,7 @@ impl Call for FakeCall {
 
     fn stop_sharing(&self) -> BoxFuture<'static, ()> {
         self.with(|c| c.stops += 1);
-        let stopping = self.stopping.lock().unwrap().take();
-        Box::pin(async move {
-            if let Some(stopped) = stopping {
-                let _ = stopped.await;
-            }
-        })
+        Box::pin(said(&self.stopping))
     }
 
     fn share_sound(&self, on: bool) {
@@ -366,6 +378,28 @@ impl Call for FakeCall {
 impl FakeEngine {
     fn placed(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+
+    /// The next call takes until the sender says so to connect.
+    fn hold_connecting(&self) -> oneshot::Sender<()> {
+        let (go, held) = oneshot::channel();
+        *self.connecting.lock().unwrap() = Some(held);
+        go
+    }
+
+    async fn comes_to_connect(&self) -> bool {
+        eventually(T, || async { self.connecting.lock().unwrap().is_none() }).await
+    }
+
+    /// The next call to be hung up takes until the sender says so.
+    fn hold_hanging_up(&self) -> oneshot::Sender<()> {
+        let (go, held) = oneshot::channel();
+        *self.hanging_up.lock().unwrap() = Some(held);
+        go
+    }
+
+    async fn comes_to_hang_up(&self) -> bool {
+        eventually(T, || async { self.hanging_up.lock().unwrap().is_none() }).await
     }
 
     fn with<R>(&self, i: usize, f: impl FnOnce(&Placed) -> R) -> R {

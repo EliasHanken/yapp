@@ -53,7 +53,7 @@ use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 const MEDIA_URL: &str = "wss://media.example.test";
 
 /// The server's side: mints numbered passes, so a fresh one can be told from the last.
@@ -3064,6 +3064,9 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             rtt_ms,
         }],
     };
+    // Of someone she doesn't have there yet, a figure says nothing.
+    let both = || async { alice.voice_in(lounge).len() == 2 };
+    assert!(eventually(T, both).await);
     env.hub.send_to_user(env.s.alice, &pings(60));
     assert!(
         eventually(T, || async {

@@ -24,11 +24,14 @@ impl Claimed for Listens {
     }
 }
 
-/// What the server is told of it, in one call.
+/// What the server is told of it, in one stay in a call, as of the shares you watch
+/// ([`super::watching::Telling`]).
 #[derive(Default)]
 pub(super) struct TellingListening {
-    room: Option<ChannelId>,
+    stay: u64,
     announcer: Announcer<Listens>,
+    /// The sound it was last asked to name you for.
+    asked: Option<Listening>,
     /// What is on its way: that you listen to this, or to nothing.
     sending: Option<(Option<Listening>, BoxFuture<'static, Answer>)>,
     /// The sound it accepted you for.
@@ -36,17 +39,18 @@ pub(super) struct TellingListening {
 }
 
 impl TellingListening {
-    /// Say in `room` that you listen to what you `want`, where the server shows otherwise.
+    /// Say in `room`, in this `stay`, that you listen to what you `want`, where the server shows
+    /// otherwise.
     pub(super) fn follow(
         &mut self,
         sh: &Arc<Shared>,
-        room: Option<ChannelId>,
+        (room, stay): (Option<ChannelId>, u64),
         want: Option<Listening>,
     ) {
         // It ends with your seat, and the server knows.
-        if self.room != room || !sh.calls.company.server_has_sounds() {
+        if self.stay != stay || !sh.calls.company.server_has_sounds() {
             *self = TellingListening {
-                room,
+                stay,
                 ..Default::default()
             };
         }
@@ -60,7 +64,9 @@ impl TellingListening {
             |sounds: &Vec<OnlySoundDto>| want.is_none_or(|to| sounds.iter().any(|s| to.is(s)));
         let server = sounds.filter(there).map(|sounds| {
             let heard = sounds.iter().find(|s| s.listeners.contains(&me));
-            Listens(heard.map(|sound| sound.user_id))
+            // Named for what wasn't asked in this stay, you aren't yet for this.
+            let counts = want.is_none() || self.asked == want;
+            Listens(heard.filter(|_| counts).map(|sound| sound.user_id))
         });
         let claim = Listens(want.map(|to| to.user));
         if let Some(Listens(user)) = self.announcer.next(claim, server, Instant::now()) {
@@ -77,6 +83,7 @@ impl TellingListening {
                     None => sh.api.stop_listening(channel_id).await,
                 })
             };
+            self.asked = want;
             self.sending = Some((want, Box::pin(say)));
         }
         if server == Some(claim) && self.sending.is_none() {

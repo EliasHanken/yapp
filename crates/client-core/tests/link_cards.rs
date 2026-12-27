@@ -22,7 +22,7 @@ use yapp_protocol::link_cards::LinkCardState;
 use yapp_server::app::Config;
 use yapp_server::link_cards::{LinkCards, LinkCardsConfig};
 
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = support::PATIENCE;
 const PULL: &str = "https://github.com/acme/app/pull/412";
 
 /// A stand-in for GitHub: it has pull request 412, in `state`, and counts requests.
