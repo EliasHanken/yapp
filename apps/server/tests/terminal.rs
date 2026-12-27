@@ -52,6 +52,8 @@ const OFTEN: Duration = Duration::from_millis(50);
 const QUIET: Duration = Duration::from_millis(300);
 
 const TERMINAL: &str = "/v1/voice/terminal";
+const WATCHING: &str = "/v1/voice/terminal/watching";
+const WATCHERS: &str = "/v1/voice/terminal/watchers";
 
 /// Who watches a share, as its device was told.
 #[derive(Debug, PartialEq, Eq)]
@@ -207,14 +209,22 @@ impl Call {
     }
 
     async fn watch(&self, who: &Person, whose: &Person) -> Response {
-        let path = format!("{TERMINAL}/{}/watch", whose.id);
-        self.ask(who, Method::PUT, &path).await
+        let named = json!({ "user_id": whose.id });
+        let watching = self.c.ask(&who.token, Method::PUT, WATCHING, &named);
+        watching.await
     }
 
     async fn unwatch(&self, who: &Person, whose: &Person) {
-        let path = format!("{TERMINAL}/{}/watch", whose.id);
-        let r = self.ask(who, Method::DELETE, &path).await;
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        let named = json!({ "user_id": whose.id });
+        let r = self.c.ask(&who.token, Method::DELETE, WATCHING, &named);
+        assert_eq!(r.await.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// `who` takes `whom` off their terminal.
+    async fn take_off(&self, who: &Person, whom: UserId) -> Response {
+        let named = json!({ "user_id": whom });
+        let off = self.c.ask(&who.token, Method::DELETE, WATCHERS, &named);
+        off.await
     }
 
     /// The share others see `person` have.
@@ -743,8 +753,7 @@ async fn a_block_either_way_ends_watching_and_isnt_told(pool: PgPool) {
         let again = call.watch(&call.bob, &call.alice).await;
         assert_eq!(again.status(), StatusCode::FORBIDDEN);
         // As for someone she took off herself.
-        let path = format!("{TERMINAL}/watchers/{}", call.kim.id);
-        call.ask(&call.alice, Method::DELETE, &path).await;
+        call.take_off(&call.alice, call.kim.id).await;
         let removed = call.watch(&call.kim, &call.alice).await;
         assert_eq!(removed.status(), StatusCode::FORBIDDEN);
         assert_eq!(removed.text().await.unwrap(), again.text().await.unwrap());
@@ -765,10 +774,9 @@ async fn someone_taken_off_stays_off_for_that_share(pool: PgPool) {
     let id = call.share(&call.alice).await.id;
     call.watch(&call.bob, &call.alice).await;
     while call.alice.listed().await.watchers.is_empty() {}
-    let path = format!("{TERMINAL}/watchers/{}", call.bob.id);
-    let not_hers = call.ask(&call.kim, Method::DELETE, &path).await;
+    let not_hers = call.take_off(&call.kim, call.bob.id).await;
     assert_eq!(not_hers.status(), StatusCode::NOT_FOUND, "kim shares none");
-    let r = call.ask(&call.alice, Method::DELETE, &path).await;
+    let r = call.take_off(&call.alice, call.bob.id).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(call.alice.listed().await.watchers, []);
     next_matching(&mut call.bob.ws, "it's gone", |f| {
@@ -784,6 +792,57 @@ async fn someone_taken_off_stays_off_for_that_share(pool: PgPool) {
     assert_ne!(another.id, id);
     let watching = call.watch(&call.bob, &call.alice).await;
     assert_eq!(watching.status(), StatusCode::NO_CONTENT);
+}
+
+/// Apps from before `terminal.watching.v1` name the person in the address. It's the same
+/// watching: what's begun by one is ended by the other, and the same people are refused.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_names_the_person_in_the_address_watches_as_before(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    call.share(&call.alice).await;
+    let watch = format!("{TERMINAL}/{}/watch", call.alice.id);
+    let off = format!("{TERMINAL}/watchers/{}", call.bob.id);
+    let no_content = StatusCode::NO_CONTENT;
+
+    let r = call.ask(&call.bob, Method::PUT, &watch).await;
+    assert_eq!(r.status(), no_content);
+    while call.alice.listed().await.watchers != [call.bob.id] {}
+    call.unwatch(&call.bob, &call.alice).await;
+    assert_eq!(call.alice.listed().await.watchers, []);
+
+    call.watch(&call.kim, &call.alice).await;
+    assert_eq!(call.alice.listed().await.watchers, [call.kim.id]);
+    let r = call.ask(&call.kim, Method::DELETE, &watch).await;
+    assert_eq!(r.status(), no_content);
+    assert_eq!(call.alice.listed().await.watchers, []);
+
+    let not_hers = call.ask(&call.kim, Method::DELETE, &off).await;
+    assert_eq!(not_hers.status(), StatusCode::NOT_FOUND, "kim shares none");
+    let r = call.ask(&call.alice, Method::DELETE, &off).await;
+    assert_eq!(r.status(), no_content);
+    for r in [
+        call.ask(&call.bob, Method::PUT, &watch).await,
+        call.watch(&call.bob, &call.alice).await,
+    ] {
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "taken off either way");
+    }
+}
+
+/// The body is somebody else's word: without a person in it nothing happens.
+#[sqlx::test(migrations = "./migrations")]
+async fn watching_without_saying_whose_is_refused(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.share(&call.alice).await;
+    for (method, path) in [
+        (Method::PUT, WATCHING),
+        (Method::DELETE, WATCHING),
+        (Method::DELETE, WATCHERS),
+    ] {
+        for body in [json!({}), json!({ "user_id": "alice" })] {
+            let r = call.c.ask(&call.bob.token, method.clone(), path, &body);
+            assert!(r.await.status().is_client_error(), "{method} {path} {body}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -848,8 +907,7 @@ async fn only_the_devices_in_the_call_change_who_shares_and_watches(pool: PgPool
     call.stop(&alices).await;
     let r = call.ask(&alices, Method::PUT, TERMINAL).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    let path = format!("{TERMINAL}/watchers/{}", call.bob.id);
-    let r = call.ask(&alices, Method::DELETE, &path).await;
+    let r = call.take_off(&alices, call.bob.id).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     // Also when the call went to the other device since that was looked up.
     let other = call.session(&alices).await;
@@ -877,10 +935,7 @@ async fn only_people_of_the_room_are_taken_off_and_not_without_end(pool: PgPool)
     call.share(&call.bob).await;
     let (id, token) = call.c.joined("max", call.c.s.ws_a, "member").await;
     let max = Person::new(&call.c, id, token).await;
-    let off = async |who: UserId| {
-        let path = format!("{TERMINAL}/watchers/{who}");
-        call.ask(&call.bob, Method::DELETE, &path).await
-    };
+    let off = async |who: UserId| call.take_off(&call.bob, who).await;
     for (who, why) in [(UserId::new(), "nobody"), (max.id, "not in the room")] {
         assert_eq!(off(who).await.status(), StatusCode::NOT_FOUND, "{why}");
     }
@@ -997,6 +1052,9 @@ async fn an_old_app_sees_no_terminal(pool: PgPool) {
         (Method::PUT, &watch),
         (Method::DELETE, &watch),
         (Method::DELETE, &watchers),
+        (Method::PUT, WATCHING),
+        (Method::DELETE, WATCHING),
+        (Method::DELETE, WATCHERS),
     ] {
         let r = c.http.request(method.clone(), c.url(path));
         let r = r.bearer_auth(&token).send().await.unwrap();

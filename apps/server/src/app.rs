@@ -1451,13 +1451,22 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::voice::terminals::http::go_on),
         )
         .route(
-            "/v1/voice/terminal/{user_id}/watch",
+            "/v1/voice/terminal/watching",
             axum::routing::put(crate::voice::terminals::http::watch)
                 .delete(crate::voice::terminals::http::unwatch),
         )
         .route(
-            "/v1/voice/terminal/watchers/{user_id}",
+            "/v1/voice/terminal/watchers",
             delete(crate::voice::terminals::http::remove_watcher),
+        )
+        .route(
+            "/v1/voice/terminal/{user_id}/watch",
+            axum::routing::put(crate::voice::terminals::http::watch_by_address)
+                .delete(crate::voice::terminals::http::unwatch_by_address),
+        )
+        .route(
+            "/v1/voice/terminal/watchers/{user_id}",
+            delete(crate::voice::terminals::http::remove_watcher_by_address),
         )
         .route(
             "/v1/voice/aside",

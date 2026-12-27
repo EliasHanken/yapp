@@ -104,6 +104,9 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::PUT, "/v1/voice/aside/talking"),
         // Watching a screen is looking, and the others are told that you do.
         (Method::PUT, "/v1/voice/watching"),
+        // One you watch gets a fresh screen. It doesn't begin with this alone: the app asks
+        // first (`call::terminals`).
+        (Method::PUT, "/v1/voice/terminal/watching"),
     ];
     let your_own = [
         (Method::PATCH, "/v1/voice"),
@@ -116,6 +119,7 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/voice/aside"),
         (Method::DELETE, "/v1/voice/camera"),
         (Method::DELETE, "/v1/voice/terminal"),
+        (Method::DELETE, "/v1/voice/terminal/watching"),
         (Method::DELETE, "/v1/sessions/current"),
     ];
     let mut listed = by_itself.iter().chain(&your_own);
@@ -198,6 +202,8 @@ mod tests {
             (Method::DELETE, "/v1/voice/watching"),
             (Method::DELETE, "/v1/voice/terminal"),
             (Method::PUT, "/v1/voice/terminal/shares/01900000"),
+            (Method::PUT, "/v1/voice/terminal/watching"),
+            (Method::DELETE, "/v1/voice/terminal/watching"),
             (Method::PUT, "/v1/voice/terminal/01900000/watch"),
             (Method::DELETE, "/v1/voice/terminal/01900000/watch"),
             (Method::POST, "/v1/channels/01900000/call/decline"),
@@ -221,6 +227,7 @@ mod tests {
             (Method::DELETE, "/v1/workspaces/01900000/sounds/01900000"),
             (Method::PUT, "/v1/workspaces/01900000/soundboard"),
             (Method::PUT, "/v1/voice/terminal"),
+            (Method::DELETE, "/v1/voice/terminal/watchers"),
             (Method::DELETE, "/v1/voice/terminal/watchers/01900000"),
             (Method::POST, "/v1/account/passkeys/pages"),
             (Method::POST, "/v1/account/passkeys/finish"),

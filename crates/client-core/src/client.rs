@@ -1050,6 +1050,7 @@ impl ClientHandle {
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
             server_terminal: Default::default(),
+            server_terminal_watching: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),

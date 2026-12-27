@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{TerminalId, UserId};
 use yapp_protocol::http::ErrorCode;
-use yapp_protocol::terminal::FRESH_EVERY_S;
+use yapp_protocol::terminal::{FRESH_EVERY_S, WatchTerminalRequest};
 use yapp_terminal::wire::{PACKET, PARTS};
 use yapp_terminal::{Took, View};
 
@@ -271,7 +271,7 @@ async fn keep_asking(sh: Arc<Shared>, user: UserId, turn: Arc<tokio::sync::Mutex
     while !end.is_cancelled() {
         let asked = Instant::now();
         let mut again = asked + AGAIN;
-        match sh.api.watch_terminal(user).await {
+        match say(&sh, user, true).await {
             Ok(()) => {}
             Err(ApiError::Status {
                 code: ErrorCode::Forbidden,
@@ -310,9 +310,22 @@ async fn keep_asking(sh: Arc<Shared>, user: UserId, turn: Arc<tokio::sync::Mutex
         }
     }
     if shared_by(&sh, user) == Some(share)
-        && let Err(e) = sh.api.unwatch_terminal(user).await
+        && let Err(e) = say(&sh, user, false).await
     {
         tracing::warn!(error = %e, "couldn't say that a terminal isn't watched any more");
+    }
+}
+
+/// Tells the server that you watch `user`'s terminal, or no longer do. Whose it is stays out
+/// of the address where the server can take it in the body, as a proxy may log addresses.
+async fn say(sh: &Shared, user: UserId, watching: bool) -> Result<(), ApiError> {
+    let req = WatchTerminalRequest { user_id: user };
+    let in_body = sh.server_terminal_watching.load(Ordering::Relaxed);
+    match (in_body, watching) {
+        (true, true) => sh.api.watch_terminal(&req).await,
+        (true, false) => sh.api.unwatch_terminal(&req).await,
+        (false, true) => sh.api.watch_terminal_by_address(user).await,
+        (false, false) => sh.api.unwatch_terminal_by_address(user).await,
     }
 }
 

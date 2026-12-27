@@ -189,6 +189,12 @@ pub const VOICE_HOST: &str = "voice.host.v1";
 /// the field, and are never sent what's on a terminal. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const TERMINAL: &str = "terminal.v1";
+/// Whose terminal you watch, and whom you take off yours, stand in the request's body and not
+/// in its address, which a proxy may log ([`crate::terminal`]): `PUT` and `DELETE
+/// /v1/voice/terminal/watching` and `DELETE /v1/voice/terminal/watchers`. Goes with
+/// [`TERMINAL`], whose older routes stay for the apps that know only them. An app uses the
+/// new ones where the server names this, and the old ones otherwise.
+pub const TERMINAL_WATCHING: &str = "terminal.watching.v1";
 
 /// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
 /// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
@@ -443,6 +449,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_LISTEN,
     GAMES_TABLE,
     GAMES_PROGRAM,
+    TERMINAL_WATCHING,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

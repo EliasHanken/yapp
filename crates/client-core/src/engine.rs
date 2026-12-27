@@ -20,9 +20,9 @@ use yapp_protocol::version::{
     APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
     FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX,
     LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
+    TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE,
+    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -184,6 +184,8 @@ pub(crate) struct Shared {
     pub(crate) server_camera: std::sync::atomic::AtomicBool,
     /// Whether it knows terminals shared in calls (`terminal.v1`).
     pub(crate) server_terminal: std::sync::atomic::AtomicBool,
+    /// Whether it takes whose terminal you watch in the request's body (`terminal.watching.v1`).
+    pub(crate) server_terminal_watching: std::sync::atomic::AtomicBool,
     /// Whether it has personal AI tokens and AI tools (`mcp.v1`).
     pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Whether it has the Developer page's routes (`apps.dev.v1`).
@@ -713,6 +715,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_terminal.store(
                 ready.features.iter().any(|f| f == TERMINAL),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_terminal_watching.store(
+                ready.features.iter().any(|f| f == TERMINAL_WATCHING),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_mcp.store(
