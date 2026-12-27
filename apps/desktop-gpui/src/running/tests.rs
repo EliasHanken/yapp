@@ -377,3 +377,25 @@ fn a_choices_words_wrap_instead_of_running_out(cx: &mut gpui::TestAppContext) {
     let words = cx.debug_bounds("check-row-words").expect("drawn");
     assert!(words.right() <= px(240.0), "{words:?}");
 }
+
+struct OneRow(UserDto);
+
+impl gpui::Render for OneRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (images, t) = (ProfileImages::default(), Theme::load(true));
+        let offline = Some(Status::Offline);
+        person_row(&self.0, None, None, offline, &images, false, &t)
+    }
+}
+
+/// Bots aren't online or away, in any list.
+#[gpui::test]
+fn a_bots_row_has_no_status(cx: &mut gpui::TestAppContext) {
+    for bot in [false, true] {
+        let mut user = member(Role::Member).user;
+        user.bot = bot;
+        let (_, cx) = cx.add_window_view(|_, _| OneRow(user));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("status").is_none(), bot, "bot: {bot}");
+    }
+}
