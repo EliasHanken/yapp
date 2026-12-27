@@ -7,8 +7,6 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use std::time::Duration;
-
 use reqwest::StatusCode;
 use sqlx::PgPool;
 use support::{Env, eventually, http};

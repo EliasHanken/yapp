@@ -13,7 +13,6 @@ mod support;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use authenticator::SoftPasskey;
 use serde_json::Value;

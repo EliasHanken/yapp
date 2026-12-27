@@ -7,7 +7,6 @@ mod support;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};

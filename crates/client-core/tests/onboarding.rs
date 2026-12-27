@@ -6,7 +6,6 @@
 mod support;
 
 use sqlx::PgPool;
-use std::time::Duration;
 
 use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientHandle, NewAccount, WorkspaceInvite};

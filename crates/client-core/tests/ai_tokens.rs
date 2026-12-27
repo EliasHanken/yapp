@@ -8,8 +8,6 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use std::time::Duration;
-
 use sqlx::PgPool;
 use support::{Env, PW, eventually, server_config};
 use yapp_client_core::ai_tokens::config_name;

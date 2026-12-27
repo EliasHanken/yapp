@@ -4,8 +4,6 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use std::time::Duration;
-
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ClientError, ConnectionState};
