@@ -18,6 +18,7 @@ mod keys_in_lists;
 mod look;
 mod secrets;
 mod sound_form;
+mod time_out;
 mod walk;
 
 /// Someone with only `switches`.
@@ -466,7 +467,7 @@ fn a_report_is_one_card_with_everything_within_reach(cx: &mut TestAppContext) {
         order.extend(p.focused().and_then(|n| n.label));
     }
     let actions = [
-        "Dismiss",
+        "Dismiss the report about Carol",
         "Delete Carol's message",
         "Remove Carol",
         "Ban Carol",

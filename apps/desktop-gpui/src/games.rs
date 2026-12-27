@@ -1,7 +1,9 @@
 //! Games (`games.v1`, ADR-0021): "Play a game" with the server's list ([`dialog`]), and
 //! playing together (`games.together.v1`): the row over the chat that says who plays what
 //! there ([`row`]), and its small signs elsewhere ([`signs`]).
-//! A game opens in a window of a program of its own, `yapp-game`; YAPP never shows its page.
+//! A game opens in a window of a program of its own, `yapp-game`; YAPP never runs its page. On a
+//! Mac that program's picture can come into a place inside YAPP ([`inside`]), which only
+//! developers switch on so far.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,15 +12,18 @@ use gpui::{App, AppContext as _, Context, Global, Window};
 use tokio::sync::watch;
 use yapp_client_core::games_held::{System, Word};
 use yapp_client_core::updater::this_build_source;
-use yapp_client_core::{ClientHandle, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS};
+use yapp_client_core::{
+    ClientHandle, GameNow, GamePlace, GameStop, GameWindow, GamesWord, OLDEST_MACOS,
+};
 use yapp_domain::{ChannelId, GameId, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
 use crate::shell::{ModalKind, Shell};
-use dialog::{Dismiss, GamesDialog};
+use dialog::{Asks, GamesDialog};
 use showing::Showing;
 
 mod dialog;
+pub(crate) mod inside;
 pub(crate) mod row;
 mod showing;
 pub(crate) mod signs;
@@ -199,6 +204,31 @@ pub(crate) fn stand_in(program: PathBuf, data_dir: PathBuf, cx: &mut App) {
     }));
 }
 
+/// Games stand inside YAPP, with a stand-in for their picture.
+#[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
+pub(crate) fn pretend_inside(cx: &mut App) {
+    pretend_window(cx);
+    cx.set_global(inside::Offered(inside::Shows::StandIn));
+}
+
+/// Whether games can be tried inside YAPP here: a switch for developers.
+pub(crate) fn try_inside() -> bool {
+    inside::real::can_be_tried()
+}
+
+/// They do, with the picture of their own program, as with the developers' switch on a Mac.
+#[cfg(test)]
+pub(crate) fn pretend_real_inside(cx: &mut App) {
+    pretend_window(cx);
+    cx.set_global(inside::Offered(inside::Shows::Real));
+}
+
+/// They don't, as for everyone now.
+#[cfg(test)]
+pub(crate) fn pretend_not_inside(cx: &mut App) {
+    cx.remove_global::<inside::Offered>();
+}
+
 /// This system can't play games.
 #[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
 pub(crate) fn pretend_none(cx: &mut App) {
@@ -322,10 +352,31 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let places = (showing, shown, community);
         let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
-        let sub = cx.subscribe_in(&dialog, window, |this, _, _: &Dismiss, window, cx| {
-            this.close_modal(window, cx)
+        let sub = cx.subscribe_in(&dialog, window, |this, _, asks: &Asks, window, cx| {
+            this.games_dialog_asks(*asks, window, cx)
         });
         self.open_modal(ModalKind::Games, dialog, sub, window, cx);
+        self.tell_games_dialog(cx);
+    }
+
+    fn games_dialog_asks(&mut self, asks: Asks, window: &mut Window, cx: &mut Context<Self>) {
+        match asks {
+            Asks::Dismiss => self.close_modal(window, cx),
+            Asks::Began(game, channel) => {
+                // By yourself, it stands where you are.
+                let channel = channel.or(self.channel.filter(|_| !self.page_open()));
+                if let Some(channel) = channel {
+                    self.game_begins(GamePlace { game, channel }, cx);
+                }
+            }
+            Asks::Refused(game) => self.game_refused(game),
+            Asks::Show(game) => {
+                if self.game_inside.game() == Some(game) {
+                    self.close_modal(window, cx);
+                }
+                self.show_game(game, window, cx);
+            }
+        }
     }
 
     /// The server's list changed: what this computer has of games that are gone goes.
@@ -345,12 +396,15 @@ impl Shell {
     /// How it goes with `game` changed. Its window is there: the list is out of the way when
     /// you come back. It stopped by itself: that's said, in the list or without it.
     pub(crate) fn game_now_changed(&mut self, game: GameId, cx: &mut Context<Self>) {
+        self.game_inside_changed(game, cx);
         let dialog = self.modal_view::<GamesDialog>(ModalKind::Games);
         match (self.client.game_now(game), dialog) {
             (GameNow::Open, Some(dialog)) => {
                 dialog.update(cx, |dialog, cx| dialog.opened(game, cx))
             }
-            (GameNow::Stopped(stop), None) if !self.row_says_it_stopped(game) => {
+            (GameNow::Stopped(stop), None)
+                if !self.its_place_says_it(game) && !self.row_says_it_stopped(game) =>
+            {
                 if let Some(name) = self.game_name(game) {
                     self.show_toast(ended(&name, stop), None, cx);
                 }

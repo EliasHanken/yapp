@@ -7,9 +7,8 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{
-    ClientError, ClientHandle, GameList, GameNow, GamePlace, GameStop, GameWindow,
-};
+use yapp_client_core::game_inside::Place;
+use yapp_client_core::{ClientError, ClientHandle, GameList, GameNow, GameStop, GameWindow};
 use yapp_domain::{ChannelId, GameId, Presence, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
@@ -31,7 +30,17 @@ const AROUND: f32 = 244.0;
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
-pub(super) struct Dismiss;
+/// What the list asks of the window it's over.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Asks {
+    Dismiss,
+    /// This game was started, to be seen in that channel or by nobody else.
+    Began(GameId, Option<ChannelId>),
+    /// It doesn't start: the server or this app refused.
+    Refused(GameId),
+    /// Bring it to the front.
+    Show(GameId),
+}
 
 /// What can be done with the chosen game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,13 +90,17 @@ pub(super) struct GamesDialog {
     /// The game that was started here: once it's open the list has done its work.
     pressed: Option<GameId>,
     error: Option<String>,
+    /// The game that is in YAPP's own window.
+    inside: Option<GameId>,
+    /// Where a game started here goes in it, unless it gets a window of its own.
+    place: Option<Place>,
     focus: FocusHandle,
     list: Grid,
     scroll: ScrollHandle,
     _look: Task<()>,
 }
 
-impl EventEmitter<Dismiss> for GamesDialog {}
+impl EventEmitter<Asks> for GamesDialog {}
 
 impl GamesDialog {
     pub fn new(
@@ -123,6 +136,8 @@ impl GamesDialog {
             chosen,
             pressed: None,
             error: None,
+            inside: None,
+            place: None,
             focus: cx.focus_handle(),
             list: Grid::new(scroll.clone(), cx),
             scroll,
@@ -133,13 +148,24 @@ impl GamesDialog {
     /// The window of `game` is there.
     pub fn opened(&mut self, game: GameId, cx: &mut Context<Self>) {
         if self.pressed == Some(game) {
-            cx.emit(Dismiss);
+            cx.emit(Asks::Dismiss);
         }
     }
 
     /// The games to choose from here.
     fn games(&self) -> GameList {
         self.client.games_in(self.community)
+    }
+
+    /// `game` is in YAPP's own window, and no other; the next one gets `place` there.
+    pub fn is_inside(
+        &mut self,
+        game: Option<GameId>,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.inside, self.place) = (game, place);
+        cx.notify();
     }
 
     /// The chosen game: the first until you choose, or when that one went.
@@ -175,32 +201,38 @@ impl GamesDialog {
         match act {
             Act::JustMe => {
                 self.pressed = Some(game);
-                self.run(client.play_game(game, games), cx);
+                cx.emit(Asks::Began(game, None));
+                let playing = client.begin_game(game, None, self.place, games);
+                self.run(playing, Some(game), cx);
             }
             Act::Show => {
                 self.pressed = Some(game);
-                client.show_game(game);
+                cx.emit(Asks::Show(game));
             }
             Act::PlayIn(channel) => {
                 self.pressed = Some(game);
-                let place = GamePlace { game, channel };
-                self.run(client.play_game_in(place, games), cx);
+                cx.emit(Asks::Began(game, Some(channel)));
+                let playing = client.begin_game(game, Some(channel), self.place, games);
+                self.run(playing, Some(game), cx);
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
-            Act::DeleteSaves => {
-                self.run(async move { client.forget_saves(game, &games).await }, cx)
-            }
+            Act::DeleteSaves => self.run(
+                async move { client.forget_saves(game, &games).await },
+                None,
+                cx,
+            ),
         }
         // The button may be gone in a moment, and the keys with it.
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Do `job`, and say it here if it fails.
+    /// Do `job`, which `starts` a game if that's said, and say it here if it fails.
     fn run(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        starts: Option<GameId>,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
@@ -213,6 +245,9 @@ impl GamesDialog {
             };
             let _ = this.update(cx, |this, cx| {
                 this.error = Some(errors::sentence(&failed));
+                if let Some(game) = starts {
+                    cx.emit(Asks::Refused(game));
+                }
                 cx.notify();
             });
         })
@@ -270,7 +305,11 @@ impl GamesDialog {
         let t = self.theme;
         let c = t.colors;
         let (id, name) = (game.id, SharedString::from(game.name.to_string()));
-        let about = about(game, self.client.game_now(id));
+        let now = self.client.game_now(id);
+        let about = match now == GameNow::Open && self.inside == Some(id) {
+            true => "Open in YAPP".to_owned(),
+            false => about(game, now),
+        };
         let row = div()
             .id(("game", ix))
             .debug_selector(|| format!("game-{name}"))
@@ -431,7 +470,7 @@ impl Render for GamesDialog {
                         .into(),
                 ),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
