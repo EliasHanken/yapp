@@ -1,5 +1,8 @@
 # Self-hosting a YAPP server
 
+**On a fresh Ubuntu server, [one command does this for you](your-own-server.md)**, calls included. This is
+the way by hand, and where every setting is explained.
+
 One machine runs the server and Postgres. People connect with the desktop app over
 HTTPS. This guide is for Linux with systemd. **Nobody has followed it from start to end on a
 fresh machine yet**; please open an issue about anything that doesn't match. YAPP is pre-alpha:

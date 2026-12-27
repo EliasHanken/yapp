@@ -91,7 +91,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Staying on after you close the window | Yes | Not yet; closing it quits YAPP | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
 
-The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a
+The server runs on Linux; [your-own-server.md](docs/your-own-server.md) says how. **If you have a
 Linux desktop or a Windows PC, trying YAPP there and telling us what's off is one of the most
 useful things you can do** ([Linux](https://github.com/EliasHanken/yapp/issues/26),
 [Windows](https://github.com/EliasHanken/yapp/issues/25)).
@@ -127,7 +127,7 @@ The app opens, signed in as a demo person. On Windows, use Git Bash.
 ## Documents
 
 - [Setting up and working on it](docs/development.md), and [contributing](CONTRIBUTING.md)
-- [Running your own server](docs/self-hosting.md)
+- [Your own server in a few steps](docs/your-own-server.md), or [by hand](docs/self-hosting.md)
 - [The roadmap](docs/roadmap.md): what's done, now, next and later
 - [How it's put together](docs/architecture.md)
 - [All documents](docs/README.md), and which one is right when two disagree
