@@ -37,9 +37,10 @@ pub const MOST_WAITS: usize = 512 * 1024;
 /// What a table sends in a second, to everybody at it together. Sixteen people who walk take a
 /// fifth of it. Without this limit sixteen who say all they may would make it eight megabytes.
 pub const TABLE_SENDS: usize = 2 * 1024 * 1024;
-/// What all tables send in a second together. Ten people who walk are 88 KB/s, so [`MOST_TABLES`]
-/// of those are 1.8 MB: this is twice that, no more than two tables that do all they can, and
-/// 34 Mbit/s of a line that calls need too. Whoever runs the server can set another number.
+/// What all tables send in a second together. Ten people who walk are 88 to 150 KB/s, so
+/// [`MOST_TABLES`] of those are 1.8 to 3 MB. This is more than that, no more than two tables
+/// that do all they can, and 34 Mbit/s of a line that calls need too. Whoever runs the server
+/// can set another number.
 pub const ALL_SEND: usize = 4 * 1024 * 1024;
 /// The least of it that works: the longest message to a full table has to fit in one second.
 pub const ALL_SEND_LEAST: usize = 256 * 1024;

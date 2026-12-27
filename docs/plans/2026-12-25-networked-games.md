@@ -161,7 +161,24 @@ will. If friends still feel it, `now` moves to LiveKit. **That is the test for r
 
 With what each message costs on top (about 80 bytes for TLS and TCP, *worked out*) that's 243 and 108 KB/s sent. So we
 gather: it cost 8 ms. In an evening of three hours our server sends 1.1 GB, and its plan has 20 TB a month (*read*). The
-stand-in took 2 to 4 % of one core. **Ours isn't measured on the small server:** slice 2 does it before anyone plays.
+stand-in took 2 to 4 % of one core.
+
+**What the real server takes** (*measured 2026-12-27 with #697*). **On a Mac with an M5 Pro, not on the small server,** and
+over plain connections, so without what TLS costs. A release build on its own, five minutes each, with
+`apps/server/examples/table_load.rs`; other work ran on the Mac now and then. Meanwhile two people chatted, a line every
+0.6 s:
+
+| | Processor, of one core | Memory | Sent, without what TCP adds | A chat line is there: half / 95 % / the slowest |
+|---|---|---|---|---|
+| Nobody plays | 0.3 % | 20 MB | – | 12 / 19 / 35 ms |
+| One table, ten walk | 2.0 % | 23 MB | 149 KB/s | 14 / 17 / 23 ms |
+| 20 tables, ten walk at each | 20.5 % | 67 MB | 3.0 MB/s | 14 / 19 / 29 ms |
+| All 4 MB used up: three full tables that say all they can, and one where ten walk | 4.9 % | 39 MB | 4.0 MB/s | 15 / 21 / 32 ms |
+
+Nobody was cut off, and in the last row the ten who walk were heard in full. It's the number of messages that costs, not
+their size. The line said here was longer than the stand-in's above, so ten who walk send 149 KB/s and not 88. A shared core
+of a small server is slower than one of this Mac's, by how much we don't know. **So it's still to be measured there before
+many play.**
 
 **The world.** A piece is 16 × 16 × 48 blocks, 12 KB. Packed it's 0.4 KB as nature, 0.9 KB when people have built all over
 it. What you see at the start, 121 pieces, was there after 90 to 480 ms (once 980), and 441 pieces after 440. A block was
@@ -233,9 +250,9 @@ name the program can learn. So Ada sits at the table only after the question, an
 | A table | 16 people, watchers included |
 | The server | 20 tables with more than one person; then the row says "Too many games are going on. YAPP tries again soon", and the app asks about once a minute |
 | Sent by one table (*added with #697*) | 2 MB a second. Sixteen who walk take a fifth of it; sixteen who say all they may would make it 8. Then a `say` waits and of `now` the newest does |
-| Sent by all tables together (*added with #697*) | 4 MB a second, or what whoever runs the server sets. 20 tables of ten who walk take 1.8. It's 34 Mbit/s of a line that carries calls too. **What it costs the processor isn't measured** |
-| Whose turn it is (*added with #697*) | Where a table or the server has sent all it may, one message of each player's, then one of each table's |
-| No sign of life (*added with #697*) | 15 s, asked for every 5 s while others are at the table |
+| Sent by all tables together (*added with #697*) | 4 MB a second, or what whoever runs the server sets. 20 tables of ten who walk take 1.8 to 3, by how much a game says of each step. It's 34 Mbit/s of a line that carries calls too. What it costs the processor is under Measured |
+| Whose turn it is (*added with #697*) | Where a table or the server has sent all it may, it's shared by bytes: each table gets as much as any other, each player as much as any other at their table. Whoever needs less, as people who walk do, hardly waits |
+| No sign of life (*added with #697*) | 15 s, asked for every 5 s while others are at the table, and after every 32 KB sent, so a slow line that takes what comes isn't cut off |
 | Connecting to a table (*added with #697*) | 20 times a minute and 3 at once for each account |
 | Sent for all games of a community / of the whole server | 50 GB / 500 GB a month, until an admin / whoever runs the server sets another number |
 | Waiting for one slow person | 512 KB |
