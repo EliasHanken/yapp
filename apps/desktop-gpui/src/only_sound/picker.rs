@@ -73,7 +73,7 @@ pub(crate) struct SoundPickerDialog {
     rt: crate::job::Jobs,
     client: ClientHandle,
     /// The call it goes to, and what that is called.
-    room: (ChannelId, String),
+    room: (Option<ChannelId>, String),
     listing: Listing,
     pick: Pick,
     /// The row clicked last: a double-click has both of its clicks on one.
@@ -91,7 +91,7 @@ impl SoundPickerDialog {
     pub(crate) fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,
-        room: (ChannelId, String),
+        room: (Option<ChannelId>, String),
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -116,7 +116,7 @@ impl SoundPickerDialog {
 
     /// The call it names may have ended, or you're in another: it goes with that.
     pub(crate) fn follow_call(&self, cx: &mut Context<Self>) {
-        if self.client.voice_here() != Some(self.room.0) {
+        if self.client.voice_here() != self.room.0 {
             cx.emit(SoundPickerEvent::Dismiss);
         }
     }

@@ -509,12 +509,12 @@ fn the_computers_sound_is_off_and_it_comes_all_the_same() {
     scene.passes(0.5, Some(&LOUD));
     assert_eq!(scene.said(), [], "it may only be on its way out");
     scene.passes(2.0, Some(&LOUD));
-    let by_others = Said::Unheard(Some(Unheard::OnlyByYou));
-    assert_eq!(scene.said(), [by_others.clone()]);
+    let by_others = || Said::Unheard(Some(Unheard::OnlyByYou));
+    assert_eq!(scene.said(), [by_others()]);
     scene.passes(2.0, Some(&SILENT));
     assert_eq!(scene.said(), [Said::Unheard(Some(Unheard::OutputOff))]);
     scene.passes(0.5, Some(&LOUD));
-    assert_eq!(scene.said(), [by_others]);
+    assert_eq!(scene.said(), [by_others()]);
     scene.mac.plays_on(Some(SPEAKERS));
     scene.passes(0.5, Some(&LOUD));
     assert_eq!(scene.said(), [Said::Unheard(None)]);

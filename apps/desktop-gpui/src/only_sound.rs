@@ -189,10 +189,9 @@ impl Shell {
         if self.modal_is(ModalKind::SoundPicker) {
             return self.close_modal(window, cx);
         }
-        let Some(call) = self.client.voice_here() else {
-            return;
-        };
-        let room = (call, self.call_name(call));
+        let call = self.client.voice_here();
+        let name = call.map(|call| self.call_name(call));
+        let room = (call, name.unwrap_or_else(|| "your call".to_owned()));
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let dialog = cx.new(|cx| SoundPickerDialog::new(rt, client, room, theme, cx));
         let sub = cx.subscribe_in(
@@ -200,7 +199,7 @@ impl Shell {
             window,
             move |this, _, event: &SoundPickerEvent, window, cx| {
                 this.close_modal(window, cx);
-                if let SoundPickerEvent::Picked(program) = event {
+                if let (SoundPickerEvent::Picked(program), Some(call)) = (event, call) {
                     this.share_sound_of(program.clone(), call, cx);
                 }
             },
