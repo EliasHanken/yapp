@@ -30,6 +30,7 @@ const NOTES: &[(&str, &str)] = &[
     ("0.0.7", include_str!("../assets/whats-new/0.0.7.md")),
     ("0.0.8", include_str!("../assets/whats-new/0.0.8.md")),
     ("0.0.9", include_str!("../assets/whats-new/0.0.9.md")),
+    ("0.0.10", include_str!("../assets/whats-new/0.0.10.md")),
 ];
 
 /// This build's version.

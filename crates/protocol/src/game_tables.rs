@@ -78,6 +78,9 @@ pub struct TableHere {
     pub lead: u8,
     /// In that order.
     pub people: Vec<TablePersonDto>,
+    /// The game's own program ([`crate::game_program`]) is at the table too.
+    #[serde(default)]
+    pub program: bool,
 }
 
 /// Someone at a table.
@@ -86,7 +89,8 @@ pub struct TablePersonDto {
     /// Theirs until they get up, a dropped line included. The next person gets another number.
     pub seat: u8,
     pub user_id: UserId,
-    /// As they were called when they came.
+    /// As they were called when they came. In a game that has a program, "Guest 3": what one of
+    /// its pages knows, the program can learn.
     pub name: String,
 }
 

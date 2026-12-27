@@ -26,6 +26,14 @@ use crate::peace::Gate;
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
 
+/// What the app that sits somebody down knows of.
+#[derive(Debug, Clone, Copy)]
+pub struct Knows {
+    pub tables: bool,
+    /// Without it a game that has a program isn't there for it ([`super::http::list`]).
+    pub programs: bool,
+}
+
 /// `user` sits down from `session`, asked for in `turn`, leaving the seat they had. To be done
 /// to its end, whether or not they still wait for the answer: once they sit, it's looked at
 /// again.
@@ -35,9 +43,9 @@ pub async fn sit(
     session: SessionId,
     turn: u64,
     req: TakeGameSeatRequest,
-    knows_tables: bool,
+    knows: Knows,
 ) -> Result<GameSeatDto, AppError> {
-    let wanted = match knows_tables {
+    let wanted = match knows.tables {
         true => WantedTable::One(req.table),
         false => WantedTable::None,
     };
@@ -45,7 +53,7 @@ pub async fn sit(
     let channel = req.channel_id;
     let mut conn = state.pool.acquire().await?;
     ensure_may_sit(&mut conn, user, channel).await?;
-    let game = game(&mut conn, req.game_id).await?;
+    let game = game(&mut conn, req.game_id, knows.programs).await?;
     let hub = &state.hub;
     let seat = hub.sit_at_table(user, session, channel, game, turn, wanted);
     let seat = seat.map_err(refused)?;
@@ -227,10 +235,16 @@ impl Place {
     }
 }
 
-/// The game `id`, as the server's own list has it.
-async fn game(conn: &mut PgConnection, id: GameId) -> Result<SeatGameDto, AppError> {
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM games WHERE id = $1")
+/// The game `id`, as the server's own list has it for an app that `knows_programs` or doesn't.
+async fn game(
+    conn: &mut PgConnection,
+    id: GameId,
+    knows_programs: bool,
+) -> Result<SeatGameDto, AppError> {
+    const SQL: &str = "SELECT name FROM games WHERE id = $1 AND ($2 OR app_id IS NULL)";
+    let name: Option<String> = sqlx::query_scalar(SQL)
         .bind(id.as_uuid())
+        .bind(knows_programs)
         .fetch_optional(conn)
         .await?;
     let name = name.ok_or(AppError::NotFound)?;

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::game::{End, Refused, Why};
 use super::notation::Unclear;
 use super::position::Side;
+use super::settings::Names;
 
 /// Longer than anything a page of ours says.
 const LONGEST: usize = 256;
@@ -33,6 +34,8 @@ pub enum Asks {
     Claim,
     /// The bot was away for so long that nobody has to go on.
     CallOff,
+    /// What the reader chose for their board just now. Names that aren't known are left out.
+    Settings(Names),
     /// Seen how it ended, and ready for another game at this table.
     Again,
 }
@@ -59,6 +62,8 @@ pub enum Tells {
     /// The bot is there.
     There,
     Game(Box<View>),
+    /// All of the reader's own, or nothing: the bot has none, and the page keeps what it has.
+    Settings(Option<Names>),
     /// What was asked for wasn't done.
     No(No),
 }

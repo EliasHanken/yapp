@@ -627,6 +627,11 @@ class Trial:
             with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
                 opened = window.wait("opened", 10)
                 state = window.value("now()")
+                # Its page hears of its window's size a moment after the window has it.
+                until = time.monotonic() + 1
+                while state["width"] != 900 and time.monotonic() < until:
+                    time.sleep(0.05)
+                    state = window.value("now()")
                 right = opened and window.all("own-window") == [] and window.wait("own-window", 0) and not window.pictures and state["width"] == 900 and not state["hidden"]
                 self.check(f"without {fault}: a window of its own after {opened and round(opened[0])} ms", right, (window.lines, state))
                 self.its_own(window, f"without {fault}", asked=False)
@@ -872,7 +877,7 @@ class Trial:
             time.sleep(1)
             early, counts = window.value("state()"), window.ask("talked")
             self.check("what it says at once arrives, as it said it", window.all("talk") == ['{"say":{"to":"program","m":{"hello":"first"}}}'], window.lines)
-            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
+            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "program", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
             self.check("before it listens it hears nothing, and all of it waits", waits, (early, counts))
             time.sleep(max(0, 6 - early["since"] / 1000) if isinstance(early, dict) else 6)
             late, counts = window.value("state()"), window.ask("talked")
@@ -888,12 +893,12 @@ class Trial:
             now = window.value("state()")
             self.check("then it hears at once, and says to whom it likes", said(window)[1:] == right and isinstance(now, dict) and now["heard"][-1][:2] == [None, 9], (window.all("talk"), now))
             two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": berries}]
-            window.tell("hear " + json.dumps({"here": {"me": 2, "lead": 1, "people": two}}, separators=(",", ":"), ensure_ascii=False))
+            window.tell("hear " + json.dumps({"here": {"me": 2, "lead": 1, "people": two, "program": True}}, separators=(",", ":"), ensure_ascii=False))
             time.sleep(0.5)
-            here = window.value("JSON.stringify([yapp.me, yapp.lead, yapp.people])")
+            here = window.value("JSON.stringify([yapp.me, yapp.lead, yapp.people, yapp.program])")
             now = window.value("state()")
-            self.check("it knows who is there, by seat and name", here == [two[1], 1, two] and isinstance(now, dict) and now["heard"][-1][:2] == [{"here": {"me": two[1], "lead": 1, "people": two}}, "yapp"], (here, now))
-            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"here":{"me":1,"lead":1,"people":[{"seat":1,"name":"Ada","id":7}]}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
+            self.check("it knows who is there, by seat and name, and that the program is", here == [two[1], 1, two, True] and isinstance(now, dict) and now["heard"][-1][:2] == [{"here": {"me": two[1], "lead": 1, "people": two, "program": True}}, "yapp"], (here, now))
+            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"here":{"me":1,"lead":1,"people":[{"seat":1,"name":"Ada","id":7}],"program":false}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
                         'hear "afresh"', "hear", 'hear {"shout":{"from":"program","m":1}}'):
                 window.tell(odd)
             time.sleep(0.5)
