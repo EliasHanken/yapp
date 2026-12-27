@@ -482,3 +482,15 @@ fn a_use_of_a_channel_from_a_newer_server_is_unknown_and_holds_nobody_back() {
     ));
     assert_eq!(access.limits[0].what, ChannelUse::Unknown);
 }
+
+#[test]
+fn a_kind_of_doc_from_a_newer_server_is_unknown() {
+    use yapp_domain::DocKind;
+    use yapp_protocol::docs::DocsResponse;
+    let docs: DocsResponse = decode(golden_with(
+        "docs_in_a_tree",
+        "/docs/0/kind",
+        "sheet".into(),
+    ));
+    assert_eq!(docs.docs[0].kind, DocKind::Unknown);
+}

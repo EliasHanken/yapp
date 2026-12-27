@@ -1116,6 +1116,10 @@ pub fn router(state: AppState) -> Router {
                 .delete(crate::docs::delete_doc)
                 .layer(DefaultBodyLimit::max(crate::docs::MAX_BODY_BYTES)),
         )
+        .route(
+            "/v1/docs/{id}/place",
+            axum::routing::put(crate::docs::put_place),
+        )
         .route("/v1/docs/{id}/versions", get(crate::docs::get_versions))
         .route(
             "/v1/docs/{id}/versions/{version}",

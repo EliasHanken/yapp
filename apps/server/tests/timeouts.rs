@@ -579,6 +579,11 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
             format!("/v1/docs/{doc}"),
             Json(json!({ "title": "Old", "text": "Hi", "version": 1 })),
         ),
+        (
+            "PUT",
+            format!("/v1/docs/{doc}/place"),
+            Json(json!({ "parent": null })),
+        ),
         ("DELETE", format!("/v1/docs/{doc}"), None),
         (
             "POST",

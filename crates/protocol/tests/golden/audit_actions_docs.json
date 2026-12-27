@@ -1,5 +1,6 @@
 [
   "doc_added",
   "doc_changed",
-  "doc_deleted"
+  "doc_deleted",
+  "doc_moved"
 ]

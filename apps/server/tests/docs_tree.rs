@@ -1,0 +1,219 @@
+//! Docs in a tree (`docs.tree.v1`, docs/plans/2026-12-27-docs.md, slice 2): what stands in what,
+//! moving it, and deleting it with what's inside.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
+mod support;
+#[path = "support/tree.rs"]
+mod tree;
+
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::{Ctx, error_code};
+use yapp_domain::{DocId, DocKind, MAX_DOC_DEPTH};
+use yapp_protocol::docs::DocsResponse;
+use yapp_protocol::http::{AuditAction, AuditLogResponse};
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pages_and_folders_stand_in_each_other(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let bosses = c.page(&alice, ws, "Bosses", Some(raids)).await;
+    let first = c.page(&alice, ws, "The first", Some(bosses)).await;
+    let rules = c.page(&alice, ws, "Rules", None).await;
+    assert_eq!(
+        c.tree(&bob, ws).await,
+        ["Raids/", "Raids/Bosses", "Raids/Bosses/The first", "Rules"]
+    );
+    let listed = c.docs_in_a_tree(&bob, ws).await.docs;
+    let kind = |id| listed.iter().find(|d| d.id == id).unwrap().kind;
+    assert_eq!(
+        (kind(raids), kind(bosses)),
+        (DocKind::Folder, DocKind::Page)
+    );
+
+    // A folder has a name, which can be changed, and no text.
+    let text = json!({ "title": "Raids", "text": "words", "version": 1 });
+    let path = format!("/v1/docs/{raids}");
+    let r = c.put_json(&alice, &path, &text).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let name = json!({ "title": "Raiding", "text": "", "version": 1 });
+    assert_eq!(
+        c.put_json(&alice, &path, &name).await.status(),
+        StatusCode::OK
+    );
+    let new = json!({ "title": "F", "text": "words", "kind": "folder" });
+    let r = c
+        .post_json(&alice, &format!("/v1/workspaces/{ws}/docs"), &new)
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let new = json!({ "title": "F", "kind": "sheet" });
+    let r = c
+        .post_json(&alice, &format!("/v1/workspaces/{ws}/docs"), &new)
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // Moved with what's in it, to the top and back in.
+    assert_eq!(c.moved(&alice, bosses, None).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        c.moved(&alice, raids, Some(first)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        c.tree(&bob, ws).await,
+        [
+            "Bosses",
+            "Bosses/The first",
+            "Bosses/The first/Raiding/",
+            "Rules"
+        ]
+    );
+    // Where it is already: nothing happens, and nothing is written down.
+    assert_eq!(c.moved(&alice, rules, None).await, StatusCode::NO_CONTENT);
+    let log = c.get(&alice, &format!("/v1/workspaces/{ws}/audit")).await;
+    let log: AuditLogResponse = log.json().await.unwrap();
+    let moves = (log.entries.iter()).filter(|e| e.action == AuditAction::DocMoved);
+    let moves: Vec<&str> = moves.map(|e| e.detail.as_str()).collect();
+    assert_eq!(moves, ["Raiding", "Bosses"], "which, and not where");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_doc_never_goes_inside_itself_or_too_deep(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    let mut path: Vec<DocId> = Vec::new();
+    for n in 0..MAX_DOC_DEPTH {
+        let title = format!("{n}");
+        path.push(c.page(&alice, ws, &title, path.last().copied()).await);
+    }
+    let last = *path.last().unwrap();
+    let new = json!({ "title": "too deep", "parent": last });
+    let r = c
+        .post_json(&alice, &format!("/v1/workspaces/{ws}/docs"), &new)
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    for into in [path[0], path[1], last] {
+        assert_eq!(
+            c.moved(&alice, path[0], Some(into)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Two high, where there's room for one.
+    let other = c.page(&alice, ws, "other", None).await;
+    c.page(&alice, ws, "in other", Some(other)).await;
+    let shallow = path[MAX_DOC_DEPTH - 2];
+    assert_eq!(
+        c.moved(&alice, other, Some(shallow)).await,
+        StatusCode::BAD_REQUEST
+    );
+    let room = path[MAX_DOC_DEPTH - 3];
+    assert_eq!(
+        c.moved(&alice, other, Some(room)).await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Each into the other at the same moment: one of them comes too late.
+    let (a, b) = (
+        c.page(&alice, ws, "a", None).await,
+        c.page(&alice, ws, "b", None).await,
+    );
+    let (one, two) = tokio::join!(c.moved(&alice, a, Some(b)), c.moved(&alice, b, Some(a)));
+    let mut answers = [one, two];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::NO_CONTENT, StatusCode::BAD_REQUEST]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_takes_whats_inside_only_if_you_were_told_how_much(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let bosses = c.page(&alice, ws, "Bosses", Some(raids)).await;
+    c.page(&alice, ws, "The first", Some(bosses)).await;
+    c.page(&alice, ws, "Rules", None).await;
+    // An app from before trees names no number.
+    let old = c.delete(&alice, &format!("/v1/docs/{raids}")).await;
+    assert_eq!(error_code(old).await, "conflict");
+    for wrong in [0, 1, 3] {
+        assert_eq!(
+            c.deleted(&alice, raids, wrong).await,
+            StatusCode::CONFLICT,
+            "{wrong}"
+        );
+    }
+    let odd = c
+        .delete(&alice, &format!("/v1/docs/{raids}?inside=-1"))
+        .await;
+    assert_eq!(odd.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(c.tree(&alice, ws).await.len(), 4, "nothing went");
+    assert_eq!(c.deleted(&alice, raids, 2).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.tree(&alice, ws).await, ["Rules"]);
+    let log = c.get(&alice, &format!("/v1/workspaces/{ws}/audit")).await;
+    let log: AuditLogResponse = log.json().await.unwrap();
+    let gone = (log.entries.iter()).filter(|e| e.action == AuditAction::DocDeleted);
+    let mut gone: Vec<&str> = gone.map(|e| e.detail.as_str()).collect();
+    gone.sort();
+    assert_eq!(gone, ["Bosses", "Raids", "The first"]);
+
+    // The whole workspace goes with its tree.
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    c.page(&alice, ws, "Bosses", Some(raids)).await;
+    let gone = sqlx::query("DELETE FROM workspaces WHERE id = $1");
+    gone.bind(ws.as_uuid()).execute(&c.pool).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_those_who_may_change_a_place_arrange_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let rules = c.page(&alice, ws, "Rules", None).await;
+    // Bob is a member, Carol is in another workspace.
+    for (token, refused) in [
+        (&bob, StatusCode::FORBIDDEN),
+        (&carol, StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(c.moved(token, rules, Some(raids)).await, refused);
+        assert_eq!(c.moved(token, rules, None).await, refused);
+        assert_eq!(c.deleted(token, raids, 0).await, refused);
+    }
+    // Nothing goes into a doc of another workspace, or one that was never there.
+    let theirs = c.page(&carol, c.s.ws_b, "Theirs", None).await;
+    for into in [theirs, DocId::new()] {
+        assert_eq!(
+            c.moved(&alice, rules, Some(into)).await,
+            StatusCode::NOT_FOUND
+        );
+        let new = json!({ "title": "New", "parent": into });
+        let r = c
+            .post_json(&alice, &format!("/v1/workspaces/{ws}/docs"), &new)
+            .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(c.tree(&alice, ws).await, ["Raids/", "Rules"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_from_before_trees_sees_every_page_and_no_folder(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    c.page(&alice, ws, "Bosses", Some(raids)).await;
+    let r = c.get(&alice, &format!("/v1/workspaces/{ws}/docs")).await;
+    let listed: DocsResponse = r.json().await.unwrap();
+    let titles: Vec<&str> = listed.docs.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(titles, ["Bosses"]);
+}

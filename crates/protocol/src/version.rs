@@ -379,6 +379,11 @@ pub const VOICE_LISTEN: &str = "voice.listen.v1";
 /// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
 pub const DOCS: &str = "docs.v1";
 
+/// Docs in a tree ([`crate::docs`], docs/plans/2026-12-27-docs.md): folders, pages in pages, and
+/// `PUT /v1/docs/{id}/place`. An app without it is sent every page and no folders, and can't
+/// delete a page that holds others; to a server without it nothing says what's in what.
+pub const DOCS_TREE: &str = "docs.tree.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -448,6 +453,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_TABLE,
     GAMES_PROGRAM,
     DOCS,
+    DOCS_TREE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -457,7 +463,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, DOCS_TREE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

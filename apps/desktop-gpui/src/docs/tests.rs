@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{Modifiers, TestAppContext};
 use serde::Serialize;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelKind, DocId, WorkspaceId};
+use yapp_domain::{ChannelKind, DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
     DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
 };
@@ -63,6 +63,8 @@ impl Kept {
             summary: DocSummaryDto {
                 id: DocId::new(),
                 workspace_id: workspace,
+                kind: DocKind::Page,
+                parent: None,
                 title: title.into(),
                 version: 1,
                 changed_by: Some(person("Ada")),

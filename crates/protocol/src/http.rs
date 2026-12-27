@@ -1571,6 +1571,9 @@ pub enum AuditAction {
     DocAdded,
     DocChanged,
     DocDeleted,
+    /// A doc was put into another, or to the top (`docs.tree.v1`); `detail` is its title. Not
+    /// from where to where: those may be closed to whoever reads the log.
+    DocMoved,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

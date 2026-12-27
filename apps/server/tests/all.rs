@@ -39,6 +39,7 @@ mod directory;
 mod dm_requests;
 mod dms;
 mod docs;
+mod docs_tree;
 mod editing;
 mod events;
 mod files_and_links;

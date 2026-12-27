@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DOCS),
+        Some(&yapp_protocol::version::DOCS_TREE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4054,10 +4054,10 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
+        CALLS_DIRECT, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
         VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, DOCS_TREE]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
@@ -4174,13 +4174,16 @@ fn golden_soundboard() {
 
 #[test]
 fn golden_docs() {
-    use yapp_domain::DocId;
+    use yapp_domain::{DocId, DocKind};
     use yapp_protocol::docs::{
-        DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
+        DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
+        SaveDocRequest,
     };
     let summary = DocSummaryDto {
         id: DocId::from_uuid(uid(9)),
         workspace_id: WorkspaceId::from_uuid(uid(2)),
+        kind: DocKind::Page,
+        parent: None,
         title: "House rules".into(),
         version: 2,
         changed_by: Some(user()),
@@ -4198,6 +4201,39 @@ fn golden_docs() {
             may_write: true,
         },
     );
+    // A tree (`docs.tree.v1`): a folder, and a page in it.
+    let folder = DocSummaryDto {
+        id: DocId::from_uuid(uid(10)),
+        kind: DocKind::Folder,
+        title: "For members".into(),
+        ..first.clone()
+    };
+    let inside = DocSummaryDto {
+        parent: Some(folder.id),
+        ..summary.clone()
+    };
+    check(
+        "docs_in_a_tree",
+        &DocsResponse {
+            docs: vec![folder.clone(), inside],
+            may_write: false,
+        },
+    );
+    check(
+        "new_folder_request",
+        &NewDocRequest {
+            title: "For members".into(),
+            text: String::new(),
+            kind: DocKind::Folder,
+            parent: Some(folder.id),
+        },
+    );
+    for (name, parent) in [
+        ("move_doc_request", Some(folder.id)),
+        ("move_doc_to_the_top_request", None),
+    ] {
+        check(name, &MoveDocRequest { parent });
+    }
     check(
         "doc_versions",
         &DocVersionsResponse {
@@ -4218,6 +4254,8 @@ fn golden_docs() {
         &NewDocRequest {
             title: title.clone(),
             text: text.clone(),
+            kind: DocKind::Page,
+            parent: None,
         },
     );
     check(
@@ -4234,10 +4272,12 @@ fn golden_docs() {
             AuditAction::DocAdded,
             AuditAction::DocChanged,
             AuditAction::DocDeleted,
+            AuditAction::DocMoved,
         ],
     );
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());
     assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","x":1}"#).is_err());
+    assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","kind":"sheet"}"#).is_err());
 }
 
 #[test]

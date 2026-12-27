@@ -1,7 +1,8 @@
 //! A workspace's docs (docs/plans/2026-12-27-docs.md): a title and a text in Markdown, kept
-//! as written. Every member reads them, so nothing in them may pass for other text.
+//! as written. Others read them, so nothing in them may pass for other text. They stand in a
+//! tree: a page may hold others, and so does a folder ([`DocKind`]).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::text::{LineError, single_line};
 use crate::welcome::{WelcomeTextError, plain_text};
@@ -13,9 +14,49 @@ pub const MAX_DOC_CHARS: usize = 50_000;
 /// Most lines a text may have.
 pub const MAX_DOC_LINES: usize = 2_000;
 /// Most docs a workspace has.
-pub const MAX_DOCS: usize = 100;
+pub const MAX_DOCS: usize = 200;
+/// How deep a doc may stand: 1 is at the top.
+pub const MAX_DOC_DEPTH: usize = 6;
 /// How many versions of a doc are kept, the newest among them.
 pub const MAX_DOC_VERSIONS: usize = 50;
+
+/// What stands in a workspace's tree of docs. Both may hold others.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocKind {
+    /// It has a text.
+    #[default]
+    Page,
+    /// Only a title: it's there to hold others.
+    Folder,
+    /// A kind a newer server knows: it can be shown and opened, not made.
+    #[serde(other)]
+    Unknown,
+}
+
+impl DocKind {
+    pub const ALL: [DocKind; 2] = [DocKind::Page, DocKind::Folder];
+
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DocKind::Page => "page",
+            DocKind::Folder => "folder",
+            DocKind::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<DocKind> {
+        DocKind::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    /// A page, which goes without saying to apps from before there was anything else.
+    pub fn is_page(&self) -> bool {
+        *self == DocKind::Page
+    }
+}
+
+crate::known::known_unless_unknown!(DocKind);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DocTitleError {

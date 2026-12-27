@@ -1,35 +1,42 @@
 //! A workspace's docs (docs/plans/2026-12-27-docs.md, `docs.v1`): pages of Markdown, each
-//! with its newest versions.
+//! with its newest versions, in a tree with folders (`docs.tree.v1`, [`tree`]).
 //!
-//! - Every member reads them. Only those who may `ManageSettings` make, change and delete
-//!   them, audited by title.
+//! - Every member reads them. Only those who may `ManageSettings` make, change, move and
+//!   delete them, audited by title.
+//! - Making, moving and deleting something changes what it's in, too. Deleting takes along
+//!   what's inside, if whoever does it was told how much that is.
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
 //! - A doc of a workspace you aren't in is `NotFound`, as one that doesn't exist.
 
+mod tree;
+
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    DocId, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, Power, UserId, WorkspaceId,
+    DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::docs::{
-    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
+    DeleteDocQuery, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
+    NewDocRequest, SaveDocRequest,
 };
 use yapp_protocol::http::AuditAction;
 
+use self::tree::View;
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
+use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
-use crate::moderation::record;
+use crate::moderation::{BanLock, lock_bans, record};
 use crate::profiles::user_dto;
-use crate::standing::Standing;
 
 /// Largest request with a doc in it: the longest text in letters of four bytes, and room for
 /// its title and what JSON writes around it.
@@ -38,7 +45,7 @@ pub const MAX_BODY_BYTES: usize = MAX_DOC_CHARS * 4 + 56 * 1024;
 /// SQL: a [`DocRow`] for each version `v` of a doc `d`, but for its text.
 macro_rules! doc_columns {
     () => {
-        "SELECT d.id, d.workspace_id, v.version, v.title, v.changed_at, u.id AS by_id, \
+        "SELECT d.id, d.workspace_id, d.kind, d.parent_id, v.version, v.title, v.changed_at, u.id AS by_id, \
          u.username, u.display_name, u.avatar_id, u.kind = 'bot' AS bot"
     };
 }
@@ -55,6 +62,8 @@ macro_rules! from_docs {
 struct DocRow {
     id: Uuid,
     workspace_id: Uuid,
+    kind: String,
+    parent_id: Option<Uuid>,
     version: i32,
     title: String,
     changed_at: OffsetDateTime,
@@ -80,6 +89,8 @@ impl From<DocRow> for DocSummaryDto {
         DocSummaryDto {
             id: DocId::from_uuid(r.id),
             workspace_id: WorkspaceId::from_uuid(r.workspace_id),
+            kind: DocKind::parse(&r.kind).unwrap_or(DocKind::Unknown),
+            parent: r.parent_id.map(DocId::from_uuid),
             title: r.title,
             version: u32::try_from(r.version).unwrap_or(0),
             changed_by,
@@ -104,14 +115,16 @@ impl From<WholeDocRow> for DocDto {
     }
 }
 
-/// `workspace`'s docs by title, for `viewer`; `NotFound` outside it.
+/// `workspace`'s docs by title, for `viewer`; `NotFound` outside it. An app that doesn't know
+/// trees gets no folders: they'd be empty pages to it.
 pub async fn docs(
     pool: &PgPool,
     viewer: UserId,
     workspace: WorkspaceId,
+    knows_trees: bool,
 ) -> Result<DocsResponse, AppError> {
     let mut conn = pool.acquire().await?;
-    let standing = Standing::of(&mut conn, viewer, workspace).await?;
+    let view = View::of(&mut conn, viewer, workspace).await?;
     let rows: Vec<DocRow> = sqlx::query_as(concat!(
         doc_columns!(),
         from_docs!(),
@@ -121,26 +134,12 @@ pub async fn docs(
     .fetch_all(&mut *conn)
     .await?;
     Ok(DocsResponse {
-        docs: rows.into_iter().map(DocSummaryDto::from).collect(),
-        may_write: standing.may(Power::ManageSettings).is_ok(),
+        docs: (rows.into_iter().map(DocSummaryDto::from))
+            .filter(|doc| view.item(doc.id).is_ok())
+            .filter(|doc| knows_trees || doc.kind.is_page())
+            .collect(),
+        may_write: view.may_change(None).is_ok(),
     })
-}
-
-/// `user`'s standing where `doc` is, and which workspace that is: `NotFound` if there's no
-/// such doc, or they aren't in its workspace.
-async fn standing_at(
-    db: &mut PgConnection,
-    user: UserId,
-    doc: DocId,
-) -> Result<(WorkspaceId, Standing), AppError> {
-    let workspace: Option<Uuid> =
-        sqlx::query_scalar("SELECT workspace_id FROM workspace_docs WHERE id = $1")
-            .bind(doc.as_uuid())
-            .fetch_optional(&mut *db)
-            .await?;
-    let workspace = WorkspaceId::from_uuid(workspace.ok_or(AppError::NotFound)?);
-    let standing = Standing::of(db, user, workspace).await?;
-    Ok((workspace, standing))
 }
 
 /// `doc` as it is now, or as `version` left it.
@@ -170,7 +169,7 @@ pub async fn doc(
         .transpose()
         .map_err(|_| AppError::NotFound)?;
     let mut conn = pool.acquire().await?;
-    standing_at(&mut conn, viewer, doc).await?;
+    View::at(&mut conn, viewer, doc).await?;
     read(&mut conn, doc, version).await
 }
 
@@ -181,7 +180,7 @@ pub async fn versions(
     doc: DocId,
 ) -> Result<DocVersionsResponse, AppError> {
     let mut conn = pool.acquire().await?;
-    standing_at(&mut conn, viewer, doc).await?;
+    View::at(&mut conn, viewer, doc).await?;
     let rows: Vec<DocRow> = sqlx::query_as(concat!(
         doc_columns!(),
         from_docs!(),
@@ -222,7 +221,17 @@ async fn keep_version(
     Ok(())
 }
 
-/// Make a doc in `workspace`, as `actor`.
+/// A folder has no text of its own.
+fn ensure_fits(kind: DocKind, text: &DocText) -> Result<(), AppError> {
+    match kind.is_page() || text.as_str().is_empty() {
+        true => Ok(()),
+        false => Err(AppError::InvalidRequest(
+            "a folder has no text of its own".into(),
+        )),
+    }
+}
+
+/// Make a doc in `workspace`, or in one of its docs, as `actor`.
 pub async fn add(
     pool: &PgPool,
     actor: UserId,
@@ -230,31 +239,31 @@ pub async fn add(
     req: &NewDocRequest,
 ) -> Result<DocDto, AppError> {
     let (title, text) = parsed(&req.title, &req.text)?;
+    ensure_fits(req.kind, &text)?;
     let mut tx = pool.begin().await?;
-    // One at a time per workspace, so that two can't both be the last one allowed.
-    sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
-    Standing::of(&mut tx, actor, workspace)
-        .await?
-        .may(Power::ManageSettings)?;
-    let there: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM workspace_docs WHERE workspace_id = $1")
-            .bind(workspace.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    if usize::try_from(there).unwrap_or(usize::MAX) >= MAX_DOCS {
+    // First without waiting: only those who may make one hold others up.
+    let before = View::of(&mut tx, actor, workspace).await?;
+    before.may_change(req.parent)?;
+    // One at a time per workspace, so that two can't both be the last one allowed, and what
+    // it's made in stays where it is.
+    lock_bans(&mut tx, workspace, BanLock::Change).await?;
+    let view = View::of(&mut tx, actor, workspace).await?;
+    view.may_put(req.parent, 1)?;
+    if view.count() >= MAX_DOCS {
         return Err(AppError::InvalidRequest(format!(
             "there are at most {MAX_DOCS} docs: delete one first"
         )));
     }
     let doc = DocId::new();
-    sqlx::query("INSERT INTO workspace_docs (id, workspace_id) VALUES ($1, $2)")
-        .bind(doc.as_uuid())
-        .bind(workspace.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(doc.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(req.kind.as_str())
+    .bind(req.parent.map(|p| p.as_uuid()))
+    .execute(&mut *tx)
+    .await?;
     keep_version(&mut tx, doc, 1, (&title, &text), actor).await?;
     let action = AuditAction::DocAdded;
     record(&mut tx, workspace, actor, action, None, title.as_str()).await?;
@@ -273,8 +282,8 @@ pub async fn save(
 ) -> Result<DocDto, AppError> {
     let (title, text) = parsed(&req.title, &req.text)?;
     let mut tx = pool.begin().await?;
-    let (workspace, standing) = standing_at(&mut tx, actor, doc).await?;
-    standing.may(Power::ManageSettings)?;
+    // First without waiting: only those who may change it hold others up.
+    View::at(&mut tx, actor, doc).await?.may_change(Some(doc))?;
     // One save at a time, so versions go up by one. It may have been deleted since.
     let newest: Option<i32> =
         sqlx::query_scalar("SELECT version FROM workspace_docs WHERE id = $1 FOR NO KEY UPDATE")
@@ -282,6 +291,9 @@ pub async fn save(
             .fetch_optional(&mut *tx)
             .await?;
     let newest = newest.ok_or(AppError::NotFound)?;
+    let view = View::at(&mut tx, actor, doc).await?;
+    view.may_change(Some(doc))?;
+    ensure_fits(view.item(doc)?.kind, &text)?;
     if i64::from(newest) != i64::from(req.version) {
         return Err(AppError::Conflict(
             "someone else changed this doc while you were writing",
@@ -309,29 +321,71 @@ pub async fn save(
         false => format!("{} to {}", was.summary.title, title.as_str()),
     };
     let action = AuditAction::DocChanged;
-    record(&mut tx, workspace, actor, action, None, &detail).await?;
+    record(&mut tx, view.workspace, actor, action, None, &detail).await?;
     let saved = read(&mut tx, doc, None).await?;
     tx.commit().await?;
     Ok(saved)
 }
 
-/// Delete `doc` with its versions, as `actor`.
-pub async fn delete(pool: &PgPool, actor: UserId, doc: DocId) -> Result<(), AppError> {
+/// Put `doc`, with everything in it, into `to` (`None`: the top), as `actor`.
+pub async fn move_to(
+    pool: &PgPool,
+    actor: UserId,
+    doc: DocId,
+    to: Option<DocId>,
+) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    let (workspace, standing) = standing_at(&mut tx, actor, doc).await?;
-    standing.may(Power::ManageSettings)?;
-    // After whoever is saving it, so the log has the title it had last.
-    sqlx::query("SELECT 1 FROM workspace_docs WHERE id = $1 FOR UPDATE")
+    View::at(&mut tx, actor, doc).await?.may_move(doc, to)?;
+    let view = View::in_turn_at(&mut tx, actor, doc).await?;
+    view.may_move(doc, to)?;
+    if view.parent(doc) == to {
+        return Ok(());
+    }
+    sqlx::query("UPDATE workspace_docs SET parent_id = $2 WHERE id = $1")
         .bind(doc.as_uuid())
+        .bind(to.map(|t| t.as_uuid()))
         .execute(&mut *tx)
         .await?;
-    let was = read(&mut tx, doc, None).await?;
-    sqlx::query("DELETE FROM workspace_docs WHERE id = $1")
-        .bind(doc.as_uuid())
+    // Not from where to where: those are other docs, which may be closed to whoever reads it.
+    let title = read(&mut tx, doc, None).await?.summary.title;
+    let action = AuditAction::DocMoved;
+    record(&mut tx, view.workspace, actor, action, None, &title).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Delete `doc` with its versions and everything in it, as `actor`, who was told that this is
+/// `inside` others.
+pub async fn delete(
+    pool: &PgPool,
+    actor: UserId,
+    doc: DocId,
+    inside: usize,
+) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    View::at(&mut tx, actor, doc).await?.may_delete(doc)?;
+    let view = View::in_turn_at(&mut tx, actor, doc).await?;
+    let going = view.may_delete(doc)?;
+    if going.len() != inside + 1 {
+        return Err(AppError::Conflict(
+            "what's inside it isn't what you were told: look at the docs again first",
+        ));
+    }
+    let ids: Vec<Uuid> = going.iter().map(|d| d.as_uuid()).collect();
+    // After whoever is saving one, so the log has the title it had last.
+    sqlx::query("SELECT 1 FROM workspace_docs WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+        .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    let action = AuditAction::DocDeleted;
-    record(&mut tx, workspace, actor, action, None, &was.summary.title).await?;
+    for gone in going {
+        let was = read(&mut tx, gone, None).await?.summary;
+        let action = AuditAction::DocDeleted;
+        record(&mut tx, view.workspace, actor, action, None, &was.title).await?;
+    }
+    sqlx::query("DELETE FROM workspace_docs WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -340,10 +394,14 @@ pub async fn delete(pool: &PgPool, actor: UserId, doc: DocId) -> Result<(), AppE
 pub async fn get_docs(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(workspace): Path<String>,
 ) -> Result<Json<DocsResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
-    Ok(Json(docs(&state.pool, session.user.id, workspace).await?))
+    let me = session.user.id;
+    Ok(Json(
+        docs(&state.pool, me, workspace, features.docs_tree).await?,
+    ))
 }
 
 /// `POST /v1/workspaces/{id}/docs`.
@@ -384,15 +442,34 @@ pub async fn put_doc(
     to_the_end(async move { Ok(Json(save(&state.pool, session.user.id, id, &req).await?)) }).await
 }
 
+/// `PUT /v1/docs/{id}/place`.
+pub async fn put_place(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<MoveDocRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let id = parse_id::<DocId>(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    to_the_end(async move {
+        move_to(&state.pool, session.user.id, id, req.parent).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
 /// `DELETE /v1/docs/{id}`.
 pub async fn delete_doc(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(id): Path<String>,
+    query: Result<Query<DeleteDocQuery>, QueryRejection>,
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<DocId>(&id)?;
+    let Query(DeleteDocQuery { inside }) =
+        query.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     to_the_end(async move {
-        delete(&state.pool, session.user.id, id).await?;
+        delete(&state.pool, session.user.id, id, inside).await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

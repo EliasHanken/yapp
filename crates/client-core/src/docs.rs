@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 
 use reqwest::Method;
-use yapp_domain::{DocId, WorkspaceId};
+use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
     DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
 };
@@ -70,6 +70,8 @@ impl ClientHandle {
         let body = NewDocRequest {
             title: title.to_owned(),
             text: text.to_owned(),
+            kind: DocKind::Page,
+            parent: None,
         };
         let made = self
             .shared
