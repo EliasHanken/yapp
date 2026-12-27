@@ -164,19 +164,21 @@ gather: it cost 8 ms. In an evening of three hours our server sends 1.1 GB, and 
 stand-in took 2 to 4 % of one core.
 
 **What the real server takes** (*measured 2026-12-27 with #697*). **On a Mac with an M5 Pro, not on the small server,** and
-over plain connections, so without what TLS costs. A release build on its own, five minutes each, with
-`apps/server/examples/table_load.rs`; other work ran on the Mac now and then. Meanwhile two people chatted, a line every
-0.6 s:
+over plain connections, so without what TLS costs. A release build on its own, a minute each, with
+`apps/server/examples/table_load.rs`; other work kept the Mac busy meanwhile. Two people chatted, a line every 0.6 s:
 
 | | Processor, of one core | Memory | Sent, without what TCP adds | A chat line is there: half / 95 % / the slowest |
 |---|---|---|---|---|
-| Nobody plays | 0.3 % | 20 MB | – | 12 / 19 / 35 ms |
-| One table, ten walk | 2.0 % | 23 MB | 149 KB/s | 14 / 17 / 23 ms |
-| 20 tables, ten walk at each | 20.5 % | 67 MB | 3.0 MB/s | 14 / 19 / 29 ms |
-| All 4 MB used up: three full tables that say all they can, and one where ten walk | 4.9 % | 39 MB | 4.0 MB/s | 15 / 21 / 32 ms |
+| Nobody plays | 0.2 % | 29 MB | – | 14 / 27 / 42 ms |
+| One table, ten walk | 1.0 % | 25 MB | 162 KB/s | 14 / 29 / 45 ms |
+| 20 tables, ten walk at each | 10.0 % | 92 MB | 3.2 MB/s | 15 / 26 / 39 ms |
+| Three full tables that say all they can, and one where ten walk | 1.6 % | 45 MB | 4.0 MB/s | 13 / 27 / 37 ms |
+| **The worst:** 20 full tables, everybody says 1 KB nearly 30 times a second | 31.8 % | 107 MB | 4.0 MB/s, of the 140 they want | 10 / 17 / 28 ms |
+| The same where all may send 256 KB a second | 13.3 % | 105 MB | 256 KB/s | 14 / 26 / 35 ms |
 
-Nobody was cut off, and in the last row the ten who walk were heard in full. It's the number of messages that costs, not
-their size. The line said here was longer than the stand-in's above, so ten who walk send 149 KB/s and not 88. A shared core
+Nobody was cut off, and beside the three full tables the ten who walk were heard in full. It's the number of messages that
+costs, not their size. **The worst took 95 % of a core at first:** each message looked at everybody who waited. Now it looks
+at its own table and at whoever is first. The line said here was longer than the stand-in's above, so ten who walk send 162 KB/s and not 88. A shared core
 of a small server is slower than one of this Mac's, by how much we don't know. **So it's still to be measured there before
 many play.**
 
