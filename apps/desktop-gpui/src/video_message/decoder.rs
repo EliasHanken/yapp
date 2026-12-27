@@ -12,12 +12,13 @@ use crate::whats_new::THIS_VERSION;
 
 /// Said to a YAPP that is to be a decoder.
 const DECODES: &str = "--decode-video";
-/// `1` where videos are to be tried on a system nobody has seen them play on.
+/// `1` where videos are to be tried on a system they're switched off on.
 const TRY: &str = "YAPP_TRY_VIDEOS";
 
-/// Whether somebody has seen videos play on a real computer with Windows. Until then they're
-/// files to save there, but for those who try it.
-const SEEN_ON_WINDOWS: bool = false;
+/// Whether videos play for everyone with Windows. They did on a real computer, but the plan
+/// wants their decoder without the person's rights (slice 6) before any public server. Until the
+/// founder says otherwise they're files to save there, but for those who try it.
+const ON_FOR_WINDOWS: bool = false;
 
 /// Whether they play here, or somebody can try whether they do.
 const COULD_PLAY: bool = cfg!(any(target_os = "macos", windows));
@@ -30,7 +31,7 @@ pub(crate) fn plays() -> bool {
 /// The same, where `tried` is what's set for trying it.
 fn plays_if(tried: Option<&OsStr>) -> bool {
     let is_tried = tried.is_some_and(|value| value == "1");
-    COULD_PLAY && (cfg!(target_os = "macos") || SEEN_ON_WINDOWS || is_tried)
+    COULD_PLAY && (cfg!(target_os = "macos") || ON_FOR_WINDOWS || is_tried)
 }
 
 /// Deletes what a YAPP that crashed left of the videos it played, on a thread of its own. Also
@@ -73,7 +74,7 @@ mod tests {
     /// Only somebody who means it tries it: not one whose `0` is to say no.
     #[test]
     fn only_a_one_tries_it() {
-        let elsewhere = cfg!(target_os = "macos") || cfg!(windows) && SEEN_ON_WINDOWS;
+        let elsewhere = cfg!(target_os = "macos") || cfg!(windows) && ON_FOR_WINDOWS;
         for (value, tries) in [
             (None, false),
             (Some("0"), false),

@@ -60,6 +60,11 @@ fn tests() {
         ("windows_turns_it_upright", windows::it_turns_it_upright),
         #[cfg(windows)]
         ("windows_survives_damage", windows::it_survives_damage),
+        #[cfg(windows)]
+        (
+            "windows_says_what_it_has_no_decoder_for",
+            windows::it_says_what_it_has_no_decoder_for,
+        ),
     ];
     // All of them, whatever becomes of one: on Windows nobody can try again at once.
     let failed: Vec<&str> = (all.iter())
@@ -416,5 +421,19 @@ mod windows {
             return;
         };
         while let Ok(Some(_)) = decoder.frame() {}
+    }
+
+    /// Nothing is wrong with these: H.264 that keeps a colour for every pixel, as some programs
+    /// record a screen, and HEVC that keeps one for every two, as cameras do. Called damaged,
+    /// nobody would think of saving them to open them elsewhere.
+    pub(super) fn it_says_what_it_has_no_decoder_for() {
+        for name in ["full-colour.mp4", "half-colour.mp4"] {
+            let opened = prepared(name).open(Duration::ZERO, None);
+            let refused = opened.and_then(|mut decoder| decoder.frame()).err();
+            assert!(
+                matches!(refused, Some(Refused::Here(_))),
+                "{name}: {refused:?}"
+            );
+        }
     }
 }

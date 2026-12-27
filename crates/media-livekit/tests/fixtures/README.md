@@ -24,5 +24,7 @@ moment on. `videos/turned.mov` is the same, said to be shown a quarter turned.
 `videos/trimmed.mp4`: 60 pictures a second without sound, 1.5 s red and then 1.5 s blue, of
 which the first 1.25 s were cut off without encoding it again (`-ss 1.25 -c copy`): they're in
 the file still.
+`videos/full-colour.mp4` and `videos/half-colour.mp4`: a few red pictures, in H.264 with a colour for every pixel
+(4:4:4) and in HEVC with one for every two (4:2:2, 10 bits). Windows decodes neither.
 `videos/hdr.mov`: a few pictures in HDR (HEVC, HLG), grey on the left and red on the right. Nobody is in them and no
 camera was involved.

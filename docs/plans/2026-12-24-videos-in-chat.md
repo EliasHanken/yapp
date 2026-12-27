@@ -3,7 +3,7 @@
 For [#517](https://github.com/EliasHanken/yapp/issues/517) and [#536](https://github.com/EliasHanken/yapp/issues/536).
 **Approved 2026-12-24**, both decisions as picked, under the founder's go for the recommendations.
 **Measured** is a throwaway trial (branch `feat/videos-in-chat`), on an M5 Pro busy with
-builds, off screen, without a sound device. **To verify** is what nobody has tried; nothing ran on Windows.
+builds, off screen, without a sound device. **To verify** is what nobody has tried. Windows was measured on 2026-12-27.
 
 **The short answer:** the system's own decoders, no new crate. A small reader of our own first rewrites every
 video, which also takes the hidden notes out. Windows decodes in a second process; macOS does that already.
@@ -42,13 +42,29 @@ Every frame was the `420f` buffer GPUI's `surface` draws without a copy. The fir
 is mostly BT.709:** red 200,40,40 came out as 185,21,41. Asked for BT.601, the reader gave 199,38,39.
 
 **Windows** draws through `img`, so we ask for BGRA at the size shown, 960 pixels along the longer side at
-most; its cost is **to verify**. GitHub's Windows machines decode H.264 and AAC, so the tests play videos there.
+most. GitHub's Windows machines decode H.264 and AAC, so the tests play videos there.
 A file's edit list says which part of it plays, and keeps sound and pictures in step. GitHub's Windows follows it
-but gives the first sound several times over; newer versions, others found, ignore it. So Windows gets a copy
+but gives the first sound several times over; Windows 11 26H2 ignores it. So Windows gets a copy
 without one, and we cut what it decodes ourselves (`apart/cutting.rs`). A video whose list joins several parts
-with something left out between them doesn't play there. No real PC has played a video yet: until one did, videos
-stay files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`. HEVC, which iPhones record by default, needs
-an add-on many PCs lack: the card says so and offers Save….
+with something left out between them doesn't play there. HEVC, which iPhones record by default, needs
+an add-on many PCs lack: the card says so and offers Save…. So it does for H.264 with more than 8 bits or finer
+colours than usual, which some screen recorders write, and HEVC in 4:2:2, from some cameras.
+
+**One real PC has played them** (2026-12-27, Windows 11 26H2, Ryzen 7 9800X3D, with the HEVC add-on): made-up
+videos, playing, pausing, jumping, by mouse and keyboard, turned, minimized and scrolled away. Sixteen known
+colours came out within 2 of 255, in BT.709 and BT.601, H.264 and HEVC; HDR a little darker than on a Mac. **To
+verify:** a phone's video, sound that's heard, one played in a call, Windows 10, a weaker PC. Release build,
+1080p at 9 Mbit/s without sound, for 14 s each, while other builds ran:
+
+| Measured on Windows | YAPP, of one core | Its decoder, of one core | Memory of the decoder |
+|---|---|---|---|
+| 1080p30 H.264 | 11 to 13 % (2 % idle) | 40 % | 283 MB |
+| 1080p60 H.264 | 13 to 15 % | 68 to 70 % | 282 MB |
+
+The decoder doesn't use the graphics card, on purpose. The first picture came 0.22 to 0.49 s after the press, a jump
+took 0.20 to 0.30 s. **Still switched off for everyone:** videos are files to save, unless YAPP is started with
+`YAPP_TRY_VIDEOS=1`, until the founder decides whether that waits for slice 6 (section 2.3).
+
 **Linux** has nothing to count on: picture, length and Save….
 
 ## 2. Safety
