@@ -198,6 +198,7 @@ body {
 .beside.next { display: flex; align-items: center; gap: 6px; text-align: left; }
 .beside.next svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--focus); stroke-width: 2; stroke-linecap: round; }
 .beside.next b { color: var(--text); font-weight: 600; }
+.beside.asks { color: var(--text); font-weight: 600; }
 .beside.warn { color: var(--warning); }
 .beside.end { color: var(--text); font-weight: 600; }
 .beside.alone { width: 100%; text-align: center; color: var(--muted); }
@@ -221,12 +222,12 @@ body {
 }
 /* The latest at the right once they don't fit, the first at the left until then. */
 #moves span { flex: none; margin-right: auto; }
-#moves strong { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-#moves p { flex: 1; margin: 0; line-height: 16px; white-space: normal; color: var(--soft); }
+#asks { flex: 1; }
+#foot [hidden] { display: none; }
 #moves b { font-weight: 500; padding: 0 3px; border-radius: 4px; }
 #moves i { font-style: normal; color: var(--muted); }
 #moves .now { background: var(--selected); font-weight: 650; }
-.says button { flex: none; }
+.buttons button { flex: none; }
 .buttons { display: flex; gap: 8px; flex: none; }
 .buttons .more { padding: 0 8px; }
 
@@ -331,36 +332,74 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 
 /* Narrow: the last moves above the buttons, and what's said on a line of its own, which is
    there also when nothing is. */
-@container game (max-width: 480px) and (min-height: 401px) {
-  #layout { --board: min(100cqw - 16px, (100cqh - 256px) * 386 / var(--tall, 375)); width: calc(100cqw - 16px); }
-  #foot { flex-wrap: wrap; height: 60px; align-content: flex-start; }
-  #moves { flex: 0 0 100%; height: 20px; }
-  .buttons, .buttons button { flex: 1; }
-  .buttons .more { flex: none; }
+@container game (max-width: 500px) and (min-height: 401px) {
+  #layout { --board: min(100cqw - 16px, (100cqh - 268px) * 386 / var(--tall, 375)); width: calc(100cqw - 16px); }
+  #foot { flex-wrap: wrap; height: 72px; align-content: flex-start; }
+  #moves, #asks { flex: 0 0 100%; height: 32px; align-items: center; }
+  #actions { flex: 1; }
+  #actions button, #asks button { flex: 1; }
+  #actions .more { flex: none; margin-left: auto; }
   .player { flex-wrap: wrap; gap: 4px 10px; height: 78px; align-content: flex-start; }
   .who { flex: 1; height: 42px; display: grid; align-content: center; }
-  .says { order: 1; flex: 0 0 100%; height: 32px; justify-content: flex-start; }
+  .says { order: 1; flex: 0 0 100%; height: 32px; justify-content: space-between; }
   .says .beside { text-align: left; }
+  .says .buttons { margin-left: auto; }
 }
-/* Low: the board and the clocks, the rest beside it. */
-@container game (max-height: 480px) and (min-width: 481px), (max-height: 400px) {
+/* Low: the board and the clocks, the rest beside it. The buttons under the board stay in the
+   middle, whatever is said above and below them. */
+@container game (max-height: 480px) and (min-width: 501px), (max-height: 400px) {
   #layout {
     --board: min((100cqh - 16px) * 386 / var(--tall, 375), 100cqw - 190px);
     width: calc(100cqw - 16px);
     display: grid;
-    grid-template: "board them" auto "board foot" 1fr "board you" auto / var(--board) 1fr;
+    grid-template: "board them" minmax(0, 1fr) "board foot" auto "board you" minmax(0, 1fr) / var(--board) 1fr;
     gap: 8px 12px;
   }
   #middle { grid-area: board; }
-  #them { grid-area: them; }
-  #you { grid-area: you; }
-  #foot { grid-area: foot; flex-direction: column; justify-content: center; align-items: stretch; height: auto; }
-  #moves { flex: none; }
-  .buttons { flex-direction: column; }
-  .player { flex-wrap: wrap; align-content: start; height: auto; }
+  #them { grid-area: them; align-self: start; }
+  #you { grid-area: you; align-self: end; }
+  #foot { grid-area: foot; flex-direction: column; align-items: stretch; height: 152px; }
+  #moves, #asks { flex: none; height: 72px; align-items: flex-end; }
+  #asks { flex-direction: column; align-items: stretch; }
+  #actions { flex-wrap: wrap; margin-top: auto; }
+  #actions button { flex: 1 1 60px; }
+  #actions [data-act="offer"] { flex-basis: 100%; }
+  #actions .more { flex: none; margin-left: auto; }
+  .player { flex-wrap: wrap; align-content: start; height: auto; gap: 4px 10px; }
   .player .who { flex: 1; min-width: 0; }
-  .says { order: 1; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start; }
-  .says .beside { text-align: left; -webkit-line-clamp: 4; }
+  /* The buttons keep to the edge, and the words are between them and the middle. */
+  .says { order: 1; flex: 0 0 100%; flex-direction: column; align-items: flex-start; gap: 4px; }
+  #them .says { flex-direction: column-reverse; }
+  .says .buttons { width: 100%; gap: 4px; justify-content: flex-end; }
+  .says .buttons:empty { display: none; }
+  .says button { padding: 0 4px; }
+  #them .says button { flex: 1 1 auto; }
+  #you .says button { min-width: 70px; }
+  .says .beside { text-align: left; -webkit-line-clamp: 3; }
+  .explains #you .says .beside { -webkit-line-clamp: 4; }
+  .explains #you .says .buttons { display: none; }
+}
+/* Lower still: one line for the name, for what's said and for the answers to a question. */
+@container game (max-height: 380px) {
+  #foot { height: 112px; }
+  #moves, #asks { height: 32px; }
+  #asks { flex-direction: row; gap: 4px; align-items: center; }
+  #asks button { flex: 1 1 auto; padding: 0 4px; font-size: 12px; }
+  .took { display: none; }
+  .player .face { width: 24px; height: 24px; }
+  .player { row-gap: 2px; }
+  .says { gap: 2px; }
+  .says:has(button) .beside { -webkit-line-clamp: 1; }
+}
+@container game (max-height: 299px) {
+  #foot { height: 60px; gap: 4px; }
+  #moves, #asks { height: 28px; }
+  #layout button { min-height: 28px; padding: 0 4px; font-size: 11px; }
+  #actions { flex-wrap: nowrap; gap: 4px; }
+  #actions [data-act="offer"], #actions button { flex: 1 1 auto; }
+  #you .says button { min-width: 0; }
+  .beside { font-size: 11px; line-height: 13px; }
+  .clock { font-size: 15px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .board { transition: opacity 0.2s; }

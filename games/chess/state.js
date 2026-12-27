@@ -8,6 +8,8 @@ const ASK_AFTER = 3_000;
 const SILENT_AFTER = 3_000;
 /** A move without an answer for so long may be lost. */
 const LOST_AFTER = 3_000;
+/** Settings are told so long after a change, with all others until then. */
+const GATHERS = 1_000;
 /** What a premove is has been read after so long. */
 const READ_AFTER = 4_000;
 /** The bot away for so long: nobody has to go on. */
@@ -61,8 +63,9 @@ class State {
     this.settings = { ...FIRST };
     /** Their page is open. */
     this.choosing = false;
-    /** Something was chosen that the bot wasn't told. */
-    this.unsaved = false;
+    /** What was chosen that the bot wasn't told, and since when. */
+    this.unsaved = {};
+    this.unsavedAt = 0;
     /** "Wait" was pressed: the other is still gone, and that's fine. */
     this.waits = false;
     /** At a table, as YAPP says. */
@@ -80,13 +83,15 @@ class State {
     if (this.there && !was) this.afresh();
     if (!this.there) {
       this.dropPremove("line");
-      Object.assign(this, { sent: null, asksMove: null });
+      this.dropAsked();
+      this.sent = null;
     }
   }
 
   /** Ask for everything, as a page that has nothing. */
   afresh() {
     this.dropPremove("line");
+    this.dropAsked();
     this.sent = null;
     this.heardAt = this.now();
     this.askedAt = this.now();
@@ -102,7 +107,7 @@ class State {
     this.news = [];
     if (wasSilent) this.say("hi");
     if (m === "there") return "";
-    if (m?.settings) return this.hearSettings(m.settings);
+    if (m?.settings !== undefined) return this.hearSettings(m.settings);
     if (m?.no) return this.refused(m.no);
     if (m?.game) return this.stands(m.game);
     if (["waiting", "full", "busy", "over"].includes(m)) {
@@ -114,16 +119,17 @@ class State {
   }
 
   hearSettings(told) {
-    // What was chosen here is newer than what the bot knew.
-    if (!this.unsaved) this.settings = known(told);
-    else if (!this.choosing) this.closeSettings();
+    // It has none, or no room for them: what's chosen here lasts as long as the page.
+    if (told) this.settings = known(this.unsaved, known(told));
+    this.tellSettings();
     return "";
   }
 
   set(name, value) {
     if (this.settings[name] === value) return;
     this.settings = { ...this.settings, [name]: value };
-    this.unsaved = true;
+    if (!Object.keys(this.unsaved).length) this.unsavedAt = this.now();
+    this.unsaved = { ...this.unsaved, [name]: value };
     if (!this.settings.premoves) this.dropPremove();
   }
 
@@ -132,12 +138,16 @@ class State {
     for (const [name, value] of Object.entries({ ...FIRST, knows_premoves })) this.set(name, value);
   }
 
-  /** The bot keeps them. If it's away, it's told as soon as it's back. */
   closeSettings() {
     this.choosing = false;
-    if (!this.unsaved || this.away) return;
-    this.unsaved = false;
-    this.say({ settings: this.settings });
+    this.tellSettings();
+  }
+
+  /** The bot keeps them. If it's away, it's told as soon as it's back. */
+  tellSettings() {
+    if (!Object.keys(this.unsaved).length || this.away) return;
+    this.say({ settings: this.unsaved });
+    this.unsaved = {};
   }
 
   /** No game any more, but `where`. */
@@ -148,7 +158,7 @@ class State {
 
   stands(game) {
     const before = this.game;
-    const { premove } = this;
+    const { premove, asksPremove: asked } = this;
     // It's only played on a move that arrives as it happens.
     const next = !game.moves && before && game.ply === before.ply + 1;
     const same = !game.moves && before && game.ply === before.ply && game.board === before.board;
@@ -164,9 +174,11 @@ class State {
     this.premoved = "";
     const moved = !before || before.ply !== game.ply || before.board !== game.board;
     if (moved) {
-      Object.assign(this, { sent: null, note: "", becomes: null, asksMove: null });
+      this.note = "";
+      Object.assign(this, { sent: null, becomes: null, asksMove: null });
     }
     if (this.lostPremove) this.saysPremoveGone("line");
+    else if (asked && moved && !game.over) this.saysPremoveGone(next ? "asked" : "line");
     if (premove && game.over) this.dropPremove();
     else if (premove && game.offer === other(game.you) && before.offer !== game.offer) {
       this.dropPremove("offer");
@@ -210,6 +222,18 @@ class State {
     else if (why) this.saysPremoveGone(why);
   }
 
+  /** One is still asked about: whether to make it, or what the pawn becomes. */
+  get asksPremove() {
+    const { game } = this;
+    return Boolean(this.asksMove || this.becomes) && Boolean(game) && game.turn !== game.you;
+  }
+
+  /** The line is gone, and with it whatever wasn't answered yet. */
+  dropAsked() {
+    this.lostPremove ||= this.asksPremove;
+    Object.assign(this, { asksMove: null, becomes: null });
+  }
+
   saysPremoveGone(why) {
     this.lostPremove = false;
     this.note = PREMOVE_GONE[why];
@@ -227,7 +251,7 @@ class State {
   knowsPremoves() {
     if (this.settings.knows_premoves) return;
     this.set("knows_premoves", true);
-    if (!this.choosing) this.closeSettings();
+    this.tellSettings();
   }
 
   get mayPremove() {
@@ -272,6 +296,7 @@ class State {
   passes() {
     if (!this.there || this.silentSince !== null) return false;
     const now = this.now();
+    if (now - this.unsavedAt >= GATHERS) this.tellSettings();
     // The bot speaks, but not of the move: how is the game now?
     if (this.sent && now - this.sentAt >= LOST_AFTER) {
       this.sentAt = now;
@@ -282,8 +307,9 @@ class State {
       if (now - this.askedAt < SILENT_AFTER) return false;
       this.silentSince = now;
       this.dropPremove("line");
+      this.dropAsked();
       // The move goes back to the hand.
-      Object.assign(this, { sent: null, asksMove: null });
+      this.sent = null;
       return true;
     }
     if (now - this.heardAt >= ASK_AFTER) {
@@ -405,7 +431,8 @@ class State {
   /** A letter of a move somebody types. */
   type(letter) {
     if (this.typed.length < 8 && this.game && !this.game.over) this.typed += letter;
-    this.note = "";
+    // Another move is meant than the one that's asked about.
+    Object.assign(this, { note: "", asksMove: null, asksToGiveUp: false });
   }
 
   takeBackLetter() {
@@ -455,11 +482,13 @@ class State {
 
   /**
    * What can be done now, for the buttons and the right-click menu alike: {id, label, main}
-   * by where it stands. `them` is beside the other player, `you` beside yourself.
+   * by where it stands. `them` is beside the other player, `you` beside yourself, `foot` under
+   * the board and `asks` the answers to a question, beside those. Each has its own place, also
+   * while others come and go: no hand that reaches for one finds another there.
    */
   actions() {
     const { game } = this;
-    const none = { them: [], you: [], foot: [] };
+    const none = { them: [], you: [], asks: [], foot: [] };
     if (!game) {
       const may = this.where === "over" && !this.away;
       return may ? { ...none, foot: [{ id: "again", label: "Play", main: true }] } : none;
@@ -470,20 +499,6 @@ class State {
     if (game.over) {
       return game.end ? { ...none, foot: [{ id: "again", label: "Play again", main: true }] } : none;
     }
-    if (this.asksMove) {
-      const foot = [
-        { id: "play", label: "Play it", main: true },
-        { id: "not", label: "Take back" },
-      ];
-      return { ...none, foot };
-    }
-    if (this.asksToGiveUp) {
-      const foot = [
-        { id: "go_on", label: "Go on", main: true },
-        { id: "give_up", label: "Give up" },
-      ];
-      return { ...none, foot };
-    }
     const them = [];
     const theirs = game.offer === other(game.you);
     if (theirs) them.push({ id: "refuse", label: "No thanks" }, { id: "accept", label: "Agree" });
@@ -491,20 +506,39 @@ class State {
       const label = game.claim === "win" ? "Claim the win" : "End it as a draw";
       them.push({ id: "wait", label: "Wait" }, { id: "claim", label, main: true });
     }
-    if (this.premove && !this.settings.knows_premoves) {
-      const foot = [
-        { id: "got_it", label: "Got it", main: true },
-        { id: "no_premoves", label: "Turn off premoves" },
-      ];
-      return { them, you: [{ id: "back", label: "Take back" }], foot };
-    }
+    // From the right: what stays longest is outermost.
     const you = game.may_call_off ? [{ id: "call_off", label: "Call it off" }] : [];
-    if (this.premove) you.push({ id: "back", label: "Take back" });
+    if (this.premove) you.unshift({ id: "back", label: "Take back" });
     const foot = [
       { id: "offer", label: "Offer a draw", off: !game.may_offer || theirs },
-      { id: "ask", label: "Give up" },
+      { id: "ask", label: "Give up", off: this.asksToGiveUp },
     ];
-    return { them, you, foot };
+    return { them, you, asks: this.answers(), foot };
+  }
+
+  answers() {
+    if (this.asksToGiveUp) {
+      return [
+        { id: "go_on", label: "Go on", main: true },
+        { id: "give_up", label: "Give up" },
+      ];
+    }
+    if (this.asksMove) {
+      return [
+        { id: "play", label: "Play it", main: true },
+        { id: "not", label: "Take back" },
+      ];
+    }
+    if (!this.explains) return [];
+    return [
+      { id: "got_it", label: "Got it", main: true },
+      { id: "no_premoves", label: "Turn off premoves" },
+    ];
+  }
+
+  /** It's the first premove ever. */
+  get explains() {
+    return Boolean(this.premove) && !this.settings.knows_premoves;
   }
 
   /** One of [`actions`] was pressed. */
@@ -512,7 +546,9 @@ class State {
     const all = Object.values(this.actions()).flat();
     if (!all.some((action) => action.id === id && !action.off)) return;
     this.note = "";
-    if (id === "ask" && this.settings.ask_to_give_up) this.asksToGiveUp = true;
+    if (id === "ask" && this.settings.ask_to_give_up) {
+      Object.assign(this, { asksToGiveUp: true, asksMove: null });
+    }
     else if (id === "ask") this.say("give_up");
     else if (id === "play") this.plays(this.asksMove);
     else if (id === "not") this.asksMove = null;
@@ -550,7 +586,13 @@ class State {
       return game.next ? { text: `${brief(game.next)} wants to play`, mark: "" } : null;
     }
     if (mine && this.typed) return { text: this.typed, mark: "typed" };
+    if (mine && this.asksToGiveUp) return { text: "Give up this game?", mark: "asks" };
+    if (mine && this.asksMove) {
+      const text = this.mayPremove ? "Next:" : "Play";
+      return { text, strong: `${this.asksMove.words}?`, mark: "asks" };
+    }
     if (mine && this.note) return { text: this.note, mark: "warn" };
+    if (mine && this.explains) return { text: PREMOVE_IS, mark: "next" };
     if (mine && this.premove) return { text: "Next:", strong: this.premove.words, mark: "next" };
     if (!mine && game.offer === side) return { text: "Offers a draw", mark: "" };
     if (!mine && game.awaited) return { text: "Not back yet", mark: "warn" };

@@ -64,13 +64,17 @@ function grainPoints() {
 }
 
 let grain = null;
-/** As a picture's address. */
+/** As a picture's address. Nothing where it can't be drawn: the wood is plain then. */
 function grainPicture() {
   if (grain) return grain;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 360 * FINE;
-  const points = new ImageData(grainPoints(), 360 * FINE);
-  canvas.getContext("2d").putImageData(points, 0, 0);
-  grain = canvas.toDataURL();
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 360 * FINE;
+    const points = new ImageData(grainPoints(), 360 * FINE);
+    canvas.getContext("2d").putImageData(points, 0, 0);
+    grain = canvas.toDataURL();
+  } catch {
+    return null;
+  }
   return grain;
 }

@@ -942,80 +942,211 @@ fn others() -> Value {
     })
 }
 
+/// The day `now` is, as it's kept.
+fn day(now: time::OffsetDateTime) -> i64 {
+    now.unix_timestamp() / 86_400
+}
+
 #[test]
 fn settings_are_each_players_own_and_kept() {
     let mut room = Room::two();
-    let first = json!({
-        "premoves": true, "knows_premoves": false, "queen": false, "ask_to_give_up": true,
-        "ask_moves": false, "goals": true, "last": true, "names": true, "board": "calm",
-    });
-    assert_eq!(room.settings, [(1, first.clone()), (2, first.clone())]);
+    assert_eq!(room.settings, [(1, json!(null)), (2, json!(null))]);
     room.settings.clear();
     let words = room.how_many();
     room.says(ADA, json!({"settings": others()}));
     assert_eq!(room.how_many(), words, "nobody hears of it");
     // At another table, on another computer, she has them; Bo has his.
     room.sit_at(GameTableId::new(), &[ADA, BO]);
-    assert_eq!(room.settings[..], [(1, others()), (2, first.clone())]);
+    assert_eq!(room.settings[..], [(1, others()), (2, json!(null))]);
     // One key, and nothing about Bo.
     let (n, part) = room.desk.people.next().unwrap();
     assert_eq!((n, room.desk.people.next()), (0, None));
     let kept = serde_json::to_value(&part).unwrap();
-    assert_eq!(kept, json!({"player-Ada": "pkqumglnw"}));
-    // As a bot reads them that starts, with a letter of a later one's.
-    let later = json!({"player-Ada": "w?"});
-    let mut stored = vec![None; KEYS];
-    stored[3] = Some(later);
-    room.desk.people = People::read(stored);
+    let today = day(START);
+    assert_eq!(kept, json!({"player-Ada": format!("pkqumgln=w@{today}")}));
+    // Forgotten, there's nothing left to write or to tell.
+    room.says(ADA, json!({"settings": {"queen": false}}));
+    room.happens(Event::Forgotten { player: id("Ada") });
     room.settings.clear();
     room.says(ADA, json!("hi"));
-    assert_eq!(room.settings[0].1["board"], "warm");
-    room.says(ADA, json!({"settings": {"board": "strong"}}));
+    assert_eq!(room.settings, [(1, json!(null))]);
     let kept = room.desk.people.next().unwrap();
-    assert_eq!(
-        serde_json::to_value(kept).unwrap(),
-        json!([3, {"player-Ada": "s?"}])
-    );
-    // Forgotten, there's nothing left.
-    room.happens(Event::Forgotten { player: id("Ada") });
-    let kept = room.desk.people.next().unwrap();
-    assert_eq!(serde_json::to_value(kept).unwrap(), json!([3, {}]));
+    assert_eq!(serde_json::to_value(kept).unwrap(), json!([0, {}]));
     assert!(settings_key(KEYS - 1).ends_with('4'));
 }
 
-#[test]
-fn settings_take_only_what_they_know() {
+/// Ada's as `told`, after a bot read `stored`; then what's written once she says `changes`.
+fn changed(stored: &Value, changes: &Value) -> (Value, Value) {
     let mut room = Room::two();
-    for wrong in [
-        json!({"settings": {"clever": true}}),
-        json!({"settings": {"board": "glass"}}),
-        json!({"settings": {"premoves": "no"}}),
-        json!({"settings": "warm"}),
-        json!({"settings": {"board": "warm"}, "of": "Bo"}),
-    ] {
-        room.says(ADA, wrong);
-    }
-    assert!(!room.desk.people.changed());
-    // As at first is the same as never set.
-    room.says(ADA, json!({"settings": {}}));
-    assert!(!room.desk.people.changed());
+    let mut all = vec![None; KEYS];
+    all[3] = Some(stored.clone());
+    room.desk.people = People::read(all);
+    room.settings.clear();
+    room.says(ADA, json!("hi"));
+    let told = room.settings[0].1.clone();
+    room.says(ADA, json!({"settings": changes}));
+    let kept = room.desk.people.next();
+    let kept = kept.map(|(_, part)| serde_json::to_value(part).unwrap());
+    (told, kept.unwrap_or_default())
 }
 
 #[test]
-fn settings_of_a_thousand_fit_and_the_next_one_harms_nobody() {
-    let mut people = People::read(vec![None; KEYS]);
-    let all = serde_json::from_value(others()).unwrap();
-    let id = |n: usize| PlayerId::try_from(format!("{n:0>40}")).unwrap();
-    for n in 0..1001 {
-        people.set(&id(n), all);
+fn settings_of_a_later_bot_and_what_isnt_said_stay_as_they_are() {
+    let today = day(START);
+    // A switch and a board that this one doesn't know.
+    let stored = json!({"player-Ada": "pz=x@20000"});
+    let (told, kept) = changed(&stored, &json!({"queen": true}));
+    assert_eq!(
+        (&told["premoves"], &told["board"]),
+        (&json!(false), &json!("calm"))
+    );
+    assert_eq!(kept["player-Ada"], format!("pzq=x@{today}"));
+    // Another board takes the place of that one.
+    let (_, kept) = changed(&stored, &json!({"board": "strong"}));
+    assert_eq!(kept["player-Ada"], format!("pz=s@{today}"));
+    let (_, kept) = changed(&stored, &json!({"board": "calm", "premoves": true}));
+    assert_eq!(kept["player-Ada"], format!("z@{today}"));
+}
+
+#[test]
+fn settings_of_one_that_cant_be_read_harm_no_other() {
+    let stored =
+        json!({"player-Ada": "=w@20000", "player-Bo": 7, "player-Cleo": "nonsense", "": {}});
+    let (told, kept) = changed(&stored, &json!({"queen": true}));
+    assert_eq!(told["board"], "warm");
+    let today = day(START);
+    let mut now = stored.clone();
+    now["player-Ada"] = json!(format!("q=w@{today}"));
+    assert_eq!(kept, now);
+    // Whoever's couldn't be read may choose anew.
+    let (told, kept) = changed(&json!({"player-Ada": [1]}), &json!({"queen": true}));
+    assert_eq!(
+        (told, &kept["player-Ada"]),
+        (json!(null), &json!(format!("q@{today}")))
+    );
+}
+
+#[test]
+fn settings_take_what_they_know_and_leave_the_rest() {
+    let nothing = json!({});
+    for wrong in [
+        json!({"clever": true}),
+        json!({"board": "glass"}),
+        json!({"premoves": "no"}),
+        json!("warm"),
+        json!({}),
+        // As at first is the same as never set.
+        json!({"premoves": true, "board": "calm"}),
+    ] {
+        assert_eq!(changed(&nothing, &wrong).1, json!(null), "{wrong}");
     }
-    assert_eq!(people.of(&id(999)), all);
-    assert_ne!(people.of(&id(1000)), all);
+    // One that isn't known doesn't stand in the way of one that is.
+    let all = json!({"clever": true, "premoves": 1, "board": "warm"});
+    let (_, kept) = changed(&nothing, &all);
+    assert_eq!(kept["player-Ada"], format!("=w@{}", day(START)));
+}
+
+/// `n` people come and choose `board`, each at a table of their own.
+fn choose(room: &mut Room, people: std::ops::Range<usize>, chosen: &Value) {
+    for n in people {
+        let (table, name) = (GameTableId::new(), format!("{n:0>33}"));
+        room.sit_at(table, &[(1, &name)]);
+        let m = json!({"settings": chosen}).to_string();
+        room.happens(Event::Said { table, seat: 1, m });
+        room.sit_at(table, &[]);
+    }
+}
+
+/// What person `n` is told as they come.
+fn told(room: &mut Room, n: usize) -> Value {
+    room.settings.clear();
+    room.sit_at(GameTableId::new(), &[(1, &format!("{n:0>33}"))]);
+    room.settings.pop().unwrap().1
+}
+
+#[test]
+fn settings_of_a_thousand_fit_and_then_the_longest_away_give_way() {
+    let mut room = Room::new();
+    choose(&mut room, 0..1001, &others());
+    assert_eq!(told(&mut room, 999), others());
+    assert_eq!(
+        told(&mut room, 1000),
+        json!(null),
+        "it says that it has none"
+    );
     for _ in 0..KEYS {
-        let part = serde_json::to_string(&people.next().unwrap().1).unwrap();
+        let part = serde_json::to_string(&room.desk.people.next().unwrap().1).unwrap();
         assert!(part.len() <= MAX_STORAGE_VALUE_BYTES, "{}", part.len());
     }
-    assert_eq!(people.next(), None);
+    assert_eq!(room.desk.people.next(), None);
+    // Half a year on, only person 5 was here meanwhile.
+    let days = |n: u32| 24 * 60 * MINUTE * n;
+    room.now += days(100);
+    told(&mut room, 5);
+    room.now += days(80);
+    choose(&mut room, 2000..2999, &json!({"board": "strong"}));
+    assert_eq!(told(&mut room, 2998)["board"], "strong");
+    assert_eq!(
+        (told(&mut room, 5), told(&mut room, 6)),
+        (others(), json!(null))
+    );
+    choose(&mut room, 3000..3001, &others());
+    assert_eq!(told(&mut room, 3000), json!(null));
+}
+
+#[test]
+fn a_premove_explained_takes_nobodys_place() {
+    let mut room = Room::new();
+    choose(&mut room, 0..1000, &json!({"knows_premoves": true}));
+    assert_eq!(told(&mut room, 999)["knows_premoves"], true);
+    choose(&mut room, 1000..1001, &json!({"knows_premoves": true}));
+    assert_eq!(told(&mut room, 1000), json!(null));
+    choose(&mut room, 2000..3000, &others());
+    assert_eq!(told(&mut room, 2999), others());
+    assert_eq!(told(&mut room, 999), json!(null));
+}
+
+#[test]
+fn who_never_answers_makes_nobody_else_be_asked() {
+    let (mut room, _) = a_full_house();
+    for _ in 0..3 {
+        // Ada and Bo sit there without a word, for hours and over stops.
+        room.starts_again(MINUTE);
+        room.sit(&[ADA, BO]);
+        assert_eq!(room.last(ADA), "over");
+        room.wait(20 * MINUTE);
+        room.happens(Event::Away);
+        room.wait(SECOND);
+        room.happens(Event::There);
+        room.sit(&[ADA, BO]);
+        assert_eq!(
+            (room.last(ADA), room.last(BO)),
+            (json!("over"), json!("over"))
+        );
+    }
+    for going in room.desk.games.iter_mut().take(3) {
+        *going = None;
+    }
+    let table = GameTableId::new();
+    room.sit_at(table, &[(1, "Cleo"), (2, "Dan")]);
+    assert_eq!(room.heard[&(table, 1)].last().unwrap()["game"]["ply"], 0);
+    // Nor does a game that can't be read, if it still says whose it was.
+    let mut room = Room::after("e4 e5");
+    let mut live = serde_json::to_value(room.keep()).unwrap();
+    live["games"][0]["game"] = json!("broken");
+    let live = serde_json::from_value(live).unwrap();
+    room.desk = Desk::read(
+        live,
+        &BTreeMap::new(),
+        room.now,
+        fastrand::Rng::with_seed(8),
+    )
+    .unwrap();
+    room.happens(Event::There);
+    room.sit(&[ADA, BO]);
+    assert_eq!(room.last(ADA), "over");
+    room.sit_at(table, &[(1, "Cleo"), (2, "Dan")]);
+    assert_eq!(room.heard[&(table, 1)].last().unwrap()["game"]["ply"], 0);
 }
 
 #[test]

@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FILES = [
-  "index.html", "style.css", "words.js", "settings.js", "premoves.js", "state.js", "grain.js", "board.js", "page.js",
+  "index.html", "style.css", "words.js", "settings.js", "premoves.js", "state.js", "grain.js", "places.js", "board.js", "page.js",
 ];
 const KINDS = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
 const POLICY =

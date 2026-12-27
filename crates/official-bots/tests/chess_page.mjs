@@ -6,9 +6,9 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped }";
-const { FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped } = vm.runInThisContext(
-  `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("board.js")}\nreturn ${names};})()`,
+const names = "{ PREMOVE_IS, PREMOVE_GONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
+const { PREMOVE_IS, PREMOVE_GONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+  `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
 const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
@@ -190,7 +190,7 @@ const tests = {
     state.act("give_up");
     assert.deepEqual(said, [], "not without the question");
     state.act("ask");
-    assert.deepEqual(ids(state.actions()), ["go_on", "give_up"]);
+    assert.deepEqual(ids({ asks: state.actions().asks }), ["go_on", "give_up"]);
     state.act("go_on");
     assert.deepEqual([ids(state.actions()), said], [["offer", "ask"], []]);
     state.act("ask");
@@ -344,20 +344,28 @@ const tests = {
     assert.ok(text.length < 85, text);
     assert.match(text, /A{12,}… ran out of time, but B{12,}… could never mate$/);
   },
-  "settings show at once, and are told once they're closed"() {
-    const { state, said } = page();
+  "settings show at once, and are told a moment later, only what was chosen"() {
+    const it = page();
+    const { state, said } = it;
     assert.deepEqual(state.settings, FIRST);
     assert.deepEqual([FIRST.premoves, FIRST.queen, FIRST.ask_moves, FIRST.board], [true, false, false, "calm"]);
     state.choosing = true;
+    state.set("board", "strong");
     state.set("board", "warm");
     state.set("goals", false);
+    state.passes();
     assert.deepEqual([state.settings.board, said], ["warm", []]);
-    // The bot's come late: what was just chosen stands.
-    state.hear({ settings: { ...FIRST, board: "strong" } });
-    assert.equal(state.settings.board, "warm");
+    // The bot's come late: what was just chosen stands, and the rest is the bot's.
+    state.hear({ settings: { ...FIRST, board: "strong", queen: true } });
+    assert.deepEqual([state.settings.board, state.settings.queen], ["warm", true]);
+    said.length = 0;
+    state.set("names", false);
+    it.now += 1_000;
+    state.passes();
+    assert.deepEqual(said.splice(0), [{ settings: { names: false } }], "still open");
+    state.set("last", false);
     state.closeSettings();
-    assert.deepEqual(said.splice(0), [{ settings: { ...FIRST, board: "warm", goals: false } }]);
-    state.choosing = true;
+    assert.deepEqual(said.splice(0), [{ settings: { last: false } }]);
     state.closeSettings();
     assert.deepEqual(said, [], "nothing new");
     state.set("knows_premoves", true);
@@ -370,17 +378,118 @@ const tests = {
     assert.deepEqual(state.settings, { ...FIRST, names: false });
     for (const { name } of ROWS) assert.equal(typeof FIRST[name], "boolean", name);
   },
+  "settings that the bot has no room for stay as long as the page"() {
+    const { state, said } = page();
+    state.hear({ settings: null });
+    assert.deepEqual(state.settings, FIRST);
+    state.set("premoves", false);
+    state.closeSettings();
+    said.length = 0;
+    state.afresh();
+    state.hear({ settings: null });
+    assert.deepEqual([state.settings.premoves, said], [false, ["hi"]], "and it isn't asked again and again");
+  },
   "settings chosen while the bot is away are told once it's back"() {
     const it = page();
     it.state.silentSince = it.now;
-    it.state.choosing = true;
     it.state.set("last", false);
+    it.now += 5_000;
+    it.state.passes();
     it.state.closeSettings();
     assert.deepEqual(it.said, []);
     it.state.hear("there");
-    it.state.hear({ settings: FIRST });
-    assert.deepEqual(it.said, ["hi", { settings: { ...FIRST, last: false } }]);
-    assert.equal(it.state.settings.last, false);
+    it.state.hear({ settings: { ...FIRST, board: "warm" } });
+    assert.deepEqual(it.said, ["hi", { settings: { last: false } }]);
+    assert.deepEqual([it.state.settings.last, it.state.settings.board], [false, "warm"]);
+    // The page goes with something open.
+    it.state.set("goals", false);
+    it.state.tellSettings();
+    assert.deepEqual(it.said.at(-1), { settings: { goals: false } });
+  },
+  "a button for the game never takes another one's place"() {
+    const foot = ["offer", "ask"];
+    const { state, said, moves } = thinks();
+    const at = () => { const { foot, asks } = state.actions(); return [ids({ foot }), ids({ asks })]; };
+    assert.deepEqual(at(), [foot, []]);
+    state.put("g1", "f3");
+    assert.deepEqual(at(), [foot, ["got_it", "no_premoves"]]);
+    moves();
+    assert.deepEqual(at(), [foot, []]);
+    const other = page();
+    other.state.set("ask_moves", true);
+    other.state.put("g1", "f3");
+    assert.deepEqual([ids({ a: other.state.actions().foot }), ids({ a: other.state.actions().asks })], [foot, ["play", "not"]]);
+    // Give up, twice in a row: it's asked, and the second press does nothing.
+    other.said.length = 0;
+    other.state.act("ask");
+    other.state.act("ask");
+    assert.deepEqual([other.state.asksToGiveUp, other.state.asksMove, other.said], [true, null, []]);
+    assert.deepEqual(ids({ a: other.state.actions().asks }), ["go_on", "give_up"]);
+    assert.equal(other.state.beside("w").text, "Give up this game?");
+    // Take back goes, and Call it off stays where it is, at the end.
+    const off = thinks({ may_call_off: true });
+    off.state.put("g1", "f3");
+    assert.deepEqual(ids({ a: off.state.actions().you }), ["back", "call_off"]);
+    off.state.act("back");
+    assert.deepEqual(ids({ a: off.state.actions().you }), ["call_off"]);
+    assert.deepEqual(said.length, 1);
+  },
+  "a click meant for a button that just went does nothing"() {
+    const places = new Places();
+    const box = { left: 100, top: 10, right: 160, bottom: 42 };
+    places.were([{ id: "back", ...box }], 1_000);
+    assert.equal(places.another("claim", 120, 20, 1_300), true);
+    assert.equal(places.another("back", 120, 20, 1_300), false, "the same one, drawn anew");
+    assert.equal(places.another("claim", 170, 20, 1_300), false, "beside it");
+    assert.equal(places.another("claim", 120, 20, 1_600), false, "long enough to see it");
+    // The second click of a double click is for what the first was for, however slow it is.
+    assert.equal(places.press("back", 120, 20, 1, 3_000), true);
+    assert.equal(places.press("call_off", 120, 20, 2, 3_700), false);
+    assert.equal(places.press("call_off", 120, 20, 1, 4_500), true);
+    assert.equal(places.press("call_off", 120, 20, 2, 4_700), true);
+    // By keyboard there's no place.
+    places.were([{ id: "back", left: 0, top: 0, right: 9, bottom: 9 }], 5_000);
+    assert.equal(places.press("claim", 0, 0, 0, 5_100), true);
+  },
+  "a premove that's still asked about says why it went"() {
+    const { state, said, moves } = thinks();
+    state.set("ask_moves", true);
+    state.put("g1", "f3");
+    moves();
+    assert.deepEqual([said, state.asksMove, state.note], [[], null, PREMOVE_GONE.asked]);
+    assert.ok(state.news.includes(`${PREMOVE_GONE.asked}.`));
+    // The choice of four as well.
+    const it = thinks({ board: "7k/4P3/8/8/8/8/8/4K3" });
+    it.state.put("e7", "e8");
+    it.moves({ may: ["e1e2"] });
+    assert.deepEqual([it.state.becomes, it.state.note], [null, PREMOVE_GONE.asked]);
+    // Over a gap.
+    const gap = thinks();
+    gap.state.set("ask_moves", true);
+    gap.state.put("g1", "f3");
+    for (let n = 0; n < 8; n += 1) { gap.now += 1_000; gap.state.passes(); }
+    gap.state.hear("there");
+    gap.state.hear(game({ ply: 2, moves: ["e4", "e5"], board: AFTER_E5 }));
+    assert.equal(gap.state.note, PREMOVE_GONE.line);
+    // One's own move that was asked about, and played by no one, needs no word.
+    const own = page();
+    own.state.set("ask_moves", true);
+    own.state.put("g1", "f3");
+    own.state.hear(game({ over: true, end: { why: "gave_up", winner: "w", loser: "b" } }));
+    assert.equal(own.state.note, "");
+  },
+  "without its grain the wood is plain"() {
+    const was = globalThis.document;
+    globalThis.ImageData = class {};
+    for (const canvas of [
+      () => { throw Error("no canvas"); },
+      () => ({ getContext: () => null }),
+      () => ({ getContext: () => ({ putImageData() { throw Error("no room"); } }) }),
+    ]) {
+      globalThis.document = { createElement: canvas };
+      assert.equal(grainPicture(), null);
+    }
+    globalThis.document = was;
   },
   "always a queen asks nothing, by mouse and typed"() {
     const board = "8/4P2k/8/8/8/8/8/4K3";
@@ -407,7 +516,7 @@ const tests = {
     state.put("g1", "f3");
     assert.deepEqual([said, state.asksMove.words], [[], "knight to f3"]);
     assert.equal(state.shown()[place("f3")], "N", "seen before it's played");
-    assert.deepEqual(state.actions().foot.map((a) => a.label), ["Play it", "Take back"]);
+    assert.deepEqual(state.actions().asks.map((a) => a.label), ["Play it", "Take back"]);
     state.act("not");
     assert.deepEqual([state.asksMove, state.shown()[place("g1")]], [null, "N"]);
     // Another piece in place of the first.
@@ -434,6 +543,7 @@ const tests = {
     assert.equal(state.put("g1", "f3"), true);
     assert.deepEqual([said, state.premove.words], [[], "knight to f3"]);
     assert.equal(state.shown()[place("g1")], "N", "the board shows only what happened");
+    state.set("knows_premoves", true);
     assert.deepEqual(state.beside("w"), { text: "Next:", strong: "knight to f3", mark: "next" });
     assert.ok(ids(state.actions()).includes("back"));
     // The other's page and the bot's other words change nothing.
@@ -580,9 +690,10 @@ const tests = {
   "the first premove explains itself, once"() {
     const it = thinks();
     it.state.put("g1", "f3");
-    assert.deepEqual(it.state.actions().foot.map((a) => a.label), ["Got it", "Turn off premoves"]);
+    assert.deepEqual(it.state.actions().asks.map((a) => a.label), ["Got it", "Turn off premoves"]);
+    assert.deepEqual(it.state.beside("w"), { text: PREMOVE_IS, mark: "next" });
     it.state.act("got_it");
-    assert.deepEqual(it.said, [{ settings: { ...FIRST, knows_premoves: true } }]);
+    assert.deepEqual(it.said, [{ settings: { knows_premoves: true } }]);
     assert.deepEqual(it.state.actions().foot.map((a) => a.id), ["offer", "ask"]);
     assert.equal(it.state.premove.to, "f3");
     // Played before anybody could read it, it comes again; after a while it was read.

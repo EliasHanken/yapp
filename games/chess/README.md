@@ -8,6 +8,7 @@ The board of YAPP's own chess (`docs/plans/2026-12-26-chess.md`). It only draws 
 - `settings.js`: what the reader can choose, and its page. The bot keeps it.
 - `premoves.js`: where a piece could go some day, for a move made while the other thinks.
 - `words.js`: every sentence, and a move in words.
+- `places.js`: which button stood where a moment ago, so that no click lands on the next one.
 - `board.js`: the board and its pieces, by mouse, by finger and by keyboard.
 - `grain.js`: the wood of the board Warm, drawn once.
 - `page.js`: puts it together with `yapp`.

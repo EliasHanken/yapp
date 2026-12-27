@@ -161,7 +161,9 @@ class Board {
     this.wood.style.display = warm ? "" : "none";
     if (!warm || this.hasGrain) return;
     this.hasGrain = true;
-    const looks = { href: grainPicture(), x: 0, y: 0, width: 360, height: 360 };
+    const href = grainPicture();
+    if (!href) return;
+    const looks = { href, x: 0, y: 0, width: 360, height: 360 };
     for (const [name, value] of Object.entries(looks)) this.wood.setAttribute(name, value);
   }
 

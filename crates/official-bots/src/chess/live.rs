@@ -17,6 +17,8 @@ use super::saved::{Unread, Written};
 pub const LIVE: &str = "chess:live";
 /// Where a [`LIVE`] goes that can't be read.
 pub const BROKEN: &str = "chess:live:broken";
+/// And the next: the first one says how it began, this is the latest.
+pub const BROKEN_AGAIN: &str = "chess:live:broken:2";
 /// What this program writes.
 const VERSION: u64 = 1;
 /// Half moves that go to a value of their own together.
@@ -35,12 +37,15 @@ pub struct Live {
     at: OffsetDateTime,
     /// Each read on its own: one that's broken harms no other.
     games: Vec<Value>,
-    /// There were more ends to be read than are in it.
+    /// Nobody knows whose games are missing.
     #[serde(default)]
     lost: bool,
     /// Who pressed *Play*, and has no game yet.
     #[serde(default)]
     ready: Vec<Value>,
+    /// Who had a game or an end that isn't in it.
+    #[serde(default)]
+    unsure: Vec<Value>,
 }
 
 /// One game. Short names: twenty have to fit.
@@ -119,18 +124,21 @@ impl Desk {
         desk.ready = ready
             .filter_map(|r| Deserialize::deserialize(r).ok())
             .collect();
+        let unsure = live.unsure.iter().take(MOST_READY);
+        let unsure = unsure.filter_map(|r| Deserialize::deserialize(r).ok());
+        desk.unsure = unsure.collect();
         let mut lost = live.lost;
         for (nth, value) in live.games.into_iter().enumerate() {
             let place = value.get("n").and_then(Value::as_u64);
             let place = place.and_then(|n| usize::try_from(n).ok());
             let Some(place) = place.filter(|n| *n < MOST_GAMES && desk.games[*n].is_none()) else {
                 tracing::warn!(nth, "a game of chess that was kept can't be read");
-                lost = true;
+                lost |= !desk.asks_whose(&value);
                 continue;
             };
             let Ok(kept) = Kept::deserialize(&value) else {
                 tracing::warn!(nth, "a game of chess that was kept can't be read");
-                lost = true;
+                lost |= !desk.asks_whose(&value);
                 continue;
             };
             let older = older.get(&place).map(String::as_str).unwrap_or_default();
@@ -148,12 +156,12 @@ impl Desk {
                     });
                 }
                 Err(Unread::Newer) => {
+                    lost |= !desk.asks_whose(&value);
                     desk.newer.insert(place, value);
-                    lost = true;
                 }
                 Err(Unread::Damaged) => {
                     tracing::warn!(nth, "a game of chess that was kept is damaged");
-                    lost = true;
+                    lost |= !desk.asks_whose(&value);
                 }
             }
         }
@@ -161,6 +169,21 @@ impl Desk {
             desk.lost_some(now);
         }
         Ok(desk)
+    }
+
+    /// Whose game that was, if it still says so: they're asked before their next.
+    fn asks_whose(&mut self, value: &Value) -> bool {
+        #[derive(Deserialize)]
+        struct Whose {
+            channel: ChannelId,
+            players: [Player; 2],
+        }
+        let Ok(Whose { channel, players }) = Whose::deserialize(value) else {
+            return false;
+        };
+        self.unsure
+            .extend(players.map(|player| (channel, player.id)));
+        true
     }
 
     /// The games as of the last time told, to be written.
@@ -183,12 +206,14 @@ impl Desk {
             };
             games.push(serde_json::to_value(kept).unwrap_or_default());
         }
+        let (unsure, lost) = self.has_lost();
         let live = Live {
             v: VERSION,
             // Away, the time doesn't start anew: it's how long nobody could play.
             at: self.away.unwrap_or(now),
             games,
-            lost: self.has_lost(),
+            lost,
+            unsure: unsure.iter().map(|one| json!(one)).collect(),
             ready: self.ready.iter().map(|ready| json!(ready)).collect(),
         };
         (live, Ends(ends))

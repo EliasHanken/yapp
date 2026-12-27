@@ -93,6 +93,7 @@ const PREMOVE_GONE = {
   impossible: "Your premove isn't possible any more",
   line: "The line was gone. Your premove is taken back",
   offer: "Your premove is taken back",
+  asked: "The other moved first. No premove was made",
 };
 const PREMOVE_IS = "This is played as soon as it's your turn. Esc takes it back.";
 

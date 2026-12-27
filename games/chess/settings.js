@@ -28,9 +28,9 @@ const ROWS = [
   { name: "names", label: "Letters and numbers at the edge" },
 ];
 
-/** What's known of `told`, and the rest as at first. */
-function known(told) {
-  const all = { ...FIRST };
+/** What's known of `told`, and the rest as in `before`. */
+function known(told, before = FIRST) {
+  const all = { ...before };
   for (const [name, first] of Object.entries(FIRST)) {
     const is = told?.[name];
     if (name === "board" ? Object.hasOwn(BOARDS, is) : typeof is === typeof first) all[name] = is;

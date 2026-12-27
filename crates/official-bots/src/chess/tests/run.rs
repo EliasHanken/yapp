@@ -267,7 +267,108 @@ async fn settings_are_kept_and_not_written_all_the_time() {
     let mut runs = Runs::new(runs.dies().await, channel).await;
     runs.sit(GameTableId::new(), ["ada", "bo"]).await;
     let heard = runs.hears(SECOND).await;
-    assert!(some(&heard, r#""board":"strong""#) && some(&heard, r#""board":"calm""#));
+    assert!(some(&heard, r#""board":"strong""#) && some(&heard, r#""settings":null"#));
+}
+
+/// Nothing that's kept names Ada any more, and Bo is still there.
+fn without_ada(keeps: &Fake) -> bool {
+    let kept = serde_json::to_string(&keeps.state().kept).unwrap();
+    !kept.contains("ada") && kept.contains("bo")
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_wants_to_be_forgotten_is_gone_at_once_and_everywhere() {
+    let keeps = Fake::new();
+    for (key, value) in [
+        (settings_key(0), json!({"ada": "q@20000", "bo": "=w@20809"})),
+        (settings_key(1), json!(["ada", {"no": "settings"}])),
+        (settings_key(2), json!(["bo"])),
+        (
+            BROKEN.to_owned(),
+            json!("{\"players\": [{\"id\": \"ada\", \"na"),
+        ),
+        (
+            format!("{BROKEN}:2"),
+            json!({"games": [{"players": ["ada", "bo"]}]}),
+        ),
+    ] {
+        keeps.state().kept.insert(key, value);
+    }
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    let table = GameTableId::new();
+    runs.sit(table, ["ada", "bo"]).await;
+    let m = json!({"settings": {"goals": false}}).to_string();
+    runs.events
+        .send(Event::Said { table, seat: 1, m })
+        .await
+        .unwrap();
+    runs.hears(SECOND).await;
+    let player = PlayerId::try_from("ada".to_owned()).unwrap();
+    let left = Event::Left {
+        channel: runs.channel,
+        player: player.clone(),
+        own_choice: true,
+    };
+    runs.events.send(left).await.unwrap();
+    let nobody = Event::Here {
+        table,
+        channel: runs.channel,
+        people: Vec::new(),
+    };
+    runs.events.send(nobody).await.unwrap();
+    // Storage fails at first.
+    runs.keeps.state().full = true;
+    runs.events.send(Event::Forgotten { player }).await.unwrap();
+    runs.hears(SECOND).await;
+    runs.keeps.state().full = false;
+    runs.hears(5 * SECOND).await;
+    let settings = runs.keeps.state().kept[&settings_key(0)].clone();
+    assert_eq!(settings, json!({"bo": "=w@20809"}));
+    assert_eq!(
+        runs.keeps.state().kept[&settings_key(2)],
+        json!(["bo"]),
+        "not hers"
+    );
+    runs.keeps.state().kept.remove(LIVE);
+    assert!(without_ada(&runs.keeps), "{:?}", runs.keeps.state().kept);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_isnt_written_yet_is_as_the_bot_ends() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    let table = GameTableId::new();
+    runs.sit(table, ["ada", "bo"]).await;
+    for board in ["warm", "strong"] {
+        let m = json!({"settings": {"board": board}}).to_string();
+        runs.events
+            .send(Event::Said { table, seat: 1, m })
+            .await
+            .unwrap();
+        runs.hears(SECOND).await;
+    }
+    runs.move_at(table, "e4", 0).await;
+    let Runs {
+        keeps,
+        events,
+        words,
+        task,
+        ..
+    } = runs;
+    drop(events);
+    task.await.unwrap();
+    drop(words);
+    let kept = keeps.state().kept.clone();
+    assert!(
+        kept[&settings_key(0)]["ada"]
+            .as_str()
+            .unwrap()
+            .contains("=s")
+    );
+    assert!(
+        kept[LIVE]["games"][0]["game"]["moves"] != "",
+        "{}",
+        kept[LIVE]
+    );
 }
 
 /// Another bot may be at the tables by then, and its games are the ones to keep.

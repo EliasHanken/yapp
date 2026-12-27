@@ -16,9 +16,24 @@ const board = new Board(
 /** What was drawn last, by part: a part that didn't change keeps its focus. */
 const drawn = new Map();
 
+const places = new Places();
+
+/** The buttons in there may go, or go elsewhere. */
+function remember(part) {
+  const all = [...(part?.querySelectorAll("button") ?? [])];
+  const stood = all.map((one) => {
+    const { left, top, right, bottom } = one.getBoundingClientRect();
+    return { id: idOf(one), left, top, right, bottom };
+  });
+  places.were(stood, performance.now());
+}
+
+const idOf = ({ dataset }) => dataset.act ?? `becomes:${dataset.becomes}`;
+
 function fill(part, html) {
   if (drawn.get(part) === html) return;
   drawn.set(part, html);
+  remember(part);
   const had = part.contains(document.activeElement) && document.activeElement?.dataset.act;
   part.innerHTML = html;
   if (had) (part.querySelector(`[data-act="${had}"]`) ?? board.svg).focus();
@@ -51,12 +66,12 @@ function player(side, actions) {
   const beside = state.beside(side);
   const strong = beside?.strong ? ` <b>${safe(beside.strong)}</b>` : "";
   const words = beside
-    ? `<span class="beside ${beside.mark}">${strong && TIMER}<span>${safe(beside.text)}${strong}</span></span>`
+    ? `<span class="beside ${beside.mark}">${beside.mark === "next" ? TIMER : ""}<span>${safe(beside.text)}${strong}</span></span>`
     : "";
   const goes = game.turn === side && !game.over;
   return (
     `${face(name)}<div class="who"><b>${safe(name)}</b><div class="took">${pieces.join("")}</div></div>` +
-    `<div class="says">${words}${actions.map(button).join("")}</div>` +
+    `<div class="says">${words}<div class="buttons">${actions.map(button).join("")}</div></div>` +
     `<time class="clock ${goes ? "on" : ""}" data-side="${side}">${clock(state.left(side))}</time>`
   );
 }
@@ -98,16 +113,11 @@ function draw() {
   const { game } = state;
   const you = game?.you ?? "w";
   const actions = state.actions();
-  const explains = actions.foot.some((action) => action.id === "got_it");
   document.body.classList.toggle("away", state.away && state.where !== "coming");
   if (game) {
     fill(byId("them"), player(other(you), actions.them));
     fill(byId("you"), player(you, actions.you));
-    const asks = state.asksMove
-      ? `${state.mayPremove ? "Next:" : "Play"} ${safe(state.asksMove.words)}?`
-      : state.asksToGiveUp && "Give up this game?";
-    const says = asks ? `<strong>${asks}</strong>` : explains && `<p>${PREMOVE_IS}</p>`;
-    fill(byId("moves"), says || moveList(state.moves));
+    fill(byId("moves"), moveList(state.moves));
   } else {
     const silent = state.silentSince !== null;
     const says = !state.there
@@ -122,13 +132,17 @@ function draw() {
   const more = game
     ? '<button data-act="more" class="more" aria-label="More" aria-haspopup="menu" title="More">⋯</button>'
     : '<button data-act="settings">Settings</button>';
-  const asks = state.asksMove || state.asksToGiveUp || explains;
-  fill(byId("actions"), `${asks || game ? "" : more}${actions.foot.map(button).join("")}${!asks && game ? more : ""}`);
+  fill(byId("actions"), `${game ? "" : more}${actions.foot.map(button).join("")}${game ? more : ""}`);
+  fill(byId("asks"), actions.asks.map(button).join(""));
+  // They take the place of the moves, where no other button ever stands.
+  byId("asks").hidden = !actions.asks.length;
+  byId("moves").hidden = Boolean(actions.asks.length);
+  document.body.classList.toggle("explains", actions.asks[0]?.id === "got_it");
   document.body.dataset.board = state.settings.board;
   // What doesn't fit fades out at the left.
   const moves = byId("moves");
   const wide = moves.firstElementChild?.offsetWidth > moves.clientWidth;
-  moves.classList.toggle("more", wide && !asks);
+  moves.classList.toggle("more", wide);
 
   const move = state.ahead;
   const last = game?.last ?? null;
@@ -149,9 +163,10 @@ function draw() {
   }
   premove = state.premove;
   showChoice();
-  if (state.asksMove && !asked) byId("actions").querySelector(".main").focus();
+  if (state.asksMove && !asked) byId("asks").querySelector(".main").focus();
   asked = Boolean(state.asksMove);
   const settings = byId("settings");
+  if (settings.hidden === state.choosing) remember(document);
   document.body.classList.toggle("choosing", state.choosing);
   settings.hidden = !state.choosing;
   if (state.choosing) fill(settings, settingsPage(state.settings));
@@ -191,6 +206,7 @@ function showChoice() {
   const html = choice();
   if (html === chosen) return;
   chosen = html;
+  remember(document.querySelector(".choice"));
   document.querySelector(".choice")?.remove();
   if (!html) return board.svg.focus();
   byId("middle").insertAdjacentHTML("beforeend", html);
@@ -238,7 +254,10 @@ function tellWhatHappened(what) {
 }
 
 function act(id) {
-  if (id === "more") return openMenu(byId("actions").querySelector(".more"));
+  if (id === "more") {
+    remember(byId("actions"));
+    return openMenu(byId("actions").querySelector(".more"));
+  }
   closeMenu();
   if (chooses(id)) return;
   state.act(id);
@@ -249,6 +268,10 @@ function act(id) {
 
 document.addEventListener("click", (event) => {
   const pressed = event.target.closest?.("button");
+  const { clientX, clientY, detail } = event;
+  const id = pressed ? idOf(pressed) : null;
+  // Meant for a button that isn't there any more.
+  if (!places.press(id, clientX, clientY, detail, performance.now()) && pressed) return;
   if (pressed?.dataset.act) act(pressed.dataset.act);
   else if (pressed?.dataset.becomes) {
     state.choose(pressed.dataset.becomes);
@@ -280,8 +303,8 @@ document.addEventListener("contextmenu", (event) => {
 
 function openMenu(from, at = null) {
   closeMenu();
-  const { them, you, foot } = state.actions();
-  const all = [...them, ...you, ...foot].filter((action) => !action.off);
+  const { them, you, asks, foot } = state.actions();
+  const all = [...them, ...you, ...asks, ...foot].filter((action) => !action.off);
   all.push({ id: "settings", label: "Settings" });
   const menu = document.createElement("div");
   menu.className = "menu";
@@ -291,7 +314,10 @@ function openMenu(from, at = null) {
     .join("");
   document.body.append(menu);
   const { width, height } = menu.getBoundingClientRect();
-  const { clientX, clientY } = at ?? middleOf(from);
+  // Above the button it's opened with, not under the pointer.
+  const box = from.getBoundingClientRect();
+  const above = { clientX: box.right - width, clientY: box.top - height - 4 };
+  const { clientX, clientY } = at ?? (from === board.svg ? middleOf(from) : above);
   menu.style.left = `${Math.max(4, Math.min(clientX, innerWidth - width - 4))}px`;
   menu.style.top = `${Math.max(4, Math.min(clientY, innerHeight - height - 4))}px`;
   menu.firstElementChild.focus();
@@ -305,6 +331,7 @@ function middleOf(element) {
 function closeMenu() {
   const menu = document.querySelector(".menu");
   const had = menu?.contains(document.activeElement);
+  remember(menu);
   menu?.remove();
   if (had) board.svg.focus();
 }
@@ -403,6 +430,9 @@ function moveInSettings(across, down) {
 addEventListener("blur", () => {
   if (state.takesBack()) draw();
 });
+
+// What was chosen last goes along, also when the window closes.
+addEventListener("pagehide", () => state.tellSettings());
 
 // Another width: the list of moves may fit now, or no longer.
 addEventListener("resize", draw);
