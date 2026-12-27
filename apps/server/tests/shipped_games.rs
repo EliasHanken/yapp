@@ -240,7 +240,9 @@ async fn whoever_sits_at_it_gets_up_once_its_bot_is_gone(pool: PgPool) {
     assert_eq!(r.json(&at).send().await.unwrap().status(), StatusCode::OK);
     let state = here.c.srv.state();
     let looks = async || {
-        yapp_server::games::seats::read_all_again(state).await.unwrap();
+        yapp_server::games::seats::read_all_again(state)
+            .await
+            .unwrap();
         state.hub.players_in(general).len()
     };
     assert_eq!(looks().await, 1);
