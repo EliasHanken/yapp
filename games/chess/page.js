@@ -270,6 +270,9 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
 });
 
+// Another width: the list of moves may fit now, or no longer.
+addEventListener("resize", draw);
+
 yapp.hear((m, from) => {
   if (from === "yapp") {
     if (m.here) state.here(m.here.me);
