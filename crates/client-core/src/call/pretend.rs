@@ -14,7 +14,7 @@ use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
     ChosenCamera, MicrophoneState, OnlySound, PreviewOf, PreviewSize, ScreenShare, ShareError,
-    ShareFrame, ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
+    ShareFrame, ShareId, ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -169,11 +169,11 @@ impl ClientHandle {
         });
     }
 
-    /// The next picture of `user`'s share is `frame`.
-    pub fn pretend_share_frame(&self, user: UserId, frame: ShareFrame) {
-        let frames = &self.shared.calls.frames;
-        let watch = frames.open(user);
-        frames.put(user, watch, frame);
+    /// The next picture of the share `of` is `frame`.
+    pub fn pretend_share_frame(&self, of: impl Into<ShareId>, frame: ShareFrame) {
+        let (frames, of) = (&self.shared.calls.frames, of.into());
+        let watch = frames.open(of);
+        frames.put(of, watch, frame);
     }
 }
 

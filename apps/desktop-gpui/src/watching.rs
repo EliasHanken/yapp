@@ -18,7 +18,7 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{PreviewSize, ScreenShare};
+use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
@@ -52,7 +52,7 @@ pub(crate) struct ShareTile {
 pub(crate) fn share_tiles(
     people: &[VoiceStateDto],
     me: UserId,
-    watched: &HashSet<UserId>,
+    watched: &HashSet<ShareId>,
     blocked: impl Fn(UserId) -> bool,
 ) -> Vec<ShareTile> {
     people
@@ -63,7 +63,7 @@ pub(crate) fn share_tiles(
             Some(ShareTile {
                 user: seat.user_id,
                 kind: share.kind,
-                watching: watched.contains(&seat.user_id),
+                watching: watched.contains(&seat.user_id.into()),
                 yours: false,
                 blocked: blocked(seat.user_id),
             })
@@ -200,7 +200,8 @@ impl Shell {
     /// The shares whose pictures are kept: those you watch, and your own unless you've
     /// hidden it.
     fn drawn_shares(&self) -> HashSet<UserId> {
-        let mut drawn = self.client.watched_shares();
+        let watched = self.client.watched_shares().into_iter();
+        let mut drawn: HashSet<UserId> = watched.map(|share| share.user).collect();
         let yours = self.your_tile().filter(|tile| tile.watching);
         drawn.extend(yours.map(|tile| tile.user));
         drawn
@@ -280,7 +281,7 @@ impl Shell {
 
     /// Stop receiving `user`'s share, and let go of its last picture.
     pub(crate) fn close_share(&mut self, user: UserId, cx: &mut Context<Self>) {
-        if self.client.watched_shares().contains(&user) {
+        if self.client.watched_shares().contains(&user.into()) {
             self.leaves_share(user);
         }
         self.client.unwatch_share(user);
@@ -591,7 +592,9 @@ mod tests {
             seat(bob, None),
             seat(cy, Some(None)),
         ];
-        let tiles = share_tiles(&people, me, &HashSet::from([cy, bob]), |_| false);
+        let tiles = share_tiles(&people, me, &HashSet::from([cy.into(), bob.into()]), |_| {
+            false
+        });
         assert_eq!(
             tiles,
             [

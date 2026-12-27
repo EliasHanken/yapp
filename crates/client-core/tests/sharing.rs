@@ -31,13 +31,13 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace, Connected,
     DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport, OwnShareSound,
     PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError, ShareFrame,
-    ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop, ShareSupport,
-    ShareTarget, ShareVolume, SoundOf, TileKind,
+    ShareFrames, ShareId, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop,
+    ShareSupport, ShareTarget, ShareVolume, SoundOf, TileKind,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
 use yapp_protocol::http::MediaEngine;
-use yapp_protocol::share::ShareKind;
+use yapp_protocol::share::{ShareKind, ShareSlot};
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
 const T: Duration = support::PATIENCE;
@@ -121,7 +121,7 @@ struct Placed {
     /// Each time it was told that you may not speak in it, or that you may again.
     held_back: Vec<bool>,
     /// The shares it receives now, by identity.
-    watching: HashMap<String, ShareFrames>,
+    watching: HashMap<(String, ShareSlot), ShareFrames>,
     /// Each volume set for a sharer, in percent, and whether before their share was
     /// received.
     volumes: Vec<(String, u8, bool)>,
@@ -340,17 +340,18 @@ impl Call for FakeCall {
         self.with(|c| c.held_back.push(held));
     }
 
-    fn watch(&self, identity: &str, frames: ShareFrames) {
-        self.with(|c| c.watching.insert(identity.to_owned(), frames));
+    fn watch(&self, identity: &str, slot: ShareSlot, frames: ShareFrames) {
+        self.with(|c| c.watching.insert((identity.to_owned(), slot), frames));
     }
 
-    fn unwatch(&self, identity: &str) {
-        self.with(|c| c.watching.remove(identity));
+    fn unwatch(&self, identity: &str, slot: ShareSlot) {
+        self.with(|c| c.watching.remove(&(identity.to_owned(), slot)));
     }
 
     fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
         self.with(|c| {
-            let before = !c.watching.contains_key(identity);
+            let first = (identity.to_owned(), ShareSlot::First);
+            let before = !c.watching.contains_key(&first);
             c.volumes
                 .push((identity.to_owned(), volume.percent(), before));
         });
@@ -414,9 +415,11 @@ impl FakeEngine {
         self.with(i, |c| c.events.as_ref().unwrap().send(event));
     }
 
-    /// Call `i` receives `user`'s share now.
-    fn watches(&self, i: usize, user: UserId) -> bool {
-        self.with(i, |c| c.watching.contains_key(&user.to_string()))
+    /// Call `i` receives the share `of` now.
+    fn watches(&self, i: usize, of: impl Into<ShareId>) -> bool {
+        let of = of.into();
+        let of = (of.user.to_string(), of.slot);
+        self.with(i, |c| c.watching.contains_key(&of))
     }
 
     /// How loud its first call was last told to play `user`'s shares, in percent.
@@ -452,7 +455,8 @@ impl FakeEngine {
 
     /// Send a frame `width` wide of `user`'s share, as the engine would on receiving it.
     fn send_frame(&self, i: usize, user: UserId, width: u32) {
-        let frames = self.with(i, |c| c.watching.get(&user.to_string()).cloned());
+        let first = (user.to_string(), ShareSlot::First);
+        let frames = self.with(i, |c| c.watching.get(&first).cloned());
         frames.expect("watched").send(ShareFrame {
             width,
             height: 2,
@@ -1198,12 +1202,12 @@ async fn a_share_is_received_only_once_watched_and_frames_wait_to_be_taken(pool:
     on_bob.send_frame(0, a, 6);
     let waiting = async {
         loop {
-            if let ClientEvent::ShareFrame { user_id } = events.recv().await.unwrap() {
-                return user_id;
+            if let ClientEvent::ShareFrame { share } = events.recv().await.unwrap() {
+                return share;
             }
         }
     };
-    assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), a);
+    assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), a.into());
     let frame = bob.share_frame(a).expect("a frame waits");
     assert_eq!(frame.width, 6, "the newest");
     assert!(bob.share_frame(a).is_none(), "taken");
@@ -1413,12 +1417,12 @@ async fn your_own_share_is_drawn_from_what_is_captured_only_while_the_app_shows_
     on_alice.send_own_frame(0, 6);
     let waiting = async {
         loop {
-            if let ClientEvent::ShareFrame { user_id } = events.recv().await.unwrap() {
-                return user_id;
+            if let ClientEvent::ShareFrame { share } = events.recv().await.unwrap() {
+                return share;
             }
         }
     };
-    assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), me);
+    assert_eq!(tokio::time::timeout(T, waiting).await.unwrap(), me.into());
     assert_eq!(
         alice.share_frame(me).expect("waiting").width,
         6,
