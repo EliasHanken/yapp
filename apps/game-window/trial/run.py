@@ -623,6 +623,12 @@ class Trial:
         self.out_before_its_there(place)
         self.busy_inside(place)
         self.popups()
+        # Without that wall it would hear them: so the trial's key is one that reaches a page.
+        with self.window("inside", inside=place, TRIAL_WALLS="false") as window:
+            window.wait("opened")
+            window.page(keys=True)
+            struck = self.struck_here(window)
+            self.check("without walls a real key reaches the hidden page", {"keydown", "keyup"} <= struck, struck)
         for fault in ("system", "calls", "number", "drawn"):
             with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
                 opened = window.wait("opened", 10)
@@ -731,6 +737,12 @@ class Trial:
         self.check("in again: the same page, and its number", len(window.pictures) == pictures + 1 and inside["started"] == before["started"] and inside["width"] == 480 and not inside["focus"], inside)
         self.check("in again: nobody can see its window", self.in_sight(window) == [], self.in_sight(window))
         held = {"shift": False, "control": False, "option": False, "caps_lock": False}
+        # Its window had the keys, and macOS may be a moment late to take them.
+        for has in (False, True):
+            window.page(keys=has)
+            found = self.struck_here(window)
+            self.check(f"in again, {'with' if has else 'without'} the keys: nothing real reaches the hidden page", found == set(), found)
+        window.page(keys=False)
         window.value("take()")
         window.page(key={"press": "down", "code": 13, "text": "w", "plain": "w", "held": held})
         for act in ({"down": ["left", 1]}, {"up": ["left", 1]}):
@@ -744,6 +756,14 @@ class Trial:
         time.sleep(0.3)
         heard = [h[0] for h in window.value("take()") if h[0].startswith("key")]
         self.check("in again: then it hears them", heard == ["keydown", "keyup"], heard)
+
+    @staticmethod
+    def struck_here(window):
+        """What the page hears of a key and a press that macOS hands its program."""
+        window.value("take()")
+        window.tell("strike")
+        time.sleep(0.4)
+        return {h[0] for h in window.value("take()") if h[0] in ("keydown", "keyup", "mousedown", "mouseup")}
 
     @staticmethod
     def in_sight(window):
