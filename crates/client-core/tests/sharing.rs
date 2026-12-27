@@ -15,6 +15,7 @@ mod support;
 
 mod company;
 mod only_sound;
+mod two;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -112,10 +113,12 @@ impl MediaBackend for FakeMediaServer {
 /// What client-core asked of one call.
 #[derive(Debug, Default)]
 struct Placed {
-    /// Each share started, in order.
+    /// Each share started, in order, and those started as a second one.
     shared: Vec<ShareTarget>,
-    /// Times sharing was stopped.
+    seconds: Vec<ShareTarget>,
+    /// Times sharing was stopped, and a second share.
     stops: u32,
+    second_stops: u32,
     /// Each time its sound was asked for, or stopped.
     sounds: Vec<bool>,
     /// Each time it was told that you may not speak in it, or that you may again.
@@ -130,8 +133,8 @@ struct Placed {
     listened: Vec<Option<(String, u8)>>,
     /// Each program whose sound it was asked to send, and each time to stop (`None`).
     programs: Vec<Option<u64>>,
-    /// Where your own share is drawn, and how big, while the app shows it.
-    preview: Option<(PreviewSize, ShareFrames)>,
+    /// Where your own shares are drawn, and how big, while the app shows them.
+    previews: [Option<(PreviewSize, ShareFrames)>; 2],
     hung_up: bool,
     /// The call was last told to send no sound.
     muted: bool,
@@ -304,13 +307,20 @@ impl Call for FakeCall {
         Box::pin(said(&self.hanging_up))
     }
 
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
+    fn share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+    ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let refused = self.refuse_shares.load(Ordering::SeqCst);
         let cancelled = self.cancel_shares.load(Ordering::SeqCst);
         let shows_this_app = self.shares_show_us.load(Ordering::SeqCst);
         let sound = self.sound_of.lock().unwrap().clone();
         if !refused && !cancelled {
-            self.with(|c| c.shared.push(target));
+            self.with(|c| match slot {
+                ShareSlot::First => c.shared.push(target),
+                ShareSlot::Second => c.seconds.push(target),
+            });
         }
         Box::pin(async move {
             if refused {
@@ -327,8 +337,11 @@ impl Call for FakeCall {
         })
     }
 
-    fn stop_sharing(&self) -> BoxFuture<'static, ()> {
-        self.with(|c| c.stops += 1);
+    fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
+        self.with(|c| match slot {
+            ShareSlot::First => c.stops += 1,
+            ShareSlot::Second => c.second_stops += 1,
+        });
         Box::pin(said(&self.stopping))
     }
 
@@ -357,8 +370,8 @@ impl Call for FakeCall {
         });
     }
 
-    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
-        self.with(|c| c.preview = preview);
+    fn preview(&self, slot: ShareSlot, preview: Option<(PreviewSize, ShareFrames)>) {
+        self.with(|c| c.previews[slot.index()] = preview);
     }
 
     fn listen(&self, to: Option<(&str, ShareVolume)>) {
@@ -437,13 +450,13 @@ impl FakeEngine {
 
     /// How big call `i` draws your own share for you now, if at all.
     fn previews(&self, i: usize) -> Option<PreviewSize> {
-        self.with(i, |c| c.preview.as_ref().map(|(size, _)| *size))
+        self.with(i, |c| c.previews[0].as_ref().map(|(size, _)| *size))
     }
 
     /// Hand the app a captured frame `width` wide of your own share, as the engine would
     /// while it is drawn; nowhere if it isn't.
     fn send_own_frame(&self, i: usize, width: u32) {
-        let frames = self.with(i, |c| c.preview.as_ref().map(|(_, f)| f.clone()));
+        let frames = self.with(i, |c| c.previews[0].as_ref().map(|(_, f)| f.clone()));
         if let Some(frames) = frames {
             frames.send(ShareFrame {
                 width,
@@ -686,7 +699,10 @@ async fn a_share_stops_when_the_window_closes(pool: PgPool) {
     alice.share_screen(WINDOW).await.unwrap();
     assert!(shows(&alice, lounge, env.s.alice, Some(ShareKind::Window)).await);
 
-    engine.report(0, CallEvent::ShareEnded(CaptureEnd::SourceClosed));
+    engine.report(
+        0,
+        CallEvent::ShareEnded(ShareSlot::First, CaptureEnd::SourceClosed),
+    );
     let closed = || async { alice.screen_share() == ScreenShare::Stopped(ShareStop::SourceClosed) };
     assert!(eventually(T, closed).await);
     engine.with(0, |c| assert_eq!(c.stops, 1, "the share is taken out"));
@@ -1400,7 +1416,7 @@ async fn your_own_share_is_drawn_from_what_is_captured_only_while_the_app_shows_
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
     assert!(
-        !alice.your_share_shows_this_app(),
+        !alice.your_share_shows_this_app(ShareSlot::First),
         "a window of another app"
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1473,20 +1489,20 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
     join(&alice, lounge).await;
     alice.share_screen(ShareTarget::Screen(1)).await.unwrap();
     assert!(
-        alice.your_share_shows_this_app(),
+        alice.your_share_shows_this_app(ShareSlot::First),
         "drawn here it would show itself"
     );
 
     // The capture finds one of its windows out of it, or in it again, as it goes on.
     for shows in [false, true] {
-        on_alice.report(0, CallEvent::ShareShowsThisApp(shows));
-        let heard = || async { alice.your_share_shows_this_app() == shows };
+        on_alice.report(0, CallEvent::ShareShowsThisApp(ShareSlot::First, shows));
+        let heard = || async { alice.your_share_shows_this_app(ShareSlot::First) == shows };
         assert!(eventually(T, heard).await, "{shows}");
     }
 
     alice.stop_screen_share().await;
     assert!(
-        !alice.your_share_shows_this_app(),
+        !alice.your_share_shows_this_app(ShareSlot::First),
         "no share, nothing to show"
     );
 }
@@ -1696,8 +1712,8 @@ async fn the_sound_of_your_share_goes_along_only_once_you_turn_it_on_for_that_sh
     assert!(is(ShareSoundState::Starting).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
-    engine.report(0, CallEvent::ShareShowsThisApp(true));
-    let shows_us = || async { alice.your_share_shows_this_app() };
+    engine.report(0, CallEvent::ShareShowsThisApp(ShareSlot::First, true));
+    let shows_us = || async { alice.your_share_shows_this_app(ShareSlot::First) };
     assert!(eventually(T, shows_us).await);
     assert!(is(ShareSoundState::On).await, "as it was");
     alice.share_screen(ShareTarget::Screen(1)).await.unwrap();

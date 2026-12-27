@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use livekit::SimulateScenario;
 use yapp_protocol::share::MediaSource;
-use yapp_protocol::share::ShareSlot;
 use yapp_server::media::livekit::LiveKit;
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
