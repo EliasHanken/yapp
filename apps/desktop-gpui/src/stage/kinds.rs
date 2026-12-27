@@ -105,6 +105,8 @@ pub(crate) struct Brings {
     pub pops_out: bool,
     /// Large, with nothing else in the window.
     pub alone: bool,
+    /// It's your share, and you could share another beside it now.
+    pub another: bool,
     /// Its sound, if it's yours and has one to share.
     pub sound: Option<SoundSwitch>,
     /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
@@ -157,6 +159,8 @@ pub(crate) enum TileAction {
     Message,
     ViewProfile,
     StopWatching,
+    /// One more of your screens or windows, beside this one.
+    ShareAnother,
     /// For everyone: yours is over.
     StopSharing,
 }
@@ -257,6 +261,7 @@ impl Brings {
         ];
         let end = [
             (theirs && opened).then_some(TileAction::StopWatching),
+            self.another.then_some(TileAction::ShareAnother),
             (shared && self.yours).then_some(TileAction::StopSharing),
         ];
         let groups: [Vec<_>; 4] = [
@@ -290,6 +295,7 @@ mod tests {
             name_shows: false,
             pops_out: false,
             alone: false,
+            another: false,
             sound: None,
             volume: None,
             quieter: true,

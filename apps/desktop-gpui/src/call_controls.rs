@@ -174,7 +174,8 @@ impl Shell {
     /// program's sound, each on or on its way.
     pub(crate) fn sending(&self) -> [bool; 4] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
-        let screen = self.client.screen_share().target().is_some();
+        let shares = ShareSlot::BOTH.map(|slot| self.client.your_share(slot));
+        let screen = shares.iter().any(|share| share.target().is_some());
         let sound = self.shares_only_sound();
         [camera, screen, self.terminal_runs(), sound]
     }
@@ -187,7 +188,9 @@ impl Shell {
             self.stop_camera(cx);
         }
         if screen {
-            self.stop_share(ShareSlot::First, cx);
+            for slot in ShareSlot::BOTH {
+                self.stop_share(slot, cx);
+            }
         }
         if terminal {
             self.client.stop_terminal();

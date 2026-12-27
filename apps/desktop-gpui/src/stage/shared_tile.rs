@@ -79,6 +79,7 @@ impl Shell {
             name_shows: false,
             pops_out: false,
             alone: self.picture_alone(),
+            another: false,
             sound: None,
             volume: None,
             quieter: self.client.quieter_shares(),
@@ -110,6 +111,7 @@ impl Shell {
                         _ => shown(large, share.watching),
                     },
                     pops_out: self.can_pop_out(out),
+                    another: share.yours && self.may_share_another(),
                     sound: sound.flatten(),
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.

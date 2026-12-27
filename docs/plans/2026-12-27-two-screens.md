@@ -1,7 +1,7 @@
 # Two shared screens at once
 
 **Status: seen by Elias on 2026-12-27, for 0.0.11** ([#737](https://github.com/EliasHanken/yapp/issues/737)).
-Code read at 5b7e759. All of it is built and comes in slices. What it costs was measured against a real LiveKit 1.14 on one
+Code read at 5b7e759. Built in slices. What it costs was measured against a real LiveKit 1.14 on one
 Linux computer, with small made-up pictures. Two real captures at once are **not tried** on Windows or macOS, and have to be
 on both before it's released.
 

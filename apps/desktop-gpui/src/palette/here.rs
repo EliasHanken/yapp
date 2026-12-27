@@ -3,6 +3,7 @@
 use gpui::{App, Context};
 use yapp_client_core::composer::sources::{Builtin, PLAY_GAME, START_PRIVATE_ROOM, START_ROOM};
 use yapp_domain::{Power, UserId};
+use yapp_protocol::share::ShareSlot;
 
 use crate::camera::CameraAction;
 use crate::share::{ShareAction, share_action};
@@ -27,6 +28,10 @@ pub struct Here {
     /// Your call is up, this device can share, and your role may there.
     pub may_share: bool,
     pub sharing: bool,
+    /// You share one, and could share another beside it now.
+    pub may_share_another: bool,
+    /// The second of two is on, or on its way.
+    pub sharing_second: bool,
     /// A terminal of yours could be shared in your call from this app.
     pub terminal: bool,
     /// The sound of a program may be shared alone in your call, and one of yours is.
@@ -93,6 +98,8 @@ impl Shell {
                 Some(ShareAction::SystemPicker | ShareAction::OurPicker)
             ),
             sharing: share == Some(ShareAction::Stop),
+            may_share_another: self.may_share_another(),
+            sharing_second: client.your_share(ShareSlot::Second).target().is_some(),
             terminal: crate::terminal_start::offered(client, cx),
             only_sound: crate::only_sound::offered(client) && self.call_is_connected(),
             sharing_only_sound: self.shares_only_sound(),
@@ -119,9 +126,7 @@ impl Shell {
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),
-            restart: crate::updates::restart_waits(cx)
-                && crate::updates::restart_blocked(client.call_state(), &client.screen_share())
-                    .is_none(),
+            restart: crate::updates::restart_waits(cx) && self.restart_blocked().is_none(),
             in_composer: in_composer.iter().filter(own).copied().collect(),
         }
     }
