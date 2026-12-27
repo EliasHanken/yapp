@@ -1119,6 +1119,71 @@ async fn who_you_are_to_a_games_program_is_asked_once(pool: PgPool) {
     assert!(alice.is_known_to(there));
 }
 
+/// Page, program and server are one party then. Only the server's word for the very package that
+/// is open counts, never the game's id: what comes under it later may be a stranger's.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn only_the_page_that_comes_with_the_server_hears_names(pool: PgPool) {
+    let env = Here::new(pool, WINDOW).await;
+    env.add("Snake", "<p>snake").await;
+    let served = Served::new(&env).await;
+    served.is_named(&env).await;
+    let [alice, bob] = [env.env.client("alice").await, env.env.client("bob").await];
+    back_online(&[&alice, &bob]).await;
+    let (game, channel) = (the_game(&alice).await, env.env.s.a_general);
+    the_game(&bob).await;
+    let place = GamePlace { game, channel };
+    let says = |comes_with_server, digest: Option<&str>| {
+        let mut games = alice.games().to_vec();
+        games[0].comes_with_server = comes_with_server;
+        if let Some(digest) = digest {
+            games[0].digest = yapp_domain::GameDigest::parse(digest).unwrap();
+        }
+        alice.pretend_games(games);
+    };
+    // To Bob's app the server says no such thing.
+    says(true, None);
+    let [mut hers, mut his] = [Page::new(&env, "alice"), Page::new(&env, "bob")];
+    let mut players = Vec::new();
+    for (client, page) in [(&alice, &hers), (&bob, &his)] {
+        let plays = client.play_game_in(place, page.window.clone());
+        plays.await.unwrap();
+        players.push(client.user_id());
+        sees(&alice, channel, &[(game, players.clone())]).await;
+        becomes(client, game, GameNow::Open).await;
+    }
+    hers.says(r#""listens""#);
+    hers.hears(&here(1, 1, &[(1, "Alice")])).await;
+    his.says(r#""listens""#);
+    let named = here(1, 1, &[(1, "Alice"), (2, "Bob")]);
+    let guests = [(1, "Guest 1"), (2, "Guest 2")];
+    hers.hears(&named).await;
+    his.hears(&here(2, 1, &guests)).await;
+    // A block changes nothing, as in a game without a program.
+    alice.block(bob.user_id()).await.unwrap();
+    hers.says(r#""afresh""#);
+    hers.hears(&named).await;
+
+    // Another package came under it while this one is open, and then the server says no more
+    // that it's its own.
+    let digest = alice.games()[0].digest.to_string();
+    for (comes, digest) in [(true, "1".repeat(64)), (false, digest)] {
+        says(comes, Some(&digest));
+        hers.says(r#""afresh""#);
+        hers.hears(&here(1, 1, &guests)).await;
+    }
+    // Nor does one that wasn't as it opened become it.
+    alice.stop_game(game);
+    becomes(&alice, game, GameNow::Closed).await;
+    his.hears(&here(2, 2, &guests[1..])).await;
+    let plays = alice.play_game_in(place, hers.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    says(true, None);
+    hers.says(r#""listens""#);
+    hers.hears(&here(3, 2, &[(2, "Guest 2"), (3, "Guest 3")]))
+        .await;
+}
+
 /// What it kept until then may have been the same wherever it was played.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_game_that_gets_a_program_starts_with_a_new_store(pool: PgPool) {

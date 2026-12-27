@@ -288,6 +288,9 @@ name the program can learn. So Ada sits at the table only after the question, an
 - **The program gets a seat and, after a yes, a number. Never a name.** Who has one is for the server to fill in, in panels
   (#699). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
   name on. A yes brings no names to the pages either (section 9.1).
+- **But for a page that comes with the server** (chess): there page, program and server are one party, so the page shows
+  who sits there, as in a game without a program. The program still hears seats and numbers alone. The server says so of
+  one very package (`comes_with_server`), and the app gives names only to a window that was opened with it.
 - **It isn't told which channel a table is in, and a table in a channel its bot can't see isn't there for it.** Otherwise
   someone who's kept out of a channel could follow it through a program of theirs. So a private channel's people let the
   bot in first, as for anything a bot does. A page that says something to `"program"` there is heard by nobody.
@@ -589,7 +592,7 @@ The question, word for word, as built (#699). It asks for less than was planned:
 - **When it can't be asked** whether you said yes already, you aren't asked and play as a guest.
 - **Not asked** when a game has no program: then nothing leaves the table. The row already shows that you play.
 - **Asked again** when it gets another host or wants more than before: "Small Blocks now also wants to …" (0.0.11).
-- **In front of others:** in the game you're "Guest 3" to everyone. YAPP's own row and bar still say it's you: friends see
+- **In front of others:** in the game you're "Guest 3" to everyone, but in one that comes with YAPP. YAPP's own row and bar still say it's you: friends see
   who plays, the game doesn't.
 
 **Taking it back:** Settings › Privacy › **Games that know you**, with a row for each game and community, also those you've

@@ -59,7 +59,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    [the plan](../plans/2026-12-25-networked-games.md)), one line at a time, under a word of their own, limited in
    length and number by the window and again by the app. It never learns an address or an account's id. Of people at
    its table it may know a seat, a name and a picture, and where the game has a program, never more than that program
-   was given. The window ends with the pipe, once the game's last save is written.
+   was given; but a page that comes with the server is told names, which it keeps from its program. The window ends with the pipe, once the game's last save is written.
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.

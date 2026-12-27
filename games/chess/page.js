@@ -443,14 +443,14 @@ function tellItsSilent() {
   tell("Chess isn't answering. The clocks stand still.");
 }
 
-function here(me, program) {
-  state.here(me);
+function here(me, people, program) {
+  state.here(me, people);
   if (state.program(program)) tellItsSilent();
 }
 
 yapp.hear((m, from) => {
   if (from === "yapp") {
-    if (m.here) here(m.here.me, m.here.program);
+    if (m.here) here(m.here.me, m.here.people, m.here.program);
     if (m.missed && state.there) state.afresh();
   } else if (from === "program") tellWhatHappened(state.hear(m));
   // Nobody else has a say here: another player's page is a stranger's.
@@ -459,7 +459,7 @@ yapp.hear((m, from) => {
 });
 
 byId("middle").append(board.svg);
-here(yapp.me, yapp.program);
+here(yapp.me, yapp.people, yapp.program);
 draw();
 board.svg.focus({ preventScroll: true });
 

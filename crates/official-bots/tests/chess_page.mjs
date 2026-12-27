@@ -22,11 +22,18 @@ const game = (more) => ({
   },
 });
 
+const PEOPLE = [{ seat: 1, name: "Ada" }, { seat: 2, name: "Bo" }, { seat: 4, name: "Cleo" }];
+
 /** A page at a table, with its game. */
 function page(more = {}) {
   const it = { now: 1_000_000, said: [] };
-  it.state = new State((m) => it.said.push(m), () => it.now);
-  it.state.here({ seat: 1, name: "Ada" });
+  // YAPP tells the page who sits there. Its program is never told, whatever happens here.
+  const says = (m) => {
+    assert.doesNotMatch(JSON.stringify(m), /Ada|Bo\b/, "a name for the program");
+    it.said.push(m);
+  };
+  it.state = new State(says, () => it.now);
+  it.state.here({ seat: 1, name: "Ada" }, PEOPLE);
   assert.deepEqual(it.said.splice(0), ["hi"]);
   it.state.hear(game({ moves: [], ...more }));
   return it;
@@ -45,6 +52,35 @@ function thinks(more = {}) {
 const ids = (actions) => Object.values(actions).flat().map((a) => a.id);
 
 const tests = {
+  "the bot knows seats, and only this page knows the names"() {
+    const { state } = page({ names: ["Guest 1", "Guest 2"], seats: [1, 2] });
+    assert.deepEqual(state.game.names, ["Ada", "Bo"]);
+    // Who isn't at the table is still who they were here.
+    const goes = (more) => state.hear(game({ ply: 0, names: ["Guest 1", "Guest 2"], ...more }));
+    state.here({ seat: 1 }, [PEOPLE[0], { seat: 5, name: "Eve" }]);
+    goes({ seats: [1, null], gone: true });
+    assert.deepEqual(state.game.names, ["Ada", "Bo"]);
+    assert.match(state.news.join(), /Bo lost the connection/);
+    // Told of nobody, as in a game YAPP doesn't vouch for, it says what the bot does.
+    const alone = page({ names: ["Guest 1", "Guest 3"], seats: [1, 3] }).state;
+    assert.deepEqual(alone.game.names, ["Ada", "Guest 3"]);
+    alone.here({ seat: 1 }, [PEOPLE[0], { seat: 3, name: "Bo" }]);
+    assert.deepEqual(alone.game.names, ["Ada", "Bo"], "a name that comes later");
+    // Another game with somebody else, before they're heard of.
+    alone.hear(game({ ply: 0, moves: [], names: ["Guest 1", "Guest 9"], seats: [1, null] }));
+    assert.deepEqual(alone.game.names, ["Ada", "Guest 9"]);
+    alone.hear(game({
+      moves: [], over: true, end: { why: "mate", winner: "w", loser: "b" }, seats: [1, 3], next: "Guest 4", next_seat: 4,
+    }));
+    alone.here({ seat: 1 }, PEOPLE);
+    assert.equal(alone.game.next, "Cleo");
+  },
+  "the page says things in one place, and gives its state no other way out"() {
+    assert.equal(read("page.js").match(/yapp\.(say|now)\(/g).length, 1);
+    for (const file of ["state.js", "board.js", "places.js", "settings.js", "words.js", "premoves.js"]) {
+      assert.doesNotMatch(read(file), /yapp\.(say|now)\(/, file);
+    }
+  },
   "a move goes out once, with the board it's meant for"() {
     const { state, said } = page();
     assert.deepEqual(state.goals("e2"), ["e4", "e3"]);

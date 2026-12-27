@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
-use yapp_domain::{AppId, ChannelId, GameId, UserId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, GameDigest, GameId, UserId, WorkspaceId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
@@ -158,6 +158,8 @@ struct Playing {
     now: GameNow,
     /// Whether it was opened as a game that has a program.
     has_program: bool,
+    /// The package it plays, if that came with the server as it was opened.
+    came_with_server: Option<GameDigest>,
     /// Where its page keeps things, once that's known: who it is to the program.
     keeps: Option<Keeps>,
     /// As this window closes another one opens ([`starts_afresh`]).
@@ -302,6 +304,25 @@ fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
 fn has_program(sh: &Shared, game: GameId) -> bool {
     let held = sh.games.lock();
     held.plays.get(&game).is_some_and(|p| p.has_program)
+}
+
+/// Whether the page of `game` that's open is the server's own, and its program too: the server
+/// says so of the very package that is open, as it was opened and still. A page like that may
+/// hear names. What comes under the game's id later may be somebody else's.
+fn comes_with_server(sh: &Shared, game: GameId) -> bool {
+    let held = sh.games.lock();
+    let page = held
+        .plays
+        .get(&game)
+        .and_then(|p| p.came_with_server.as_ref());
+    let now = held.list.as_ref().map(|list| &list.playable);
+    let now = now.and_then(|list| list.iter().find(|g| g.id == game));
+    page.is_some() && now.and_then(its_own).as_ref() == page
+}
+
+/// The package of `game`, if it comes with the server.
+fn its_own(game: &GameDto) -> Option<GameDigest> {
+    (game.comes_with_server).then(|| game.digest.clone())
 }
 
 /// `game` has a program now, and hadn't as its window opened here. That page may have read what
@@ -493,6 +514,7 @@ fn opens_afresh(sh: &Shared, game: GameId, end: GameNow) -> Option<Afresh> {
     let (asks, asked) = window::asks();
     playing.asks = asks.clone();
     playing.has_program = game.program.is_some();
+    playing.came_with_server = its_own(&game);
     (playing.keeps, playing.picture) = (None, None);
     (playing.busy, playing.no_room) = (false, false);
     Some(Afresh {
@@ -603,6 +625,7 @@ impl ClientHandle {
         let game = found.ok_or(ClientError::NotFound)?;
         let (asks, mut asked) = window::asks();
         let (id, has_program) = (game.id, game.program.is_some());
+        let came_with_server = its_own(&game);
         let mut ears = Ears::of(asks.clone());
         let (mut game, mut channel, mut inside_now) = (game, channel, inside);
         // The lock is held until the task is written down: it can't end before that.
@@ -632,6 +655,7 @@ impl ClientHandle {
             Playing {
                 now: GameNow::Fetching,
                 has_program,
+                came_with_server,
                 keeps: None,
                 afresh: false,
                 wanted_inside: inside.is_some(),
@@ -763,6 +787,7 @@ impl ClientHandle {
         let (asks, _) = window::asks();
         let playing = Playing {
             has_program: false,
+            came_with_server: None,
             keeps: None,
             afresh: false,
             now,

@@ -561,6 +561,7 @@ impl Here {
         let (asks, _) = crate::games::window::asks();
         let playing = crate::games::Playing {
             has_program: false,
+            came_with_server: None,
             keeps: None,
             afresh: false,
             place: None,
