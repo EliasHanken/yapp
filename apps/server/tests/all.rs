@@ -46,6 +46,7 @@ mod forwards;
 mod friends;
 mod friends_grants;
 mod game_seats;
+mod game_tables;
 mod games;
 mod gateway;
 mod gifs;

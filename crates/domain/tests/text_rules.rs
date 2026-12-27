@@ -489,3 +489,12 @@ fn a_role_is_mentioned_by_the_letters_and_digits_of_its_name() {
     let long = "x".repeat(33);
     assert_eq!(RoleName::parse(&long), Err(RoleNameError::TooLong));
 }
+
+#[test]
+fn names_can_be_compared_by_what_is_drawn_of_them() {
+    let drawn = yapp_domain::only_whats_drawn;
+    assert_eq!(drawn("No\u{3164}bo\u{034F}dy\u{200B}"), "Nobody");
+    // What makes a character look as it does stays.
+    let heart = "Ida \u{2764}\u{FE0F}";
+    assert_eq!(drawn(heart), heart);
+}

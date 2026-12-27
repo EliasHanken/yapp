@@ -55,13 +55,15 @@ pub(crate) struct Has {
     pub camera: bool,
     pub screen: bool,
     pub terminal: Terminal,
-    /// Two or more of camera, screen and terminal are on, so one row stops them all.
+    /// Two or more of camera, screen, terminal and a shared sound are on, so one row stops them all.
     pub several: bool,
     /// There are microphones and speakers to choose between, and cameras.
     pub devices: bool,
     pub cameras: bool,
     /// The call has sounds to play.
     pub sounds: bool,
+    /// Only the sound of a program may be shared here.
+    pub only_sound: bool,
     /// There's a game to play.
     pub games: bool,
     /// The call can be folded away.
@@ -80,6 +82,7 @@ pub(crate) enum Waiting {
     Sounds,
     Games,
     Terminal,
+    OnlySound,
     StopEverything,
     Fold,
     Tidy,
@@ -129,6 +132,7 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
         (has.sounds, Waiting::Sounds),
         (has.games, Waiting::Games),
         (has.terminal == Terminal::AtRest, Waiting::Terminal),
+        (has.only_sound, Waiting::OnlySound),
         (has.several, Waiting::StopEverything),
         (has.folds && crowded, Waiting::Fold),
         (has.arranged && room != Room::Words, Waiting::Tidy),
@@ -172,7 +176,7 @@ mod tests {
     fn all() -> impl Iterator<Item = Has> {
         let terminals = [Terminal::NotHere, Terminal::AtRest, Terminal::Runs];
         terminals.into_iter().flat_map(|terminal| {
-            (0..2048).map(move |bits| Has {
+            (0..4096).map(move |bits| Has {
                 deafened: bits & 1 != 0,
                 camera: bits & 2 != 0,
                 screen: bits & 4 != 0,
@@ -184,6 +188,7 @@ mod tests {
                 games: bits & 256 != 0,
                 chat: bits & 512 != 0,
                 arranged: bits & 1024 != 0,
+                only_sound: bits & 2048 != 0,
                 terminal,
             })
         })
@@ -199,6 +204,7 @@ mod tests {
             cameras: true,
             sounds: true,
             games: true,
+            only_sound: true,
             ..Has::default()
         };
         for room in [Room::Words, Room::Icons] {
@@ -220,6 +226,7 @@ mod tests {
                     Waiting::Sounds,
                     Waiting::Games,
                     Waiting::Terminal,
+                    Waiting::OnlySound,
                     Waiting::Microphones,
                     Waiting::Speakers,
                     Waiting::Cameras

@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_LISTEN),
+        Some(&yapp_protocol::version::GAMES_TABLE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -549,6 +549,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
     assert_eq!(yapp_protocol::version::APPS_MAKE, "apps.make.v1");
     assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
+    assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
 }
@@ -4054,10 +4055,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
         CALLS_DIRECT, FEATURES, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(
-        SERVER_ONLY_FEATURES,
-        [CALLS_DIRECT, yapp_protocol::version::VOICE_LISTEN]
-    );
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";

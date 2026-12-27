@@ -34,6 +34,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
             kind: GameKind::Web,
         },
         since: at(second),
+        table: None,
     }
 }
 
@@ -563,6 +564,7 @@ impl Here {
             wanted_inside: false,
             picture: None,
             busy: false,
+            no_room: false,
             asks,
             task: None,
         };
@@ -923,4 +925,44 @@ async fn a_channels_games_are_told_by_game_in_the_order_people_sat_down() {
     assert_eq!(played(&here), [(pong.game, vec![bo])], "one seat each");
     assert!(here.client.shared.game_seats.forget());
     assert_eq!(played(&here), []);
+}
+
+// ---- the table -------------------------------------------------------------------------
+
+#[test]
+fn a_page_may_talk_at_the_table_for_as_long_as_you_are_seen_there() {
+    let (me, place) = (UserId::new(), place());
+    let table = GameTableId::new();
+    let answer = |second, table| {
+        let seat = seat(me, place, second);
+        Ok(GameSeatDto { table, ..seat })
+    };
+    let mut state = State::default();
+    state.wish(Some(place));
+    assert_eq!(state.seated(), None);
+    state.sat(me, place, answer(1, Some(table)));
+    let first = state.seated().unwrap();
+    assert_eq!((first.game, first.table), (place.game, table));
+    // The gateway's line dropped and came back: the same table all the while, and an answer
+    // that lets in who was turned away meanwhile.
+    state.connected = false;
+    assert_eq!(state.seated(), Some(first));
+    state.snapshot(me, vec![seat(me, place, 1)], true);
+    assert_eq!(state.seated(), Some(first));
+    state.sat(me, place, answer(1, Some(table)));
+    let again = state.seated().unwrap();
+    assert!(again.table == table && again != first);
+    // Kept to yourself: at once, not only when the server answered.
+    state.wish(None);
+    assert_eq!(state.seated(), None);
+    // The server ended it.
+    state.wish(Some(place));
+    state.sat(me, place, answer(2, Some(table)));
+    state.joined(me, seat(me, place, 2), true);
+    state.left(me, me, place.channel);
+    assert_eq!(state.seated(), None);
+    // One that knows no tables.
+    state.wish(Some(place));
+    state.sat(me, place, answer(3, None));
+    assert_eq!(state.seated(), None);
 }

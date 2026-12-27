@@ -157,7 +157,7 @@ impl Call {
     }
 
     async fn watch(&self, who: &Person, whose: &Person) -> Response {
-        let body = json!({ "user_id": whose.id });
+        let body = json!({ "channel_id": self.room, "user_id": whose.id });
         self.ask(who, Method::PUT, WATCHING, body).await
     }
 
@@ -169,7 +169,7 @@ impl Call {
     }
 
     async fn unwatches(&self, who: &Person, whose: &Person) {
-        let body = json!({ "user_id": whose.id });
+        let body = json!({ "channel_id": self.room, "user_id": whose.id });
         self.does(who, Method::DELETE, WATCHING, body).await;
     }
 
@@ -181,12 +181,12 @@ impl Call {
     }
 
     async fn shares_sound(&self, who: &Person, from: &str) {
-        let body = json!({ "from": from });
+        let body = json!({ "channel_id": self.room, "from": from });
         self.does(who, Method::PUT, SOUND, body).await;
     }
 
     async fn listen(&self, who: &Person, whose: &Person) -> Response {
-        let body = json!({ "user_id": whose.id });
+        let body = json!({ "channel_id": self.room, "user_id": whose.id });
         self.ask(who, Method::PUT, LISTENING, body).await
     }
 
@@ -195,6 +195,11 @@ impl Call {
             self.listen(who, whose).await.status(),
             StatusCode::NO_CONTENT
         );
+    }
+
+    /// What says no more than which call it's about.
+    fn here(&self) -> Value {
+        json!({ "channel_id": self.room })
     }
 
     async fn leaves(&self, who: &Person) {
@@ -219,12 +224,12 @@ impl Call {
             .execute(&mut *held)
             .await
             .unwrap();
-        let begins = self.ask(who, Method::PUT, path, json!({}));
+        let begins = self.ask(who, Method::PUT, path, self.here());
         let stops = async {
             while !self.reads_timeouts().await {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            self.does(who, Method::DELETE, path, json!({})).await;
+            self.does(who, Method::DELETE, path, self.here()).await;
             held.rollback().await.unwrap();
         };
         let both = async { tokio::join!(begins, stops) };
@@ -606,11 +611,12 @@ async fn a_sound_is_shared_and_listened_to_one_at_a_time(pool: PgPool) {
     let hers = now.sounds.iter().find(|s| s.user_id == alice).unwrap();
     assert_eq!((hers.from.as_deref(), hers.since), (Some("Browser"), since));
 
-    call.does(&call.kim, Method::DELETE, LISTENING, json!({}))
+    call.does(&call.kim, Method::DELETE, LISTENING, call.here())
         .await;
     assert_eq!(listeners(&call.now(), bob), Some(vec![]));
     call.listens(&call.kim, &call.bob).await;
-    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
+    call.does(&call.bob, Method::DELETE, SOUND, call.here())
+        .await;
     assert_eq!(listeners(&call.now(), bob), None);
     call.shares_sound(&call.bob, "Player").await;
     assert_eq!(listeners(&call.now(), bob), Some(vec![]), "a new one");
@@ -622,13 +628,13 @@ async fn a_programs_name_is_a_name_or_nothing(pool: PgPool) {
     let call = Call::start(pool).await;
     let long = "x".repeat(61);
     for bad in ["", "  ", &long, "Mu\nsic", "Mu\u{202e}sic", "Mu\u{200b}sic"] {
-        let body = json!({ "from": bad });
+        let body = json!({ "channel_id": call.room, "from": bad });
         let r = call.ask(&call.alice, Method::PUT, SOUND, body).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad:?}");
     }
     assert!(call.now().sounds.is_empty());
     call.shares_sound(&call.alice, &"é".repeat(60)).await;
-    let unnamed = json!({});
+    let unnamed = call.here();
     call.does(&call.bob, Method::PUT, SOUND, unnamed).await;
     let now = call.now();
     let bobs = now.sounds.iter().find(|s| s.user_id == call.bob.id);
@@ -656,8 +662,9 @@ async fn a_sound_ends_with_its_seat_and_not_with_a_mute(pool: PgPool) {
     call.does(&call.alice, Method::PUT, &path, json!({ "minutes": 60 }))
         .await;
     assert!(shares(&call, bob), "it goes on");
-    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
-    let r = call.ask(&call.bob, Method::PUT, SOUND, json!({})).await;
+    call.does(&call.bob, Method::DELETE, SOUND, call.here())
+        .await;
+    let r = call.ask(&call.bob, Method::PUT, SOUND, call.here()).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     assert!(!shares(&call, bob));
 
@@ -690,6 +697,52 @@ async fn nobody_listens_across_a_block(pool: PgPool) {
         }
         let r = call.listen(who, whose).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "either way");
+    }
+}
+
+/// Somebody can be moved while what they pressed is on its way: it was meant for the call they
+/// saw, and those in the next one learn nothing of it.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_meant_for_one_call_does_nothing_in_the_next(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let (alice, kim) = (call.alice.id, call.kim.id);
+    call.c.sit(&call.alice.token, call.other).await;
+    call.c.sit(&call.kim.token, call.other).await;
+    call.shares_screen(&call.alice).await;
+    let body = |room: ChannelId| json!({ "channel_id": room, "user_id": alice });
+    let music = |room: ChannelId| json!({ "channel_id": room, "from": "Music" });
+    call.does(&call.alice, Method::PUT, SOUND, music(call.other))
+        .await;
+    let there = || call.c.srv.state().hub.voice_company(call.other);
+    let asks = [(WATCHING, body(call.room)), (LISTENING, body(call.room))];
+    for (path, late) in asks.iter().cloned().chain([(SOUND, music(call.room))]) {
+        let r = call.ask(&call.kim, Method::PUT, path, late).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let now = there();
+    assert!(now.shares.is_empty());
+    assert_eq!(
+        (now.sounds.len(), listeners(&now, alice)),
+        (1, Some(vec![]))
+    );
+
+    // To stop is as late.
+    for path in [WATCHING, LISTENING] {
+        call.does(&call.kim, Method::PUT, path, body(call.other))
+            .await;
+    }
+    call.does(&call.kim, Method::PUT, SOUND, music(call.other))
+        .await;
+    let before = there();
+    assert_eq!(watchers(&before, alice), [kim]);
+    assert_eq!(
+        (before.sounds.len(), listeners(&before, alice)),
+        (2, Some(vec![kim]))
+    );
+    for path in [WATCHING, LISTENING, SOUND] {
+        call.does(&call.kim, Method::DELETE, path, body(call.room))
+            .await;
+        assert_eq!(there(), before, "{path}");
     }
 }
 
@@ -764,7 +817,8 @@ async fn nobody_listens_to_a_sound_that_ended_and_came_back(pool: PgPool) {
     };
     assert!(begins());
     call.listens(&call.kim, &call.bob).await;
-    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
+    call.does(&call.bob, Method::DELETE, SOUND, call.here())
+        .await;
     assert!(begins());
     assert_eq!(listeners(&call.now(), call.bob.id), Some(vec![]));
 }
@@ -805,20 +859,21 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     let (alice, bob) = (call.alice.id, call.bob.id);
 
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.unwatch_share(kim, session, later, alice);
-    let late = hub.watch_share(kim, session, first, alice);
+    hub.unwatch_share(kim, session, call.room, later, alice);
+    let late = hub.watch_share(kim, session, call.room, first, alice);
     assert_eq!(late, Err(CompanyRefused::Overtaken));
-    hub.stop_listening(kim, session, later);
-    let late = hub.listen(kim, session, first, bob);
+    hub.stop_listening(kim, session, call.room, later);
+    let late = hub.listen(kim, session, call.room, first, bob);
     assert_eq!(late, Err(CompanyRefused::Overtaken));
     assert!(call.now().shares.is_empty());
     assert_eq!(listeners(&call.now(), bob), Some(vec![]));
 
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.watch_share(kim, session, later, alice).unwrap();
-    hub.unwatch_share(kim, session, first, alice);
-    hub.listen(kim, session, later, bob).unwrap();
-    hub.stop_listening(kim, session, first);
+    hub.watch_share(kim, session, call.room, later, alice)
+        .unwrap();
+    hub.unwatch_share(kim, session, call.room, first, alice);
+    hub.listen(kim, session, call.room, later, bob).unwrap();
+    hub.stop_listening(kim, session, call.room, first);
     assert_eq!(call.now().shares[0].watchers, [kim]);
     assert_eq!(listeners(&call.now(), bob), Some(vec![kim]));
 }

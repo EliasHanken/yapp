@@ -115,9 +115,12 @@ pub enum Said {
     Now { m: Message },
     /// YAPP's part of the page missed something ([`Heard::Missed`]) and asks to come in afresh.
     Afresh,
+    /// The page listens from now on: somebody there wants to hear a table.
+    Listens,
 }
 
-/// What YAPP's part of the page posts to the window. Only what's [`Said`] goes on to the app.
+/// What YAPP's part of the page posts to the window. What's [`Said`] goes on to the app, and
+/// that it listens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Posted {
     /// A new page begins: nobody listens there yet.
@@ -139,9 +142,31 @@ pub enum Heard {
         from: Who,
         m: Message,
     },
-    /// More waited for the page than may wait: it was let go, all of it, and the page has to
-    /// come in afresh.
+    /// More waited for the page than may wait, or the line to the table was lost for a while:
+    /// what was said is gone, and the page has to come in afresh.
     Missed,
+    /// Who is at the table now. Not at one, nobody is, and there's no `me`.
+    Here {
+        me: Option<u8>,
+        /// Whose page leads, where no program does.
+        lead: Option<u8>,
+        /// Whoever has been there the longest first.
+        people: Vec<Somebody>,
+    },
+}
+
+/// Somebody at the table, as a page knows them: there's nothing else it's told.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Somebody {
+    pub seat: u8,
+    pub name: String,
+}
+
+impl fmt::Debug for Somebody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Somebody({})", self.seat)
+    }
 }
 
 /// Why something a page posted went no further. Never what it was.
@@ -183,7 +208,7 @@ impl Said {
         let fits = match &said {
             Said::Say { m, .. } => m.fits(LONGEST_SAY),
             Said::Now { m } => m.fits(LONGEST_NOW),
-            Said::Afresh => true,
+            Said::Afresh | Said::Listens => true,
         };
         fits.then_some(said).ok_or(Refused::TooLong)
     }
@@ -224,6 +249,7 @@ impl Heard {
         match self {
             Heard::Say { m, .. } | Heard::Now { m, .. } => m.fits(LONGEST_HEARD),
             Heard::Missed => true,
+            Heard::Here { .. } => self.to_line().len() <= LONGEST_HEARD_LINE,
         }
     }
 
@@ -236,7 +262,7 @@ impl Heard {
     pub fn now_from(&self) -> Option<Who> {
         match self {
             Heard::Now { from, .. } => Some(*from),
-            Heard::Say { .. } | Heard::Missed => None,
+            Heard::Say { .. } | Heard::Missed | Heard::Here { .. } => None,
         }
     }
 }
@@ -286,7 +312,8 @@ impl Allowance {
         Allowance::of(room, (words, words * ROUND_IT as f64))
     }
 
-    fn of(room: Duration, a_second: (f64, f64)) -> Allowance {
+    /// So many messages and bytes a second, for anything else.
+    pub fn of(room: Duration, a_second: (f64, f64)) -> Allowance {
         let room = room.as_secs_f64();
         Allowance {
             room,
@@ -299,20 +326,42 @@ impl Allowance {
 
     /// Whether one more of `bytes` may pass at `now`. One that may not takes nothing.
     pub fn take(&mut self, bytes: usize, now: Instant) -> bool {
+        self.wait_for(bytes, now).is_none()
+    }
+
+    /// As [`Self::take`], for whoever can wait: how long until this one may pass. `None`: it
+    /// just did.
+    pub fn wait_for(&mut self, bytes: usize, now: Instant) -> Option<Duration> {
+        let wait = self.until(bytes, now);
+        if wait.is_none() {
+            self.messages -= 1.0;
+            self.bytes -= bytes as f64;
+        }
+        wait
+    }
+
+    /// As [`Self::wait_for`], and it takes nothing: `None` if one of `bytes` may pass at `now`.
+    pub fn until(&mut self, bytes: usize, now: Instant) -> Option<Duration> {
         let since = self
             .at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         let (since, bytes) = (since.as_secs_f64(), bytes as f64);
-        self.at = Some(now);
+        // Never back: whoever asks about a moment before the last would get that time twice.
+        self.at = Some(self.at.map_or(now, |at| at.max(now)));
         let gathered = |had: f64, a_second: f64| (had + since * a_second).min(self.room * a_second);
         self.messages = gathered(self.messages, self.a_second.0);
         self.bytes = gathered(self.bytes, self.a_second.1);
-        let may = self.messages >= 1.0 && self.bytes >= bytes;
-        if may {
-            self.messages -= 1.0;
-            self.bytes -= bytes;
+        if self.messages >= 1.0 && self.bytes >= bytes {
+            return None;
         }
-        may
+        // Never for one that is larger than all the room there is: it waits for good, a little
+        // at a time.
+        let until = |has: f64, needs: f64, a_second: f64| ((needs - has) / a_second).max(0.0);
+        let messages = until(self.messages, 1.0, self.a_second.0);
+        let bytes = until(self.bytes, bytes, self.a_second.1);
+        Some(Duration::from_secs_f64(
+            messages.max(bytes).clamp(0.001, 1.0),
+        ))
     }
 }
 
@@ -412,6 +461,11 @@ mod tests {
         }
     }
 
+    fn somebody(seat: u8, name: &str) -> Somebody {
+        let name = name.to_owned();
+        Somebody { seat, name }
+    }
+
     /// A message of exactly `size` bytes.
     fn long(size: usize) -> String {
         format!("\"{}\"", "x".repeat(size - 2))
@@ -428,6 +482,7 @@ mod tests {
                 m: message(&long(LONGEST_NOW)),
             },
             Said::Afresh,
+            Said::Listens,
         ];
         for said in all {
             let line = said.to_line();
@@ -462,7 +517,7 @@ mod tests {
             "opened",
             "{}",
             "null",
-            r#""listens""#,
+            r#""begins""#,
             r#"{"say":{"to":"all"}}"#,
             r#"{"say":{"m":1}}"#,
             r#"{"say":{"to":"all","m":1,"more":2}}"#,
@@ -532,6 +587,16 @@ mod tests {
                 m: message(r#"{"at":[1,2]}"#),
             },
             Heard::Missed,
+            Heard::Here {
+                me: Some(2),
+                lead: Some(1),
+                people: vec![somebody(1, "Åsa \" \\"), somebody(2, "Bo")],
+            },
+            Heard::Here {
+                me: None,
+                lead: None,
+                people: Vec::new(),
+            },
         ];
         for heard in all {
             let line = heard.to_line();
@@ -549,6 +614,9 @@ mod tests {
             r#"{"say":{"from":"program","m":1,"more":1}}"#,
             "{\"say\":{\"from\":\"program\",\n\"m\":1}}",
             r#""afresh""#,
+            // What the server tells the app is more than a page may know.
+            r#"{"here":{"me":1,"lead":1,"people":[{"seat":1,"user_id":"7","name":"Bo"}]}}"#,
+            r#"{"here":{"lead":1,"people":[]}}"#,
         ] {
             assert_eq!(Heard::read(odd), None, "{}", odd.len());
         }
@@ -572,7 +640,15 @@ mod tests {
             from: Who::Seat(1),
             m: message(secret),
         };
-        let printed = format!("{said:?} {heard:?} {:?}", Posted::Said(said.clone()));
+        let here = Heard::Here {
+            me: Some(1),
+            lead: Some(1),
+            people: vec![somebody(1, "hunter2")],
+        };
+        let printed = format!(
+            "{said:?} {heard:?} {here:?} {:?}",
+            Posted::Said(said.clone())
+        );
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(printed.contains("Message(22 bytes)"), "{printed}");
     }
@@ -603,6 +679,27 @@ mod tests {
         assert!(allowance.take(10, start));
         assert!(!allowance.take(LONGEST_SAY, start + Duration::from_millis(100)));
         assert!(allowance.take(LONGEST_SAY, start + Duration::from_millis(600)));
+    }
+
+    #[test]
+    fn whoever_can_wait_is_told_how_long() {
+        let start = Instant::now();
+        let mut allowance = Allowance::of(Duration::from_secs(1), (10.0, 1000.0));
+        for _ in 0..10 {
+            assert_eq!(allowance.wait_for(10, start), None);
+        }
+        // The next message in a tenth of a second, and not a moment earlier.
+        let wait = allowance.wait_for(10, start).unwrap();
+        assert!((99..=101).contains(&wait.as_millis()), "{wait:?}");
+        let early = start + wait - Duration::from_millis(5);
+        assert!(allowance.wait_for(10, early).is_some());
+        assert_eq!(allowance.wait_for(10, start + wait * 2), None);
+        // Bytes the same: 800 more than there are.
+        let later = start + Duration::from_secs(10);
+        assert_eq!(allowance.wait_for(1000, later), None);
+        let wait = allowance.wait_for(800, later).unwrap();
+        assert!((799..=801).contains(&wait.as_millis()), "{wait:?}");
+        assert_eq!(allowance.wait_for(800, later + wait * 2), None);
     }
 
     #[test]

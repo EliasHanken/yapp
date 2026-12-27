@@ -69,6 +69,7 @@ impl Evening<'_> {
                 kind: game.kind,
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
+            table: None,
         }
     }
 
@@ -507,4 +508,19 @@ fn nobody_seeing_it_is_said_with_the_reason(cx: &mut TestAppContext) {
     let off = "games are turned off in this community's channels";
     let said = says(NotShown::Other(off.into())).unwrap();
     assert_eq!(said, format!("Nobody sees that you play: {off}."));
+}
+
+#[gpui::test]
+fn too_many_games_at_the_server_is_said_in_the_row(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.yours(GameNow::Open);
+    let game = e.lantern.id;
+    let mut waits = |waits: bool| {
+        e.app
+            .shell(move |s, _, _| s.client.pretend_game_waits_for_room(game, waits));
+        e.row().unwrap().0
+    };
+    let said = "You are playing Lantern. Too many games are going on. YAPP tries again soon";
+    assert_eq!(waits(true), said);
+    assert_eq!(waits(false), "You are playing Lantern. In its own window");
 }

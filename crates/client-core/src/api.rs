@@ -20,7 +20,7 @@ use yapp_domain::{
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
-use yapp_protocol::company::WatchRequest;
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -550,7 +550,16 @@ impl Api {
     }
 
     pub(crate) fn gateway_url(&self) -> Url {
-        let mut u = join(&self.base, "/v1/gateway");
+        self.socket_url("/v1/gateway")
+    }
+
+    /// Where a game's page talks to the others at its table.
+    pub(crate) fn table_url(&self) -> Url {
+        self.socket_url("/v1/games/table")
+    }
+
+    fn socket_url(&self, path: &str) -> Url {
+        let mut u = join(&self.base, path);
         // http → ws and https → wss are permitted special-scheme changes.
         let scheme = if self.base.scheme() == "https" {
             "wss"
@@ -1144,17 +1153,49 @@ impl Api {
         self.send(Method::DELETE, &path).await
     }
 
-    /// You watch the screen `user` shares (`voice.company.v1`).
-    pub(crate) async fn watch_share(&self, user: UserId) -> Result<(), ApiError> {
-        let req = WatchRequest { user_id: user };
-        self.send_json(Method::PUT, "/v1/voice/watching", &req)
+    /// You watch the screen that `req` names (`voice.company.v1`).
+    pub(crate) async fn watch_share(&self, req: &WatchRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/watching", req)
             .await
             .map(drop)
     }
 
-    pub(crate) async fn unwatch_share(&self, user: UserId) -> Result<(), ApiError> {
-        let req = WatchRequest { user_id: user };
-        self.send_json(Method::DELETE, "/v1/voice/watching", &req)
+    pub(crate) async fn unwatch_share(&self, req: &WatchRequest) -> Result<(), ApiError> {
+        self.send_json(Method::DELETE, "/v1/voice/watching", req)
+            .await
+            .map(drop)
+    }
+
+    /// You share the sound of a program without a picture (`voice.listen.v1`).
+    pub(crate) async fn share_only_sound(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/only-sound", req)
+            .await
+            .map(drop)
+    }
+
+    /// [`Api::share_only_sound`], for one that is on in the call already.
+    pub(crate) async fn only_sound_is_on(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/only-sound"));
+        self.said(on.json(req)).await
+    }
+
+    pub(crate) async fn stop_only_sound(&self, channel_id: ChannelId) -> Result<(), ApiError> {
+        let req = StopRequest { channel_id };
+        self.send_json(Method::DELETE, "/v1/voice/only-sound", &req)
+            .await
+            .map(drop)
+    }
+
+    /// You listen to the sound that `req` names, and to no other (`voice.listen.v1`).
+    pub(crate) async fn listen(&self, req: &ListenRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/listening", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn stop_listening(&self, channel_id: ChannelId) -> Result<(), ApiError> {
+        let req = StopRequest { channel_id };
+        self.send_json(Method::DELETE, "/v1/voice/listening", &req)
             .await
             .map(drop)
     }

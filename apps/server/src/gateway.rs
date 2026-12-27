@@ -65,10 +65,10 @@ enum Seat {
 }
 
 /// Counts a live gateway task for as long as it is held.
-struct TaskGauge(std::sync::Arc<AtomicUsize>);
+pub(crate) struct TaskGauge(std::sync::Arc<AtomicUsize>);
 
 impl TaskGauge {
-    fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
+    pub(crate) fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Ordering::Relaxed);
         Self(counter.clone())
     }
@@ -647,7 +647,7 @@ fn kill_code(reason: KillReason) -> u16 {
 }
 
 /// Wait until a session that ends `at` has.
-async fn expired(at: time::OffsetDateTime) {
+pub(crate) async fn expired(at: time::OffsetDateTime) {
     let left = (at - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
     tokio::time::sleep(Duration::try_from(left).unwrap_or_default()).await;
 }

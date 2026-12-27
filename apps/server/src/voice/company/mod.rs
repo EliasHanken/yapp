@@ -8,7 +8,7 @@ pub mod http;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ProgramName, SessionId, UserId};
-use yapp_protocol::company::{OnlySoundGoingOn, OnlySoundRequest};
+use yapp_protocol::company::{ListenRequest, OnlySoundGoingOn, OnlySoundRequest, WatchRequest};
 use yapp_protocol::http::RateLimitKind;
 
 use super::rights;
@@ -28,22 +28,23 @@ impl From<CompanyRefused> for AppError {
     }
 }
 
-/// `session`'s device watches the screen `sharer` shares in the call they're both in, as it
-/// asked in `turn`. Not
-/// found if there is none.
+/// `session`'s device watches the screen that `req` names, as it asked in `turn`. Not found if
+/// there is none in that call, or the device isn't in it.
 pub(super) fn watch(
     state: &AppState,
     user: UserId,
     session: SessionId,
     turn: u64,
-    sharer: UserId,
+    req: WatchRequest,
 ) -> Result<(), AppError> {
     state.limit_change(user)?;
-    Ok(state.hub.watch_share(user, session, turn, sharer)?)
+    Ok(state
+        .hub
+        .watch_share(user, session, req.channel_id, turn, req.user_id)?)
 }
 
-/// `session`'s device shares the sound of a program in the call it's in. Not found without a
-/// seat on this device; refused where `user` may not share, or not speak.
+/// `session`'s device shares the sound of a program in the call `req` names. Not found
+/// without a seat there on this device; refused where `user` may not share, or not speak.
 pub(super) async fn share_sound(
     state: &AppState,
     user: UserId,
@@ -54,8 +55,10 @@ pub(super) async fn share_sound(
     let from = req.from.as_deref().map(ProgramName::parse).transpose();
     let from = from.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     state.limit(RateLimitKind::Voice, user)?;
+    // Moved since, it was meant for those in the call before.
     let channel = (state.hub)
         .voice_seat_here(user, session)
+        .filter(|here| *here == req.channel_id)
         .ok_or(AppError::NotFound)?;
     let may = rights::seated(state, user, channel).await?;
     if !may.speak {
@@ -74,17 +77,19 @@ pub(super) async fn share_sound(
     Ok(hub.start_sound(user, session, channel, turn, from, now)?)
 }
 
-/// `session`'s device listens to the sound `sharer` shares in the call they're both in. Not
-/// found if there is none; forbidden with a block between them.
+/// `session`'s device listens to the sound that `req` names. Not found if there is none in that
+/// call, or the device isn't in it; forbidden with a block between the two.
 pub(super) fn listen(
     state: &AppState,
     user: UserId,
     session: SessionId,
     turn: u64,
-    sharer: UserId,
+    req: ListenRequest,
 ) -> Result<(), AppError> {
     state.limit_change(user)?;
-    Ok(state.hub.listen(user, session, turn, sharer)?)
+    Ok(state
+        .hub
+        .listen(user, session, req.channel_id, turn, req.user_id)?)
 }
 
 /// The sound that went on while the server restarted, as its app says: a name that isn't one

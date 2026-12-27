@@ -72,13 +72,13 @@ mod windows_power {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod tests {
+pub(crate) mod tests {
     use std::process::Command;
 
     use super::*;
 
     /// Whether macOS lists this process as keeping the screen on for `reason`.
-    fn kept_on(reason: &str) -> bool {
+    pub(crate) fn kept_on(reason: &str) -> bool {
         let listed = Command::new("/usr/bin/pmset")
             .args(["-g", "assertions"])
             .output()

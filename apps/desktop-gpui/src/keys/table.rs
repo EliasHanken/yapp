@@ -11,8 +11,8 @@ use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, image_viewer,
-    message_row, paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing,
-    terminal_screen, text_input, voice_message, watch_and_talk,
+    listen_together, message_row, paged, panels, quick_capture, search, settings, sign_in,
+    soundboard, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -418,6 +418,14 @@ pub const SOUNDS: Key = Key::new(
     || Box::new(soundboard::ToggleSounds),
 )
 .on_sheet(Sheet::Call, 7);
+/// It never shares anything.
+pub const LISTEN: Key = Key::new(
+    &["mod-shift-l"],
+    "Listen to the sound someone shares, or stop",
+    SHELL,
+    || Box::new(listen_together::ToggleListening),
+)
+.on_sheet(Sheet::Call, 8);
 
 /// A tile popped out of your call, once a click or the search gave it the keyboard
 /// (`pop_out/tile.rs`).
@@ -448,6 +456,7 @@ const IN_A_CALL: &[Key] = &[
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,
+    LISTEN,
     STAGE_NEXT,
     STAGE_MOVE,
     STAGE_BIGGER,
