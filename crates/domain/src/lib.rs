@@ -10,6 +10,7 @@ mod custom_emoji;
 mod direct;
 mod dm_safety;
 mod doc;
+mod doc_edit;
 mod file_name;
 mod forum;
 mod friends;
@@ -57,6 +58,7 @@ pub use doc::{
     DocKind, DocText, DocTitle, DocTitleError, MAX_DOC_CHARS, MAX_DOC_DEPTH, MAX_DOC_LINES,
     MAX_DOC_TITLE_CHARS, MAX_DOC_VERSIONS, MAX_DOCS,
 };
+pub use doc_edit::{DocEdit, DocEditError, DocEditPart, MAX_DOC_EDIT_PARTS, Stays, move_undo_past};
 pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use friends::{
