@@ -407,8 +407,8 @@ app that is, not whether they do. There's no switch to turn this off.
 The same goes for who shares only the sound of a program, which program, and who listens. It takes
 the right to share and to speak. After a restart that sound goes on, if the person may still share it.
 **Listen isn't a lock:** what someone shares is open to everyone in the call. An app up to 0.0.8 plays
-that sound to whoever watches the same person's screen (up to 0.0.3 even without that), and the call
-isn't told that they hear it.
+that sound to whoever watches the same person's screen (up to 0.0.3 even without that). The call
+reads whose app that is and that they may hear it, not whether they do.
 
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
