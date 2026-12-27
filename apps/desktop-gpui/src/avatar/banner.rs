@@ -197,10 +197,11 @@ impl ProfileImages {
     }
 }
 
+type Shared = HashMap<Key, (Weak<RenderImage>, Fit)>;
+
 /// The banners any part of the app has made, as `shared` has the pictures: held by whoever
 /// made them.
-static MADE: LazyLock<Mutex<HashMap<Key, (Weak<RenderImage>, Fit)>>> =
-    LazyLock::new(Mutex::default);
+static MADE: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
 
 fn shared_banner(key: &Key) -> Option<Banner> {
     let all = MADE.lock().unwrap_or_else(|p| p.into_inner());
