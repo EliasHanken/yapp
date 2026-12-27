@@ -106,6 +106,11 @@ impl Trouble {
                 "Your Mac is muted or turned all the way down, but others can still hear the program. \
                  Only Stop ends it."
             }
+            Trouble::NothingComes if cfg!(target_os = "windows") => {
+                "The others may hear nothing of it. Windows gives YAPP only silence, as it can with \
+                 a wireless headset: try another output in Windows' sound settings. It may also \
+                 just play nothing now."
+            }
             Trouble::NothingComes => {
                 "The others may hear nothing of it. YAPP may not be allowed to record sound: \
                  look in System Settings, Privacy & Security, Screen & System Audio Recording. \

@@ -572,7 +572,10 @@ fn what_keeps_it_from_being_heard_is_on_the_sign_with_the_way_out(cx: &mut TestA
     assert!(s.tree().has("Status", "The others may hear nothing of it."));
     s.o.tab_to("About what you share");
     s.o.press("enter");
-    assert!(s.says("YAPP may not be allowed to record sound"));
+    assert!(s.says(match cfg!(target_os = "windows") {
+        true => "try another output in Windows' sound settings",
+        false => "YAPP may not be allowed to record sound",
+    }));
     let mut rows = vec!["Stop sharing the sound of Player"];
     if cfg!(target_os = "macos") {
         rows.insert(0, "Open System Settings…");

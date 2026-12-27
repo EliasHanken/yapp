@@ -31,6 +31,9 @@ const NOT_HERE: &str = "Not here? Start playing in it, then look again.";
 const NEVER: &str = "Safari's sound can't be shared here.";
 /// Of macOS too: turning the computer down changes nothing for the others.
 const HOW_LOUD: &str = "How loud others hear it is set in the player, not with your Mac's volume.";
+/// Of Windows, which gives a program's sound only with that of all it started, such as a call
+/// opened from a link in a browser.
+const AND_WHAT_IT_STARTS: &str = " Programs it starts are heard too.";
 /// Said while the server hasn't told who is there, or some may not be back after a restart.
 const NOT_KNOWN: &str =
     "It isn't known yet who is in the call. Someone's old app may play it unasked.";
@@ -368,9 +371,13 @@ impl Render for SoundPickerDialog {
                 true => " The others choose whether to listen.",
                 false => "",
             };
+            let and_what_it_starts = match cfg!(target_os = "windows") {
+                true => AND_WHAT_IT_STARTS,
+                false => "",
+            };
             format!(
                 "Everything the program plays goes to {}, from all its windows and tabs.\
-                 {they_choose}",
+                 {and_what_it_starts}{they_choose}",
                 self.room.1
             )
         });
