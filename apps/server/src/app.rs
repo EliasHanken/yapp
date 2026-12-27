@@ -1097,6 +1097,24 @@ pub fn router(state: AppState) -> Router {
             post(crate::welcome::post_seen),
         )
         .route(
+            "/v1/workspaces/{id}/docs",
+            get(crate::docs::get_docs)
+                .post(crate::docs::post_doc)
+                .layer(DefaultBodyLimit::max(crate::docs::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/docs/{id}",
+            get(crate::docs::get_doc)
+                .put(crate::docs::put_doc)
+                .delete(crate::docs::delete_doc)
+                .layer(DefaultBodyLimit::max(crate::docs::MAX_BODY_BYTES)),
+        )
+        .route("/v1/docs/{id}/versions", get(crate::docs::get_versions))
+        .route(
+            "/v1/docs/{id}/versions/{version}",
+            get(crate::docs::get_version),
+        )
+        .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
         )

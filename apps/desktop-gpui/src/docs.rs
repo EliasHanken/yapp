@@ -1,0 +1,188 @@
+//! Docs in the app (`docs.v1`, docs/plans/2026-12-27-docs.md): pages of Markdown that a
+//! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them, shows
+//! one ([`reader`], from the blocks of [`markdown`]) with its history, and has the editor
+//! ([`editor`]). The shell opens links and asks before something is lost.
+//!
+//! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
+//! the page aside with what's being written in it, until you're back.
+//!
+//! On a server without docs none of it shows.
+
+mod editor;
+mod markdown;
+mod page;
+mod reader;
+#[cfg(test)]
+mod tests;
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, Role, StatefulInteractiveElement as _, Subscription, Window,
+};
+use jiff::tz::TimeZone;
+use time::OffsetDateTime;
+use yapp_protocol::docs::DocSummaryDto;
+
+pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
+pub(crate) use self::page::{
+    BackInDocs, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc, OpenDoc, PAGE_CONTEXT,
+    PreviousDoc,
+};
+use self::page::{DocsAsk, DocsPage};
+use crate::blocking::shown_name;
+use crate::confirm::{Confirmation, asks};
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::thread_summary::ago;
+use crate::ui::row::Row;
+
+/// The Docs page, from when it was first opened.
+pub(crate) struct Docs {
+    page: Entity<DocsPage>,
+    /// Something else is in the main area.
+    aside: bool,
+    _sub: Subscription,
+}
+
+/// Who saved this version, in words.
+fn who_changed(version: &DocSummaryDto) -> String {
+    match &version.changed_by {
+        Some(user) => shown_name(user).to_owned(),
+        None => "Someone".to_owned(),
+    }
+}
+
+/// "Ada, 5 min ago".
+fn who_and_when(version: &DocSummaryDto, now: OffsetDateTime, tz: &TimeZone) -> String {
+    let ms = |at: OffsetDateTime| at.unix_timestamp().saturating_mul(1000);
+    let when = ago(ms(version.changed_at), ms(now), tz);
+    format!("{}, {when}", who_changed(version))
+}
+
+impl Shell {
+    /// Whether to show docs: on a server that has them, once you're somewhere.
+    pub(crate) fn offers_docs(&self) -> bool {
+        !self.fixture && self.client.server_has_docs() && !self.workspaces.is_empty()
+    }
+
+    pub(crate) fn docs_open(&self) -> bool {
+        self.docs_page().is_some()
+    }
+
+    /// The page, while it has the main area.
+    pub(crate) fn docs_page(&self) -> Option<&Entity<DocsPage>> {
+        let docs = self.docs.as_ref().filter(|docs| !docs.aside)?;
+        Some(&docs.page)
+    }
+
+    /// Something else takes the main area.
+    pub(crate) fn close_docs(&mut self) {
+        if let Some(docs) = &mut self.docs {
+            docs.aside = true;
+        }
+    }
+
+    pub(crate) fn retheme_docs(&self, cx: &mut Context<Self>) {
+        if let Some(docs) = &self.docs {
+            let theme = self.theme;
+            docs.page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+    }
+
+    /// Your workspaces, the connection or whether this server has docs may have changed.
+    pub(crate) fn docs_changed(&mut self, cx: &mut Context<Self>) {
+        if self.docs.is_none() {
+            return;
+        }
+        // A server on an older version for a moment doesn't cost anyone what they wrote.
+        if !self.client.server_has_docs() {
+            self.close_docs();
+            return cx.notify();
+        }
+        self.tell_docs_where(cx);
+    }
+
+    fn tell_docs_where(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            let places = self.workspaces.iter().map(|w| (w.id, w.name.clone()));
+            let places = places.collect();
+            page.update(cx, |p, cx| p.set_places(places, cx));
+        }
+    }
+
+    /// Show the Docs page in the main area: its list, or what you were writing.
+    pub(crate) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.offers_docs() {
+            return;
+        }
+        if !self.docs_open() {
+            // Menus belong to what's being covered; the other pages give way.
+            self.close_menus();
+            self.close_pages();
+        }
+        match &mut self.docs {
+            Some(docs) => docs.aside = false,
+            None => {
+                let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+                let page = cx.new(|cx| DocsPage::new(rt, client, theme, cx));
+                let sub = cx.subscribe_in(&page, window, Self::docs_ask);
+                self.docs = Some(Docs {
+                    page,
+                    aside: false,
+                    _sub: sub,
+                });
+            }
+        }
+        if let Some(page) = self.docs_page().cloned() {
+            page.update(cx, |p, cx| p.opened(cx));
+            self.tell_docs_where(cx);
+            window.focus(&page.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn docs_ask(
+        &mut self,
+        page: &Entity<DocsPage>,
+        ask: &DocsAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = page.downgrade();
+        match ask {
+            DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
+            DocsAsk::Say(words) => self.show_toast(*words, None, cx),
+            DocsAsk::Discard => {
+                let sure = Confirmation::new(asks::discard_doc(), cx, move |_, window, cx| {
+                    let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
+                })
+                .or_stay("Keep writing");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::Delete(doc) => {
+                let place = self.workspaces.iter().find(|w| w.id == doc.workspace_id);
+                let place = place.map_or("the workspace", |w| &w.name);
+                let (ask, id) = (asks::delete_doc(&doc.title, place), doc.id);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.delete(id, cx));
+                });
+                self.ask(sure, window, cx);
+            }
+        }
+    }
+
+    pub(crate) fn render_docs_place(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let open = self.docs_open();
+        let tint = if open { t.colors.text } else { t.colors.muted };
+        Row::new("open-docs", "Docs")
+            .lead(icon(Icon::Book, t.layout.icon, tint))
+            .selected(open)
+            .build(&t)
+            .role(Role::Button)
+            .aria_label("Docs")
+            .debug_selector(|| "open-docs".to_owned())
+            .on_click(cx.listener(|this, _, window, cx| this.open_docs(window, cx)))
+            .into_any_element()
+    }
+}

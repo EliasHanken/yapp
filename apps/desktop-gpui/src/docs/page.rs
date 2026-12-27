@@ -1,0 +1,583 @@
+//! The Docs page: the docs of every workspace you're in, under its name. ↑ ↓ Home End move,
+//! Enter opens one, inside this page ("‹ Docs › House rules"), and from there its history
+//! and the versions in it. Escape and the back key lead back a step at a time.
+//!
+//! Those who may write also get New doc, Edit, Delete and Restore. Whether you may is what
+//! the server said with the list. How it's drawn is in [`view`].
+
+mod view;
+
+use gpui::{
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    ScrollHandle, SharedString, Subscription, Task, Window, actions,
+};
+use jiff::tz::TimeZone;
+use yapp_client_core::{ClientError, ClientHandle, DocSaved};
+use yapp_domain::{DocId, WorkspaceId};
+use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
+
+use super::editor::{DocEditor, EditorEvent, Subject};
+use super::reader::Reader;
+use crate::job::Answer;
+use crate::remote::Remote;
+use crate::theme::Theme;
+
+pub(crate) const LIST_CONTEXT: &str = "Docs";
+pub(crate) const PAGE_CONTEXT: &str = "DocsPage";
+
+actions!(
+    yapp_docs,
+    [
+        NextDoc,
+        PreviousDoc,
+        FirstDoc,
+        LastDoc,
+        OpenDoc,
+        CopyFromDoc,
+        BackInDocs
+    ]
+);
+
+/// What the page asks of the shell.
+pub(crate) enum DocsAsk {
+    OpenLink(SharedString, SharedString),
+    /// Ask first, then [`DocsPage::delete`].
+    Delete(Box<DocSummaryDto>),
+    /// Ask first, then [`DocsPage::stop_writing`].
+    Discard,
+    Say(&'static str),
+}
+
+impl EventEmitter<DocsAsk> for DocsPage {}
+
+/// A workspace with its docs.
+struct Place {
+    id: WorkspaceId,
+    name: String,
+    docs: Remote<DocsResponse>,
+    _load: Option<Task<()>>,
+}
+
+impl Place {
+    fn docs(&self) -> &[DocSummaryDto] {
+        self.docs.loaded().map_or(&[], |all| &all.docs)
+    }
+
+    fn may_write(&self) -> bool {
+        self.docs.loaded().is_some_and(|all| all.may_write)
+    }
+}
+
+/// One version of a doc, read.
+struct Text {
+    doc: DocDto,
+    reader: Reader,
+}
+
+/// What of the open doc is shown.
+enum Part {
+    /// Its newest version.
+    Newest,
+    /// The kept versions, and the one the keys are on.
+    History,
+    /// An older one, from its history.
+    Old(DocSummaryDto),
+}
+
+/// The doc open inside the page.
+struct Inside {
+    /// As the list, or the last answer, had it.
+    about: DocSummaryDto,
+    part: Part,
+    /// Of the newest version, or the older one.
+    text: Remote<Text>,
+    versions: Remote<Vec<DocSummaryDto>>,
+    /// Where the keys are in the history.
+    at: usize,
+    _load: Option<Task<()>>,
+}
+
+pub(crate) struct DocsPage {
+    theme: Theme,
+    rt: crate::job::Jobs,
+    client: ClientHandle,
+    tz: TimeZone,
+    places: Vec<Place>,
+    /// The doc the keys are on in the list.
+    cursor: Option<DocId>,
+    inside: Option<Inside>,
+    /// Over what's inside, or over the list.
+    writing: Option<(Entity<DocEditor>, Subscription)>,
+    /// A delete or a restore on its way.
+    asking: Option<Task<()>>,
+    went_wrong: Option<String>,
+    scope: FocusHandle,
+    /// The list, also of versions.
+    rows: FocusHandle,
+    /// The text, which scrolls with the keys.
+    reading: FocusHandle,
+    back: FocusHandle,
+    /// The view changed under the keys: they go to where they belong in it.
+    refocus: bool,
+    list_scroll: ScrollHandle,
+    text_scroll: ScrollHandle,
+}
+
+impl Focusable for DocsPage {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match (&self.writing, &self.inside) {
+            (Some((editor, _)), _) => editor.focus_handle(cx),
+            (None, Some(inside)) if !matches!(inside.part, Part::History) => self.reading.clone(),
+            _ => self.rows.clone(),
+        }
+    }
+}
+
+impl DocsPage {
+    pub(crate) fn new(
+        rt: crate::job::Jobs,
+        client: ClientHandle,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        DocsPage {
+            theme,
+            rt,
+            client,
+            tz: TimeZone::system(),
+            places: Vec::new(),
+            cursor: None,
+            inside: None,
+            writing: None,
+            asking: None,
+            went_wrong: None,
+            scope: cx.focus_handle(),
+            rows: cx.focus_handle().tab_stop(true),
+            reading: cx.focus_handle().tab_stop(true),
+            back: cx.focus_handle().tab_stop(true),
+            refocus: false,
+            list_scroll: ScrollHandle::new(),
+            text_scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        if let Some((editor, _)) = &self.writing {
+            editor.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        cx.notify();
+    }
+
+    /// Docs was chosen in the sidebar: the list, as it is now, unless something is being
+    /// written.
+    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+        if self.writing.is_none() {
+            (self.inside, self.went_wrong) = (None, None);
+        }
+        for ix in 0..self.places.len() {
+            self.load_place(ix, cx);
+        }
+        cx.notify();
+    }
+
+    /// The workspaces you're in: new ones, and those that couldn't be loaded, are asked for.
+    pub(crate) fn set_places(
+        &mut self,
+        places: Vec<(WorkspaceId, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut before = std::mem::take(&mut self.places);
+        for (id, name) in places {
+            let known = before.iter().position(|p| p.id == id);
+            let (place, load) = match known.map(|at| before.swap_remove(at)) {
+                Some(place) => {
+                    let failed = matches!(place.docs, Remote::Failed(_));
+                    (Place { name, ..place }, failed)
+                }
+                None => {
+                    let docs = Remote::Loading;
+                    let _load = None;
+                    let place = Place {
+                        id,
+                        name,
+                        docs,
+                        _load,
+                    };
+                    (place, true)
+                }
+            };
+            self.places.push(place);
+            if load {
+                self.load_place(self.places.len() - 1, cx);
+            }
+        }
+        self.keep_cursor();
+        cx.notify();
+    }
+
+    fn load_place(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(place) = self.places.get_mut(ix) else {
+            return;
+        };
+        let (client, id) = (self.client.clone(), place.id);
+        let job = self.rt.spawn(async move { client.docs(id).await });
+        if !matches!(place.docs, Remote::Loaded(_)) {
+            place.docs = Remote::Loading;
+        }
+        place._load = Some(cx.spawn(async move |this, cx| {
+            let docs = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(place) = this.places.iter_mut().find(|p| p.id == id) {
+                    place.docs = docs;
+                    this.keep_cursor();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(ix) = self.places.iter().position(|p| p.id == workspace) {
+            self.load_place(ix, cx);
+        }
+    }
+
+    /// Every doc listed, in the order it is.
+    fn listed(&self) -> impl Iterator<Item = &DocSummaryDto> {
+        self.places.iter().flat_map(Place::docs)
+    }
+
+    /// The keys are on a doc that's listed.
+    fn keep_cursor(&mut self) {
+        if !self.listed().any(|d| Some(d.id) == self.cursor) {
+            let first = self.listed().next().map(|d| d.id);
+            self.cursor = first;
+        }
+    }
+
+    fn may_write_in(&self, workspace: WorkspaceId) -> bool {
+        let mut places = self.places.iter();
+        places.any(|p| p.id == workspace && p.may_write())
+    }
+
+    fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
+        if let Some(inside) = &mut self.inside {
+            let count = inside.versions.loaded().map_or(0, Vec::len);
+            if let Some(last) = count.checked_sub(1) {
+                inside.at = to(inside.at, last).min(last);
+            }
+        } else {
+            let all: Vec<DocId> = self.listed().map(|d| d.id).collect();
+            if let Some(last) = all.len().checked_sub(1) {
+                let at = all.iter().position(|id| Some(*id) == self.cursor);
+                self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_at_keys(&mut self, cx: &mut Context<Self>) {
+        match &self.inside {
+            Some(inside) => {
+                let version = inside.versions.loaded().and_then(|all| all.get(inside.at));
+                if let Some(version) = version.cloned() {
+                    self.open_version(version, cx);
+                }
+            }
+            None => {
+                let at_keys = self.listed().find(|d| Some(d.id) == self.cursor);
+                if let Some(doc) = at_keys.cloned() {
+                    self.open(doc, cx);
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        self.cursor = Some(doc.id);
+        self.inside = Some(Inside {
+            about: doc,
+            part: Part::Newest,
+            text: Remote::Loading,
+            versions: Remote::Loading,
+            at: 0,
+            _load: None,
+        });
+        self.load_text(cx);
+        self.turned(cx);
+    }
+
+    /// Something else is shown: it starts at its top, and the keys go there.
+    fn turned(&mut self, cx: &mut Context<Self>) {
+        (self.refocus, self.went_wrong) = (true, None);
+        self.text_scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    /// Ask for the text of what's shown inside.
+    fn load_text(&mut self, cx: &mut Context<Self>) {
+        let Some(inside) = &mut self.inside else {
+            return;
+        };
+        let old = match &inside.part {
+            Part::Newest => None,
+            Part::Old(version) => Some(version.version),
+            Part::History => return,
+        };
+        let (client, doc) = (self.client.clone(), inside.about.id);
+        let job = self.rt.spawn(async move {
+            match old {
+                Some(version) => client.doc_version(doc, version).await,
+                None => client.doc(doc).await,
+            }
+        });
+        inside.text = Remote::Loading;
+        inside._load = Some(cx.spawn(async move |this, cx| {
+            let doc = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                let Some(inside) = &mut this.inside else {
+                    return;
+                };
+                inside.text = match doc {
+                    Remote::Loaded(doc) => {
+                        if matches!(inside.part, Part::Newest) {
+                            inside.about = doc.summary.clone();
+                        }
+                        let reader = Reader::new(&doc.text);
+                        Remote::Loaded(Text { doc, reader })
+                    }
+                    Remote::Failed(why) => Remote::Failed(why),
+                    Remote::Loading => Remote::Loading,
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn open_history(&mut self, cx: &mut Context<Self>) {
+        let Some(inside) = &mut self.inside else {
+            return;
+        };
+        (inside.part, inside.at) = (Part::History, 0);
+        self.load_versions(cx);
+        self.turned(cx);
+    }
+
+    fn load_versions(&mut self, cx: &mut Context<Self>) {
+        let Some(inside) = &mut self.inside else {
+            return;
+        };
+        let (client, doc) = (self.client.clone(), inside.about.id);
+        let job = self.rt.spawn(async move { client.doc_versions(doc).await });
+        inside.versions = Remote::Loading;
+        inside._load = Some(cx.spawn(async move |this, cx| {
+            let versions = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(inside) = &mut this.inside {
+                    inside.versions = versions;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Open `version` of the open doc. The newest is the doc itself.
+    fn open_version(&mut self, version: DocSummaryDto, cx: &mut Context<Self>) {
+        let Some(inside) = &mut self.inside else {
+            return;
+        };
+        let versions = inside.versions.loaded();
+        let newest = versions.and_then(|all| all.first()).map(|v| v.version);
+        inside.part = match newest == Some(version.version) {
+            true => Part::Newest,
+            false => Part::Old(version),
+        };
+        self.load_text(cx);
+        self.turned(cx);
+    }
+
+    /// Try again what couldn't be loaded.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        match self.inside.as_ref().map(|i| &i.part) {
+            Some(Part::History) => self.load_versions(cx),
+            Some(_) => self.load_text(cx),
+            None => {
+                for ix in 0..self.places.len() {
+                    if matches!(self.places[ix].docs, Remote::Failed(_)) {
+                        self.load_place(ix, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn write(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
+        let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+        let editor = cx.new(|cx| DocEditor::new(rt, client, theme, subject, window, cx));
+        let sub = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
+            EditorEvent::Saved(doc) => this.saved(doc, cx),
+            EditorEvent::Leave => {
+                this.go_back(window, cx);
+            }
+            EditorEvent::Link(text, address) => {
+                cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
+            }
+        });
+        self.writing = Some((editor, sub));
+        self.turned(cx);
+    }
+
+    /// Write on the open doc, as it's shown.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.inside.as_ref().and_then(|i| i.text.loaded());
+        if let Some(text) = text {
+            let subject = Subject::Change(Box::new(text.doc.clone()));
+            self.write(subject, window, cx);
+        }
+    }
+
+    /// `doc` is what the server has now: show it.
+    fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
+        self.writing = None;
+        self.cursor = Some(doc.summary.id);
+        self.inside = Some(Inside {
+            about: doc.summary.clone(),
+            part: Part::Newest,
+            text: Remote::Loaded(Text {
+                doc: doc.clone(),
+                reader: Reader::new(&doc.text),
+            }),
+            versions: Remote::Loading,
+            at: 0,
+            _load: None,
+        });
+        self.reload(doc.summary.workspace_id, cx);
+        self.turned(cx);
+    }
+
+    /// Leave the editor, with what's in it.
+    pub(crate) fn stop_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.writing = None;
+        self.turned(cx);
+        window.focus(&self.focus_handle(cx), cx);
+    }
+
+    /// Back a step. Says whether there was one.
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((editor, _)) = &self.writing {
+            match editor.read(cx).has_unsaved(cx) {
+                true => cx.emit(DocsAsk::Discard),
+                false => self.stop_writing(window, cx),
+            }
+            return true;
+        }
+        let Some(inside) = &mut self.inside else {
+            return false;
+        };
+        match inside.part {
+            Part::Old(_) => inside.part = Part::History,
+            Part::History => {
+                inside.part = Part::Newest;
+                self.load_text(cx);
+            }
+            Part::Newest => self.inside = None,
+        }
+        self.turned(cx);
+        window.focus(&self.focus_handle(cx), cx);
+        true
+    }
+
+    fn copy_as_markdown(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.inside.as_ref().and_then(|i| i.text.loaded()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.doc.text.clone()));
+            cx.emit(DocsAsk::Say("Copied as Markdown."));
+        }
+    }
+
+    /// Copy what's selected of the text. Says whether something was.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let selected = match (&self.writing, &self.inside) {
+            (Some((editor, _)), _) => editor.read(cx).selection(),
+            (None, Some(inside)) => (inside.text.loaded()).and_then(|text| text.reader.selection()),
+            (None, None) => None,
+        };
+        let Some(selected) = selected.map(str::to_owned) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        true
+    }
+
+    /// Delete `doc`: whoever calls this asked first.
+    pub(crate) fn delete(&mut self, doc: DocId, cx: &mut Context<Self>) {
+        if self.asking.is_some() {
+            return;
+        }
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.delete_doc(doc).await });
+        self.carry_out(job, cx, move |this, (), cx| {
+            let gone = this.inside.take_if(|i| i.about.id == doc);
+            if let Some(gone) = gone {
+                this.turned(cx);
+                this.reload(gone.about.workspace_id, cx);
+            }
+            cx.emit(DocsAsk::Say("The doc is deleted."));
+        });
+    }
+
+    /// Make the older version that's shown the newest: it's saved again, so what was newest
+    /// stays in the history.
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let Some(inside) = self.inside.as_ref().filter(|_| self.asking.is_none()) else {
+            return;
+        };
+        let newest = inside.versions.loaded().and_then(|all| all.first());
+        let (Some(text), Some(newest)) = (inside.text.loaded(), newest) else {
+            return;
+        };
+        let (client, old, on) = (self.client.clone(), text.doc.clone(), newest.version);
+        let job = self.rt.spawn(async move {
+            let (id, title) = (old.summary.id, &old.summary.title);
+            client.save_doc(id, on, title, &old.text).await
+        });
+        self.carry_out(job, cx, |this, saved, cx| match saved {
+            DocSaved::Saved(doc) => {
+                this.saved(&doc, cx);
+                cx.emit(DocsAsk::Say("Restored. What it replaced is in History."));
+            }
+            DocSaved::ChangedMeanwhile => {
+                this.open_history(cx);
+                this.went_wrong = Some(
+                    "Not restored: someone saved this doc meanwhile. Their version is at the \
+                     top now."
+                        .to_owned(),
+                );
+            }
+        });
+    }
+
+    /// Wait for `job`, one at a time, then do `then` with what came of it or say why not.
+    fn carry_out<T: 'static>(
+        &mut self,
+        job: Answer<Result<T, ClientError>>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        self.went_wrong = None;
+        self.asking = Some(cx.spawn(async move |this, cx| {
+            let result = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                this.asking = None;
+                match result {
+                    Remote::Loaded(done) => then(this, done, cx),
+                    Remote::Failed(why) => this.went_wrong = Some(why),
+                    Remote::Loading => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}

@@ -83,6 +83,10 @@ id_type!(
     SectionId
 );
 id_type!(
+    /// One of a workspace's docs, the same in every version of it.
+    DocId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );

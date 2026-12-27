@@ -367,6 +367,10 @@ pub const VOICE_COMPANY: &str = "voice.company.v1";
 /// without it has no such routes; an app without it is answered as on an unknown route.
 pub const VOICE_LISTEN: &str = "voice.listen.v1";
 
+/// A workspace's docs ([`crate::docs`]): their routes under `/v1/workspaces/{id}/docs` and
+/// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
+pub const DOCS: &str = "docs.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -434,6 +438,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_COMPANY,
     VOICE_LISTEN,
     GAMES_TABLE,
+    DOCS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

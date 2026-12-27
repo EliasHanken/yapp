@@ -38,6 +38,7 @@ mod direct_calls;
 mod directory;
 mod dm_requests;
 mod dms;
+mod docs;
 mod editing;
 mod events;
 mod files_and_links;

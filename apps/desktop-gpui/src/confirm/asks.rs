@@ -87,6 +87,25 @@ pub fn cancel_event(name: &str) -> Ask {
     }
 }
 
+pub fn delete_doc(title: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Delete {title}?"),
+        detail: format!(
+            "Everyone in {workspace} loses it, with its history. It can’t be brought back."
+        ),
+        action: "Delete",
+    }
+}
+
+/// Before leaving a doc that's being written.
+pub fn discard_doc() -> Ask {
+    Ask {
+        title: "Discard what you wrote?".into(),
+        detail: "It isn’t saved, and it can’t be brought back.".into(),
+        action: "Discard",
+    }
+}
+
 pub fn leave_workspace(workspace: &str) -> Ask {
     Ask {
         title: format!("Leave {workspace}?"),

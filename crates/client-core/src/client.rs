@@ -1040,6 +1040,7 @@ impl ClientHandle {
             server_profile_extras: Default::default(),
             extras: Default::default(),
             server_welcome: Default::default(),
+            server_docs: Default::default(),
             server_two_factor: Default::default(),
             passkeys,
             server_webhooks: Default::default(),

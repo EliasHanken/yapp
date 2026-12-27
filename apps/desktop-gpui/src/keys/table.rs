@@ -10,9 +10,9 @@ use crate::ui::way_back::GoBack;
 use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
-    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, image_viewer,
-    listen_together, message_row, paged, panels, quick_capture, search, settings, sign_in,
-    soundboard, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
+    composer_palette, confirm, dm_requests, docs, dropdown, emoji_picker, form, gif_shelf,
+    image_viewer, listen_together, message_row, paged, panels, quick_capture, search, settings,
+    sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -824,6 +824,10 @@ const fn in_events(keys: &'static [&'static str], does: &'static str, action: su
     Key::new(keys, does, channel_events::LIST_CONTEXT, action)
 }
 
+const fn in_docs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, docs::LIST_CONTEXT, action)
+}
+
 /// A chart on a panel.
 const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, panels::CHART_CONTEXT, action)
@@ -938,6 +942,26 @@ const USUAL_IN_LISTS: &[Key] = &[
         channel_events::PAGE_CONTEXT,
         || Box::new(channel_events::BackToEvents),
     ),
+    in_docs(&["up"], "Up", || Box::new(docs::PreviousDoc)).goes_on(),
+    in_docs(&["down"], "Down", || Box::new(docs::NextDoc)).goes_on(),
+    in_docs(&["home"], "The first", || Box::new(docs::FirstDoc)).goes_on(),
+    in_docs(&["end"], "The last", || Box::new(docs::LastDoc)).goes_on(),
+    in_docs(&["enter"], "Open it", || Box::new(docs::OpenDoc)),
+    Key::new(
+        &["escape"],
+        "Back a step, in Docs",
+        docs::PAGE_CONTEXT,
+        || Box::new(docs::BackInDocs),
+    ),
+    Key::new(
+        &["mod-c"],
+        "Copy what’s selected, in Docs",
+        docs::PAGE_CONTEXT,
+        || Box::new(docs::CopyFromDoc),
+    ),
+    Key::new(&["mod-s"], "Save the doc", docs::EDITOR_CONTEXT, || {
+        Box::new(docs::SaveDoc)
+    }),
     in_chart(&["left"], "The step before", || {
         Box::new(panels::StepBefore)
     })

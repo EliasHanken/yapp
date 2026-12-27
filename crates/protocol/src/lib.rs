@@ -26,6 +26,7 @@ pub mod company;
 pub mod crash;
 pub mod direct_calls;
 pub mod dm_requests;
+pub mod docs;
 pub mod events;
 pub mod forum;
 pub mod forward;

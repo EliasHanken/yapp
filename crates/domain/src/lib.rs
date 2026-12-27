@@ -9,6 +9,7 @@ pub mod command_option;
 mod custom_emoji;
 mod direct;
 mod dm_safety;
+mod doc;
 mod file_name;
 mod forum;
 mod friends;
@@ -52,6 +53,10 @@ pub use custom_emoji::{
 };
 pub use direct::DirectConnections;
 pub use dm_safety::{DmFrom, DmRequest};
+pub use doc::{
+    DocText, DocTitle, DocTitleError, MAX_DOC_CHARS, MAX_DOC_LINES, MAX_DOC_TITLE_CHARS,
+    MAX_DOC_VERSIONS, MAX_DOCS,
+};
 pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use friends::{
@@ -64,10 +69,10 @@ pub use game::{
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
-    DeliveryId, FriendRequestId, GameId, GameTableId, HeldMessageId, IdParseError, InstallationId,
-    InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId,
-    RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
-    StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
+    DeliveryId, DocId, FriendRequestId, GameId, GameTableId, HeldMessageId, IdParseError,
+    InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId,
+    ProfileImageId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId,
+    SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{

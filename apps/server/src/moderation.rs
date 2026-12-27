@@ -108,6 +108,9 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::PanelLinesClosed => "panel_lines_closed",
         AuditAction::GamesEnabled => "games_enabled",
         AuditAction::GamesDisabled => "games_disabled",
+        AuditAction::DocAdded => "doc_added",
+        AuditAction::DocChanged => "doc_changed",
+        AuditAction::DocDeleted => "doc_deleted",
         AuditAction::Unknown => "unknown",
     }
 }

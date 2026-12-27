@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::GAMES_TABLE),
+        Some(&yapp_protocol::version::DOCS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4165,6 +4165,74 @@ fn golden_soundboard() {
     );
     assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":"a","x":1}"#).is_err());
     assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":" "}"#).is_err());
+}
+
+#[test]
+fn golden_docs() {
+    use yapp_domain::DocId;
+    use yapp_protocol::docs::{
+        DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
+    };
+    let summary = DocSummaryDto {
+        id: DocId::from_uuid(uid(9)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        title: "House rules".into(),
+        version: 2,
+        changed_by: Some(user()),
+        changed_at: datetime!(2026-12-27 10:00:00 UTC),
+    };
+    let first = DocSummaryDto {
+        version: 1,
+        changed_by: None,
+        ..summary.clone()
+    };
+    check(
+        "docs",
+        &DocsResponse {
+            docs: vec![summary.clone()],
+            may_write: true,
+        },
+    );
+    check(
+        "doc_versions",
+        &DocVersionsResponse {
+            versions: vec![summary.clone(), first],
+        },
+    );
+    let text = "# House rules\n\n- Be kind".to_owned();
+    check(
+        "doc",
+        &DocDto {
+            summary,
+            text: text.clone(),
+        },
+    );
+    let title = "House rules".to_owned();
+    check(
+        "new_doc_request",
+        &NewDocRequest {
+            title: title.clone(),
+            text: text.clone(),
+        },
+    );
+    check(
+        "save_doc_request",
+        &SaveDocRequest {
+            title,
+            text,
+            version: 1,
+        },
+    );
+    check(
+        "audit_actions_docs",
+        &[
+            AuditAction::DocAdded,
+            AuditAction::DocChanged,
+            AuditAction::DocDeleted,
+        ],
+    );
+    assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());
+    assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","x":1}"#).is_err());
 }
 
 #[test]

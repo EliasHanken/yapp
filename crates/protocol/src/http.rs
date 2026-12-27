@@ -1566,6 +1566,11 @@ pub enum AuditAction {
     /// (`games.together.v1`).
     GamesEnabled,
     GamesDisabled,
+    /// A doc was made, changed or deleted (`docs.v1`); `detail` is its title, or both after a
+    /// new one ("Rules to House rules"). Never its text.
+    DocAdded,
+    DocChanged,
+    DocDeleted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

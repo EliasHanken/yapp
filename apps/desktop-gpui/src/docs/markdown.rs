@@ -1,0 +1,271 @@
+//! A doc's Markdown, read into the blocks the page draws: headings, points, numbered and
+//! ticked items, quotes, code, lines and paragraphs. What's in a line (bold, italic, code,
+//! links) is read as in a message (`client_core::format`).
+//!
+//! Anything else is shown as it's written: tables, pictures, and HTML, which never runs.
+//! Unlike most Markdown, a line break is one, as it is in a message.
+
+use yapp_client_core::format::code_blocks;
+
+/// How far in an item may stand: deeper ones stand there too.
+const DEEPEST: usize = 5;
+
+/// What an item starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// `- `, `* ` or `+ `.
+    Point,
+    /// `3. ` or `3) `.
+    Number(u32),
+    /// `- [ ] `, or `- [x] ` when ticked.
+    Tick(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `# ` to `###### `: 1 is the largest.
+    Heading(u8),
+    Item {
+        depth: usize,
+        mark: Mark,
+    },
+    Quote,
+    Code,
+    /// `---`: a line across, without a text.
+    Line,
+    Paragraph,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Block {
+    pub(crate) kind: Kind,
+    /// Without what made it this kind; what's in a line is still marked up.
+    pub(crate) text: String,
+    /// The language named after a code block's fence.
+    pub(crate) language: Option<String>,
+}
+
+impl Block {
+    fn new(kind: Kind, text: &str) -> Block {
+        Block {
+            kind,
+            text: text.to_owned(),
+            language: None,
+        }
+    }
+
+    fn goes_on(&mut self, line: &str) {
+        self.text.push('\n');
+        self.text.push_str(line);
+    }
+}
+
+/// The blocks of `markdown`, in order.
+pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    // How far in each list the next line may belong to stands.
+    let mut indents: Vec<usize> = Vec::new();
+    // Whether the last block can take the next line.
+    let mut open = false;
+    let mut code = code_blocks(markdown).into_iter().peekable();
+    let mut in_code_until = 0;
+    let mut start = 0;
+    for line in markdown.split('\n') {
+        let at = start;
+        start += line.len() + 1;
+        if at < in_code_until {
+            continue;
+        }
+        if let Some(b) = code.next_if(|b| b.range.contains(&at)) {
+            in_code_until = b.range.end;
+            out.push(Block {
+                kind: Kind::Code,
+                text: markdown[b.body].to_owned(),
+                language: b.language.map(|l| markdown[l].to_owned()),
+            });
+            (open, indents) = (false, Vec::new());
+            continue;
+        }
+        let words = line.trim();
+        if words.is_empty() {
+            open = false;
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if is_line_across(words) {
+            out.push(Block::new(Kind::Line, ""));
+            (open, indents) = (false, Vec::new());
+        } else if let Some((level, text)) = heading(words) {
+            out.push(Block::new(Kind::Heading(level), text));
+            (open, indents) = (false, Vec::new());
+        } else if let Some((mark, text)) = item(words) {
+            while indents.last().is_some_and(|i| *i > indent) {
+                indents.pop();
+            }
+            if indents.last() != Some(&indent) {
+                indents.push(indent);
+            }
+            let depth = (indents.len() - 1).min(DEEPEST);
+            out.push(Block::new(Kind::Item { depth, mark }, text));
+            open = true;
+        } else if let Some(text) = words.strip_prefix('>') {
+            let text = text.trim_start();
+            match out.last_mut() {
+                Some(last) if open && last.kind == Kind::Quote => last.goes_on(text),
+                _ => out.push(Block::new(Kind::Quote, text)),
+            }
+            (open, indents) = (true, Vec::new());
+        } else {
+            match out.last_mut() {
+                Some(last) if open && takes(last.kind, indent) => last.goes_on(words),
+                _ => {
+                    out.push(Block::new(Kind::Paragraph, words));
+                    indents.clear();
+                }
+            }
+            open = true;
+        }
+    }
+    out
+}
+
+/// Whether a line of words that stands `indent` in goes on with the block of `kind` over it.
+fn takes(kind: Kind, indent: usize) -> bool {
+    match kind {
+        Kind::Paragraph => true,
+        Kind::Item { .. } => indent > 0,
+        Kind::Heading(_) | Kind::Quote | Kind::Code | Kind::Line => false,
+    }
+}
+
+/// `---`, `***` or `___`, also with spaces between or more of them.
+fn is_line_across(words: &str) -> bool {
+    ['-', '*', '_'].iter().any(|mark| {
+        words.chars().all(|c| c == *mark || c == ' ') && words.matches(*mark).count() >= 3
+    })
+}
+
+/// A heading's level and words. `#general` is a channel, not one.
+fn heading(words: &str) -> Option<(u8, &str)> {
+    let text = words.trim_start_matches('#');
+    let level = u8::try_from(words.len() - text.len()).ok()?;
+    let text = text.strip_prefix(' ')?.trim();
+    (1..=6).contains(&level).then_some((level, text))
+}
+
+fn item(words: &str) -> Option<(Mark, &str)> {
+    let point = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|m| words.strip_prefix(m));
+    if let Some(text) = point {
+        let text = text.trim_start();
+        let ticked = |mark: &str| text.strip_prefix(mark).map(str::trim_start);
+        return Some(match (ticked("[ ] "), ticked("[x] ").or(ticked("[X] "))) {
+            (Some(text), _) => (Mark::Tick(false), text),
+            (None, Some(text)) => (Mark::Tick(true), text),
+            (None, None) => (Mark::Point, text),
+        });
+    }
+    let digits = words.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, rest) = words.split_at(digits);
+    let text = rest.strip_prefix(". ").or(rest.strip_prefix(") "))?;
+    // Longer than any list: a phone number, say.
+    let number = number.parse().ok().filter(|_| digits <= 4)?;
+    Some((Mark::Number(number), text.trim_start()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(markdown: &str) -> Vec<(Kind, String)> {
+        let blocks = blocks(markdown).into_iter();
+        blocks.map(|b| (b.kind, b.text)).collect()
+    }
+
+    fn point(depth: usize, text: &str) -> (Kind, String) {
+        let mark = Mark::Point;
+        (Kind::Item { depth, mark }, text.to_owned())
+    }
+
+    fn words(text: &str) -> (Kind, String) {
+        (Kind::Paragraph, text.to_owned())
+    }
+
+    #[test]
+    fn headings_need_a_space_so_a_channel_isnt_one() {
+        assert_eq!(
+            read("# Rules\n### Small\n#general is a channel\n####### seven"),
+            [
+                (Kind::Heading(1), "Rules".to_owned()),
+                (Kind::Heading(3), "Small".to_owned()),
+                words("#general is a channel\n####### seven"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_break_stays_and_a_blank_line_parts_paragraphs() {
+        assert_eq!(
+            read("one\ntwo\n\nthree"),
+            [words("one\ntwo"), words("three")]
+        );
+        assert_eq!(read("\n \n"), []);
+    }
+
+    #[test]
+    fn items_stand_as_far_in_as_they_are_written() {
+        assert_eq!(
+            read("- a\n  - b\n      - c\n  more of c?\n- d\n\n- e\nafter"),
+            [
+                point(0, "a"),
+                point(1, "b"),
+                point(2, "c\nmore of c?"),
+                point(0, "d"),
+                point(0, "e"),
+                words("after"),
+            ]
+        );
+        let deep: Vec<String> = (0..20).map(|i| format!("{}- x", " ".repeat(i))).collect();
+        assert_eq!(read(&deep.join("\n")).last(), Some(&point(DEEPEST, "x")));
+    }
+
+    #[test]
+    fn items_are_ticked_and_numbered() {
+        let kinds: Vec<Kind> = read("- [ ] a\n- [x] b\n1. c\n2) d\n47123456. e")
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        let item = |mark| Kind::Item { depth: 0, mark };
+        assert_eq!(
+            kinds,
+            [
+                item(Mark::Tick(false)),
+                item(Mark::Tick(true)),
+                item(Mark::Number(1)),
+                item(Mark::Number(2)),
+                Kind::Paragraph,
+            ]
+        );
+    }
+
+    #[test]
+    fn whats_in_a_code_block_is_code_whatever_it_looks_like() {
+        let read =
+            blocks("Do:\n```sh\n# not a heading\n\n- nor an item\n```\n> said\n> twice\n---");
+        let kinds: Vec<Kind> = read.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::Paragraph, Kind::Code, Kind::Quote, Kind::Line]
+        );
+        assert_eq!(read[1].text, "# not a heading\n\n- nor an item");
+        assert_eq!(read[1].language.as_deref(), Some("sh"));
+        assert_eq!(read[2].text, "said\ntwice");
+    }
+
+    #[test]
+    fn html_and_pictures_are_words() {
+        let odd = "<script>alert(1)</script>\n![a](https://a.example/a.png)";
+        assert_eq!(read(odd), [words(odd)]);
+    }
+}

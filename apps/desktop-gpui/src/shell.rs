@@ -277,6 +277,8 @@ pub struct Shell {
     pub(crate) activity: crate::activity::Activity,
     /// What's coming: the page, and what the cards need (see `channel_events.rs`).
     pub(crate) events: crate::channel_events::Events,
+    /// The Docs page, from when it was first opened (see `docs.rs`).
+    pub(crate) docs: Option<crate::docs::Docs>,
     /// Your friends and friend requests, as client-core last held them.
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
@@ -742,6 +744,7 @@ impl Shell {
             friends: None,
             activity: Default::default(),
             events: crate::channel_events::Events::new(cx),
+            docs: None,
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
             friend_acting: HashSet::new(),
@@ -1408,6 +1411,7 @@ impl Shell {
                 self.channels_changed(cx);
                 // Where you may make events and join their voice channels, too.
                 self.show_events(cx);
+                self.docs_changed(cx);
                 self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
@@ -1968,6 +1972,7 @@ impl Shell {
         self.retheme_activity(cx);
         self.retheme_sounds(cx);
         self.retheme_events(cx);
+        self.retheme_docs(cx);
         self.retheme_terminals(cx);
         cx.notify();
     }
@@ -2627,6 +2632,7 @@ impl Shell {
             Command::WelcomePage => self.open_welcome(window, cx),
             Command::Activity => self.open_activity(window, cx),
             Command::Events => self.open_events(window, cx),
+            Command::Docs => self.open_docs(window, cx),
             Command::CatchUp => self.catch_up(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
@@ -3160,6 +3166,7 @@ impl Shell {
             .when(self.offers_reminders(), |d| {
                 d.child(self.render_reminders_place(cx))
             })
+            .when(self.offers_docs(), |d| d.child(self.render_docs_place(cx)))
     }
 
     /// One channel or conversation in the sidebar list.
@@ -3931,6 +3938,10 @@ impl Render for Shell {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
                                 } else if let Some(page) = self.events_page() {
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(page.clone())
+                                } else if let Some(page) = self.docs_page() {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
                                         .child(page.clone())

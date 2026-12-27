@@ -200,6 +200,8 @@ pub struct TextInput {
     /// ⌫ at the very start goes to the owner ([`BackspaceAtStart`]).
     reports_start: bool,
     takes_tab: bool,
+    /// Enter starts a new line ([`TextInput::enter_writes`]).
+    enter_writes: bool,
     /// A word added to its key context, so bindings can be for this kind of input only
     /// (`Composer`: a message composer, whose ⇧Tab goes to its message list).
     kind: Option<&'static str>,
@@ -639,6 +641,7 @@ impl TextInput {
             ghost: None,
             reports_start: false,
             takes_tab: false,
+            enter_writes: false,
             kind: None,
         }
     }
@@ -659,6 +662,12 @@ impl TextInput {
     pub fn multiline(mut self, max_rows: usize) -> Self {
         self.multiline = true;
         self.max_rows = max_rows.max(1);
+        self
+    }
+
+    /// Enter starts a new line, as in a text of many: ⌘Enter is what submits it.
+    pub fn enter_writes(mut self) -> Self {
+        self.enter_writes = true;
         self
     }
 
@@ -914,7 +923,7 @@ impl TextInput {
         if self.marked_range.is_some() || self.send_to_list(ListKey::Enter, cx) {
             return;
         }
-        if self.in_code_block() {
+        if self.enter_writes || self.in_code_block() {
             self.replace_text_in_range(None, "\n", window, cx);
         } else {
             cx.emit(Submit);

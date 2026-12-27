@@ -27,6 +27,7 @@ mod declines;
 mod developer;
 mod directory;
 mod dm_requests;
+mod docs;
 mod downloaded;
 pub mod emoji;
 mod engine;
@@ -120,6 +121,7 @@ pub use client::{
     LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
+pub use docs::DocSaved;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{

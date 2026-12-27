@@ -1,0 +1,500 @@
+//! Writing a doc: its title, its text as plain Markdown, and Preview, which shows how it
+//! reads. ⌘S or ⌘Enter saves.
+//!
+//! A save names the version it was written on. If someone saved another meanwhile, nothing
+//! is lost: what you wrote stays, theirs can be looked at, and saving again puts yours on
+//! top of theirs, which stays in the doc's history.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    actions, div, px,
+};
+use yapp_client_core::{ClientHandle, DocSaved};
+use yapp_domain::{DocText, DocTitle, MAX_DOC_CHARS, WorkspaceId};
+use yapp_protocol::docs::DocDto;
+
+use super::reader::{COLUMN, Heard, OnHeard, Reader};
+use super::who_changed;
+use crate::errors;
+use crate::form;
+use crate::remote::Remote;
+use crate::rich_text::RichColors;
+use crate::shell::input_colors;
+use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::theme::Theme;
+use crate::ui::button;
+use crate::ui::in_view::{follow, in_view};
+use crate::ui::problem::{alert, not_yet, problem};
+use crate::ui::scroll_keys::{self, scrolls};
+
+pub(crate) const EDITOR_CONTEXT: &str = "DocEditor";
+
+/// More rows than a doc may have lines: the page scrolls, not the text in it.
+const ROWS: usize = 100_000;
+/// The count shows once the text is this close to its limit.
+const NEARLY_FULL: usize = MAX_DOC_CHARS / 10 * 9;
+
+actions!(yapp_docs, [SaveDoc]);
+
+/// What's being written.
+pub(crate) enum Subject {
+    /// A new doc in the workspace of this name.
+    New(WorkspaceId, String),
+    Change(Box<DocDto>),
+}
+
+pub(crate) enum EditorEvent {
+    Saved(Box<DocDto>),
+    /// Leave it: whoever shows it asks first if something would be lost.
+    Leave,
+    Link(SharedString, SharedString),
+}
+
+impl EventEmitter<EditorEvent> for DocEditor {}
+
+/// Instead of the text: how something reads.
+enum Reading {
+    Mine(Reader),
+    Theirs(Reader),
+}
+
+pub(crate) struct DocEditor {
+    theme: Theme,
+    rt: crate::job::Jobs,
+    client: ClientHandle,
+    subject: Subject,
+    title: Entity<TextInput>,
+    text: Entity<TextInput>,
+    reading: Option<Reading>,
+    /// What someone else saved since the version this was written on.
+    theirs: Option<Box<DocDto>>,
+    busy: bool,
+    went_wrong: Option<String>,
+    /// What reads instead of the text: it scrolls with the keys.
+    preview: FocusHandle,
+    scroll: ScrollHandle,
+    save: Option<Task<()>>,
+}
+
+impl Focusable for DocEditor {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match (&self.reading, &self.subject) {
+            (Some(_), _) => self.preview.clone(),
+            (None, Subject::New(..)) => self.title.focus_handle(cx),
+            (None, Subject::Change(_)) => self.text.focus_handle(cx),
+        }
+    }
+}
+
+impl DocEditor {
+    pub(crate) fn new(
+        rt: crate::job::Jobs,
+        client: ClientHandle,
+        theme: Theme,
+        subject: Subject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (title, text) = match &subject {
+            Subject::New(..) => Default::default(),
+            Subject::Change(doc) => (doc.summary.title.clone(), doc.text.clone()),
+        };
+        let colors = input_colors(&theme);
+        let title = cx.new(|cx| TextInput::new("House rules", colors, cx).with_text(title));
+        let rich = RichColors::of(&theme, theme.colors.text);
+        let text = cx.new(|cx| {
+            let mut input = TextInput::new("Write it here", colors, cx)
+                .multiline(ROWS)
+                .enter_writes()
+                .formatted(rich)
+                .with_text(text);
+            input.set_label("Text, in Markdown", cx);
+            input
+        });
+        for input in [&title, &text] {
+            cx.subscribe(input, |this: &mut Self, _, _: &Changed, cx| {
+                this.went_wrong = None;
+                cx.notify();
+            })
+            .detach();
+            cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
+                .detach();
+        }
+        // Enter in the title goes on to the text.
+        cx.subscribe_in(
+            &title,
+            window,
+            |this: &mut Self, _, _: &Submit, window, cx| {
+                window.focus(&this.text.focus_handle(cx), cx)
+            },
+        )
+        .detach();
+        cx.subscribe(&text, |this: &mut Self, _, _: &Submit, cx| this.save(cx))
+            .detach();
+        DocEditor {
+            theme,
+            rt,
+            client,
+            subject,
+            title,
+            text,
+            reading: None,
+            theirs: None,
+            busy: false,
+            went_wrong: None,
+            preview: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+            save: None,
+        }
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let rich = RichColors::of(&theme, theme.colors.text);
+        for input in [&self.title, &self.text] {
+            input.update(cx, |i, cx| {
+                i.set_colors(input_colors(&theme), cx);
+                i.set_formatting(rich, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Whether leaving would lose something you wrote.
+    pub(crate) fn has_unsaved(&self, cx: &App) -> bool {
+        let (title, text) = (self.title.read(cx).text(), self.text.read(cx).text());
+        match &self.subject {
+            Subject::New(..) => !(title.trim().is_empty() && text.trim().is_empty()),
+            Subject::Change(doc) => title != doc.summary.title || text != doc.text,
+        }
+    }
+
+    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let title = DocTitle::parse(self.title.read(cx).text()).map_err(|e| e.to_string());
+        let text = DocText::parse(self.text.read(cx).text()).map_err(|e| e.to_string());
+        let (title, text) = match title.and_then(|title| Ok((title, text?))) {
+            Ok(both) => both,
+            Err(why) => {
+                self.went_wrong = Some(errors::sentence(&why));
+                return cx.notify();
+            }
+        };
+        let client = self.client.clone();
+        // The one just written on, or the one that came meanwhile, which has been shown.
+        let to = match (&self.subject, &self.theirs) {
+            (Subject::New(workspace, _), _) => Err(*workspace),
+            (Subject::Change(doc), None) => Ok((doc.summary.id, doc.summary.version)),
+            (Subject::Change(_), Some(theirs)) => Ok((theirs.summary.id, theirs.summary.version)),
+        };
+        let job = self.rt.spawn(async move {
+            let (title, text) = (title.as_str(), text.as_str());
+            let (doc, version) = match to {
+                Ok(at) => at,
+                Err(workspace) => {
+                    let made = client.new_doc(workspace, title, text).await?;
+                    return Ok((made, true));
+                }
+            };
+            match client.save_doc(doc, version, title, text).await? {
+                DocSaved::Saved(saved) => Ok((saved, true)),
+                DocSaved::ChangedMeanwhile => Ok((client.doc(doc).await?, false)),
+            }
+        });
+        (self.busy, self.went_wrong) = (true, None);
+        self.save = Some(cx.spawn(async move |this, cx| {
+            let result = Remote::from_result(job.await);
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Remote::Loaded((doc, true)) => cx.emit(EditorEvent::Saved(Box::new(doc))),
+                    Remote::Loaded((theirs, false)) => {
+                        // Shown already, it's an older one by now.
+                        if let Some(Reading::Theirs(reader)) = &mut this.reading {
+                            *reader = Reader::new(&theirs.text);
+                        }
+                        this.theirs = Some(Box::new(theirs));
+                    }
+                    Remote::Failed(why) => this.went_wrong = Some(why),
+                    Remote::Loading => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reading = match self.reading {
+            None => Some(Reading::Mine(Reader::new(self.text.read(cx).text()))),
+            Some(_) => None,
+        };
+        self.read(reading, window, cx);
+    }
+
+    /// Show `reading`, or the text again, with the keys in it.
+    fn read(&mut self, reading: Option<Reading>, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = match reading {
+            Some(_) => self.preview.clone(),
+            None => self.text.focus_handle(cx),
+        };
+        self.reading = reading;
+        self.scroll.set_offset(gpui::Point::default());
+        window.focus(&keys, cx);
+        cx.notify();
+    }
+
+    fn toggle_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reading = match (&self.reading, &self.theirs) {
+            (Some(Reading::Theirs(_)), _) | (_, None) => None,
+            (_, Some(theirs)) => Some(Reading::Theirs(Reader::new(&theirs.text))),
+        };
+        self.read(reading, window, cx);
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (self.theme, self.theme.colors);
+        let name: SharedString = match &self.subject {
+            Subject::New(_, workspace) => format!("New doc in {workspace}").into(),
+            Subject::Change(doc) => format!("Edit {}", doc.summary.title).into(),
+        };
+        let preview = match self.reading {
+            None => "Preview",
+            Some(_) => "Write",
+        };
+        let save = match (self.busy, &self.theirs) {
+            (true, _) => "Saving…",
+            (false, Some(_)) => "Save mine on top",
+            (false, None) => "Save",
+        };
+        div()
+            .flex_none()
+            .h(px(t.layout.header_height))
+            .px(Theme::space(4))
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .id("doc-editor-title")
+                    .role(Role::Heading)
+                    .aria_label(name.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
+            )
+            .child(
+                button::ghost_button("doc-preview", preview, &t)
+                    .debug_selector(|| "doc-preview".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
+            )
+            .child(
+                button::secondary_button("doc-leave", "Cancel", &t)
+                    .debug_selector(|| "doc-leave".to_owned())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Leave))),
+            )
+            .child(
+                button::primary_button("doc-save", save, !self.busy, &t)
+                    .debug_selector(|| "doc-save".to_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// That someone else saved it too, and what can be done.
+    fn render_clash(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (t, c) = (self.theme, self.theme.colors);
+        let theirs = self.theirs.as_ref()?;
+        let words = format!(
+            "{} saved this doc while you were writing. Yours isn’t saved yet. If you save it now, \
+             it goes on top, and theirs stays in History.",
+            who_changed(&theirs.summary)
+        );
+        let label = match self.reading {
+            Some(Reading::Theirs(_)) => "Back to mine",
+            _ => "Show theirs",
+        };
+        Some(
+            alert(words.clone())
+                .p(Theme::space(3))
+                .rounded(px(t.radius.md))
+                .border_1()
+                .border_color(c.line)
+                .bg(c.panel)
+                .flex()
+                .items_center()
+                .gap(Theme::space(3))
+                .child(div().flex_1().min_w_0().child(words))
+                .child(
+                    button::secondary_button("doc-theirs", label, &t)
+                        .flex_none()
+                        .debug_selector(|| "doc-theirs".to_owned())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_theirs(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_reader(&self, reader: &Reader, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        if reader.is_empty() {
+            let nothing = div().text_color(t.colors.muted);
+            return self.read_with_keys(nothing.child("Nothing written yet."));
+        }
+        let editor = cx.entity().downgrade();
+        let on: OnHeard = Rc::new(move |heard, _, cx| {
+            let _ = editor.update(cx, |this, cx| {
+                match (heard, &mut this.reading) {
+                    (Heard::Link(text, address), _) => cx.emit(EditorEvent::Link(text, address)),
+                    (
+                        Heard::Select(block, event),
+                        Some(Reading::Mine(reader) | Reading::Theirs(reader)),
+                    ) => reader.select(block, event),
+                    (Heard::Select(..), None) => {}
+                }
+                cx.notify();
+            });
+        });
+        self.read_with_keys(reader.render(&t, &on))
+    }
+
+    fn read_with_keys(&self, words: Div) -> AnyElement {
+        scrolls(div().id("doc-preview-text"), &self.scroll)
+            .role(Role::Document)
+            .aria_label("Preview")
+            .key_context(scroll_keys::KEY_CONTEXT)
+            .track_focus(&self.preview)
+            .child(words)
+            .into_any_element()
+    }
+
+    /// What's selected of what's shown instead of the text.
+    pub(crate) fn selection(&self) -> Option<&str> {
+        match self.reading.as_ref()? {
+            Reading::Mine(reader) | Reading::Theirs(reader) => reader.selection(),
+        }
+    }
+
+    fn render_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (self.theme, self.theme.colors);
+        let focused = self.text.focus_handle(cx).is_focused(window);
+        let long = self.text.read(cx).text().chars().count();
+        let left = MAX_DOC_CHARS.checked_sub(long);
+        let count = (long > NEARLY_FULL).then(|| match left {
+            Some(left) => div()
+                .child(format!("{left} characters left."))
+                .into_any_element(),
+            None => not_yet(
+                format!("Too long by {} characters.", long - MAX_DOC_CHARS),
+                &t,
+            )
+            .into_any_element(),
+        });
+        let title = form::field("Title", &self.title, &t, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .child(in_view("doc-title", title))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(1))
+                    .child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Text"),
+                    )
+                    .child(
+                        div()
+                            .id("doc-text")
+                            .debug_selector(|| "doc-text".to_owned())
+                            .min_h(px(320.0))
+                            .px(Theme::space(3))
+                            .py(Theme::space(2))
+                            .rounded(px(t.radius.md))
+                            .border_1()
+                            .border_color(if focused { c.focus_ring } else { c.line })
+                            .line_height(gpui::relative(1.5))
+                            .cursor_text()
+                            // Under the last line is still the text.
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                window.focus(&this.text.focus_handle(cx), cx)
+                            }))
+                            .child(self.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(Theme::space(3))
+                            .text_size(px(t.size.caption))
+                            .text_color(c.muted)
+                            .child(
+                                "Markdown: # Heading, - point, - [ ] to do, > quote, **bold**, \
+                                 [link](https://…)",
+                            )
+                            .children(count),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for DocEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let header = self.render_header(cx);
+        let clash = self.render_clash(cx);
+        let wrong = self.went_wrong.clone().map(|why| problem(why, &t));
+        let body = match &self.reading {
+            Some(Reading::Mine(reader) | Reading::Theirs(reader)) => self.render_reader(reader, cx),
+            None => self.render_fields(window, cx),
+        };
+        div()
+            .id("doc-editor")
+            .debug_selector(|| "doc-editor".to_owned())
+            .key_context(EDITOR_CONTEXT)
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(|this, _: &SaveDoc, _, cx| this.save(cx)))
+            .child(header)
+            .child(
+                div()
+                    .on_children_prepainted(follow(&self.scroll))
+                    .id("doc-editor-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .p(Theme::space(5))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(COLUMN))
+                            .mx_auto()
+                            .flex()
+                            .flex_col()
+                            .gap(Theme::space(3))
+                            .children(clash)
+                            .children(wrong)
+                            .child(body),
+                    ),
+            )
+    }
+}
