@@ -1,7 +1,7 @@
 //! A key combination that works anywhere on the computer while the app runs
 //! (docs/plans/2026-12-22-quick-capture.md).
 //!
-//! [`GlobalKeys`] is the port: [`platform`] gives this system's (macOS for now) and
+//! [`GlobalKeys`] is the port: [`platform`] gives this system's (macOS and Windows) and
 //! [`FakeKeys`] stands in for it in tests, which must never take a key from the person
 //! at the computer. It says only that the keys were pressed: no other key is seen, and
 //! no permission is needed.
@@ -13,11 +13,13 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
 
 mod layout;
 #[cfg(target_os = "macos")]
 mod mac;
-
+#[cfg(target_os = "windows")]
+mod win;
 pub use layout::Layout;
 
 /// A system whose rules for combinations differ.
@@ -127,6 +129,9 @@ pub enum Refused {
     /// Too easy to press by accident, or in every other app's way.
     #[error("Use ⌘ or Ctrl with at least one more of Shift, Alt or the other.")]
     TooPlain,
+    /// The same where there's no ⌘ and Ctrl+Alt is refused: one way is left.
+    #[error("Use Ctrl and Shift with another key.")]
+    NotCtrlShift,
     /// ⌃⌥ is what VoiceOver listens to.
     #[error("VoiceOver uses ⌃⌥. Pick other keys.")]
     VoiceOver,
@@ -147,7 +152,10 @@ impl Combination {
             return Err(Refused::TheSystems);
         }
         if !(m.command || m.control) || m.count() < 2 {
-            return Err(Refused::TooPlain);
+            return Err(match system {
+                System::MacOs => Refused::TooPlain,
+                System::Windows | System::Other => Refused::NotCtrlShift,
+            });
         }
         match system {
             System::MacOs if m.control && m.alt => Err(Refused::VoiceOver),
@@ -210,26 +218,31 @@ impl fmt::Debug for Registered {
     }
 }
 
+/// Called at a press, on whichever thread the system tells us: it should only pass the
+/// word on, and never wait for the main thread.
+pub type Pressed = Arc<dyn Fn() + Send + Sync>;
+
 /// Takes key combinations from the whole system. Used on the main thread only.
 pub trait GlobalKeys: fmt::Debug {
     /// Call `pressed` whenever `combination` is pressed, in whatever app, until the
-    /// answer is dropped. `pressed` runs on the main thread, in between other work: it
-    /// should only pass the word on.
+    /// answer is dropped.
     fn register(
         &self,
         combination: &Combination,
-        pressed: Rc<dyn Fn()>,
+        pressed: Pressed,
     ) -> Result<Registered, RegisterError>;
 
     /// The keyboard's layout now.
     fn layout(&self) -> Layout;
 }
 
-/// This system's; `None` where there are none yet (Windows and Linux).
+/// This system's; `None` where there are none yet (Linux).
 pub fn platform() -> Option<Rc<dyn GlobalKeys>> {
     #[cfg(target_os = "macos")]
     return Some(Rc::new(mac::HotKeys));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return Some(Rc::new(win::HotKeys::default()));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     None
 }
 
@@ -248,7 +261,7 @@ struct Fake {
 struct Taken {
     id: u64,
     combination: Combination,
-    pressed: Rc<dyn Fn()>,
+    pressed: Pressed,
 }
 
 impl fmt::Debug for FakeKeys {
@@ -302,7 +315,7 @@ impl GlobalKeys for FakeKeys {
     fn register(
         &self,
         combination: &Combination,
-        pressed: Rc<dyn Fn()>,
+        pressed: Pressed,
     ) -> Result<Registered, RegisterError> {
         let mut fake = self.0.borrow_mut();
         if let Some(error) = &fake.refuses {
@@ -328,7 +341,7 @@ impl GlobalKeys for FakeKeys {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::sync::mpsc;
 
     use super::*;
 
@@ -350,9 +363,14 @@ mod tests {
     #[test]
     fn a_shortcut_needs_command_or_control_and_one_more() {
         for system in [System::MacOs, System::Windows, System::Other] {
+            // Off macOS there's no ⌘ to offer, and Ctrl+Alt is refused: one way is left.
+            let why = match system {
+                System::MacOs => Refused::TooPlain,
+                System::Windows | System::Other => Refused::NotCtrlShift,
+            };
             for text in ["a", "shift-a", "alt-shift-a", "ctrl-a", "f5"] {
                 let refused = keys(text).allowed(system);
-                assert_eq!(refused, Err(Refused::TooPlain), "{text} on {system:?}");
+                assert_eq!(refused, Err(why), "{text} on {system:?}");
             }
             assert_eq!(keys("ctrl-shift-2").allowed(system), Ok(()));
         }
@@ -399,13 +417,14 @@ mod tests {
     #[test]
     fn a_fake_key_is_heard_until_its_dropped() {
         let fake = FakeKeys::default();
-        let heard = Rc::new(Cell::new(0));
-        let count = heard.clone();
-        let pressed = Rc::new(move || count.set(count.get() + 1));
+        let (presses, heard) = mpsc::channel();
+        let pressed: Pressed = Arc::new(move || {
+            let _ = presses.send(());
+        });
         let kept = fake.register(&keys("cmd-shift-2"), pressed.clone());
         assert!(fake.press("cmd-shift-2"));
         assert!(!fake.press("cmd-shift-3"));
-        assert_eq!(heard.get(), 1);
+        assert_eq!(heard.try_iter().count(), 1);
         drop(kept);
         assert!(!fake.press("cmd-shift-2"));
         fake.refuse_with(Some(RegisterError::Taken));

@@ -100,7 +100,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
 | `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
 | `crates/crash` | AGPL-3.0-only | Crash reports, cleaned of anything personal | protocol |
-| `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS) | none |
+| `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS, Windows) | none |
 | `crates/single-instance` | AGPL-3.0-only | One YAPP at a time; links go to the one running | none |
 | `crates/update-tool` | AGPL-3.0-only | Signs a release's updates | updater |
 | `crates/game-package` | Apache-2.0 OR MIT | A game as one file that is never unpacked, for every kind of game | none |
@@ -153,7 +153,7 @@ Ports today:
 | `CallEngine`: a device in a call | `crates/client-core/src/call/` | LiveKit (`crates/media-livekit`); a stand-in for tests |
 | `ScreenSource`, `StillSource`, `CameraSource`: pictures to send | `crates/media-livekit/src/capture/` | each system's own (cameras: macOS and Windows so far); drawn ones for tests |
 | `Notifier`: system notifications | `apps/desktop-gpui/src/notifications.rs` | each system's own |
-| `GlobalKeys`: shortcuts outside the app | `crates/global-keys` | macOS |
+| `GlobalKeys`: shortcuts outside the app | `crates/global-keys` | macOS, Windows |
 
 ## Messages and sync
 

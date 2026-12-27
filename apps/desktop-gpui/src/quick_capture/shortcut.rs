@@ -2,7 +2,7 @@
 //! Settings › Sharing (or when offered after a first capture), and taken only while
 //! you're signed in.
 
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Keystroke, Task};
@@ -147,7 +147,7 @@ impl QuickCapture {
         {
             let presses = self.shortcut.presses.clone();
             // Only passes it on: the system calls this in the middle of its own work.
-            let pressed = Rc::new(move || {
+            let pressed = Arc::new(move || {
                 let _ = presses.send(());
             });
             match system.register(&self.keys(), pressed) {

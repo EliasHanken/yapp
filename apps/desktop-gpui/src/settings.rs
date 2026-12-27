@@ -2152,13 +2152,12 @@ mod tests {
         cx.update(|window, cx| window.focus(&view.read(cx).frame.focus.clone(), cx));
         cx.simulate_keystrokes("shift-x");
         let tree = a11y_tree::tree(cx);
-        assert!(
-            tree.one("Alert")
-                .label
-                .as_deref()
-                .unwrap()
-                .starts_with("Use ⌘ or Ctrl")
-        );
+        let why = match cfg!(target_os = "macos") {
+            true => "Use ⌘ or Ctrl",
+            false => "Use Ctrl and Shift",
+        };
+        let said = tree.one("Alert").label.as_deref();
+        assert!(said.unwrap().starts_with(why), "{said:?}");
         cx.simulate_keystrokes("ctrl-shift-x");
         assert_eq!(keys.registered(), ["ctrl-shift-x"]);
         redraw(&view, cx);
