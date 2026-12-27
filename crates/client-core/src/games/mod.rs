@@ -88,6 +88,11 @@ pub enum GameStop {
     NotOpened,
 }
 
+/// Whether a game opens in a window of its own though it could be in the app's.
+const GO_OUT: &str = "games.own_window";
+/// Whether games are tried inside the app's window, before everyone gets them there.
+const TRY_INSIDE: &str = "games.try_inside";
+
 #[derive(Default)]
 pub(crate) struct Games(Mutex<Held>);
 
@@ -158,6 +163,9 @@ struct Playing {
     no_room: bool,
     asks: Asks,
     task: Option<JoinHandle<()>>,
+    /// What a game that is only pretended was asked, for the test to look at.
+    #[cfg(feature = "testing")]
+    asked: Option<Asked>,
 }
 
 impl Playing {
@@ -474,9 +482,7 @@ impl ClientHandle {
         game: GameId,
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
-        self.hide_game(game);
-        let client = self.clone();
-        async move { client.open_game(game, window, None) }
+        self.begin_game(game, None, None, window)
     }
 
     /// Play `game` in `place` inside the app, or move it there with its page as it is. Where
@@ -529,11 +535,45 @@ impl ClientHandle {
                 no_room: false,
                 asks,
                 task: Some(task),
+                #[cfg(feature = "testing")]
+                asked: None,
             },
         );
         drop(held);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game: id });
         Ok(())
+    }
+
+    /// Whether you like games in a window of their own, also where they could be in the
+    /// app's; on this device.
+    pub fn games_go_out(&self) -> bool {
+        self.is_kept(GO_OUT)
+    }
+
+    /// Keep that; on this device.
+    pub fn keep_games_out(&self, out: bool) {
+        self.keep(GO_OUT, out);
+    }
+
+    /// Whether you try games inside the app's window, on this device. Off until you say so.
+    pub fn tries_games_inside(&self) -> bool {
+        self.is_kept(TRY_INSIDE)
+    }
+
+    /// Keep that; on this device.
+    pub fn try_games_inside(&self, inside: bool) {
+        self.keep(TRY_INSIDE, inside);
+    }
+
+    fn is_kept(&self, choice: &str) -> bool {
+        let stored = self.shared.cache.pref(choice).ok().flatten();
+        stored.as_deref() == Some("true")
+    }
+
+    fn keep(&self, choice: &str, yes: bool) {
+        if let Err(e) = (self.shared.cache).queue_pref(choice, &yes.to_string()) {
+            tracing::warn!(error = %e, "couldn't keep where games open");
+        }
     }
 
     /// Bring `game`'s window to the front.
@@ -544,7 +584,7 @@ impl ClientHandle {
     /// Whether the window of `game` has to be another one to be played at `place`. With a program
     /// it is unless others see it there now: what its page remembers and stored elsewhere, or
     /// before you got up, would tell the program who sits there.
-    fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
+    pub fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
         let is_open = self.game_now(place.game).is_on();
         let has_program = has_program(&self.shared, place.game);
         is_open && has_program && self.shown_game() != Some(place)
@@ -636,22 +676,58 @@ impl ClientHandle {
         waits_for_room(&self.shared, game, waits);
     }
 
-    /// Pretend it goes so with `game`, without a window.
+    /// Pretend it goes so with `game`, without a window. One that goes on keeps its picture.
     #[cfg(feature = "testing")]
     pub fn pretend_game_now(&self, game: GameId, now: GameNow) {
-        let (asks, _) = window::asks();
-        let playing = Playing {
-            has_program: false,
-            now,
-            wanted_inside: false,
-            picture: None,
-            busy: false,
-            no_room: false,
-            asks,
-            task: None,
-        };
-        self.shared.games.lock().plays.insert(game, playing);
+        {
+            let mut held = self.shared.games.lock();
+            let playing = held.plays.entry(game).or_insert_with(|| {
+                let (asks, asked) = window::asks();
+                Playing {
+                    has_program: false,
+                    now,
+                    wanted_inside: false,
+                    picture: None,
+                    busy: false,
+                    no_room: false,
+                    asks,
+                    task: None,
+                    asked: Some(asked),
+                }
+            });
+            playing.now = now;
+            if !now.is_on() {
+                (playing.picture, playing.busy) = (None, false);
+            }
+        }
         self.shared.game_seats.game_is(game, now);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game });
+    }
+
+    /// Pretend that `game`, a pretended one, was opened as one that has a program.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_has_a_program(&self, game: GameId) {
+        if let Some(playing) = self.shared.games.lock().plays.get_mut(&game) {
+            playing.has_program = true;
+        }
+    }
+
+    /// Pretend the window of `game`, a pretended one, said that this is its picture inside the
+    /// app, or that it has a window of its own; and whether its page doesn't answer.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_picture(&self, game: GameId, picture: Option<PictureId>, busy: bool) {
+        change(&self.shared, game, |playing| {
+            playing.wanted_inside |= picture.is_some();
+            (playing.picture, playing.busy) = (picture, busy);
+        });
+    }
+
+    /// What the window of `game`, a pretended one, was asked since the last time.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_was_asked(&self, game: GameId) -> Vec<String> {
+        let mut held = self.shared.games.lock();
+        let playing = held.plays.get_mut(&game);
+        let asked = playing.and_then(|playing| playing.asked.as_mut());
+        asked.map(Asked::so_far).unwrap_or_default()
     }
 }

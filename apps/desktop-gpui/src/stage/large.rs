@@ -105,6 +105,7 @@ impl Shell {
             }
             TileId::Person(user) => Some(self.render_enlarged_camera(user, cx)),
             TileId::Terminal(user) => Some(self.render_opened_terminal(user, cx)),
+            TileId::Game(_) => self.render_large_game(cx),
         };
         drawn.unwrap_or_else(|| div().into_any_element())
     }
@@ -126,12 +127,20 @@ impl Shell {
             return Some(self.render_large_picture(large, cx));
         }
         let channel = self.channel?;
-        let people = self.client.voice_in(channel);
-        let shared = self.shared_tiles_in(&people);
-        let ghosts = self.ghosts_in(channel, &people);
-        // All of them in their order: what's large goes back to its place.
-        let mut others = self.standing(channel, true, people, shared, ghosts, cx);
-        others.retain(|tile| tile.id() != large);
+        // A game can be large in a channel that isn't your call's: it has no tiles beside it.
+        let in_the_call = self.client.voice_here() == Some(channel);
+        let others = match in_the_call {
+            true => {
+                let people = self.client.voice_in(channel);
+                let shared = self.shared_tiles_in(&people);
+                let ghosts = self.ghosts_in(channel, &people);
+                // All of them in their order: what's large goes back to its place.
+                let mut others = self.standing(channel, true, people, shared, ghosts, cx);
+                others.retain(|tile| tile.id() != large);
+                others
+            }
+            false => Vec::new(),
+        };
         let folded = self.stage_folded == Some(channel);
         let drawn = container_query(cx.processor(move |this: &mut Self, room, window, cx| {
             this.large_in(room, large, (!folded).then_some(&others[..]), window, cx)
@@ -165,7 +174,7 @@ impl Shell {
             let seen = others[strip.in_sight(for_tiles, scrolled, others.len())].iter();
             let person = |tile: &OnStage| match tile.id() {
                 TileId::Person(user) => Some(user),
-                TileId::Share(_) | TileId::Terminal(_) => None,
+                TileId::Share(_) | TileId::Terminal(_) | TileId::Game(_) => None,
             };
             seen.filter_map(person).collect::<Vec<_>>()
         });

@@ -63,28 +63,22 @@ impl GreyTile {
 impl Shell {
     /// What the tile `id` brings now; `None` if it isn't on the stage of your call.
     pub(crate) fn brings(&self, id: TileId) -> Option<Brings> {
-        let people = self.client.voice_in(self.client.voice_here()?);
         let me = self.client.user_id();
         let user = id.whose();
         // A person's menu is their own (`person_menu`), and it's what asks for a face.
         let menu_open = matches!(id, TileId::Person(_))
             || self.tile_menu.target().is_some_and(|open| open.is_of(id));
         let bare = Brings {
-            id,
-            kind: Kind::Face,
-            name: String::new(),
-            shown: Shown::Small,
-            yours: user == me,
-            watched_by: None,
-            name_shows: false,
-            pops_out: false,
-            alone: self.picture_alone(),
-            sound: None,
-            volume: None,
             quieter: self.client.quieter_shares(),
             bigger: self.stage_look.size_to_change(id),
             moves: self.stage_look.moves(id, menu_open),
+            ..Brings::bare(id, user == me, self.picture_alone())
         };
+        // It needs no call.
+        if let TileId::Game(_) = id {
+            return self.game_brings(bare);
+        }
+        let people = self.client.voice_in(self.client.voice_here()?);
         let shown = |large: bool, open: bool| match (open, large) {
             (true, true) => Shown::Large,
             (true, false) => Shown::Small,
@@ -139,6 +133,8 @@ impl Shell {
                     ..bare
                 }
             }
+            // Said above.
+            TileId::Game(_) => return None,
             TileId::Person(_) => {
                 // Someone being called has one too.
                 let there = people.iter().any(|seat| seat.user_id == user);
@@ -164,10 +160,12 @@ impl Shell {
 
     /// What fills the main area of your call, if something does.
     pub(crate) fn large_tile(&self) -> Option<TileId> {
-        let share = self.enlarged_share_here().map(|t| TileId::Share(t.user));
+        let game = self.large_game_here();
+        let game = game.map(|_| TileId::Game(self.client.user_id()));
+        let share = || self.enlarged_share_here().map(|t| TileId::Share(t.user));
         let camera = || self.enlarged_camera_here().map(TileId::Person);
         let terminal = || self.opened_terminal_here().map(TileId::Terminal);
-        share.or_else(camera).or_else(terminal)
+        game.or_else(share).or_else(camera).or_else(terminal)
     }
 
     /// The tile `id`, something shared.
@@ -206,6 +204,7 @@ impl Shell {
                 TileId::Share(_) => "share-tile".to_owned(),
                 TileId::Terminal(user) => format!("terminal-{user}"),
                 TileId::Person(user) => format!("tile-{user}"),
+                TileId::Game(_) => "game-tile".to_owned(),
             })
             .relative()
             .w(px(size.width))
@@ -301,6 +300,7 @@ impl Shell {
         let user = tile.id.whose();
         match tile.id {
             TileId::Terminal(_) => self.render_small_terminal(user, cx),
+            TileId::Game(_) => self.render_small_game(cx),
             TileId::Share(_) | TileId::Person(_) => {
                 self.render_share_video(user, tile.yours, &tile.name, cx)
             }

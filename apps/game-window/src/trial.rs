@@ -168,7 +168,8 @@ pub fn secure() -> Option<String> {
     secure.then(|| "--unsafely-treat-insecure-origin-as-secure=http://game.play".to_owned())
 }
 
-/// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
+/// `run <number> <script>`, `early-lookups`, `right-click`, `strike` (a key and a press as macOS
+/// hands them to the program in front), `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
 /// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody
 /// had just pressed something), `fill` (what F11 does), `settings` (as the web view has them),
@@ -189,6 +190,8 @@ pub fn asked(text: &str, locks: &Locks) {
         }
         "right-click" => locks.right_click(),
         "button" => locks.press_close(),
+        #[cfg(target_os = "macos")]
+        "strike" => locks.strike(),
         #[cfg(target_os = "macos")]
         "quit" => locks::quit(),
         #[cfg(target_os = "macos")]
