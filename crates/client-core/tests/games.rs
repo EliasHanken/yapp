@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use yapp_client_core::game_inside::{Act, At, Held, Mouse, PictureId, Place, ToPage};
 use yapp_client_core::{
     ClientError, ClientEvent, ClientHandle, GameNow, GamePlace, GameStop, GameWindow, NotShown,
+    ProgramThere,
 };
 use yapp_domain::{AppId, ChannelId, GameId, UserId};
 use yapp_protocol::games::GameKind;
@@ -1055,6 +1056,67 @@ async fn a_page_doesnt_come_back_as_somebody_else(pool: PgPool) {
     becomes(&alice, game, GameNow::Closed).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(alice.game_now(game), GameNow::Closed, "and it stays closed");
+}
+
+/// Asked once in a community: a yes counts on every device, a guest is one until YAPP quits, and
+/// after a yes is taken back it's asked again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn who_you_are_to_a_games_program_is_asked_once(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let game = the_game(&alice).await;
+    let channel = here.env.s.a_general;
+    let place = GamePlace { game, channel };
+    assert!(alice.server_has_game_programs());
+    assert_eq!(alice.program_at(place), None, "it has no program");
+    assert_eq!(alice.asks_first(place).await, None);
+
+    served.is_named(&here).await;
+    alice.fetch_games().await.unwrap();
+    let there = ProgramThere {
+        workspace: here.env.s.ws_a,
+        app: served.app,
+    };
+    assert_eq!(alice.program_at(place), Some(there));
+    assert_eq!(alice.asks_first(place).await, Some(there));
+    let elsewhere = GamePlace {
+        game,
+        channel: ChannelId::new(),
+    };
+    assert_eq!(alice.asks_first(elsewhere).await, None, "in no community");
+
+    alice.play_as_guest(there);
+    assert!(alice.is_guest_of(there));
+    assert_eq!(alice.asks_first(place).await, None);
+    assert_eq!(alice.who_knows_me().await.unwrap(), []);
+
+    // Said, she isn't a guest any more, and the game keeps things.
+    alice.let_know_me(there).await.unwrap();
+    assert!(alice.is_known_to(there) && !alice.is_guest_of(there));
+    assert_eq!(alice.asks_first(place).await, None);
+    let known = alice.who_knows_me().await.unwrap();
+    assert_eq!((known.len(), known[0].app_id), (1, served.app));
+    here.plays(&alice, place).await;
+    let mine = [(game, vec![alice.user_id()])];
+    sees(&alice, channel, &mine).await;
+
+    // Taken back, the page that knows who she was is closed, and what it kept goes.
+    alice.forget_me(there).await.unwrap();
+    becomes(&alice, game, GameNow::Closed).await;
+    sees(&alice, channel, &[]).await;
+    assert!(!alice.is_known_to(there));
+    alice.forget_gone_games(&here.window).await.unwrap();
+    here.no_store_is_left("taken back").await;
+    assert_eq!(alice.asks_first(place).await, Some(there), "asked again");
+
+    // Said on another device.
+    served.may_know_alice(&here, true).await;
+    assert!(!alice.is_known_to(there), "not heard of yet");
+    assert_eq!(alice.asks_first(place).await, None);
+    assert!(alice.is_known_to(there));
 }
 
 /// What it kept until then may have been the same wherever it was played.

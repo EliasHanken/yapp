@@ -1055,6 +1055,7 @@ impl ClientHandle {
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
+            server_game_programs: Default::default(),
             server_panels: Default::default(),
             server_makes_apps: Default::default(),
             dm_requests: Default::default(),

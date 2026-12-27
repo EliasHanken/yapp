@@ -7,6 +7,7 @@
 //! say to each other in [`talk`] and [`table`], and hearing in which web views games may be
 //! played in [`word`].
 
+pub(crate) mod known;
 pub(crate) mod seats;
 mod stores;
 mod table;
@@ -20,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::task::JoinHandle;
-use yapp_domain::{AppId, ChannelId, GameId, UserId};
+use yapp_domain::{AppId, ChannelId, GameId, UserId, WorkspaceId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
@@ -29,7 +30,6 @@ pub use yapp_web_game::link::{OLDEST_MACOS, inside};
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
-use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
@@ -99,6 +99,8 @@ struct Held {
     plays: HashMap<GameId, Playing>,
     /// The tables games talk at instead of the server's, in tests.
     tables: Option<Arc<dyn talk::Tables>>,
+    /// Programs you're a guest of by your own word, until YAPP quits.
+    guest_of: HashSet<known::ProgramThere>,
 }
 
 #[derive(Clone)]
@@ -303,7 +305,7 @@ fn starts_afresh(sh: &Shared, game: GameId) {
 ///
 /// If so, no yes was said or taken back since, on any device. Whoever takes one back later gets
 /// up from the table, and one said later counts only from the next time they sit down.
-async fn is_who_it_was(sh: &Shared, game: GameId) -> Result<bool, ApiError> {
+async fn is_who_it_was(sh: &Shared, game: GameId) -> Result<bool> {
     let (program, before) = {
         let held = sh.games.lock();
         let program = held.list.as_ref().and_then(|list| list.ids.get(&game));
@@ -316,32 +318,27 @@ async fn is_who_it_was(sh: &Shared, game: GameId) -> Result<bool, ApiError> {
 
 /// Where a game with this `program` keeps its things now, if it's played in `channel`, or by
 /// yourself.
-async fn keeps(
-    sh: &Shared,
-    program: Option<AppId>,
-    channel: Option<ChannelId>,
-) -> Result<Keeps, ApiError> {
+async fn keeps(sh: &Shared, program: Option<AppId>, channel: Option<ChannelId>) -> Result<Keeps> {
     let Some(app) = program else {
         return Ok(Keeps::Here);
     };
-    let me = &sh.user;
-    let workspaces = sh.cache.workspaces(me.id, &me.username).unwrap_or_default();
-    let in_it = |id: ChannelId| {
-        let mut all = workspaces.iter();
-        all.find(|w| w.channels.iter().any(|c| c.id == id))
-    };
-    let Some(workspace) = channel.and_then(in_it).map(|w| w.id) else {
+    let Some(workspace) = channel.and_then(|channel| workspace_of(sh, channel)) else {
         return Ok(Keeps::Nothing);
     };
     // You may have said so, or taken it back, on another device since.
-    let known_to = sh.api.known_to().await?;
+    let known_to = known::ask(sh).await?;
     let mut to = known_to.iter();
     let to = to.find(|to| (to.workspace_id, to.app_id) == (workspace, app));
-    let keeps = to.map_or(Keeps::Nothing, |to| Keeps::KnownTo(to.into()));
-    if let Some(list) = &mut sh.games.lock().list {
-        list.known_to = Some(Arc::new(known_to));
-    }
-    Ok(keeps)
+    Ok(to.map_or(Keeps::Nothing, |to| Keeps::KnownTo(to.into())))
+}
+
+/// The community `channel` is in. `None` for a conversation.
+fn workspace_of(sh: &Shared, channel: ChannelId) -> Option<WorkspaceId> {
+    let me = &sh.user;
+    let workspaces = sh.cache.workspaces(me.id, &me.username).unwrap_or_default();
+    let mut all = workspaces.iter();
+    let it = all.find(|w| w.channels.iter().any(|c| c.id == channel));
+    it.map(|w| w.id)
 }
 
 /// Whether `game` waits for the server to have room for one more that people play together.

@@ -18,11 +18,11 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
-    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP,
-    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
-    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
-    WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX,
+    LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES,
+    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -196,6 +196,8 @@ pub(crate) struct Shared {
     pub(crate) server_soundboard: std::sync::atomic::AtomicBool,
     /// Whether it has games (`games.v1`).
     pub(crate) server_games: std::sync::atomic::AtomicBool,
+    /// Whether a game there can have a program of its own.
+    pub(crate) server_game_programs: std::sync::atomic::AtomicBool,
     /// Whether it has panels (`panels.v1`).
     pub(crate) server_panels: std::sync::atomic::AtomicBool,
     /// Whether it makes apps for people (`apps.make.v1`).
@@ -738,6 +740,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let games = ready.features.iter().any(|f| f == GAMES);
             sh.server_games
                 .store(games, std::sync::atomic::Ordering::Relaxed);
+            let programs = ready.features.iter().any(|f| f == GAMES_PROGRAM);
+            sh.server_game_programs
+                .store(programs, std::sync::atomic::Ordering::Relaxed);
             if games {
                 crate::games::look_again(sh);
             }
