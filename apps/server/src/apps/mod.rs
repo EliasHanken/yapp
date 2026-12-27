@@ -45,6 +45,7 @@ use crate::games::{programs, seats};
 pub async fn changed(state: &AppState, whose: panels::Whose) {
     if let panels::Whose::App(app) = whose {
         programs::recheck_names(state, app).await;
+    }
     if !matches!(whose, panels::Whose::Keeper(..)) {
         seats::leave_gone(state).await;
     }
