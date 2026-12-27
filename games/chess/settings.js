@@ -75,5 +75,6 @@ function settingAloud(settings, act) {
   const row = ROWS.find((r) => r.name === name);
   if (!row) return "";
   const on = settings[name];
-  return `${row.label}, ${on ? "on" : "off"}. Space turns ${on ? "it off" : "it on"}.`;
+  const them = ["premoves", "names"].includes(name) ? "them" : "it";
+  return `${row.label}, ${on ? "on" : "off"}. Space turns ${them} ${on ? "off" : "on"}.`;
 }
