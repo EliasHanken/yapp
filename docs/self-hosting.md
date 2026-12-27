@@ -431,6 +431,15 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --show <fing
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --delete <fingerprint>'
 ```
 
+After a call, the app may ask how it was: at most once a week, and people can turn it off
+(Settings › Voice). The server counts the answers by day, app version and system, without who
+answered or which call it was, for 90 days. Nobody reads them in the app. To see whether people
+hear bad sound, and with which version:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since 30d'
+```
+
 People can turn on two-step sign-in (a code from an authenticator app after the
 password) in Settings › Account. Someone who lost both their phone and their recovery
 codes can't sign in. Once you're sure it's really them, since this is a way into their

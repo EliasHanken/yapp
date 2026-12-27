@@ -18,6 +18,7 @@ pub mod aside;
 pub mod bot;
 pub mod bot_gateway;
 pub mod bot_storage;
+pub mod call_answers;
 pub mod channel_access;
 pub mod channel_bans;
 pub mod channel_events;

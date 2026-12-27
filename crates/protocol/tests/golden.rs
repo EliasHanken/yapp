@@ -2878,6 +2878,15 @@ fn report_types() {
     );
     check("rate_limit_reports", &RateLimitKind::Reports);
     check("rate_limit_crash_reports", &RateLimitKind::CrashReports);
+    check("rate_limit_call_answers", &RateLimitKind::CallAnswers);
+    check(
+        "call_answer_request",
+        &yapp_protocol::call_answers::CallAnswerRequest {
+            answer: yapp_protocol::call_answers::CallAnswer::BadSound,
+            app_version: "0.0.10".into(),
+            os: "windows".into(),
+        },
+    );
     check(
         "crash_report_request",
         &yapp_protocol::crash::CrashReportRequest {

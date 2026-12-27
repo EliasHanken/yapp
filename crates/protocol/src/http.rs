@@ -1664,6 +1664,8 @@ pub enum RateLimitKind {
     SlowMode,
     /// Sending crash reports (beta slice 8): per account, and for the whole server.
     CrashReports,
+    /// Saying how a call was (`call_answers.v1`).
+    CallAnswers,
 
     /// Asking for an export of your data (beta slice 7): one a day.
     Export,

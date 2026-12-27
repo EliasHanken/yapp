@@ -88,6 +88,10 @@ pub const ACCOUNT: &str = "account.v1";
 /// `POST /v1/crash-reports`. An app sends a report only to a server that lists it.
 pub const CRASH_REPORTS: &str = "crash_reports.v1";
 
+/// "How was the call?" ([`crate::call_answers`]): `POST /v1/call-answers`. An app asks only
+/// on a server that lists it.
+pub const CALL_ANSWERS: &str = "call_answers.v1";
+
 /// Templates and the welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md):
 /// `template` in `CreateWorkspaceRequest`, `GET`/`PUT /v1/workspaces/{id}/welcome`,
 /// `POST …/welcome/accept`, and `rules_pending` in `WorkspaceDto`. A server without it
@@ -388,6 +392,7 @@ pub const FEATURES: &[&str] = &[
     READ_UNREAD,
     ACCOUNT,
     CRASH_REPORTS,
+    CALL_ANSWERS,
     WELCOME,
     TWO_FACTOR,
     PROFILE_EXTRAS,

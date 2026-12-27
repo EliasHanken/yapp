@@ -35,6 +35,7 @@ pub fn key_prefix(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Reports => "report",
         RateLimitKind::SlowMode => "slow_mode",
         RateLimitKind::CrashReports => "crash_report",
+        RateLimitKind::CallAnswers => "call_answer",
         RateLimitKind::Export => "export",
         RateLimitKind::Webhooks => "webhook",
         RateLimitKind::Apps => "apps",

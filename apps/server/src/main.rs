@@ -291,6 +291,13 @@ enum AdminCommand {
         #[arg(long)]
         delete: Option<String>,
     },
+    /// How people said their calls were ("How was the call?"): how many good and how many
+    /// with bad sound, for each app version and system. Who said it isn't kept.
+    CallAnswers {
+        /// Only answers from the last this long: `7d`. By whole days.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Bar someone from making apps, or with --revoke lift the bar: every app of theirs
     /// is killed (switched off on every workspace, recorded in each) and they can't
     /// register more, so a kill can't be dodged by registering under a new id. Lifting
@@ -811,6 +818,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 None => print!("{}", crash_reports::describe(&groups)),
             }
+            Ok(())
+        }
+        Command::Admin {
+            command: AdminCommand::CallAnswers { since },
+        } => {
+            use yapp_server::call_answers;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let age = since
+                .as_deref()
+                .map(yapp_server::crash_reports::parse_age)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let now = time::OffsetDateTime::now_utc();
+            let tallies = call_answers::tallies(&pool, age, now).await?;
+            print!("{}", call_answers::describe(&tallies));
             Ok(())
         }
         Command::Admin {

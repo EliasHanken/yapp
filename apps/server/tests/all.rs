@@ -24,6 +24,7 @@ mod bot_api;
 mod bot_gateway;
 mod bot_load;
 mod bot_storage;
+mod call_answers;
 mod calls;
 mod camera;
 mod channel_access;

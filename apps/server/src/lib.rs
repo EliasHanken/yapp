@@ -12,6 +12,7 @@ pub mod auth;
 pub mod authz;
 pub mod blocks;
 pub mod calendar;
+pub mod call_answers;
 pub mod calls;
 pub mod channel_access;
 pub mod channel_bans;
