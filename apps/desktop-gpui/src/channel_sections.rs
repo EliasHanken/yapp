@@ -18,7 +18,7 @@ mod shell_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, Context, FocusHandle, Window, actions};
+use gpui::{App, Context, FocusHandle, Pixels, Point, Window, actions};
 use yapp_client_core::cache::{ChannelSummary, SectionView, WorkspaceView};
 use yapp_client_core::{ChannelListPrefs, ClientHandle};
 use yapp_domain::{ChannelId, SectionId, WorkspaceId};
@@ -49,6 +49,8 @@ pub(crate) struct ChannelList {
     menu: ContextMenu<SectionId>,
     keys: Keys,
     carrying: Option<carrying::Carrying>,
+    /// Where something to pick up was pressed last.
+    pressed: Point<Pixels>,
     /// A change waits for the server; another isn't asked for meanwhile, so a held key
     /// doesn't send a row flying.
     changing: bool,
@@ -89,6 +91,7 @@ impl ChannelList {
             menu: ContextMenu::new(cx),
             keys: Keys::default(),
             carrying: None,
+            pressed: Point::default(),
             changing: false,
             #[cfg(test)]
             asked: Vec::new(),

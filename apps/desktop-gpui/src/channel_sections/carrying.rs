@@ -3,8 +3,9 @@
 //! little is still a press.
 
 use gpui::{
-    AppContext as _, Context, Div, DragMoveEvent, InteractiveElement, Pixels, Point, Stateful,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    AppContext as _, Context, Div, DragMoveEvent, InteractiveElement, MouseButton, MouseDownEvent,
+    Pixels, Point, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    px,
 };
 use yapp_domain::{ChannelId, SectionId};
 
@@ -61,13 +62,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let shell = cx.weak_entity();
-        place.on_drag(drag, move |drag, _, window, cx| {
-            let (drag, at) = (drag.clone(), window.mouse_position());
+        let place = Self::notes_press(place, cx);
+        place.on_drag(drag, move |drag, _, _, cx| {
+            let drag = drag.clone();
             let drawn = shell.update(cx, |this, cx| {
                 let drawn = cx.new(|_| Carried::named(drag.name.clone(), this.theme));
                 this.channel_list.carrying = Some(Carrying {
                     cargo: drag.cargo,
-                    start: at,
+                    start: this.pressed_in_list(),
                     far: false,
                     drawn: drawn.downgrade(),
                     over: None,
@@ -76,6 +78,20 @@ impl Shell {
             });
             drawn.unwrap_or_else(|_| cx.new(|_| Carried::nobody()))
         })
+    }
+
+    /// `place`, something to pick up, notes where it's pressed: by the time it's a drag, a
+    /// quick pointer is far from there.
+    pub(crate) fn notes_press(place: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pressed = cx.listener(|this, press: &MouseDownEvent, _, _| {
+            this.channel_list.pressed = press.position;
+        });
+        place.on_mouse_down(MouseButton::Left, pressed)
+    }
+
+    /// Where a drag that begins now was pressed.
+    pub(crate) fn pressed_in_list(&self) -> Point<Pixels> {
+        self.channel_list.pressed
     }
 
     /// Whether a channel or a section is being dragged, for Escape to call off.
@@ -157,7 +173,7 @@ impl Shell {
         let Some(carrying) = self.channel_list.carrying.take() else {
             return;
         };
-        if !carrying.far {
+        if !carrying.far && !far(carrying.start, window.mouse_position()) {
             // It was a press after all.
             return match carrying.cargo {
                 Cargo::Channel(channel) => {

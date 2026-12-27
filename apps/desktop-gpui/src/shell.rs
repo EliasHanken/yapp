@@ -3628,13 +3628,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| {
-                if this.open_panel().is_some() {
-                    this.go_to_chat(window, cx);
-                }
-                this.bring_writing_back(window, cx);
-                this.pick_files(this.writing_in(), cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &AttachFiles, window, cx| this.attach_by_key(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )

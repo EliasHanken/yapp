@@ -470,9 +470,9 @@ impl Shell {
                 this.person_keyed(for_keys.clone(), place, window, cx)
             }))
             .when_some(drag, |d, drag| {
-                d.on_drag(drag, move |who, _, window, cx| {
-                    let (who, at) = (who.clone(), window.mouse_position());
-                    let picked_up = shell.update(cx, |this, cx| this.pick_up(who, at, cx));
+                Self::notes_press(d, cx).on_drag(drag, move |who, _, _, cx| {
+                    let who = who.clone();
+                    let picked_up = shell.update(cx, |this, cx| this.pick_up(who, cx));
                     picked_up.unwrap_or_else(|_| cx.new(|_| Carried::nobody()))
                 })
             })

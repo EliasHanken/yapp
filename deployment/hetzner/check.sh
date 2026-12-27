@@ -205,15 +205,59 @@ assert re.search(r"servers \{\s*timeouts \{\s*read_header \d+s\s*idle \d+m\s*\}\
     "Caddy drops connections that send no request"
 assert "log_credentials" not in caddy, "Caddy must keep redacting credentials in logs"
 glob_opts = re.search(r"\A\{\n(.*?)\n\}$", caddy.lstrip("\n"), re.S | re.M).group(1)
-# Caddy's default logger (its errors, e.g. a 502 while the server is down) keeps the
-# path log_skip can't reach: it drops a webhook URL's token, a passkey page's name and who
-# watches whose terminal as well as query strings.
-DEFAULT_URI = r"^(/v1/hooks/[^/?]+/|/passkeys/|/v1/voice/terminal/)[^?]*|[?].*"
-assert re.search(r"log default \{\s*format filter \{\s*request>uri regexp " + re.escape(DEFAULT_URI) + r" \$1…\s*\}", glob_opts), \
-    "Caddy's default logger (errors) must drop query strings, webhook tokens, passkey pages and who watches a terminal (T54, T72, T91, T97)"
 snippet = re.search(r"^\(access_log\) \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
-assert re.search(r"format filter \{\s*request>uri regexp \[\?\]\.\* \?\s*\}", snippet), \
-    "no query string may reach a log: LiveKit's access_token, search terms (T54)"
+# What an address loses before it is logged, in the access logs and in Caddy's default
+# logger, which log_skip doesn't reach (its errors, e.g. a 502 while the server is down).
+URI = re.compile(r"format filter \{[^}]*?request>uri regexp `([^`]+)` (\S+)\n")
+filters = [URI.search(part) for part in (re.search(r"log default \{(.*)", glob_opts, re.S).group(1), snippet)]
+assert all(filters) and filters[0].groups() == filters[1].groups(), \
+    "both kinds of log take the same out of an address"
+def logged(address):
+    pattern, value = filters[0].groups()
+    return re.sub(pattern, lambda m: value.replace("$1", m[1] or "").replace("$2", m[2] or ""), address)
+ID, OTHER = "01900000-0000-7000-8000-00000000000a", "0190ABCD-0000-7000-8000-00000000000B"
+for address, kept in (
+    # Whom somebody blocks, waves to, looks up, watches or takes off (T54, T91).
+    (f"/v1/account/blocks/{ID}", "/v1/account/blocks/…"),
+    (f"/v1/friends/{ID}", "/v1/friends/…"),
+    (f"/v1/friends/{ID}/wave", "/v1/friends/…/wave"),
+    (f"/v1/users/{ID}/profile", "/v1/users/…/profile"),
+    (f"/v1/voice/terminal/{ID}/watch", "/v1/voice/terminal/…/watch"),
+    (f"/v1/voice/terminal/watchers/{ID}", "/v1/voice/terminal/watchers/…"),
+    # Every id, in every form the server takes one.
+    (f"/v1/workspaces/{ID}/members/{OTHER}/role", "/v1/workspaces/…/members/…/role"),
+    (f"/v1/channels/{ID.replace('-', '')}/typing", "/v1/channels/…/typing"),
+    (f"/v1/friends/{ID.replace('-', '%2D')}", "/v1/friends/…"),
+    (f"/v1/friends/{OTHER.replace('-', '%2d')}/wave", "/v1/friends/…/wave"),
+    ("/v1/friends/" + "".join(f"%{ord(c):02x}" for c in ID) + "/wave", "/v1/friends/…/wave"),
+    ("/v1/friends/" + "".join(f"%{ord(c):02X}" for c in OTHER), "/v1/friends/…"),
+    (f"/v1/friends/%7B{ID}%7D", "/v1/friends/%…%7D"),
+    # Query strings: passes into calls, what people search for (T54).
+    ("/rtc?access_token=SECRET", "/rtc?…"),
+    (f"/v1/channels/{ID}/messages?before_seq=4&q={ID}", "/v1/channels/…/messages?…"),
+    # Secrets in the path: invites, webhooks, passkey pages (T52, T72, T97), and the names
+    # bots give what they keep.
+    ("/i/SECRET", "/i/…"),
+    ("//i/SECRET", "//i/…"),
+    ("https://chat.example.org/i/SECRET", "https://chat.example.org/i/…"),
+    ("https://chat.example.org//passkeys/SECRET?q=x", "https://chat.example.org//passkeys/…?…"),
+    (f"/v1/hooks/{ID}/yapp_wh_SECRET/github?q=x", "/v1/hooks/…?…"),
+    ("/passkeys/SECRET/answer?q=x", "/passkeys/…?…"),
+    ("/v1/bot/storage/SECRET%2Fname", "/v1/bot/storage/…"),
+    # What says nothing about anyone stays readable, also where it holds such a word.
+    ("/v1/passkeys/finish", "/v1/passkeys/finish"),
+    ("/v1/account/passkeys/finish", "/v1/account/passkeys/finish"),
+    (f"/v1/account/passkeys/{ID}/remove", "/v1/account/passkeys/…/remove"),
+    ("/v1/voice/watching", "/v1/voice/watching"),
+    ("/v1/gateway", "/v1/gateway"),
+    ("/desktop/stable/manifest.json", "/desktop/stable/manifest.json"),
+):
+    assert logged(address) == kept, f"{address} is logged as {logged(address)}, not {kept}"
+for part in (glob_opts, snippet):
+    assert "request>headers>Referer delete" in part, "a Referer is an address too (T54)"
+    # Location is the whole address again (Caddy's own redirect to https has an invite's code
+    # in it), and Content-Disposition a file's name; the next such header has no name yet.
+    assert re.search(r"^\s*resp_headers delete$", part, re.M), "no header of an answer is logged (T54)"
 for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
     block = re.search(r"^\{\$" + site + r"\} \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
     assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
@@ -222,7 +266,6 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
 assert "log_skip /passkeys/*" in caddy, "a passkey page's address is a secret (T97)"
-assert "log_skip /v1/voice/terminal/*" in caddy, "the address says whose terminal is watched (T91)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
 print("  Caddyfile: ok")
 PY
@@ -248,19 +291,18 @@ if command -v caddy >/dev/null; then
         caddy adapt --adapter caddyfile --config "$tmp/$names.caddy" 2>/dev/null | python3 -c '
 import json, os, re, sys
 config = json.load(sys.stdin)
-# Every logger Caddy ends up with, the default one included, drops query strings.
+# Every logger Caddy ends up with, the default one included, takes the same out of an
+# address: what, is tried out above.
 logs = config["logging"]["logs"]
 two = "UPDATES_DOMAIN" in os.environ
 assert "default" in logs and len(logs) == (4 if two else 3), sorted(logs)
+expression, value = re.search(r"request>uri regexp `([^`]+)` (\S+)", open("Caddyfile").read()).groups()
 for name, log in logs.items():
-    uri = log.get("encoder", {}).get("fields", {}).get("request>uri", {})
-    assert uri.get("filter") == "regexp", f"logger {name} keeps query strings"
-    for path in ("/v1/hooks/abc/yapp_wh_SECRET/github?q=x", "/passkeys/SECRET/answer?q=x",
-                 "/v1/voice/terminal/SECRET/watch?q=x", "/v1/voice/terminal/watchers/SECRET?q=x"):
-        seen = re.sub(uri["regexp"], uri["value"].replace("$1", r"\\1"), path)
-        assert "q=x" not in seen, f"logger {name} keeps query strings: {seen}"
-        if name == "default":
-            assert "SECRET" not in seen, f"the default logger keeps a secret path: {seen}"
+    fields = log.get("encoder", {}).get("fields", {})
+    assert fields.get("request>uri") == {"filter": "regexp", "regexp": expression, "value": value}, \
+        f"logger {name} keeps what it should not: {fields}"
+    assert fields.get("request>headers>Referer") == {"filter": "delete"}, f"logger {name} keeps the Referer"
+    assert fields.get("resp_headers") == {"filter": "delete"}, f"logger {name} keeps the headers of answers"
 # Each name leads to its own server, the old one to the same as the new one.
 servers = config["apps"]["http"]["servers"].values()
 routes = {tuple(r["match"][0]["host"]): json.dumps(r["handle"]) for s in servers for r in s["routes"]}
