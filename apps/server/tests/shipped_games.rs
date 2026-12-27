@@ -226,6 +226,31 @@ async fn nobody_sits_at_it_where_it_wasnt_added(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whoever_sits_at_it_gets_up_once_its_bot_is_gone(pool: PgPool) {
+    let here = Here::new(pool, CHESS.page.unwrap()).await;
+    let alice = here.c.login("alice").await;
+    let game = GameId::from_uuid(here.stored().await[0].0);
+    let general = here.c.s.a_general;
+    let added = here.adds_chess(&alice, here.c.s.ws_a).await;
+    let features = ["games.together.v1", "games.program.v1"];
+    let _gateway = here.c.gateway_with(&alice, &features).await;
+    let r = here.c.http.put(here.c.url("/v1/games/seat"));
+    let r = r.bearer_auth(&alice).header(FEATURES_HEADER, PROGRAMS);
+    let at = json!({ "channel_id": general, "game_id": game });
+    assert_eq!(r.json(&at).send().await.unwrap().status(), StatusCode::OK);
+    let state = here.c.srv.state();
+    let looks = async || {
+        yapp_server::games::seats::read_all_again(state).await.unwrap();
+        state.hub.players_in(general).len()
+    };
+    assert_eq!(looks().await, 1);
+    let path = format!("/v1/installations/{}", added.installation.id);
+    let gone = here.c.http.delete(here.c.url(&path)).bearer_auth(&alice);
+    assert!(gone.send().await.unwrap().status().is_success());
+    assert_eq!(looks().await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn switched_off_it_stays_off_until_its_put_back(pool: PgPool) {
     let pages = [chess("1", "<p>one"), chess("2", "<p>two")];
     let here = Here::new(pool, pages[0]).await;
@@ -279,18 +304,24 @@ async fn another_makers_chess_stays(pool: PgPool) {
     assert_eq!(here.version().await, "1");
 }
 
-/// Another game that whoever runs the server gave our bot, under another name.
+/// Another game that whoever runs the server gave our bot, under its own name or as another
+/// maker's Chess.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_game_that_has_the_bot_already_keeps_it(pool: PgPool) {
-    let here = Here::new(pool, chess("1", "<p>one")).await;
-    here.removes("Chess").await.unwrap();
+    let mut here = Here::new(pool, chess("1", "<p>one")).await;
     let schach = note("1").replace("\"Chess\"", "\"Schach\"");
-    here.add(&schach, "<p>schach").await.unwrap();
-    let forget = "DELETE FROM shipped_games_off";
-    sqlx::query(forget).execute(&here.c.pool).await.unwrap();
-    let before = here.stored().await;
-    let here = here.restarted(chess("1", "<p>one")).await;
-    assert_eq!(here.stored().await, before);
+    let eves = note("1").replace("maker = \"YAPP\"", "maker = \"Eve\"");
+    let mut name = "Chess";
+    for (theirs, called) in [(schach, "Schach"), (eves, "Chess")] {
+        here.removes(name).await.unwrap();
+        name = called;
+        here.add(&theirs, "<p>theirs").await.unwrap();
+        let forget = "DELETE FROM shipped_games_off";
+        sqlx::query(forget).execute(&here.c.pool).await.unwrap();
+        let before = here.stored().await;
+        here = here.restarted(chess("1", "<p>one")).await;
+        assert_eq!(here.stored().await, before, "{called}");
+    }
 }
 
 /// Apps trust such a page with the names at the table: only the very page built into this
