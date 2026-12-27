@@ -214,7 +214,7 @@ name the program can learn. So Ada sits at the table only after the question, an
 | | Show something ugly it got from another player | Approved games; leave; report the game | Our word filter doesn't reach into a game |
 | **A player** | Change the page and lie: walk through walls, "I won" | A program may check. Without one, nothing does | **A game without a program can be cheated by anyone who wants to** |
 | | Speak for others | The server writes who said it, never the page | |
-| | Bother someone who blocked them | As in a voice room: both can be at a table, and your own app hides their name for you | |
+| | Bother someone who blocked them | As in a voice room: both can be at a table. YAPP's own row and menus hide them for you. **The game doesn't** (*changed with #697*): every page gets the same names, or a page could tell the table who blocked whom | In a game you may read their name |
 | **The program and its host** | Collect who plays, and when | A number of its own for each person, one question, guests | The host knows when you play |
 | | Reach the players' computers | It can only send messages to a page that's behind the walls | |
 | | Lie about scores | Nothing | They're the host's scores, and we call them that |
@@ -231,8 +231,11 @@ name the program can learn. So Ada sits at the table only after the question, an
 | A seat | 30 messages and 32 KB a second up, both kinds together. The window drops what's over; the server drops nothing, it reads that one connection more slowly |
 | A program to one seat / to all it serves | 256 KB a second, 1 MB at once / 1 MB a second |
 | A table | 16 people, watchers included |
-| The server | 20 tables with more than one person; then "Too many games are going on. Try again soon" |
+| The server | 20 tables with more than one person; then the row says "Too many games are going on. YAPP tries again soon", and the app asks about once a minute |
 | Sent by one table (*added with #697*) | 2 MB a second. Sixteen who walk take a fifth of it; sixteen who say all they may would make it 8. Then a `say` waits and of `now` the newest does |
+| Sent by all tables together (*added with #697*) | 4 MB a second, or what whoever runs the server sets. 20 tables of ten who walk take 1.8. It's 34 Mbit/s of a line that carries calls too. **What it costs the processor isn't measured** |
+| Whose turn it is (*added with #697*) | Where a table or the server has sent all it may, one message of each player's, then one of each table's |
+| No sign of life (*added with #697*) | 15 s, asked for every 5 s while others are at the table |
 | Connecting to a table (*added with #697*) | 20 times a minute and 3 at once for each account |
 | Sent for all games of a community / of the whole server | 50 GB / 500 GB a month, until an admin / whoever runs the server sets another number |
 | Waiting for one slow person | 512 KB |
@@ -241,7 +244,7 @@ name the program can learn. So Ada sits at the table only after the question, an
 | A page that doesn't answer | After 5 s we ask, after 3 minutes it's closed (section 8) |
 
 **Not built with the table (#697):** the 50 and 500 GB a month, which need a count that outlives a restart and a place where
-an admin sees it (9.6). Until then only the limits a second hold: 20 tables at 2 MB each at the very worst. **They have to
+an admin sees it (9.6). Until then only the limits a second hold: 4 MB for all tables, which without a pause would be 10 TB a month. **They have to
 come before anything that people leave running for days.**
 
 **Two yeses:** whoever runs the server approves the **page**, as today. Whoever runs a community adds the game's **app**, as
@@ -403,6 +406,16 @@ somebody brings a real game.
 window, the export settings that work, a pretend table to try it without YAPP, and one small example. For Unity the talking
 was about 60 lines. It should use the newer pipeline (URP): the built-in one is smaller and needs no packages, but Unity is
 phasing it out. The world took about 900 lines and half an hour of an AI's writing; a build takes 20 to 100 seconds.
+
+**When the leader goes.** Without a program one page leads, and it can be gone at any moment. The guide says:
+
+- **Look at `yapp.lead` each time you hear `{here: …}`.** If it's you now, go on from what you know. So let every page keep
+  the whole state of the game, not only the leader's.
+- **What you said to the leader may be lost.** If the computer fell asleep it takes up to about 20 seconds until YAPP says
+  that somebody else leads. Say it again to the new one, with a number, so that it doesn't count twice.
+- **Whoever comes back doesn't lead.** They hear `{missed: true}` and ask the leader how things are. A leader answers with
+  the whole state, to that seat alone.
+- **Don't stop for somebody who's silent.** Go on without them after a while the players can see.
 
 **Two traps in Unity,** met in our very bare project; a usual one may not have them:
 

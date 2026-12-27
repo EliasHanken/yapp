@@ -53,7 +53,9 @@
     get people() { return people; },
     get lead() { return lead; },
     // Arrives, in order. `to`: "all" the others, "program", "lead" (you too, if you do), or a
-    // seat's number.
+    // seat's number. A leader can go at any moment, and what was on its way to them is lost: if
+    // `lead` changes before you heard an answer, say it again. So every page should know enough
+    // of the game to lead it.
     say: (m, to = "all") => post({ say: { to: typeof to === "number" ? { seat: to } : to, m } }),
     // Only the newest counts: where I stand now.
     now: (m) => post({ now: { m } }),

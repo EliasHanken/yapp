@@ -123,7 +123,8 @@ it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_C
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
 the two `YAPP_TLS_*` lines and run `serve --bind 127.0.0.1:7171 --trusted-proxy
 127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`,
-and on `/v1/games/table` for games people play together.
+and on `/v1/games/table` for games people play together. All of those together send at most
+4 MB a second; set `YAPP_MAX_GAMES_KB_PER_SECOND` to less if your line is slow (at least 256).
 
 Every connection then comes from the proxy, so `--trusted-proxy` tells the server to take
 the client's address from the `X-Forwarded-For` header the proxy adds. Without it, the
