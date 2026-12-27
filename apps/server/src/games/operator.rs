@@ -11,6 +11,8 @@
 //! licence = "MIT"
 //! # You played it with the keyboard alone.
 //! by_keyboard = true
+//! # The id of the app whose program serves it, if it has one. Its developer registered it here.
+//! app = "com.example.blocks"
 //! ```
 
 use std::convert::Infallible;
@@ -42,6 +44,7 @@ struct Note {
     licence: GameLabel,
     #[serde(default)]
     by_keyboard: bool,
+    app: Option<String>,
 }
 
 /// A game that people can play now.
@@ -54,6 +57,8 @@ pub struct Added {
     pub files: usize,
     pub size: usize,
     pub digest: String,
+    /// The app whose program serves it, and who registered that here.
+    pub program: Option<(String, String)>,
     /// Files that stayed out of the package.
     pub left_out: Vec<String>,
 }
@@ -64,6 +69,11 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
     let note = std::fs::read_to_string(folder.join(NOTE))
         .with_context(|| format!("reading {NOTE} in {}", folder.display()))?;
     let note: Note = toml::from_str(&note).with_context(|| format!("in {NOTE}"))?;
+    let program = match &note.app {
+        Some(id) => Some(app_of(pool, id).await?),
+        None => None,
+    };
+    let app = program.as_ref().map(|(app, _)| *app);
     let mut packed = package::pack(folder, &RULES)?;
     packed.left_out.retain(|file| file != NOTE);
     let digest = package::digest(&packed.bytes);
@@ -84,7 +94,7 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
     let before = received
         .keep(move |()| async move {
             let (pool, digest, size) = row;
-            record(&pool, &note, stored, size, &digest).await
+            record(&pool, &note, app, stored, size, &digest).await
         })
         .await?;
     let mut instead_of = None;
@@ -99,14 +109,32 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
         files: packed.files,
         size,
         digest,
+        program: program.map(|(_, program)| program),
         left_out: packed.left_out,
     })
+}
+
+/// The app registered here as `id`, to name with who registered it: whoever approves the game
+/// approves that this app's program hears what people do in it.
+async fn app_of(pool: &PgPool, id: &str) -> anyhow::Result<(Uuid, (String, String))> {
+    let app: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT a.id, u.username FROM apps a JOIN users u ON u.id = a.developer_id \
+         WHERE a.manifest_id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let (app, developer) = app.with_context(|| {
+        format!("no app {id:?} here: its developer has to register it on this server first")
+    })?;
+    Ok((app, (id.to_owned(), developer)))
 }
 
 /// Write the game down. Returns the package and version it had until now.
 async fn record(
     pool: &PgPool,
     note: &Note,
+    app: Option<Uuid>,
     package: Uuid,
     size: i64,
     digest: &str,
@@ -143,12 +171,14 @@ async fn record(
     let id = before.as_ref().map_or_else(Uuid::now_v7, |(id, ..)| *id);
     sqlx::query(
         "INSERT INTO games \
-             (id, name, maker, version, licence, kind, by_keyboard, package, size, digest) \
-         VALUES ($1, $2, $3, $4, $5, 'web', $6, $7, $8, $9) \
+             (id, name, maker, version, licence, kind, by_keyboard, package, size, digest, \
+              app_id) \
+         VALUES ($1, $2, $3, $4, $5, 'web', $6, $7, $8, $9, $10) \
          ON CONFLICT (id) DO UPDATE SET \
              name = excluded.name, maker = excluded.maker, version = excluded.version, \
              licence = excluded.licence, by_keyboard = excluded.by_keyboard, \
              package = excluded.package, size = excluded.size, digest = excluded.digest, \
+             app_id = excluded.app_id, \
              approved_at = now()",
     )
     .bind(id)
@@ -160,6 +190,7 @@ async fn record(
     .bind(package)
     .bind(size)
     .bind(digest)
+    .bind(app)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -197,6 +228,13 @@ pub fn describe_added(added: &Added) -> String {
     );
     if let Some(version) = &added.instead_of {
         let _ = writeln!(text, "instead of {version}; what people had saved stays");
+    }
+    if let Some((app, developer)) = &added.program {
+        let _ = writeln!(
+            text,
+            "its program is the app {app}, registered by {developer}. It runs on the computer of \
+             whoever adds that app to a community, and hears what people there do in this game"
+        );
     }
     for file in &added.left_out {
         let _ = writeln!(text, "left out: {}", file.escape_debug());

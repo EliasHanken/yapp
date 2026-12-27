@@ -168,13 +168,13 @@ enum Command {
         #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_DAY", default_value_t = 500)]
         max_crash_reports_per_day: usize,
         /// The most that games people play together send in a second, all of them, in KB: so
-        /// that calls keep their share of the line. At least 256, which is what the longest
+        /// that calls keep their share of the line. At least 1025, which is what the longest
         /// message to a full table takes.
         #[arg(
             long,
             env = "YAPP_MAX_GAMES_KB_PER_SECOND",
             default_value_t = 4096,
-            value_parser = clap::value_parser!(u32).range(256..=1_048_576)
+            value_parser = clap::value_parser!(u32).range(1025..=1_048_576)
         )]
         max_games_kb_per_second: u32,
         /// Who may register apps (bots): `everyone` signed in (the default), or

@@ -123,8 +123,8 @@ it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_C
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
 the two `YAPP_TLS_*` lines and run `serve --bind 127.0.0.1:7171 --trusted-proxy
 127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`,
-and on `/v1/games/table` for games people play together. All of those together send at most
-4 MB a second; set `YAPP_MAX_GAMES_KB_PER_SECOND` to less if your line is slow (at least 256).
+on `/v1/games/table` for games people play together, and on `/v1/bot/games` for those
+games' own programs. All games together send at most 4 MB a second; set `YAPP_MAX_GAMES_KB_PER_SECOND` to less if your line is slow (at least 1025).
 
 Every connection then comes from the proxy, so `--trusted-proxy` tells the server to take
 the client's address from the `X-Forwarded-For` header the proxy adds. Without it, the
@@ -380,6 +380,8 @@ version = "478b6ec"
 licence = "MIT"
 # You played it with the keyboard alone.
 by_keyboard = true
+# Only for a game with a program of its own: the id of the app that program connects as.
+# app = "com.example.blocks"
 ```
 
 ```sh
@@ -392,6 +394,14 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.
+
+A game may have **a program of its own**, for what one page can't keep: a world, a score for all. It never runs on your
+server. It's an app like any bot, runs on a computer of whoever adds that app to a community, and connects here from
+there. `app` in the note says which one, and that app has to be registered here first. `add` prints who registered it. The
+program is told who sits where, by numbers and never by name, and what people do in that game. Without the line, or with
+another app's id, it hears nothing, and an app that no game names can't connect. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
+20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
+game that had none, what people had saved in that game goes:** the program could have known them again by it.
 
 From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
 that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and

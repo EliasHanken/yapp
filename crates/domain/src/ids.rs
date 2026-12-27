@@ -20,12 +20,12 @@ pub fn spread(id: Uuid) -> u64 {
 
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        ///
-        /// Opaque UUIDv7 identifier (ADR-0003). Serialized as a lowercase hyphenated string.
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        #[serde(transparent)]
-        pub struct $name(Uuid);
+        opaque_id!(
+            $(#[$meta])*
+            ///
+            /// Opaque UUIDv7 identifier (ADR-0003). Serialized as a lowercase hyphenated string.
+            $name
+        );
 
         impl $name {
             /// Generate a new time-ordered identifier.
@@ -33,6 +33,37 @@ macro_rules! id_type {
             pub fn new() -> Self {
                 Self(Uuid::now_v7())
             }
+        }
+    };
+}
+
+/// For a stranger's program: nothing about it says when it was made, or what it's near to.
+macro_rules! random_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        opaque_id!(
+            $(#[$meta])*
+            ///
+            /// Random (UUIDv4), unlike our other ids. Serialized as those are.
+            $name
+        );
+
+        impl $name {
+            /// One that nobody can guess, or tell the time by.
+            pub fn random() -> Self {
+                Self(Uuid::new_v4())
+            }
+        }
+    };
+}
+
+macro_rules! opaque_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(Uuid);
+
+        impl $name {
             pub const fn from_uuid(uuid: Uuid) -> Self {
                 Self(uuid)
             }
@@ -62,6 +93,15 @@ macro_rules! id_type {
     };
 }
 
+random_id!(
+    /// Somebody who said yes to a game's program: one for each person, app and community
+    /// (docs/plans/2026-12-25-networked-games.md).
+    GamePlayerId
+);
+random_id!(
+    /// A game's table, as its program knows it. People's apps know it by a [`GameTableId`].
+    ProgramTableId
+);
 id_type!(
     /// A workspace's role, built-in or custom: it never changes.
     RoleId

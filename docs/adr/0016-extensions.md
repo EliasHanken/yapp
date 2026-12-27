@@ -164,7 +164,7 @@ writes_per_minute = 20              # also reads_per_minute, writes_per_day
 
 ### 3. Scopes
 
-Six scopes in M3. Each names what it allows; nothing else is allowed.
+Six scopes in M3, and `games` since 2026-12-27. Each names what it allows; nothing else is allowed.
 
 | Scope | Allows | Events it unlocks |
 |---|---|---|
@@ -173,6 +173,7 @@ Six scopes in M3. Each names what it allows; nothing else is allowed.
 | `reactions:write` | Add and remove **its own** reactions on messages it may read | |
 | `commands` | Its manifest's slash commands appear in the composer; it gets `interaction` events for them and for its own buttons, and may answer them | `interaction` (implicit) |
 | `widgets` | Set the content of its manifest's widgets | `interaction` from widget buttons |
+| `games` | Its game's program connects to the tables of that game in channels the bot may see (`GET /v1/bot/games`, [ADR-0021](0021-web-games.md) points 8 and 9): it gets seats, players' numbers and what they say to it, never a name | |
 | `members:read` | List the workspace's members (id, username, display name, picture, bot or not) | `workspace.member.joined` |
 
 `app.installed` and `app.uninstalled` concern the app itself and need no scope.

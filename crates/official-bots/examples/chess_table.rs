@@ -134,6 +134,7 @@ async fn main() -> Result<()> {
                             me: Some(one.seat),
                             lead: sits.first().map(|first| first.seat),
                             people: people.clone(),
+                            program: true,
                         };
                         say(one.seat, &here)?;
                     }

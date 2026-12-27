@@ -26,7 +26,7 @@ use yapp_web_game::link::talk::Somebody;
 use yapp_web_game::waits::Waits;
 
 use super::seats::Seated;
-use super::talk::{Ears, Heard, Said, Table, Tables};
+use super::talk::{Ears, Heard, Said, Table, Tables, To};
 use crate::engine::Shared;
 
 /// What may wait for a slow line. More than that, and it's opened anew.
@@ -65,6 +65,7 @@ impl Tables for AtTheServer {
             }
         });
         Box::new(Talks {
+            game,
             line,
             _over: over.drop_guard(),
         })
@@ -73,6 +74,7 @@ impl Tables for AtTheServer {
 
 /// The page's end of it. Dropped, the connection is closed.
 struct Talks {
+    game: GameId,
     line: Arc<Line>,
     _over: DropGuard,
 }
@@ -107,6 +109,17 @@ enum End {
 impl Table for Talks {
     fn said(&mut self, said: Said) {
         self.line.wanted.notify_one();
+        // One that has a program now, and hadn't as it opened, closes in a moment ([`Line::heard`]).
+        let to_program = matches!(
+            said,
+            Said::Say {
+                to: To::Program,
+                ..
+            }
+        );
+        if to_program && !super::has_program(&self.line.sh, self.game) {
+            return;
+        }
         let mut now = self.line.lock();
         let Some(waits) = &mut now.waits else {
             // It's told again who is there, which is nobody.
@@ -142,6 +155,7 @@ impl Line {
                 me: None,
                 lead: None,
                 people: Vec::new(),
+                program: false,
             },
         });
     }
@@ -294,6 +308,9 @@ impl Line {
     /// A line of the server's. One this app doesn't know is passed over.
     fn heard(&self, game: GameId, line: &str, was_there: &mut bool) {
         if let Some(here) = TableHere::read(line) {
+            if here.program && !super::has_program(&self.sh, game) {
+                return super::got_a_program(&self.sh, game);
+            }
             super::waits_for_room(&self.sh, game, false);
             let mut now = self.lock();
             if now.here.is_none() {
@@ -339,6 +356,7 @@ fn without_accounts(here: &TableHere) -> Heard {
         me: Some(here.me),
         lead: Some(here.lead),
         people: people.collect(),
+        program: here.program,
     }
 }
 
@@ -361,9 +379,10 @@ mod tests {
                 user_id,
                 name: name.into(),
             })),
+            program: true,
         };
         let line = without_accounts(&here).to_line();
-        let right = r#"{"here":{"me":1,"lead":3,"people":[{"seat":3,"name":"Player 3"},{"seat":1,"name":"Bo"},{"seat":7,"name":"Cy"}]}}"#;
+        let right = r#"{"here":{"me":1,"lead":3,"people":[{"seat":3,"name":"Player 3"},{"seat":1,"name":"Bo"},{"seat":7,"name":"Cy"}],"program":true}}"#;
         assert_eq!(line, right);
         // The window reads it as strictly as anything else.
         assert!(Heard::read(&line).is_some());
