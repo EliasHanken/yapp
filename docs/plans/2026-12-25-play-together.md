@@ -219,6 +219,20 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **Not known to YAPP yet,** though they're in the pictures' bar: what kind of game it is ("10 min, for fun") and how many
   watch. They come with chess itself.
 
+**As built in 2c** (2026-12-27; where it differs from the above, it wins):
+
+- **The switch turns it on, not off.** Settings › Developer has **Play games inside YAPP** in a development build, on a Mac
+  that can. A release has neither the switch nor the place, until it was tried on macOS 15 and 26.
+- **GPUI keeps the keys.** Our view only shows the picture and never has the keys itself, so push-to-talk hears its press and
+  its release as everywhere in YAPP, and the game is handed what's left.
+- **⌘ ends what the game holds.** macOS doesn't say that a key came up while ⌘ is down.
+- **The right button** is the game's once it has your keys. Before that it opens our menu.
+- **The click that brings YAPP to the front** gives the game your keys and does nothing else in it.
+- **It fell out:** a game that opens without a picture has its own window, and the row says so. That window comes to the front
+  only if you pressed Play and did nothing since. One that was open already and is asked in has 2 s for its picture.
+- **It doesn't answer:** the line under the game asks, with Wait and Close. Nothing of ours is in the game's place.
+- **In a call, put away,** its tile shows the game's sign: the picture is in one place at a time, and as large as that.
+
 **The trial on a Mac** (2026-12-25, macOS 27, one sharp display): yes, build it, **for games only**. The page stays in
 `yapp-game`, behind the same walls (the attack run passed). macOS draws that program's picture in our place: it hands us a
 number, over the pipe alone.
