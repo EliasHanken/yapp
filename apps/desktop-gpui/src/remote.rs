@@ -138,7 +138,11 @@ mod tests {
             known
         };
         assert_eq!(after(Known::Seen(7), offline()), Known::Seen(7));
-        assert_eq!(after(Known::Here(7), offline()), Known::Here(7));
+        assert_eq!(
+            after(Known::Here(7), offline()),
+            Known::Seen(7),
+            "from before now"
+        );
         assert_eq!(after(Known::Seen(7), Ok(8)), Known::Here(8));
         let failed = |known: Known<u32>| matches!(known, Known::Failed(_));
         assert!(failed(after(Known::Unknown, offline())));
