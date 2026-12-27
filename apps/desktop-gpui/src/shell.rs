@@ -362,7 +362,8 @@ pub struct Shell {
     pub(crate) editing: Option<Editing>,
     /// Where the keys may be as an edit goes with its message.
     pub(crate) keys_of_lost: crate::edit_lost::KeysOfLost,
-    /// What such edits had that found no room in the message box, to copy.
+    /// What such edits had, and what wasn't sent, that found no room in the message box, to
+    /// copy.
     pub(crate) lost_edits: Option<crate::edit_lost::LostEdits>,
     /// Edits with changes, left with the chat or thread they're in.
     pub(crate) edits_left: Vec<Editing>,
