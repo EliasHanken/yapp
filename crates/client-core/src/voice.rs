@@ -767,6 +767,8 @@ struct State {
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
     held_back: Option<(ChannelId, HeldBack)>,
+    /// The connection on which the server said so last, or that nothing does.
+    held_back_said_on: u64,
     /// The same as the last connection had it.
     held_back_before: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
@@ -1135,6 +1137,11 @@ impl Voices {
             }
         }
         state.here = here;
+        // What holds you back is said before the seats. They came with yours, so what was
+        // only kept from before a restart is over: the server won't say that nothing does.
+        if snapshot && here.is_some() && state.held_back_said_on != state.connections {
+            state.held_back = None;
+        }
         state.mute_if_held_back();
         let room = here.map(|c| c.to_string());
         if state
@@ -1166,6 +1173,7 @@ impl Voices {
     pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
         let mut state = self.lock();
         state.held_back = why.map(|why| (room, why));
+        state.held_back_said_on = state.connections;
         state.mute_if_held_back();
     }
 
