@@ -34,6 +34,8 @@ pub(crate) enum MenuPlace {
     Window,
     /// The sidebar row of the one-to-one conversation with them.
     Conversation(ChannelId),
+    /// Their row among your friends, in the sidebar.
+    Friend(UserId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
     /// The author's name on a message, or where it would be.
@@ -51,9 +53,10 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
-                Some(Part::Sidebar)
-            }
+            MenuPlace::Conversation(_)
+            | MenuPlace::Friend(_)
+            | MenuPlace::VoiceList(_)
+            | MenuPlace::Listening(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) => Some(Part::Shell),
@@ -404,6 +407,9 @@ impl Shell {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
+            Some(MenuPlace::Friend(user)) => {
+                !self.friends_in_sidebar().iter().any(|f| f.id == user)
+            }
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
                 let shown = self.workspaces.get(self.ws_ix);
