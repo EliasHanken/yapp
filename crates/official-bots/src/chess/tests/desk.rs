@@ -706,6 +706,98 @@ fn who_leaves_and_comes_back_after_the_end_begins_anew() {
 }
 
 #[test]
+fn how_it_ended_is_told_also_when_the_line_dropped_right_after() {
+    for (kept, away) in [(true, SECOND), (false, SECOND), (true, 20 * MINUTE)] {
+        let mut room = Room::after("f3 e5 g4 Qh4");
+        if kept {
+            room.keep();
+        }
+        room.happens(Event::Away);
+        room.wait(away);
+        room.happens(Event::There);
+        let sides = room.sides();
+        room.heard.clear();
+        // Another number, and one after the other, as after a restart of the server.
+        room.table = GameTableId::new();
+        room.sit(&[ADA]);
+        room.sit(&[ADA, BO]);
+        room.keep();
+        for who in sides {
+            let game = room.game(who);
+            assert_eq!((&game["ply"], &game["over"]), (&json!(4), &json!(true)));
+            assert_eq!(game["end"]["why"], "mate", "{kept} {away:?}");
+        }
+        assert!(!room.desk.plays(), "nobody asked for another game");
+    }
+}
+
+#[test]
+fn a_full_house_takes_no_result_from_who_reads_it() {
+    let mut room = Room::after("f3 e5 g4 Qh4");
+    room.keep();
+    let pair = |n: usize| [(1, format!("w{n}")), (2, format!("b{n}"))];
+    let mut tables = Vec::new();
+    for n in 0..MOST_GAMES {
+        let table = GameTableId::new();
+        tables.push(table);
+        let pair = pair(n);
+        room.sit_at(table, &[(1, &pair[0].1), (2, &pair[1].1)]);
+    }
+    // The twentieth has a game too.
+    let last = room.heard[&(tables[MOST_GAMES - 1], 1)].last().unwrap();
+    assert_eq!(last["game"]["ply"], 0);
+    for who in [ADA, BO] {
+        room.says(who, json!("hi"));
+        assert_eq!(room.last(who)["game"]["end"]["why"], "mate");
+    }
+    let (live, _) = room.desk.live(room.now);
+    let live = serde_json::to_value(live).unwrap();
+    assert_eq!(live["games"].as_array().unwrap().len(), MOST_GAMES);
+    // One place gets free: still nobody plays who didn't ask to.
+    room.sit_at(tables[0], &[]);
+    room.happens(Event::Left {
+        channel: room.channel,
+        player: id("w0"),
+        own_choice: false,
+    });
+    room.keep();
+    room.wait(11 * MINUTE);
+    assert_eq!(room.last(ADA)["game"]["end"]["why"], "mate");
+    room.says(ADA, json!("again"));
+    room.says(BO, json!("again"));
+    assert_eq!(room.last(ADA)["game"]["ply"], 0);
+}
+
+#[test]
+fn whoever_isnt_back_yet_is_told_at_once_and_claimed_against_later() {
+    let mut room = Room::after("e4 e5");
+    let [white, black] = room.sides();
+    room.happens(Event::Away);
+    room.wait(SECOND);
+    room.happens(Event::There);
+    room.sit(&[black]);
+    let game = room.game(black);
+    assert_eq!(
+        (&game["awaited"], &game["gone"], &game["claim"]),
+        (&json!(true), &json!(false), &json!(null))
+    );
+    room.wait(MINUTE + SECOND);
+    let game = room.game(black);
+    assert_eq!(
+        (&game["awaited"], &game["gone"], &game["claim"]),
+        (&json!(false), &json!(true), &json!(null))
+    );
+    room.wait(MINUTE);
+    assert_eq!(room.game(black)["claim"], "win");
+    room.sit(&[black, white]);
+    let game = room.game(black);
+    assert_eq!(
+        (&game["awaited"], &game["gone"], &game["claim"]),
+        (&json!(false), &json!(false), &json!(null))
+    );
+}
+
+#[test]
 fn what_each_took_is_told() {
     let room = Room::after("e4 d5 exd5 Qxd5 Nc3 Qxg2 Bxg2 e5 a3 e4 d4 exd3");
     assert_eq!(room.game(ADA)["took"], json!(["pq", "ppp"]));

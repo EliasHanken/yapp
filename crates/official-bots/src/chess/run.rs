@@ -3,6 +3,8 @@
 //!
 //! The line to the tables is the caller's: the server has no place for a program there yet
 //! (#698), so for now only a trial is at the other end (`examples/chess_table.rs`).
+//! **After every [`Event::There`] it has to say who sits at each table**, also where nobody
+//! moved: the desk has forgotten, and waits for them.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -10,6 +12,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -17,7 +20,7 @@ use yapp_bot::{Error, Result};
 
 use super::clock::BEAT;
 use super::desk::{Desk, Event, Word};
-use super::live::{Ends, LIVE, Live, Older, older_key};
+use super::live::{Ends, LIVE, Live, Newer, Older, older_key};
 use crate::kit::rate::{Rate, Used};
 
 /// Where the games are kept: a few values by their keys.
@@ -114,23 +117,35 @@ async fn say(words: &mpsc::Sender<Word>, said: Vec<Word>) -> Result<(), ()> {
 /// The games as they were kept, once they can be read: whoever began without them would
 /// write over them. `None`: a later program's, and not ours to touch.
 async fn read(keeps: &impl Keeps) -> Option<Desk> {
-    let live: Option<Live> = ask(keeps, LIVE).await;
     let chance = fastrand::Rng::new();
-    let Some(live) = live else {
-        return Some(Desk::new(keeps.now(), chance));
+    let live = match ask(keeps, LIVE).await.as_ref().map(Live::read) {
+        None => return Some(Desk::new(keeps.now(), chance)),
+        Some(Ok(Some(live))) => live,
+        Some(Ok(None)) => {
+            tracing::error!("the games of chess that were kept can't be read: they're lost");
+            return Some(Desk::new(keeps.now(), chance));
+        }
+        Some(Err(Newer)) => return later(),
     };
     let mut older = BTreeMap::new();
     for place in live.needs() {
-        if let Some(moves) = ask(keeps, &older_key(place)).await {
+        // Anything but a text harms that one game, which can't be read without it.
+        if let Some(Value::String(moves)) = ask(keeps, &older_key(place)).await {
             older.insert(place, moves);
         }
     }
-    let desk = Desk::read(live, &older, keeps.now(), chance);
-    desk.map_err(|_| tracing::error!("a later version kept the games of chess: not started"))
+    Desk::read(live, &older, keeps.now(), chance)
         .ok()
+        .or_else(later)
 }
 
-async fn ask<T: DeserializeOwned + Send>(keeps: &impl Keeps, key: &str) -> Option<T> {
+fn later() -> Option<Desk> {
+    tracing::error!("a later version kept the games of chess: not started");
+    None
+}
+
+/// In whatever shape it is, so that only a storage that doesn't answer is asked again.
+async fn ask(keeps: &impl Keeps, key: &str) -> Option<Value> {
     loop {
         match keeps.stored(key).await {
             Ok(value) => return value,
@@ -183,7 +198,8 @@ impl Writes {
         match desk.changed {
             true if self.sooner.has_room(&SOONER) => Some(after(AT_MOST)),
             true => Some(after(BEAT)),
-            false => desk.plays().then(|| after(BEAT)),
+            // Away, nothing goes on, and another bot may keep its games there by now.
+            false => (desk.plays() && desk.away.is_none()).then(|| after(BEAT)),
         }
     }
 

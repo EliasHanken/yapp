@@ -6,9 +6,9 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ State, aloud, clock, ending, squares, place, nameOf }";
-const { State, aloud, clock, ending, squares, place, nameOf } = vm.runInThisContext(
-  `(() => {${read("words.js")}\n${read("state.js").replace('"use strict";', "")}\nreturn ${names};})()`,
+const names = "{ State, Board, aloud, clock, ending, onSquare, squares, place, nameOf }";
+const { State, Board, aloud, clock, ending, onSquare, squares, place, nameOf } = vm.runInThisContext(
+  `(() => {${read("words.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
 const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
@@ -17,7 +17,7 @@ const game = (more) => ({
   game: {
     you: "w", names: ["Ada", "Bo"], minutes: 10, ply: 0, said: null, last: null, board: START,
     turn: "w", check: false, took: ["", ""], left: [600_000, 600_000], first: null, runs: true,
-    waits: false, offer: null, may_offer: true, gone: false, claim: null, may_call_off: false,
+    waits: false, offer: null, may_offer: true, gone: false, claim: null, awaited: false, may_call_off: false,
     may: ["e2e4", "e2e3", "g1f3"], over: false, end: null, next: null, ...more,
   },
 });
@@ -62,6 +62,35 @@ const tests = {
     assert.deepEqual(said, ["hi"]);
     state.hear(game({ ply: 2, said: "e5", moves: ["e4", "e5"] }));
     assert.deepEqual(state.moves, ["e4", "e5"]);
+  },
+  "a move that was lost as the bot stopped goes back to the hand"() {
+    const { state, said } = page();
+    state.put("e2", "e4");
+    // Back so soon that nobody noticed: the whole game, without the move.
+    state.hear(game({ moves: [] }));
+    assert.deepEqual([state.sent, state.myTurn, state.shown()[place("e2")]], [null, true, "P"]);
+    assert.equal(state.put("e2", "e4"), true);
+    assert.equal(said.length, 2);
+  },
+  "a move without an answer is asked about, and never sent twice"() {
+    const it = page();
+    it.state.put("e2", "e4");
+    // The bot speaks, but not of the move.
+    for (let n = 0; n < 5; n += 1) {
+      it.now += 1_000;
+      it.state.hear("there");
+      it.state.passes();
+    }
+    assert.deepEqual(it.said.splice(0), [{ move: { typed: "e2e4", ply: 0 } }, "hi"]);
+    assert.equal(it.state.put("g1", "f3"), false, "not before the answer");
+    // It had arrived after all.
+    const next = { ply: 1, said: "e4", last: "e2e4", turn: "b", may: [], moves: ["e4"] };
+    it.state.hear(game(next));
+    assert.deepEqual([it.state.sent, it.state.myTurn, it.said], [null, false, []]);
+    it.now += 60_000;
+    it.state.hear("there");
+    it.state.passes();
+    assert.deepEqual(it.said, []);
   },
   "after a stop of the bot's a move may be gone again"() {
     const { state } = page({ ply: 1, moves: ["e4"], turn: "b" });
@@ -182,6 +211,74 @@ const tests = {
     state.hear(game({}));
     state.hear(game({ gone: true, claim: "win" }));
     assert.deepEqual(state.actions().them.map((a) => a.label), ["Wait", "Claim the win"]);
+  },
+  "who isn't back yet is said at once"() {
+    const { state } = page({ awaited: true, runs: false, waits: true, turn: "b" });
+    assert.equal(state.beside("b").text, "Not back yet");
+    state.hear(game({ awaited: true, runs: false, waits: true }));
+    assert.equal(state.beside("b").text, "Not back yet");
+  },
+  "whoever listens hears what others see"() {
+    const { state } = page();
+    const hears = (more) => (state.hear(game(more)), state.news.join(" "));
+    assert.equal(hears({ offer: "b" }), "Bo offers a draw.");
+    assert.equal(hears({ offer: "b" }), "", "once");
+    assert.equal(hears({ offer: "w" }), "");
+    assert.equal(hears({ gone: true }), "Bo lost the connection.");
+    assert.equal(hears({ gone: true, claim: "win" }), "You may claim the win now.");
+    assert.equal(hears({}), "Bo is back.");
+    assert.equal(hears({ awaited: true }), "Bo isn't back yet.");
+    assert.equal(hears({ gone: true, claim: "draw" }), "Bo lost the connection. You may end it as a draw now.");
+    state.hear({ no: { why: "impossible" } });
+    assert.deepEqual(state.news, ["That can't be played here."]);
+    assert.equal(onSquare("g1", "N", false), "g1: white knight");
+    assert.equal(onSquare("e4", ".", true), "e4: empty. The piece can go here");
+    assert.equal(onSquare("d5", "p", true), "d5: black pawn. The piece can go here");
+  },
+  "a piece in the hand stays there while the page is drawn anew"() {
+    let written = 0;
+    const pieces = [];
+    globalThis.DOMPoint = class {
+      constructor(x, y) { Object.assign(this, { x, y }); }
+      matrixTransform() { return this; }
+    };
+    globalThis.matchMedia = () => ({ matches: true });
+    globalThis.document = {
+      createElementNS: () => ({
+        setAttribute() {}, addEventListener() {}, setPointerCapture() {}, append() {},
+        getScreenCTM: () => ({ inverse() {} }),
+        set innerHTML(html) { written += 1; pieces.length = 0; },
+        querySelector() { return (pieces[0] ??= { style: {} }); },
+      }),
+    };
+    const board = new Board({ goals: () => ["e4"], put: () => false }, () => {});
+    const looks = { all: squares(START), last: null, check: null, you: "w", label: "" };
+    board.draw({ ...looks });
+    board.draw({ ...looks });
+    assert.equal(written, 1, "nothing changed");
+    const spot = (x, y) => ({ button: 0, pointerId: 1, clientX: x, clientY: y });
+    board.down(spot(200, 290));
+    board.move(spot(200, 200));
+    const held = pieces[0].style.transform;
+    assert.match(held, /translate/);
+    board.draw({ ...looks });
+    assert.equal(pieces[0]?.style.transform, held);
+    // Something else changed on the board.
+    board.draw({ ...looks, label: "x", last: "a7a6" });
+    assert.equal(pieces[0]?.style.transform, held);
+    board.up(spot(-50, -50));
+    assert.equal(pieces[0]?.style.transform, undefined, "back where it was");
+  },
+  "a full house takes no result from who reads it"() {
+    const end = { why: "mate", winner: "b", loser: "w" };
+    const { state, said } = page();
+    state.hear(game({ over: true, end }));
+    for (const word of ["busy", "full", "waiting"]) {
+      state.hear(word);
+      assert.equal(state.beside("w")?.text, "Bo won by checkmate", word);
+    }
+    state.act("again");
+    assert.deepEqual([said, state.where, state.game], [["again"], "waiting", null]);
   },
   "how it ended stays until it was seen"() {
     const end = { why: "mate", winner: "b", loser: "w" };

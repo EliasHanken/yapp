@@ -68,6 +68,15 @@ pub struct Older {
 }
 
 impl Live {
+    /// `None` for what makes no sense: it's lost, but nobody has to wait for it.
+    pub fn read(value: &Value) -> Result<Option<Live>, Newer> {
+        let version = value.get("v").and_then(Value::as_u64);
+        if version.is_some_and(|v| v > VERSION) {
+            return Err(Newer);
+        }
+        Ok(Live::deserialize(value).ok())
+    }
+
     /// The places whose older moves are needed to read it.
     pub fn needs(&self) -> Vec<usize> {
         let kept = self.games.iter().filter_map(|g| Kept::deserialize(g).ok());
@@ -130,7 +139,7 @@ impl Desk {
         self.changed = false;
         let mut ends = Vec::new();
         let mut games: Vec<Value> = self.newer.values().cloned().collect();
-        for (place, going) in self.games.iter().enumerate() {
+        for (place, going) in self.games.iter().enumerate().take(MOST_GAMES) {
             let Some(going) = going else { continue };
             if going.game.ended().is_some() {
                 ends.push((place, going.serial));
@@ -169,7 +178,11 @@ impl Desk {
 
     /// Moves that have to be written on their own next, if there are any.
     pub fn older(&self) -> Option<Older> {
-        let games = self.games.iter().enumerate();
+        // Another bot may have a game at that place by now.
+        if self.away.is_some() {
+            return None;
+        }
+        let games = self.games.iter().enumerate().take(MOST_GAMES);
         games
             .filter_map(|(place, going)| {
                 let going = going.as_ref()?;

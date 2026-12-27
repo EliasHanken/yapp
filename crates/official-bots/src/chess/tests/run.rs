@@ -193,16 +193,46 @@ async fn older_moves_are_kept_before_live_leaves_them_out() {
     runs.hears(70 * SECOND).await;
     assert_eq!(whole(&runs.keeps), Some(40));
     assert!(runs.keeps.state().kept.contains_key(&older_key(0)));
-    let mut runs = Runs::new(runs.dies().await, ChannelId::new()).await;
+    let keeps = runs.dies().await;
+    // Broken, they harm their own game only.
+    keeps.state().kept.insert(older_key(0), json!(5));
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
     // Another channel: nothing of it there.
     runs.sit(GameTableId::new(), ["ada", "cleo"]).await;
     assert!(some(&runs.hears(SECOND).await, r#""moves":[]"#));
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_makes_no_sense_stops_nobody_from_playing() {
+    for broken in [json!("nonsense"), json!({"v": 1, "games": 5}), json!(null)] {
+        let keeps = Fake::new();
+        keeps.state().kept.insert(LIVE.to_owned(), broken.clone());
+        let mut runs = Runs::new(keeps, ChannelId::new()).await;
+        runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+        assert!(some(&runs.hears(SECOND).await, "\"game\""), "{broken}");
+    }
+}
+
+/// Another bot may be at the tables by then, and its games are the ones to keep.
+#[tokio::test(start_paused = true)]
+async fn away_from_its_tables_it_writes_nothing_anew() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    runs.hears(10 * SECOND).await;
+    runs.events.send(Event::Away).await.unwrap();
+    runs.hears(SECOND).await;
+    let others = json!({"v": 1, "at": 0, "games": []});
+    let live = LIVE.to_owned();
+    runs.keeps.state().kept.insert(live, others.clone());
+    runs.hears(60 * SECOND).await;
+    assert_eq!(runs.keeps.state().kept[LIVE], others);
+}
+
+#[tokio::test(start_paused = true)]
 async fn it_waits_for_its_storage_and_writes_over_nothing_it_couldnt_read() {
     let keeps = Fake::new();
-    let newer = json!({"v": 2, "at": 0, "games": []});
+    // Its shape is its own.
+    let newer = json!({"v": 2, "games": {"clever": true}});
     keeps.state().kept.insert(LIVE.to_owned(), newer.clone());
     let runs = Runs::new(keeps, ChannelId::new()).await;
     tokio::time::sleep(60 * SECOND).await;

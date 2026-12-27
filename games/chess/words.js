@@ -77,3 +77,10 @@ const NOT_DONE = {
 function which(moves) {
   return `Which one? ${moves.join(" or ")}`;
 }
+
+/** A square for whoever listens: "g1: white knight". */
+function onSquare(name, piece, goal) {
+  const side = piece === piece.toUpperCase() ? "white" : "black";
+  const what = piece === "." ? "empty" : `${side} ${PIECES[piece.toUpperCase()] ?? "pawn"}`;
+  return `${name}: ${what}${goal ? ". The piece can go here" : ""}`;
+}

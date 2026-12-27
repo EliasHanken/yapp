@@ -22,15 +22,22 @@ const POLICY =
   "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data:; connect-src 'self'";
 
-/** `keep`: the file the games are in. `program`: the example, if it's built. Answers {port, stop, start, tell, close}. */
-export async function trial({ port = 0, keep, program } = {}) {
+/** `keep`: the file the games are in. `program`: the example, if it's built. `log` hears who
+ * sits there each time that's said. Answers {port, stop, start, tell, there, close}. */
+export async function trial({ port = 0, keep, program, log = () => {} } = {}) {
   const pages = new Map();
   let bot = null;
 
   const tell = (line) => bot?.stdin.write(`${JSON.stringify(line)}\n`);
   const people = () => {
     const sits = [...pages].map(([seat, { name }]) => ({ seat, name }));
+    log(sits);
     tell({ people: sits });
+  };
+  /** The line to the tables is back: who sits there comes anew, as a server has to say it. */
+  const there = () => {
+    tell("there");
+    people();
   };
   const hears = (seat, line) => pages.get(seat)?.answer.write(`data: ${line}\n\n`);
 
@@ -108,7 +115,7 @@ export async function trial({ port = 0, keep, program } = {}) {
     server.closeAllConnections();
     server.close();
   };
-  return { port: server.address().port, start, stop, tell, close };
+  return { port: server.address().port, start, stop, tell, there, close };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -119,6 +126,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   createInterface({ input: process.stdin }).on("line", (line) => {
     if (line === "stop") runs.stop();
     else if (line === "start") runs.start();
-    else if (["away", "there"].includes(line)) runs.tell(line);
+    else if (line === "away") runs.tell(line);
+    else if (line === "there") runs.there();
   });
 }

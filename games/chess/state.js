@@ -6,6 +6,8 @@
 const ASK_AFTER = 3_000;
 /** No answer to that: it isn't. */
 const SILENT_AFTER = 3_000;
+/** A move without an answer for so long may be lost. */
+const LOST_AFTER = 3_000;
 /** The bot away for so long: nobody has to go on. */
 const LONG_AWAY = 10 * 60_000;
 
@@ -30,6 +32,12 @@ class State {
     this.moves = [];
     /** A move on its way: {from, to, becomes}, or one that was typed. */
     this.sent = null;
+    /** When it was sent, or asked about last. */
+    this.sentAt = 0;
+    /** What the bot says instead of the game whose end is still read. */
+    this.then = null;
+    /** Sentences for whoever listens, of the last word heard. */
+    this.news = [];
     /** One sentence for the player, until something else happens. */
     this.note = "";
     this.typed = "";
@@ -69,20 +77,22 @@ class State {
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;
+    this.news = [];
     if (wasSilent) this.say("hi");
     if (m === "there") return "";
     if (m?.no) return this.refused(m.no);
     if (m?.game) return this.stands(m.game);
     if (["waiting", "full", "busy"].includes(m)) {
       // How it ended stays to be read, until the player has seen it.
-      const reads = this.game?.end && m === "waiting" && !this.seen;
-      if (!reads) {
-        this.where = m;
-        this.game = null;
-        this.moves = [];
-      }
+      if (this.game?.end && !this.seen) this.then = m;
+      else this.leaves(m);
     }
     return "";
+  }
+
+  /** No game any more, but `where`. */
+  leaves(where) {
+    Object.assign(this, { where, game: null, moves: [], sent: null, then: null });
   }
 
   stands(game) {
@@ -94,10 +104,15 @@ class State {
     this.gameAt = this.now();
     this.where = "game";
     this.seen = false;
+    this.then = null;
+    this.news = this.changes(before, game);
     const moved = !before || before.ply !== game.ply || before.board !== game.board;
     if (moved) {
       Object.assign(this, { sent: null, note: "", becomes: null });
     }
+    // The whole game, and the move isn't in it: it was lost. If it's only late, the bot takes
+    // no second one for the same board.
+    if (game.moves) this.sent = null;
     if (!game.gone) this.waits = false;
     if (game.over) Object.assign(this, { sent: null, asksToGiveUp: false, becomes: null, typed: "" });
     if (this.callsOff) {
@@ -108,12 +123,30 @@ class State {
     return moved && before && game.ply === before.ply + 1 ? "move" : "";
   }
 
+  /** What others see at a glance: an offer, and whether the other is there. */
+  changes(before, game) {
+    if (game.over) return [];
+    const theirs = other(game.you);
+    const name = game.names[at(theirs)];
+    const news = [];
+    if (game.offer === theirs && before?.offer !== theirs) news.push(`${name} offers a draw.`);
+    if (game.awaited && !before?.awaited) news.push(`${name} isn't back yet.`);
+    if (game.gone && !before?.gone) news.push(`${name} lost the connection.`);
+    const here = !game.gone && !game.awaited;
+    if (here && (before?.gone || before?.awaited)) news.push(`${name} is back.`);
+    if (game.claim && !before?.claim) {
+      news.push(`You may ${game.claim === "win" ? "claim the win" : "end it as a draw"} now.`);
+    }
+    return news;
+  }
+
   refused({ why, which: moves }) {
     const { sent } = this;
     this.sent = null;
     if (why === "becomes" && sent?.typed) this.becomes = { typed: sent.typed };
     else if (why === "which") this.note = which(moves);
     else this.note = NOT_DONE[why] ?? "";
+    if (this.note) this.news = [`${this.note}.`];
     // The board has moved on, and this page doesn't know how.
     if (why === "other_board" || why === "over") this.afresh();
     return "";
@@ -123,6 +156,12 @@ class State {
   passes() {
     if (!this.there || this.silentSince !== null) return false;
     const now = this.now();
+    // The bot speaks, but not of the move: how is the game now?
+    if (this.sent && now - this.sentAt >= LOST_AFTER) {
+      this.sentAt = now;
+      this.askedAt ??= now;
+      this.say("hi");
+    }
     if (this.askedAt !== null) {
       if (now - this.askedAt < SILENT_AFTER) return false;
       this.silentSince = now;
@@ -206,6 +245,7 @@ class State {
 
   send(typed, sent) {
     this.sent = sent;
+    this.sentAt = this.now();
     this.note = "";
     this.say({ move: { typed, ply: this.game.ply } });
   }
@@ -291,6 +331,7 @@ class State {
       if (id === "again") this.seen = true;
       this.asksToGiveUp = false;
       this.say(id);
+      if (id === "again" && this.then) this.leaves(this.then);
     }
   }
 
@@ -313,6 +354,7 @@ class State {
     if (mine && this.typed) return { text: this.typed, mark: "typed" };
     if (mine && this.note) return { text: this.note, mark: "warn" };
     if (!mine && game.offer === side) return { text: "Offers a draw", mark: "" };
+    if (!mine && game.awaited) return { text: "Not back yet", mark: "warn" };
     if (!mine && game.gone) return { text: "Lost the connection", mark: "warn" };
     if (game.check && game.turn === side) return { text: "Check", mark: "check" };
     if (game.over) return null;

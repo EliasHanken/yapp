@@ -24,9 +24,11 @@ use super::game::{Game, Refused};
 use super::position::{Piece, Side};
 use super::words::{Asks, Gives, No, Tells, Times, View};
 
-/// Games at once, those included whose end somebody still looks at. All of them have to fit
-/// one stored value ([`super::live`]).
+/// Games at once. All of them have to fit one stored value ([`super::live`]).
 pub const MOST_GAMES: usize = 20;
+/// Places after those, for games whose end somebody still looks at while others play. They
+/// aren't stored.
+const MOST_ENDS: usize = 60;
 /// How long each has. A choice comes with the form.
 const LIMIT: Limit = Limit::Ten;
 /// If how it ended can't be kept, it's told after this all the same.
@@ -121,6 +123,8 @@ pub(super) struct Going {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Ended {
     at: OffsetDateTime,
+    /// Since when whoever wasn't there could come and see it.
+    since: OffsetDateTime,
     pub(super) kept: bool,
     looks: [Looks; 2],
 }
@@ -139,6 +143,7 @@ impl Ended {
     pub(super) fn new(at: OffsetDateTime, kept: bool) -> Ended {
         Ended {
             at,
+            since: at,
             kept,
             looks: [Looks::NotYet; 2],
         }
@@ -167,7 +172,7 @@ struct Told {
 type Seat = (GameTableId, u8);
 
 pub struct Desk {
-    pub(super) games: [Option<Going>; MOST_GAMES],
+    pub(super) games: [Option<Going>; MOST_GAMES + MOST_ENDS],
     /// Places that hold a game of a later program's, as it was read.
     pub(super) newer: BTreeMap<usize, Value>,
     tables: BTreeMap<GameTableId, Table>,
@@ -278,6 +283,9 @@ impl Desk {
         for going in self.games.iter_mut().flatten() {
             going.may_call_off |= now - since >= LONG_AWAY;
             going.game.go_on(now);
+            if let Some(ended) = &mut going.ended {
+                ended.since = now;
+            }
         }
     }
 
@@ -285,6 +293,12 @@ impl Desk {
         self.away.get_or_insert(now);
         for going in self.games.iter_mut().flatten() {
             going.game.stand_still(now);
+            // They still read how it ended, and do so again once they're back.
+            for looks in going.ended.iter_mut().flat_map(|ended| &mut ended.looks) {
+                if let Looks::At(_) = looks {
+                    *looks = Looks::NotYet;
+                }
+            }
         }
         // Who sits where comes anew.
         self.tables.clear();
@@ -402,6 +416,10 @@ impl Desk {
     /// Whoever is there as a game ends, or comes soon after, looks at it until they get up or
     /// say that they've seen it. Then the game is gone.
     fn look(&mut self, now: OffsetDateTime) {
+        // Nobody can come.
+        if self.away.is_some() {
+            return;
+        }
         for place in &mut self.games {
             let Some(going) = place else { continue };
             let Some(ended) = &mut going.ended else {
@@ -426,7 +444,7 @@ impl Desk {
                     Looks::At(_) | Looks::Seen => {}
                 }
             }
-            let waits = now - ended.at < WAITS_TO_BE_SEEN;
+            let waits = now - ended.since < WAITS_TO_BE_SEEN;
             let wanted = ended.looks.iter().any(|looks| match looks {
                 Looks::NotYet => waits,
                 Looks::At(_) => true,
@@ -502,20 +520,21 @@ impl Desk {
         people.filter(move |p| self.game_of((table, p.seat)).is_none())
     }
 
-    /// One nobody uses, or the one whose end was there to be seen the longest.
-    fn free_place(&self) -> Option<usize> {
-        let mut places = (0..MOST_GAMES).filter(|place| !self.newer.contains_key(place));
-        let free = places.clone().find(|place| self.games[*place].is_none());
-        free.or_else(|| {
-            let over = |place: &usize| {
-                let ended = self.games[*place].as_ref().and_then(|g| g.ended);
-                ended.filter(|ended| ended.kept).map(|ended| ended.at)
-            };
-            places
-                .by_ref()
-                .filter(|place| over(place).is_some())
-                .min_by_key(over)
-        })
+    /// One nobody uses. If there's none, the game that ended first moves to a place that isn't
+    /// stored: whoever reads how it ended goes on reading, and isn't free for another.
+    fn free_place(&mut self) -> Option<usize> {
+        let places = (0..MOST_GAMES).filter(|place| !self.newer.contains_key(place));
+        if let Some(free) = places.clone().find(|place| self.games[*place].is_none()) {
+            return Some(free);
+        }
+        let over = |place: &usize| {
+            let ended = self.games[*place].as_ref()?.ended?;
+            ended.kept.then_some((ended.at, *place))
+        };
+        let (_, from) = places.filter_map(|place| over(&place)).min()?;
+        let aside = (MOST_GAMES..self.games.len()).find(|place| self.games[*place].is_none())?;
+        self.games.swap(from, aside);
+        Some(from)
     }
 
     fn word(&mut self, (table, seat): Seat, tells: &Tells) {
@@ -688,6 +707,7 @@ impl Going {
             offer: game.offered(),
             may_offer: game.may_offer(you),
             gone: !over && game.is_gone(you.other()),
+            awaited: !over && game.is_awaited(you.other()),
             claim: game.may_claim(you).then(|| match game.could_win(you) {
                 true => Gives::Win,
                 false => Gives::Draw,

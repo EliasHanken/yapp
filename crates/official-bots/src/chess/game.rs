@@ -385,6 +385,11 @@ impl Game {
             && (self.offers.stands == Some(side.other()) || !self.offers.made[side as usize])
     }
 
+    /// Whether the bot was away, and `side` isn't back at the board yet.
+    pub fn is_awaited(&self, side: Side) -> bool {
+        self.clock.is_awaited(side)
+    }
+
     /// Whether `side` isn't at the board, as far as it's known.
     pub fn is_gone(&self, side: Side) -> bool {
         self.clock.gone_for(side).is_some()

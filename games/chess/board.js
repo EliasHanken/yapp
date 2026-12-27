@@ -51,6 +51,8 @@ class Board {
     this.cursor = 52;
     this.flipped = false;
     this.last = null;
+    /** What was drawn last. */
+    this.html = "";
     this.svg = document.createElementNS(SVG, "svg");
     this.svg.setAttribute("viewBox", "-13 -2 386 375");
     this.svg.setAttribute("class", "board");
@@ -118,10 +120,16 @@ class Board {
       );
     });
     this.svg.setAttribute("aria-label", game.label);
-    this.svg.innerHTML =
+    const html =
       SYMBOLS +
       '<rect class="around" x="-2" y="-2" width="364" height="364" rx="2"/>' +
       [under, pieces, over, names].map((all) => all.join("")).join("");
+    // As it was: a piece in the hand or on its way isn't disturbed.
+    if (html !== this.html) {
+      this.html = html;
+      this.svg.innerHTML = html;
+      this.hold();
+    }
     this.glide(game);
   }
 
@@ -187,12 +195,20 @@ class Board {
     const { x, y } = this.under(event);
     drag.moved ||= Math.hypot(x - drag.x, y - drag.y) > 5;
     if (!drag.moved) return;
+    Object.assign(drag, { atX: x, atY: y });
+    this.hold();
+  }
+
+  /** The piece that's dragged is in the hand. */
+  hold() {
+    const { drag } = this;
+    if (!drag?.moved) return;
     const piece = this.svg.querySelector(`[data-at="${drag.name}"]`);
-    if (!piece) return this.drop();
+    if (!piece) return;
     // In the middle of the hand, and over all others.
     const seen = this.flipped ? 63 - place(drag.name) : place(drag.name);
     const [left, top] = [(seen % 8) * SIZE, (seen >> 3) * SIZE];
-    piece.style.transform = `translate(${x - left - SIZE / 2}px, ${y - top - SIZE / 2}px)`;
+    piece.style.transform = `translate(${drag.atX - left - SIZE / 2}px, ${drag.atY - top - SIZE / 2}px)`;
     if (piece.nextSibling) this.svg.append(piece);
   }
 
@@ -200,6 +216,7 @@ class Board {
     const { drag } = this;
     this.drag = null;
     if (!drag) return;
+    this.html = "";
     const { name } = this.under(event);
     if (!drag.moved) {
       if (drag.had) this.picked = null;
@@ -212,6 +229,7 @@ class Board {
 
   drop() {
     this.drag = null;
+    this.html = "";
     this.again();
   }
 

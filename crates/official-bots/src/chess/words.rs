@@ -128,6 +128,8 @@ pub struct View {
     pub may_offer: bool,
     /// The other isn't at the board.
     pub gone: bool,
+    /// The bot was away, and the other isn't back at the board yet.
+    pub awaited: bool,
     /// What claiming would give the reader, if they may.
     pub claim: Option<Gives>,
     pub may_call_off: bool,

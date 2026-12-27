@@ -148,16 +148,19 @@ function tick() {
 
 /** One line for whoever listens instead of looking. */
 function tell(text) {
-  byId("aloud").textContent = text;
+  const line = byId("aloud");
+  // The same words again are read again only if something is different.
+  line.textContent = line.textContent === text ? `${text}\u00a0` : text;
 }
 
 function tellWhatHappened(what) {
   const { game } = state;
+  const news = state.news.join(" ");
   if (what === "end") return tell(`${ending(game.end, game.names)}.`);
-  if (what !== "move") return;
+  if (what !== "move") return news && tell(news);
   const by = game.turn === game.you ? game.names[at(other(game.you))] : "You";
   const next = game.turn === game.you && !game.over ? ` Your turn, ${clock(state.left(game.you))}.` : "";
-  tell(`${by}: ${aloud(game.said)}.${next}`);
+  tell(`${by}: ${aloud(game.said)}.${next}${news && ` ${news}`}`);
 }
 
 function act(id) {
@@ -252,8 +255,12 @@ document.addEventListener("keydown", (event) => {
   if (step) {
     board.svg.focus();
     board.step(...step);
+    const name = nameOf(board.cursor);
+    const goal = Boolean(board.picked) && state.goals(board.picked).includes(name);
+    tell(onSquare(name, state.shown()[board.cursor], goal));
   } else if (key === "Enter" && state.typed) {
     state.playTyped();
+    if (state.note) tell(`${state.note}.`);
     draw();
   } else if ((key === "Enter" || key === " ") && !onButton) {
     board.svg.focus();
