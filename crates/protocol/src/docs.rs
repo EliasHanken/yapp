@@ -1,16 +1,22 @@
 //! A workspace's docs (docs/plans/2026-12-27-docs.md, `docs.v1`): pages of Markdown that every
-//! member reads.
+//! member reads, unless a doc says that only some do (`docs.access.v1`). One you don't see is
+//! answered as one that doesn't exist, everywhere.
 //!
 //! - `GET /v1/workspaces/{id}/docs` ([`DocsResponse`]): any member; without the texts. An app
 //!   that doesn't name `docs.tree.v1` gets the pages, wherever they stand, and no folders.
 //! - `POST /v1/workspaces/{id}/docs` ([`NewDocRequest`]): [`DocDto`]. Making, changing, moving
-//!   and deleting are for those who may change the workspace's settings.
-//! - `GET /v1/docs/{id}` ([`DocDto`]): any member of its workspace.
+//!   and deleting are for those who may change the workspace's settings, unless the doc, or
+//!   what it's in, says who may. The first and the last two change what it's in as well.
+//! - `GET /v1/docs/{id}` ([`DocDto`]): whoever sees it.
 //! - `PUT /v1/docs/{id}` ([`SaveDocRequest`]): [`DocDto`]; `conflict` when the version it was
 //!   written on isn't the newest.
 //! - `DELETE /v1/docs/{id}` ([`DeleteDocQuery`]): `204`; its versions go with it, and
 //!   everything inside it. `conflict` if that isn't as many as you say.
 //! - `PUT /v1/docs/{id}/place` ([`MoveDocRequest`], `docs.tree.v1`): `204`.
+//! - `GET` and `PUT /v1/docs/{id}/access` ([`DocAccessResponse`], [`SetDocAccessRequest`],
+//!   `docs.access.v1`): for those who may change the workspace's settings, and that doc.
+//!   `conflict` when someone set it since the version you name. It counts against the limit
+//!   `roles`.
 //! - `GET /v1/docs/{id}/versions` ([`DocVersionsResponse`]): the kept ones, newest first.
 //! - `GET /v1/docs/{id}/versions/{version}` ([`DocDto`]): the doc as it was then.
 //!
@@ -18,7 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{DocId, DocKind, WorkspaceId};
+use yapp_domain::{DocChangers, DocId, DocKind, RoleId, UserId, WorkspaceId};
 
 use crate::http::UserDto;
 
@@ -32,6 +38,13 @@ pub struct DocSummaryDto {
     /// What it stands in now; missing at the top of the workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<DocId>,
+    /// Only some of those who see what it's in see it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    /// Whether you may change it, and what's in it. Not said of an old version, nor by a server
+    /// without `docs.access.v1`: [`DocsResponse::may_write`] holds for every doc there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_change: Option<bool>,
     pub title: String,
     /// 1 for a new doc, and one more with each save.
     pub version: u32,
@@ -112,4 +125,53 @@ pub struct SaveDocRequest {
     pub text: String,
     /// The version this was written on.
     pub version: u32,
+}
+
+/// Answer of `GET` and `PUT /v1/docs/{id}/access`: what's said on the doc itself. It's seen only
+/// by those who also see all it's in, and always by the owner and admins, who aren't listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocAccessResponse {
+    /// Goes up with every change to it, for [`SetDocAccessRequest::from`].
+    pub version: i32,
+    /// Everyone who sees what it's in sees it.
+    pub everyone: bool,
+    /// The roles that see it, when not everyone does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<RoleId>,
+    /// The people who see it by name, when not everyone does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<UserDto>,
+    #[serde(default, skip_serializing_if = "DocChangers::is_as_above")]
+    pub changers: DocChangers,
+    /// The roles that change it, when only some do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_roles: Vec<RoleId>,
+    /// The people who change it by name, when only some do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_people: Vec<UserDto>,
+}
+
+/// Body of `PUT /v1/docs/{id}/access`: replaces all of it. Whoever sets it is added by name
+/// where only some are named and they wouldn't be among them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetDocAccessRequest {
+    /// The [`DocAccessResponse::version`] you're changing.
+    pub from: i32,
+    pub everyone: bool,
+    /// None when everyone sees it. Not Everyone's own role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<RoleId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<UserId>,
+    #[serde(
+        default,
+        deserialize_with = "crate::strict::known",
+        skip_serializing_if = "DocChangers::is_as_above"
+    )]
+    pub changers: DocChangers,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_roles: Vec<RoleId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_people: Vec<UserId>,
 }

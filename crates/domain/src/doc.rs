@@ -13,8 +13,12 @@ pub const MAX_DOC_TITLE_CHARS: usize = 80;
 pub const MAX_DOC_CHARS: usize = 50_000;
 /// Most lines a text may have.
 pub const MAX_DOC_LINES: usize = 2_000;
-/// Most docs a workspace has.
+/// Most docs somebody sees in a workspace and still makes another.
 pub const MAX_DOCS: usize = 200;
+/// Most docs a workspace has, whoever sees them.
+pub const MAX_DOCS_IN_ALL: usize = 1_000;
+/// Most people named on a doc for one thing: seeing it, or changing it.
+pub const MAX_DOC_PEOPLE: usize = 100;
 /// How deep a doc may stand: 1 is at the top.
 pub const MAX_DOC_DEPTH: usize = 6;
 /// How many versions of a doc are kept, the newest among them.
@@ -56,7 +60,53 @@ impl DocKind {
     }
 }
 
-crate::known::known_unless_unknown!(DocKind);
+/// Who changes a doc, of those who see it. The owner and admins always do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocChangers {
+    /// As what it's in says; at the top of the tree, [`DocChangers::Managers`].
+    #[default]
+    AsAbove,
+    /// Those who may change the workspace's settings.
+    Managers,
+    /// Everyone who sees it.
+    Everyone,
+    /// Only the roles and people named.
+    Some,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+impl DocChangers {
+    pub const ALL: [DocChangers; 4] = [
+        DocChangers::AsAbove,
+        DocChangers::Managers,
+        DocChangers::Everyone,
+        DocChangers::Some,
+    ];
+
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DocChangers::AsAbove => "as_above",
+            DocChangers::Managers => "managers",
+            DocChangers::Everyone => "everyone",
+            DocChangers::Some => "some",
+            DocChangers::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<DocChangers> {
+        DocChangers::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+
+    pub fn is_as_above(&self) -> bool {
+        *self == DocChangers::AsAbove
+    }
+}
+
+crate::known::known_unless_unknown!(DocKind, DocChangers);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DocTitleError {

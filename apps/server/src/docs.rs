@@ -1,14 +1,18 @@
 //! A workspace's docs (docs/plans/2026-12-27-docs.md, `docs.v1`): pages of Markdown, each
 //! with its newest versions, in a tree with folders (`docs.tree.v1`, [`tree`]).
 //!
-//! - Every member reads them. Only those who may `ManageSettings` make, change, move and
-//!   delete them, audited by title.
+//! - Every member reads them, and those who may `ManageSettings` make, change, move and delete
+//!   them, unless it's set otherwise on them or on what they're in (`docs.access.v1`,
+//!   [`access`]). Audited by title.
 //! - Making, moving and deleting something changes what it's in, too. Deleting takes along
-//!   what's inside, if whoever does it was told how much that is.
+//!   what's inside, if whoever does it was told how much that is. What they don't see in it
+//!   isn't deleted, nor mentioned: it takes the place of what was.
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
-//! - A doc of a workspace you aren't in is `NotFound`, as one that doesn't exist.
+//! - A doc you don't see, as one of a workspace you aren't in, is `NotFound`, as one that
+//!   doesn't exist.
 
+pub(crate) mod access;
 mod tree;
 
 use axum::Json;
@@ -19,8 +23,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, UserId,
-    WorkspaceId,
+    DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, MAX_DOCS_IN_ALL,
+    UserId, WorkspaceId,
 };
 use yapp_protocol::docs::{
     DeleteDocQuery, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
@@ -35,7 +39,7 @@ use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
-use crate::moderation::{BanLock, lock_bans, record};
+use crate::moderation::{BanLock, lock_bans, record, record_doc};
 use crate::profiles::user_dto;
 
 /// Largest request with a doc in it: the longest text in letters of four bytes, and room for
@@ -95,6 +99,8 @@ impl From<DocRow> for DocSummaryDto {
             version: u32::try_from(r.version).unwrap_or(0),
             changed_by,
             changed_at: r.changed_at,
+            closed: false,
+            may_change: None,
         }
     }
 }
@@ -111,6 +117,18 @@ impl From<WholeDocRow> for DocDto {
         DocDto {
             summary: r.row.into(),
             text: r.body,
+        }
+    }
+}
+
+impl View {
+    /// `doc`, with what it is to them.
+    fn told(&self, doc: DocSummaryDto) -> DocSummaryDto {
+        let item = self.item(doc.id);
+        DocSummaryDto {
+            closed: item.is_ok_and(|item| item.seen_by.is_some()),
+            may_change: Some(self.may_change(Some(doc.id)).is_ok()),
+            ..doc
         }
     }
 }
@@ -137,8 +155,23 @@ pub async fn docs(
         docs: (rows.into_iter().map(DocSummaryDto::from))
             .filter(|doc| view.item(doc.id).is_ok())
             .filter(|doc| knows_trees || doc.kind.is_page())
+            .map(|doc| view.told(doc))
             .collect(),
         may_write: view.may_change(None).is_ok(),
+    })
+}
+
+/// [`read`], with what the doc is to whoever `view` is for.
+async fn read_as(
+    db: &mut PgConnection,
+    view: &View,
+    doc: DocId,
+    version: Option<i32>,
+) -> Result<DocDto, AppError> {
+    let doc = read(db, doc, version).await?;
+    Ok(DocDto {
+        summary: view.told(doc.summary),
+        ..doc
     })
 }
 
@@ -169,8 +202,8 @@ pub async fn doc(
         .transpose()
         .map_err(|_| AppError::NotFound)?;
     let mut conn = pool.acquire().await?;
-    View::at(&mut conn, viewer, doc).await?;
-    read(&mut conn, doc, version).await
+    let view = View::at(&mut conn, viewer, doc).await?;
+    read_as(&mut conn, &view, doc, version).await
 }
 
 /// The kept versions of `doc`, newest first, for `viewer`.
@@ -254,6 +287,12 @@ pub async fn add(
             "there are at most {MAX_DOCS} docs: delete one first"
         )));
     }
+    // Without a number: with it, it would say how many there are that they don't see.
+    if view.count_of_all() >= MAX_DOCS_IN_ALL {
+        return Err(AppError::InvalidRequest(
+            "there's no room for more docs here".into(),
+        ));
+    }
     let doc = DocId::new();
     sqlx::query(
         "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id) VALUES ($1, $2, $3, $4)",
@@ -266,8 +305,9 @@ pub async fn add(
     .await?;
     keep_version(&mut tx, doc, 1, (&title, &text), actor).await?;
     let action = AuditAction::DocAdded;
-    record(&mut tx, workspace, actor, action, None, title.as_str()).await?;
-    let made = read(&mut tx, doc, None).await?;
+    record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
+    let view = View::at(&mut tx, actor, doc).await?;
+    let made = read_as(&mut tx, &view, doc, None).await?;
     tx.commit().await?;
     Ok(made)
 }
@@ -299,7 +339,7 @@ pub async fn save(
             "someone else changed this doc while you were writing",
         ));
     }
-    let was = read(&mut tx, doc, None).await?;
+    let was = read_as(&mut tx, &view, doc, None).await?;
     if was.summary.title == title.as_str() && was.text == text.as_str() {
         return Ok(was);
     }
@@ -321,10 +361,19 @@ pub async fn save(
         false => format!("{} to {}", was.summary.title, title.as_str()),
     };
     let action = AuditAction::DocChanged;
-    record(&mut tx, view.workspace, actor, action, None, &detail).await?;
-    let saved = read(&mut tx, doc, None).await?;
+    record_doc(&mut tx, view.workspace, actor, action, &detail, doc).await?;
+    let saved = read_as(&mut tx, &view, doc, None).await?;
     tx.commit().await?;
     Ok(saved)
+}
+
+async fn put_into(db: &mut PgConnection, doc: DocId, to: Option<DocId>) -> Result<(), AppError> {
+    sqlx::query("UPDATE workspace_docs SET parent_id = $2 WHERE id = $1")
+        .bind(doc.as_uuid())
+        .bind(to.map(|t| t.as_uuid()))
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Put `doc`, with everything in it, into `to` (`None`: the top), as `actor`.
@@ -341,15 +390,11 @@ pub async fn move_to(
     if view.parent(doc) == to {
         return Ok(());
     }
-    sqlx::query("UPDATE workspace_docs SET parent_id = $2 WHERE id = $1")
-        .bind(doc.as_uuid())
-        .bind(to.map(|t| t.as_uuid()))
-        .execute(&mut *tx)
-        .await?;
+    put_into(&mut tx, doc, to).await?;
     // Not from where to where: those are other docs, which may be closed to whoever reads it.
     let title = read(&mut tx, doc, None).await?.summary.title;
     let action = AuditAction::DocMoved;
-    record(&mut tx, view.workspace, actor, action, None, &title).await?;
+    record_doc(&mut tx, view.workspace, actor, action, &title, doc).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -377,10 +422,26 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
+    for unseen in view.unseen_in(&going) {
+        put_into(&mut tx, unseen, view.parent(doc)).await?;
+        let title = read(&mut tx, unseen, None).await?.summary.title;
+        let action = AuditAction::DocMoved;
+        record_doc(&mut tx, view.workspace, actor, action, &title, unseen).await?;
+    }
     for gone in going {
-        let was = read(&mut tx, gone, None).await?.summary;
+        let title = read(&mut tx, gone, None).await?.summary.title;
         let action = AuditAction::DocDeleted;
-        record(&mut tx, view.workspace, actor, action, None, &was.title).await?;
+        // Nobody sees it any more. If everyone did, its entries are for all who read the log;
+        // otherwise they stay with a doc that isn't there, for admins and the owner.
+        if view.is_open(gone) {
+            sqlx::query("UPDATE audit_log SET doc_id = NULL WHERE doc_id = $1")
+                .bind(gone.as_uuid())
+                .execute(&mut *tx)
+                .await?;
+            record(&mut tx, view.workspace, actor, action, None, &title).await?;
+        } else {
+            record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
+        }
     }
     sqlx::query("DELETE FROM workspace_docs WHERE id = ANY($1)")
         .bind(&ids)

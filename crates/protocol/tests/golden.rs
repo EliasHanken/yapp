@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DOCS_TREE),
+        Some(&yapp_protocol::version::DOCS_ACCESS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4054,10 +4054,10 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
-        VOICE_ASIDE, app_features,
+        CALLS_DIRECT, DOCS_ACCESS, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
+        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, DOCS_TREE]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
@@ -4184,6 +4184,8 @@ fn golden_docs() {
         workspace_id: WorkspaceId::from_uuid(uid(2)),
         kind: DocKind::Page,
         parent: None,
+        closed: false,
+        may_change: None,
         title: "House rules".into(),
         version: 2,
         changed_by: Some(user()),
@@ -4205,6 +4207,8 @@ fn golden_docs() {
     let folder = DocSummaryDto {
         id: DocId::from_uuid(uid(10)),
         kind: DocKind::Folder,
+        closed: true,
+        may_change: Some(true),
         title: "For members".into(),
         ..first.clone()
     };
@@ -4273,11 +4277,62 @@ fn golden_docs() {
             AuditAction::DocChanged,
             AuditAction::DocDeleted,
             AuditAction::DocMoved,
+            AuditAction::DocAccessChanged,
         ],
     );
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());
     assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","x":1}"#).is_err());
     assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","kind":"sheet"}"#).is_err());
+}
+
+/// Who sees and who changes a doc (`docs.access.v1`).
+#[test]
+fn golden_doc_access() {
+    use yapp_domain::{DocChangers, RoleId};
+    use yapp_protocol::docs::{DocAccessResponse, SetDocAccessRequest};
+    let (raids, writers) = (RoleId::from_uuid(uid(2)), RoleId::from_uuid(uid(3)));
+    let open = DocAccessResponse {
+        version: 1,
+        everyone: true,
+        roles: Vec::new(),
+        people: Vec::new(),
+        changers: DocChangers::AsAbove,
+        change_roles: Vec::new(),
+        change_people: Vec::new(),
+    };
+    check("doc_access_open", &open);
+    check(
+        "doc_access",
+        &DocAccessResponse {
+            version: 4,
+            everyone: false,
+            roles: vec![raids],
+            people: vec![user()],
+            changers: DocChangers::Some,
+            change_roles: vec![writers],
+            change_people: vec![user()],
+        },
+    );
+    check(
+        "set_doc_access_request",
+        &SetDocAccessRequest {
+            from: 4,
+            everyone: false,
+            roles: vec![raids],
+            people: vec![UserId::from_uuid(uid(1))],
+            changers: DocChangers::Some,
+            change_roles: vec![writers],
+            change_people: vec![UserId::from_uuid(uid(1))],
+        },
+    );
+    check("doc_changers", &DocChangers::ALL);
+    for refused in [
+        r#"{"from":1}"#,
+        r#"{"from":1,"everyone":true,"who":"all"}"#,
+        r#"{"from":1,"everyone":true,"changers":"the_moon"}"#,
+    ] {
+        assert!(serde_json::from_str::<SetDocAccessRequest>(refused).is_err());
+    }
 }
 
 #[test]

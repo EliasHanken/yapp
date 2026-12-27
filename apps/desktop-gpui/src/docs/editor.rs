@@ -203,7 +203,7 @@ impl DocEditor {
                 }
             };
             match client.save_doc(doc, version, title, text).await? {
-                DocSaved::Saved(saved) => Ok((saved, true)),
+                DocSaved::Saved(saved) => Ok((*saved, true)),
                 DocSaved::ChangedMeanwhile => Ok((client.doc(doc).await?, false)),
             }
         });

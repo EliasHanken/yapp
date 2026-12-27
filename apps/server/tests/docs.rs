@@ -94,13 +94,18 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
         (saved.summary.version, saved.text.as_str()),
         (2, "- Be kind")
     );
+    // Bob gets what Alice does, but that he may change it.
+    let as_bob = |mut doc: DocDto| {
+        assert_eq!(doc.summary.may_change.replace(false), Some(true));
+        doc
+    };
     let read = c.get(&bob, &format!("/v1/docs/{id}")).await;
-    assert_eq!(read.json::<DocDto>().await.unwrap(), saved);
+    assert_eq!(read.json::<DocDto>().await.unwrap(), as_bob(saved));
 
     // What it was is still there.
     assert_eq!(c.doc_versions(&bob, id).await, [2, 1]);
     let was = c.get(&bob, &format!("/v1/docs/{id}/versions/1")).await;
-    assert_eq!(was.json::<DocDto>().await.unwrap(), rules);
+    assert_eq!(was.json::<DocDto>().await.unwrap(), as_bob(rules));
     for none in ["0", "3", "-1", "4294967295", "x"] {
         let r = c.get(&bob, &format!("/v1/docs/{id}/versions/{none}")).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{none}");

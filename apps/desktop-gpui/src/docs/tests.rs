@@ -65,6 +65,8 @@ impl Kept {
                 workspace_id: workspace,
                 kind: DocKind::Page,
                 parent: None,
+                closed: false,
+                may_change: None,
                 title: title.into(),
                 version: 1,
                 changed_by: Some(person("Ada")),

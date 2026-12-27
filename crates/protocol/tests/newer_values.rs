@@ -494,3 +494,12 @@ fn a_kind_of_doc_from_a_newer_server_is_unknown() {
     ));
     assert_eq!(docs.docs[0].kind, DocKind::Unknown);
 }
+
+#[test]
+fn who_changes_a_doc_on_a_newer_server_may_be_unknown() {
+    use yapp_domain::DocChangers;
+    use yapp_protocol::docs::DocAccessResponse;
+    let newer = golden_with("doc_access", "/changers", "whoever_made_it".into());
+    let access: DocAccessResponse = decode(newer);
+    assert_eq!(access.changers, DocChangers::Unknown);
+}

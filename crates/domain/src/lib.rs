@@ -54,8 +54,9 @@ pub use custom_emoji::{
 pub use direct::DirectConnections;
 pub use dm_safety::{DmFrom, DmRequest};
 pub use doc::{
-    DocKind, DocText, DocTitle, DocTitleError, MAX_DOC_CHARS, MAX_DOC_DEPTH, MAX_DOC_LINES,
-    MAX_DOC_TITLE_CHARS, MAX_DOC_VERSIONS, MAX_DOCS,
+    DocChangers, DocKind, DocText, DocTitle, DocTitleError, MAX_DOC_CHARS, MAX_DOC_DEPTH,
+    MAX_DOC_LINES, MAX_DOC_PEOPLE, MAX_DOC_TITLE_CHARS, MAX_DOC_VERSIONS, MAX_DOCS,
+    MAX_DOCS_IN_ALL,
 };
 pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};

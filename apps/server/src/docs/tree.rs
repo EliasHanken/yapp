@@ -1,28 +1,67 @@
-//! The tree a workspace's docs stand in, as one person meets it: what's in what, how deep, and
-//! what they may change. Everything that asks about a doc comes here ([`View`]), so no route can
-//! forget to.
+//! The tree a workspace's docs stand in, as one person meets it: what's in what, how deep, who
+//! sees what and who may change it. Everything that asks about a doc comes here ([`View`]), so
+//! no route can forget to.
+//!
+//! - **Seeing narrows on the way in:** a doc is seen by those who see everything it's in and
+//!   whom its own setting lets in. So whoever sees a doc sees where it stands.
+//! - **Changing goes by the nearest setting** on the way out, among those who see the doc.
+//!   Without one it's for those who may [`Power::ManageSettings`].
+//! - **The owner and admins** always see and change every doc, so nobody can lock them all out.
+//!
+//! A doc somebody doesn't see is never counted or named to them, here or in an error.
 //!
 //! A tree is read whole. It's a thousand short rows at the most, and the rules are plain
 //! functions over it instead of SQL in every route.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
-use yapp_domain::{DocId, DocKind, MAX_DOC_DEPTH, Power, UserId, WorkspaceId};
+use yapp_domain::{DocChangers, DocId, DocKind, Level, MAX_DOC_DEPTH, Power, UserId, WorkspaceId};
 
 use crate::error::AppError;
 use crate::moderation::{BanLock, lock_bans};
-use crate::standing::Standing;
+use crate::standing::{Standing, holds_role};
+
+/// The roles and people a setting names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Named {
+    pub(super) roles: HashSet<Uuid>,
+    pub(super) people: HashSet<Uuid>,
+}
 
 /// One doc, without what it says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Item {
     pub(super) kind: DocKind,
     parent: Option<DocId>,
+    /// Only these see it, of those who see what it's in.
+    pub(super) seen_by: Option<Named>,
+    pub(super) changers: DocChangers,
+    /// Whom [`DocChangers::Some`] means.
+    pub(super) changed_by: Named,
 }
 
-/// What stands in what.
+/// Who someone is to a setting.
+#[derive(Debug, Clone, Default)]
+struct Who {
+    id: Uuid,
+    roles: HashSet<Uuid>,
+    /// The owner or an admin.
+    runs_it: bool,
+}
+
+impl Who {
+    fn is_among(&self, named: &Named) -> bool {
+        self.runs_it || named.people.contains(&self.id) || !named.roles.is_disjoint(&self.roles)
+    }
+}
+
+/// How `workspace_doc_access` spells what somebody is named for.
+pub(super) const SEE: &str = "see";
+pub(super) const CHANGE: &str = "change";
+
+/// What stands in what, and whom the settings name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Tree {
     items: HashMap<DocId, Item>,
@@ -35,23 +74,79 @@ impl Tree {
             id: Uuid,
             parent_id: Option<Uuid>,
             kind: String,
+            seen_by_some: bool,
+            changers: Option<String>,
+        }
+        #[derive(FromRow)]
+        struct NamedRow {
+            doc_id: Uuid,
+            what: String,
+            role_id: Option<Uuid>,
+            user_id: Option<Uuid>,
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, parent_id, kind FROM workspace_docs WHERE workspace_id = $1",
+            "SELECT id, parent_id, kind, seen_by_some, changers FROM workspace_docs \
+             WHERE workspace_id = $1",
         )
         .bind(workspace.as_uuid())
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
         let item = |r: Row| {
             let item = Item {
                 kind: DocKind::parse(&r.kind).unwrap_or(DocKind::Unknown),
                 parent: r.parent_id.map(DocId::from_uuid),
+                seen_by: r.seen_by_some.then(Named::default),
+                changers: match r.changers {
+                    // One a newer server stored names nobody here.
+                    Some(who) => DocChangers::parse(&who).unwrap_or(DocChangers::Unknown),
+                    None => DocChangers::AsAbove,
+                },
+                changed_by: Named::default(),
             };
             (DocId::from_uuid(r.id), item)
         };
-        Ok(Tree {
-            items: rows.into_iter().map(item).collect(),
-        })
+        let mut items: HashMap<DocId, Item> = rows.into_iter().map(item).collect();
+        let named: Vec<NamedRow> = sqlx::query_as(
+            "SELECT doc_id, what, role_id, user_id FROM workspace_doc_access \
+             WHERE workspace_id = $1",
+        )
+        .bind(workspace.as_uuid())
+        .fetch_all(db)
+        .await?;
+        for row in named {
+            let Some(item) = items.get_mut(&DocId::from_uuid(row.doc_id)) else {
+                continue;
+            };
+            let named = match row.what.as_str() {
+                SEE => item.seen_by.as_mut(),
+                CHANGE => Some(&mut item.changed_by),
+                _ => None,
+            };
+            if let Some(named) = named {
+                named.roles.extend(row.role_id);
+                named.people.extend(row.user_id);
+            }
+        }
+        Ok(Tree { items })
+    }
+
+    fn sees(&self, who: &Who, doc: DocId) -> bool {
+        self.items.contains_key(&doc)
+            && self.up_from(doc).all(|at| {
+                let seen_by = self.items.get(&at).and_then(|i| i.seen_by.as_ref());
+                seen_by.is_none_or(|named| who.is_among(named))
+            })
+    }
+
+    /// Whether everyone in the workspace sees `doc`.
+    fn is_open(&self, doc: DocId) -> bool {
+        self.sees(&Who::default(), doc)
+    }
+
+    /// The nearest that says who changes `doc`: itself, or what it's in.
+    fn changers(&self, doc: DocId) -> Option<&Item> {
+        let mut up = self.up_from(doc).filter_map(|at| self.items.get(&at));
+        up.find(|item| item.changers != DocChangers::AsAbove)
     }
 
     fn parent(&self, doc: DocId) -> Option<DocId> {
@@ -86,7 +181,10 @@ impl Tree {
 pub(super) struct View {
     pub(super) workspace: WorkspaceId,
     standing: Standing,
+    who: Who,
     tree: Tree,
+    /// Those of them they see.
+    seen: HashSet<DocId>,
 }
 
 impl View {
@@ -96,10 +194,30 @@ impl View {
         user: UserId,
         workspace: WorkspaceId,
     ) -> Result<View, AppError> {
+        let standing = Standing::of(&mut *db, user, workspace).await?;
+        let roles: Vec<Uuid> = sqlx::query_scalar(concat!(
+            "SELECT wr.id FROM memberships m JOIN workspace_roles wr \
+             ON wr.workspace_id = m.workspace_id AND ",
+            holds_role!("m", "wr"),
+            " WHERE m.workspace_id = $1 AND m.user_id = $2"
+        ))
+        .bind(workspace.as_uuid())
+        .bind(user.as_uuid())
+        .fetch_all(&mut *db)
+        .await?;
+        let who = Who {
+            id: user.as_uuid(),
+            roles: roles.into_iter().collect(),
+            runs_it: standing.level().is_at_least(Level::Admin),
+        };
+        let tree = Tree::of(db, workspace).await?;
+        let seen = tree.items.keys().copied();
         Ok(View {
             workspace,
-            standing: Standing::of(&mut *db, user, workspace).await?,
-            tree: Tree::of(db, workspace).await?,
+            standing,
+            seen: seen.filter(|doc| tree.sees(&who, *doc)).collect(),
+            who,
+            tree,
         })
     }
 
@@ -135,12 +253,38 @@ impl View {
 
     /// `doc`, if they see it.
     pub(super) fn item(&self, doc: DocId) -> Result<&Item, AppError> {
-        self.tree.items.get(&doc).ok_or(AppError::NotFound)
+        let seen = self.seen.contains(&doc);
+        let item = self.tree.items.get(&doc).filter(|_| seen);
+        item.ok_or(AppError::NotFound)
     }
 
     /// How many docs they see.
     pub(super) fn count(&self) -> usize {
+        self.seen.len()
+    }
+
+    /// How many there are, whoever sees them: for the workspace's own limit, which says no
+    /// number.
+    pub(super) fn count_of_all(&self) -> usize {
         self.tree.items.len()
+    }
+
+    pub(super) fn seen(&self) -> impl Iterator<Item = DocId> {
+        self.seen.iter().copied()
+    }
+
+    /// They always see and change every doc.
+    pub(super) fn runs_it(&self) -> bool {
+        self.who.runs_it
+    }
+
+    pub(super) fn is_among(&self, named: &Named) -> bool {
+        self.who.is_among(named)
+    }
+
+    /// Whether everyone in the workspace sees `doc`.
+    pub(super) fn is_open(&self, doc: DocId) -> bool {
+        self.tree.is_open(doc)
     }
 
     pub(super) fn parent(&self, doc: DocId) -> Option<DocId> {
@@ -150,10 +294,33 @@ impl View {
     /// They may change `doc`: its title, its text and what's directly in it. `None` is the top
     /// of the tree.
     pub(super) fn may_change(&self, doc: Option<DocId>) -> Result<(), AppError> {
-        if let Some(doc) = doc {
-            self.item(doc)?;
+        let nearest = match doc {
+            Some(doc) => {
+                self.item(doc)?;
+                self.tree.changers(doc)
+            }
+            None => None,
+        };
+        let changers = nearest.map_or(DocChangers::Managers, |item| item.changers);
+        match (changers, nearest) {
+            // Whatever is said there.
+            _ if self.runs_it() => self.standing.may_act(),
+            (DocChangers::Everyone, _) => self.standing.may_act_as_anyone(),
+            (DocChangers::Some, Some(item)) if self.is_among(&item.changed_by) => {
+                self.standing.may_act()
+            }
+            (DocChangers::AsAbove | DocChangers::Managers, _) => {
+                self.standing.may(Power::ManageSettings)
+            }
+            (DocChangers::Some | DocChangers::Unknown, _) => Err(AppError::Forbidden),
         }
-        self.standing.may(Power::ManageSettings)
+    }
+
+    /// They may say who sees and changes `doc`.
+    pub(super) fn may_set_access(&self, doc: DocId) -> Result<(), AppError> {
+        self.item(doc)?;
+        self.standing.may(Power::ManageSettings)?;
+        self.may_change(Some(doc))
     }
 
     /// They may put something `high` levels high into `place` (`None`: the top), as far as
@@ -195,7 +362,18 @@ impl View {
 
     /// Everything they see in `doc`, at any depth.
     fn inside(&self, doc: DocId) -> impl Iterator<Item = DocId> {
-        self.tree.inside(doc)
+        self.tree.inside(doc).filter(|d| self.seen.contains(d))
+    }
+
+    /// Of the docs they don't see, those that stand right in one of `going`. They have a
+    /// setting of their own: without one they'd be seen.
+    pub(super) fn unseen_in(&self, going: &[DocId]) -> Vec<DocId> {
+        let docs = self.tree.items.iter();
+        docs.filter(|(doc, item)| {
+            !self.seen.contains(doc) && item.parent.is_some_and(|p| going.contains(&p))
+        })
+        .map(|(doc, _)| *doc)
+        .collect()
     }
 }
 
@@ -209,6 +387,9 @@ mod tests {
             let item = Item {
                 kind: DocKind::Page,
                 parent: parent.map(doc),
+                seen_by: None,
+                changers: DocChangers::AsAbove,
+                changed_by: Named::default(),
             };
             (doc(*id), item)
         };
@@ -237,6 +418,63 @@ mod tests {
         assert_eq!(t.inside(doc(5)).count(), 0);
         assert!(t.is_in(doc(3), doc(1)) && !t.is_in(doc(1), doc(3)));
         assert!(!t.is_in(doc(1), doc(1)));
+    }
+
+    fn people(ids: &[u128]) -> Named {
+        Named {
+            people: ids.iter().map(|n| Uuid::from_u128(*n)).collect(),
+            ..Named::default()
+        }
+    }
+
+    fn who(id: u128) -> Who {
+        Who {
+            id: Uuid::from_u128(id),
+            ..Who::default()
+        }
+    }
+
+    #[test]
+    fn seeing_narrows_on_the_way_in() {
+        let mut t = tree(&[(1, None), (2, Some(1)), (3, Some(2)), (4, None)]);
+        t.items.get_mut(&doc(1)).unwrap().seen_by = Some(people(&[70, 71]));
+        // One of them isn't let into what it's in.
+        t.items.get_mut(&doc(2)).unwrap().seen_by = Some(people(&[71, 72]));
+        let sees = |id: u128| [1, 2, 3, 4].map(|n| t.sees(&who(id), doc(n)));
+        assert_eq!(sees(70), [true, false, false, true]);
+        assert_eq!(sees(71), [true, true, true, true]);
+        assert_eq!(sees(72), [false, false, false, true]);
+        let admin = Who {
+            runs_it: true,
+            ..who(73)
+        };
+        assert!(t.sees(&admin, doc(3)) && !t.sees(&admin, doc(9)));
+        assert!(t.is_open(doc(4)) && !t.is_open(doc(3)));
+    }
+
+    #[test]
+    fn a_role_lets_in_whoever_holds_it() {
+        let role = Uuid::from_u128(50);
+        let named = Named {
+            roles: HashSet::from([role]),
+            ..Named::default()
+        };
+        let holder = Who {
+            roles: HashSet::from([role]),
+            ..who(70)
+        };
+        assert!(holder.is_among(&named) && !who(70).is_among(&named));
+    }
+
+    #[test]
+    fn who_changes_a_doc_is_said_by_the_nearest() {
+        let mut t = tree(&[(1, None), (2, Some(1)), (3, Some(2))]);
+        assert_eq!(t.changers(doc(3)), None);
+        t.items.get_mut(&doc(1)).unwrap().changers = DocChangers::Everyone;
+        assert_eq!(t.changers(doc(3)).unwrap().changers, DocChangers::Everyone);
+        t.items.get_mut(&doc(3)).unwrap().changers = DocChangers::Managers;
+        assert_eq!(t.changers(doc(3)).unwrap().changers, DocChangers::Managers);
+        assert_eq!(t.changers(doc(2)).unwrap().changers, DocChangers::Everyone);
     }
 
     #[test]

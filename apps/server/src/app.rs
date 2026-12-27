@@ -1120,6 +1120,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/docs/{id}/place",
             axum::routing::put(crate::docs::put_place),
         )
+        .route(
+            "/v1/docs/{id}/access",
+            get(crate::docs::access::get).put(crate::docs::access::put),
+        )
         .route("/v1/docs/{id}/versions", get(crate::docs::get_versions))
         .route(
             "/v1/docs/{id}/versions/{version}",

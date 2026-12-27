@@ -18,7 +18,7 @@ use crate::error::ClientError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocSaved {
     /// As it is now.
-    Saved(DocDto),
+    Saved(Box<DocDto>),
     /// Someone saved another version since the one you wrote on: nothing changed.
     ChangedMeanwhile,
 }
