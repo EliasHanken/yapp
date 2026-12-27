@@ -14,6 +14,7 @@ use yapp_protocol::http::UserDto;
 
 use super::super::row::Act;
 use super::super::why;
+use crate::details::STACKED;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::room_row::all_of;
@@ -28,6 +29,11 @@ use crate::ui::keycap::keycap;
 const FOOT: f32 = 31.0;
 /// Round the stand-in.
 const AROUND: f32 = 16.0;
+/// A player's picture in the bar, the ring that cuts it out of the next, and how far one lies
+/// over the other.
+const FACE: f32 = 22.0;
+const RING: f32 = 2.0;
+const CLOSE_BY: f32 = 3.0;
 
 /// How it goes with it, in its place, while there's no picture.
 fn in_its_place(now: GameNow) -> Option<String> {
@@ -63,7 +69,7 @@ fn stand_in(one: Hsla, other: Hsla) -> Div {
 impl Shell {
     fn picture_of_the_game(&self) -> Div {
         let c = self.theme.colors;
-        stand_in(c.selected, c.line)
+        stand_in(c.muted.opacity(0.35), c.muted.opacity(0.15))
     }
 
     /// Your game on its tile: small, or its sign when there's no picture of it.
@@ -143,6 +149,22 @@ impl Shell {
         }
     }
 
+    /// The first few of those at it, as their pictures are beside a message, close together.
+    fn render_players(&mut self, players: &[UserDto], cx: &mut Context<Self>) -> Div {
+        let faces: Vec<AnyElement> = (players.iter().take(STACKED).enumerate())
+            .map(|(i, player)| {
+                div()
+                    .rounded(px(FACE * 0.3 + RING))
+                    .border_2()
+                    .border_color(self.theme.colors.bg)
+                    .when(i > 0, |d| d.ml(px(-CLOSE_BY - 2.0 * RING)))
+                    .child(self.render_avatar(player, FACE, cx))
+                    .into_any_element()
+            })
+            .collect();
+        div().flex_none().mx(px(-RING)).flex().children(faces)
+    }
+
     fn render_game_bar(
         &mut self,
         name: &SharedString,
@@ -154,7 +176,7 @@ impl Shell {
         let c = t.colors;
         let id = TileId::Game(self.client.user_id());
         let alone = self.picture_alone();
-        let faces = (!players.is_empty()).then(|| self.render_faces(players, c.bg, cx));
+        let faces = (!players.is_empty()).then(|| self.render_players(players, cx));
         // Nothing else says so while it has the window to itself.
         let call = (alone && self.client.voice_here().is_some()).then(|| {
             div()

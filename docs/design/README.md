@@ -185,7 +185,12 @@ mockup's colour keeps its other jobs:
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
-- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
+- A game inside YAPP (not in a release yet, #804) and its chat are one surface: a hairline
+  between them, no frame around either, and the channel's header over both. Our bar is
+  always over the game, also with only the picture. The line under it says whether the game
+  has your keys. A click or `Enter` on it gives them, `Esc` takes them back, and the next
+  `Esc` puts the game away; it's never closed by going elsewhere.
+- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share, camera or game you made large; again, or
   `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
 - A row says less where there's less room, by its own width and not the window's
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,

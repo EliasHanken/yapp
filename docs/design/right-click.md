@@ -119,6 +119,8 @@ A small terminal shows only the last lines, cut off at the right. So on your own
 
 A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
 
+**A game inside YAPP** (there, but no release opens one yet, #804) has this menu on its bar, its place and its tile in a call: Put away / Enlarge · Bigger, Move the tile › (on its tile) · Pop out · Only the picture / Show everything · Chat below, Chat beside (outside a call; in one the stage's own button has them) · Leave, or Close once the game stopped by itself. A double-click on it is the game's own.
+
 **The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen, the terminal and a sound alone together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 
 **The empty part of your call's stage** ✅ has where the chat goes: Chat below, Chat beside, Only the call. The button "Where the chat is" at the end of the call's bar opens the same rows, and in the narrowest bar they wait in More under Chat. Once you arranged the tiles, Tidy ✅ (0) is there first. It's a button of the bar then too, and in a narrower bar it waits in More.

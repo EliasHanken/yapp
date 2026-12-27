@@ -19,10 +19,6 @@ use crate::stage::{Brings, InGame, Kind, Shown, TileId};
 mod view;
 
 /// Games open inside YAPP. Nothing in a release sets it.
-#[cfg_attr(
-    not(any(test, all(debug_assertions, feature = "drawing-bench"))),
-    expect(dead_code, reason = "until the real picture comes")
-)]
 pub(super) struct Offered;
 
 impl Global for Offered {}

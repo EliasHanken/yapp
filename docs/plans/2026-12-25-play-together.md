@@ -207,6 +207,16 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **The way back:** on a system without the picture, or when it doesn't come within 2 s, the game opens in its own window and
   the row says so. That's step 1, complete. A switch in Settings › Developer turns the inside off, in case of trouble.
 
+**After the approved pictures** (2026-12-27; where they differ from the above, they win):
+
+- **No blue frame.** The line under the game says who has the keys. The usual focus ring is there only while Tab or Esc
+  has put you on the game's place without giving it your keys.
+- **One surface.** The channel's header goes over the game and the chat, with one hairline between them.
+- **A panel or a thread** shares the chat's place, as it does beside a large share, and the game stays.
+- **One game at a time inside.** Beginning another gives the first a window of its own.
+- **Not known to YAPP yet,** though they're in the pictures' bar: what kind of game it is ("10 min, for fun") and how many
+  watch. They come with chess itself.
+
 **The trial on a Mac** (2026-12-25, macOS 27, one sharp display): yes, build it, **for games only**. The page stays in
 `yapp-game`, behind the same walls (the attack run passed). macOS draws that program's picture in our place: it hands us a
 number, over the pipe alone.

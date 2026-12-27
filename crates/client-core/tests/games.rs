@@ -552,3 +552,27 @@ async fn who_isnt_in_the_channel_sees_nothing_until_they_are(pool: PgPool) {
     alice.add_channel_member(den, bob.user_id()).await.unwrap();
     sees(&bob, den, &hers).await;
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_you_like_games_is_remembered_on_this_device(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = env.config(env.origin(), "alice");
+    let alice = env.client("alice").await;
+    assert!(!alice.games_go_out(), "until you choose");
+    alice.shutdown().await;
+    for out in [true, false] {
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        alice.keep_games_out(out);
+        alice.shutdown().await;
+
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.games_go_out(), out, "another run");
+        alice.shutdown().await;
+    }
+}

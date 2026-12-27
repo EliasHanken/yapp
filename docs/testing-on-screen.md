@@ -281,6 +281,7 @@ key escape
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `no-games` | As on a system that can't play games |
+| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. No release does that yet |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
