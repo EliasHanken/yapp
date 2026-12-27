@@ -261,6 +261,12 @@ pub const GAMES_TOGETHER: &str = "games.together.v1";
 /// seen playing as before, and its games talk to nobody.
 pub const GAMES_TABLE: &str = "games.table.v1";
 
+/// Games' own programs ([`crate::game_program`]): `GET /v1/bot/games` for the program, and for
+/// people, being known to it by a number: `GET /v1/games/players` and
+/// `/v1/workspaces/{id}/apps/{app}/player`. An app without it is answered as on an unknown
+/// route; whoever uses it is a guest to every program.
+pub const GAMES_PROGRAM: &str = "games.program.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -434,6 +440,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_COMPANY,
     VOICE_LISTEN,
     GAMES_TABLE,
+    GAMES_PROGRAM,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -443,7 +450,9 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `games.program.v1`: the app doesn't ask yet whether a game's program may know somebody.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, GAMES_PROGRAM];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

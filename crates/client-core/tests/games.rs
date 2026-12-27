@@ -623,13 +623,13 @@ impl Page {
     }
 }
 
-const NOBODY: &str = r#"{"here":{"me":null,"lead":null,"people":[]}}"#;
+const NOBODY: &str = r#"{"here":{"me":null,"lead":null,"people":[],"program":false}}"#;
 
 fn here(me: u8, lead: u8, people: &[(u8, &str)]) -> String {
     let people = people.iter();
     let people = people.map(|(seat, name)| format!(r#"{{"seat":{seat},"name":"{name}"}}"#));
     let people = people.collect::<Vec<_>>().join(",");
-    format!(r#"{{"here":{{"me":{me},"lead":{lead},"people":[{people}]}}}}"#)
+    format!(r#"{{"here":{{"me":{me},"lead":{lead},"people":[{people}],"program":false}}}}"#)
 }
 
 /// Alice and Bob, who are seen playing in #general, with pages that haven't said a word yet.

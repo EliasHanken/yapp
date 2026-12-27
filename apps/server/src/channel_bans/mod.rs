@@ -29,7 +29,7 @@ use yapp_protocol::channel_bans::{
 use yapp_protocol::http::AuditAction;
 
 use crate::app::AppState;
-use crate::apps::panels::{self, Whose};
+use crate::apps::panels::Whose;
 use crate::authz;
 use crate::channel_access::reach::Moved;
 use crate::error::AppError;
@@ -315,7 +315,7 @@ async fn lost(state: &AppState, user: UserId, channel: ChannelId) {
     inbox::announce(state, &[user]);
     let moved = Moved::in_one(channel, Vec::new(), vec![user]);
     moved.for_the_others(state).await;
-    panels::tell_of(state, Whose::Keeper(user, Some(channel))).await;
+    crate::apps::changed(state, Whose::Keeper(user, Some(channel))).await;
 }
 
 /// Nothing keeps `user` out of `channel` any more, as of `as_of` (taken before the
@@ -327,7 +327,7 @@ async fn regained(
     channel: ChannelId,
     as_of: Instant,
 ) -> Result<(), AppError> {
-    panels::tell_of(state, Whose::Keeper(user, Some(channel))).await;
+    crate::apps::changed(state, Whose::Keeper(user, Some(channel))).await;
     let mut conn = state.pool.acquire().await?;
     let readable = authz::can_read(&mut conn, user, channel).await?;
     drop(conn);

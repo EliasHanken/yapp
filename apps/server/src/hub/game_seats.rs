@@ -105,10 +105,15 @@ pub(super) struct GameSeats {
 }
 
 impl GameSeats {
-    /// The place at a table `user`'s device `session` holds.
-    pub(super) fn place_of(&self, user: UserId, session: SessionId) -> Option<&Place> {
+    /// The place at a table `user`'s device `session` holds, and the table's channel and game.
+    pub(super) fn place_of(
+        &self,
+        user: UserId,
+        session: SessionId,
+    ) -> Option<(&Place, (ChannelId, GameId))> {
         let seat = self.by_user.get(&user)?;
-        seat.place.as_ref().filter(|_| seat.session == session)
+        let place = seat.place.as_ref().filter(|_| seat.session == session)?;
+        Some((place, (seat.channel, seat.game.id)))
     }
 
     fn players_in(&self, channel: ChannelId) -> impl Iterator<Item = UserId> {
