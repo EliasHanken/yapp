@@ -205,6 +205,31 @@ at its own table and at whoever is first. The line said here was longer than the
 of a small server is slower than one of this Mac's, by how much we don't know. **So it's still to be measured there before
 many play.**
 
+**With a program** (*measured 2026-12-27 with #698*), in a container with what our small server has: two cores and 4 GB, with
+the server and its database in it. Those who play, the program and the two who chat came from beside it. **It's still this
+Mac:** the server was built for Intel and ran translated, and its cores are faster than a shared one. Over plain
+connections. Each of ten tells the program where they walk, 20 times a second, and it tells everybody 15 times a second:
+
+| | Processor, of one core | Memory | Sent to players | A chat line is there: half / 95 % / the slowest |
+|---|---|---|---|---|
+| Nobody plays, before and after | 0.5 and 0.6 % | 34 and 58 MB | – | 9 / 15 / 40 and 10 / 15 / 19 ms |
+| One table, ten walk, no program | 3.0 % | 35 MB | 161 KB/s | 10 / 18 / 31 ms |
+| **One table, ten walk, with a program** | 2.7 % | 40 MB | 97 KB/s | 8 / 12 / 14 ms |
+| The same, beside three full tables that say all they can | 4.1 % | 70 MB | 4.0 MB/s | 9 / 14 / 16 ms |
+| 20 tables, ten walk at each, one program for all | 15.5 % | 100 MB | 1.0 MB/s | 9 / 16 / 27 ms |
+| **An hour:** one table, ten walk, with a program | 5.2 % | 76 MB | 97 KB/s | 14 / 49 / 266 ms |
+
+A minute each, but for the hour, in which nobody was cut off and 6,001 chat lines came. **Half of the lines and 95 % came no
+later than without a game.** The hour and what follows ran while others' builds kept the Mac busy, which slows everything in
+the container, so we took turns, four minutes each, twice. Nobody plays: 48 / 115 / 200 and 50 / 114 / 183 ms. Ten and their
+program: 43 / 117 / 521 and 34 / 91 / 460 ms. **The single slowest line of 401 took longer with a game, both times.** We don't
+know why, and on a quiet Mac it didn't. It's to be measured on the small server itself.
+
+At 20 tables the program came to its own limit of 1 MB a second, so
+players heard it 8 times a second and not 15: at this pace one program has room for ten tables of ten. A program has to go
+on listening while it waits to be heard. The first one we wrote didn't, and was cut off at 20 tables because too much waited
+for it. The guide has to say so.
+
 **The world.** A piece is 16 × 16 × 48 blocks, 12 KB. Packed it's 0.4 KB as nature, 0.9 KB when people have built all over
 it. What you see at the start, 121 pieces, was there after 90 to 480 ms (once 980), and 441 pieces after 440. A block was
 saved in about 1 ms, 4 at the slowest, and after a restart the program read all 121 back.
