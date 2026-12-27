@@ -16,6 +16,7 @@ use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TakeGameSeatRequest};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::http::RateLimitKind;
 
+use super::shipped;
 use crate::app::AppState;
 use crate::authz;
 use crate::blocks;
@@ -53,7 +54,7 @@ pub async fn sit(
     let channel = req.channel_id;
     let mut conn = state.pool.acquire().await?;
     ensure_may_sit(&mut conn, user, channel).await?;
-    let game = game(&mut conn, req.game_id, knows.programs).await?;
+    let game = game(&mut conn, req.game_id, channel, knows.programs).await?;
     let hub = &state.hub;
     let seat = hub.sit_at_table(user, session, channel, game, turn, wanted);
     let seat = seat.map_err(refused)?;
@@ -113,7 +114,7 @@ async fn who_may_not(
         .collect())
 }
 
-/// Those of `seats` at a game that isn't on the server's list any more.
+/// Those of `seats` at a game that isn't on the server's list any more, or not for that channel.
 async fn whose_game_is_gone(
     state: &AppState,
     seats: &[HeldGameSeat],
@@ -121,12 +122,26 @@ async fn whose_game_is_gone(
     if seats.is_empty() {
         return Ok(Vec::new());
     }
-    let games: HashSet<Uuid> = seats.iter().map(|s| s.game.as_uuid()).collect();
-    let there: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM games WHERE id = ANY($1)")
-        .bind(games.into_iter().collect::<Vec<_>>())
+    // One whose bot is official is played only where that was added ([`shipped`]).
+    const SQL: &str = "SELECT DISTINCT s.game_id, s.channel_id \
+         FROM unnest($1::uuid[], $2::uuid[]) AS s(game_id, channel_id) \
+         JOIN games g ON g.id = s.game_id \
+         LEFT JOIN apps a ON a.id = g.app_id AND a.official \
+         WHERE a.id IS NULL OR EXISTS ( \
+             SELECT 1 FROM app_installations i JOIN channels c ON c.workspace_id = i.workspace_id \
+             WHERE i.app_id = a.id AND c.id = s.channel_id)";
+    let (games, channels): (Vec<_>, Vec<_>) = (seats
+        .iter()
+        .map(|s| (s.game.as_uuid(), s.channel.as_uuid())))
+    .unzip();
+    let there: HashSet<(Uuid, Uuid)> = sqlx::query_as(SQL)
+        .bind(games)
+        .bind(channels)
         .fetch_all(&state.pool)
-        .await?;
-    let gone = seats.iter().filter(|s| !there.contains(&s.game.as_uuid()));
+        .await?
+        .into_iter()
+        .collect();
+    let gone = (seats.iter()).filter(|s| !there.contains(&(s.game.as_uuid(), s.channel.as_uuid())));
     Ok(gone.copied().collect())
 }
 
@@ -235,19 +250,28 @@ impl Place {
     }
 }
 
-/// The game `id`, as the server's own list has it for an app that `knows_programs` or doesn't.
+/// The game `id` to play in `channel`, as the server's own list has it for an app that
+/// `knows_programs` or doesn't.
 async fn game(
     conn: &mut PgConnection,
     id: GameId,
+    channel: ChannelId,
     knows_programs: bool,
 ) -> Result<SeatGameDto, AppError> {
-    const SQL: &str = "SELECT name FROM games WHERE id = $1 AND ($2 OR app_id IS NULL)";
-    let name: Option<String> = sqlx::query_scalar(SQL)
+    const SQL: &str = "SELECT g.name, a.id FROM games g \
+         LEFT JOIN apps a ON a.id = g.app_id AND a.official \
+         WHERE g.id = $1 AND ($2 OR g.app_id IS NULL)";
+    let game: Option<(String, Option<Uuid>)> = sqlx::query_as(SQL)
         .bind(id.as_uuid())
         .bind(knows_programs)
-        .fetch_optional(conn)
+        .fetch_optional(&mut *conn)
         .await?;
-    let name = name.ok_or(AppError::NotFound)?;
+    let (name, official) = game.ok_or(AppError::NotFound)?;
+    if let Some(app) = official
+        && !shipped::is_added(conn, app, channel).await?
+    {
+        return Err(AppError::NotFound);
+    }
     let name = GameLabel::parse(&name)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("stored game: {e}")))?;
     Ok(SeatGameDto {

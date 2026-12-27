@@ -430,6 +430,8 @@ pub struct AppState {
     pub watched: Arc<crate::apps::panels::Watched>,
     /// The process that runs YAPP's own bots, if this start let one in.
     pub bots_process: Arc<crate::apps::official::BotsProcess>,
+    /// What the pages of games are that come with this server.
+    pub shipped_pages: Arc<crate::games::shipped::Digests>,
     /// Who hit a per-user limit lately, for instance admins.
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
@@ -660,6 +662,9 @@ impl AppState {
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
+            shipped_pages: Arc::new(crate::games::shipped::Digests::of(
+                &config.official_bots.pages,
+            )),
             looked: Arc::default(),
             media: config.media.clone(),
             voice_restart: Arc::default(),

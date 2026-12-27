@@ -26,7 +26,19 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    **For games only, never for anything private,** such as a page with a sign-in. The picture is handed over by a
    number macOS gives it, and any program the same person runs can show the picture if it learns that number. So the
    number goes over the pipe between the two programs and nowhere else.
-2. **Only approved games.** Whoever runs the server approves each. Nobody types an address.
+2. **Only approved games, or those that come with the server.** Whoever runs the server approves each game, by looking
+   at its folder and running a command. Nobody types an address. *(Changed 2026-12-27.)* **A game of one of YAPP's own bots
+   needs no command: its page is built into the server's program**, beside the bot it plays with, and the server puts it in
+   as it starts. Whoever installs or updates the server says yes to that page as they do to the rest of the program.
+   - **What that costs:** whoever can change that page in YAPP's repository, or in what a release is built from, reaches
+     every server that updates, without anybody there looking at it. That was so for the server's program already. Now
+     it's so for a page on the computers of people in communities that have the game, too.
+   - **What stays as it was:** the page runs behind the same four walls, has no more rights than any other game's, and
+     the app checks its digest. Nothing is fetched from us, no route puts a game in, and no app or community can.
+   - **Only for a bot of ours that this very program carries**, while such bots are on. It never takes the place of
+     somebody else's game, whatever that is called.
+   - **Whoever runs the server can take it away** (`admin games remove`), and it stays away after an update.
+   - **People are offered it only in a community that added its bot.**
 3. **Games are packages our server keeps**, one file with a digest. The window has no internet. A live site through
    our server comes later, with its own decision about hosts.
 4. **Four walls stand together:** content policy, block list, engine switches, and a proxy that leads nowhere. If one
@@ -95,7 +107,7 @@ And for as long as a system has games:
    So it needs no signature, only the host's own certificate.
    The oldest is WebView2 158, the first one attacked. Below it no game opens, and YAPP says how to get a newer one.
    Windows Server 2022 on GitHub has 131, so the run tries the refusal there.
-6. **Only approved games,** as everywhere. A run that isn't clean on a version people have takes games away there first,
+6. **Only approved games, or those that come with the server,** as everywhere. A run that isn't clean on a version people have takes games away there first,
    and is looked into after.
 
 **How the word follows the runs.** Each job leaves an artifact whose name says how it went: the walls' number, the web

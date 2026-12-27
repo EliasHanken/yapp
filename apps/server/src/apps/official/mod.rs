@@ -38,6 +38,7 @@ use yapp_protocol::official::{ID_PREFIX, StartKey};
 
 use crate::app::AppState;
 use crate::auth::{random_token, token_hash};
+use crate::games::shipped;
 
 /// Prefix of every start key, so a leaked one is recognizable.
 const KEY_PREFIX: &str = "yapp_k_";
@@ -53,6 +54,8 @@ pub struct OfficialBots {
     pub key_file: Option<PathBuf>,
     /// The apps this program carries.
     pub carried: Vec<Manifest>,
+    /// The pages of those that are a game's bot.
+    pub pages: Vec<yapp_official_bots::Page>,
 }
 
 impl Default for OfficialBots {
@@ -61,6 +64,7 @@ impl Default for OfficialBots {
             on: true,
             key_file: None,
             carried: Vec::new(),
+            pages: Vec::new(),
         }
     }
 }
@@ -193,6 +197,7 @@ pub async fn start(state: &AppState) {
         return;
     }
     if let Some(listener) = opened {
+        shipped::ship_all(state).await;
         serve(state.clone(), listener);
     }
 }

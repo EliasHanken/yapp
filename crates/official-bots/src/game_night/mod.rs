@@ -47,6 +47,7 @@ pub const GAME_NIGHT: OfficialBot = OfficialBot {
     manifest: include_str!("game-night.toml"),
     id: "yapp.game-night",
     build: bot,
+    page: None,
 };
 
 /// The desk, the daily results and their keepers, which stop with the bot: all go when the

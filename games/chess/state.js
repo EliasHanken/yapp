@@ -101,6 +101,13 @@ class State {
   /** A word of the bot's. What was said about: "move", "end", or nothing. */
   hear(m) {
     const wasSilent = this.silentSince !== null;
+    const what = this.hears(m, wasSilent);
+    // Whoever listens heard last that it isn't there.
+    if (wasSilent) this.news = ["Chess answers again.", ...this.news];
+    return what;
+  }
+
+  hears(m, wasSilent) {
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;

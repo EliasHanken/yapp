@@ -17,5 +17,8 @@ The board of YAPP's own chess (`docs/plans/2026-12-26-chess.md`). It only draws 
 
 The pieces are our own drawings.
 
+The page comes with the server: `crates/official-bots/src/chess/page.rs` names each file here, and a test says so when one
+is missing there.
+
 Try it without a server, in two windows: `node scripts/chess-trial.mjs`. To see a premove played alone, make it and let
 the terminal move for the other: a premove is taken back as soon as its page loses the keys.

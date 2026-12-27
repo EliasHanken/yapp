@@ -27,7 +27,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yapp_domain::{GameId, GameLabel, MAX_GAMES};
 use yapp_protocol::games::GameDto;
-use yapp_web_game::package;
+use yapp_web_game::package::{self, Packed};
 use yapp_web_game::page::RULES;
 
 use crate::storage::{ObjectStore, PutLimits};
@@ -37,14 +37,29 @@ pub const NOTE: &str = "yapp-game.toml";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Note {
-    name: GameLabel,
-    maker: GameLabel,
-    version: GameLabel,
-    licence: GameLabel,
+pub(super) struct Note {
+    pub name: GameLabel,
+    pub maker: GameLabel,
+    pub version: GameLabel,
+    pub licence: GameLabel,
     #[serde(default)]
-    by_keyboard: bool,
-    app: Option<String>,
+    pub by_keyboard: bool,
+    pub app: Option<String>,
+}
+
+impl Note {
+    pub fn parse(text: &str) -> anyhow::Result<Note> {
+        toml::from_str(text).with_context(|| format!("in {NOTE}"))
+    }
+}
+
+/// Who says that a game is offered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Whence {
+    /// Whoever runs the server, who looked at the folder.
+    Folder,
+    /// It comes with the server ([`super::shipped`]).
+    Shipped,
 }
 
 /// A game that people can play now.
@@ -69,14 +84,29 @@ pub struct Added {
 pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::Result<Added> {
     let note = std::fs::read_to_string(folder.join(NOTE))
         .with_context(|| format!("reading {NOTE} in {}", folder.display()))?;
-    let note: Note = toml::from_str(&note).with_context(|| format!("in {NOTE}"))?;
+    let note = Note::parse(&note)?;
     let program = match &note.app {
         Some(id) => Some(app_of(pool, id).await?),
         None => None,
     };
-    let app = program.as_ref().map(|(app, _)| *app);
     let mut packed = package::pack(folder, &RULES)?;
     packed.left_out.retain(|file| file != NOTE);
+    put(pool, store, note, program, packed, Whence::Folder).await
+}
+
+/// An app, and what to say of it: its id, and who registered it.
+type ItsProgram = (Uuid, (String, Option<String>));
+
+/// Keep what is `packed` and offer it as `note` says, in the place of the version before.
+pub(super) async fn put(
+    pool: &PgPool,
+    store: &ObjectStore,
+    note: Note,
+    program: Option<ItsProgram>,
+    packed: Packed,
+    whence: Whence,
+) -> anyhow::Result<Added> {
+    let app = program.as_ref().map(|(app, _)| *app);
     let digest = package::digest(&packed.bytes);
     let size = packed.bytes.len();
     let stored = Uuid::now_v7();
@@ -95,7 +125,7 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
     let before = received
         .keep(move |()| async move {
             let (pool, digest, size) = row;
-            record(&pool, &note, app, stored, size, &digest).await
+            record(&pool, &note, app, stored, size, &digest, whence).await
         })
         .await?;
     let mut instead_of = None;
@@ -117,7 +147,7 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
 
 /// The app registered here as `id`, to name with who registered it: whoever approves the game
 /// approves that this app's program hears what people do in it.
-async fn app_of(pool: &PgPool, id: &str) -> anyhow::Result<(Uuid, (String, Option<String>))> {
+async fn app_of(pool: &PgPool, id: &str) -> anyhow::Result<ItsProgram> {
     let app: Option<(Uuid, Option<String>)> = sqlx::query_as(
         "SELECT a.id, u.username FROM apps a LEFT JOIN users u ON u.id = a.developer_id \
          WHERE a.manifest_id = $1",
@@ -136,6 +166,16 @@ async fn app_of(pool: &PgPool, id: &str) -> anyhow::Result<(Uuid, (String, Optio
     Ok((app, (id.to_owned(), developer)))
 }
 
+/// The game that had the name until now.
+#[derive(sqlx::FromRow)]
+struct Before {
+    id: Uuid,
+    package: Uuid,
+    version: String,
+    maker: String,
+    app_id: Option<Uuid>,
+}
+
 /// Write the game down. Returns the package and version it had until now.
 async fn record(
     pool: &PgPool,
@@ -144,26 +184,42 @@ async fn record(
     package: Uuid,
     size: i64,
     digest: &str,
+    whence: Whence,
 ) -> anyhow::Result<Option<(Uuid, String)>> {
     let mut tx = pool.begin().await?;
     // One at a time, so that two can't both be the last one there is room for.
     sqlx::query("LOCK TABLE games IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *tx)
         .await?;
-    let before: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, package, version, maker FROM games WHERE lower(name) = lower($1)",
+    let before: Option<Before> = sqlx::query_as(
+        "SELECT id, package, version, maker, app_id FROM games WHERE lower(name) = lower($1)",
     )
     .bind(note.name.as_str())
     .fetch_optional(&mut *tx)
     .await?;
     // Another game would read what people had saved in this one.
-    if let Some((.., maker)) = &before {
+    if let Some(Before { maker, .. }) = &before {
         ensure!(
             maker == note.maker.as_str(),
             "{} here is by {maker}: if this is another game, remove that one first, or give \
              this one another name",
             note.name
         );
+    }
+    if whence == Whence::Shipped {
+        // Anybody can write our name in a note: only our bot makes it our game.
+        ensure!(
+            before.as_ref().is_none_or(|before| before.app_id == app),
+            "{} here isn't the game of the bot {}: remove that one to have ours",
+            note.name,
+            note.app.as_deref().unwrap_or_default()
+        );
+        // Taken away since this began.
+        let off = "SELECT EXISTS (SELECT 1 FROM shipped_games_off WHERE app = $1)";
+        let off: bool = (sqlx::query_scalar(off).bind(&note.app))
+            .fetch_one(&mut *tx)
+            .await?;
+        ensure!(!off, "{} was switched off meanwhile", note.name);
     }
     if before.is_none() {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM games")
@@ -174,7 +230,9 @@ async fn record(
             "a server offers at most {MAX_GAMES} games: remove one first"
         );
     }
-    let id = before.as_ref().map_or_else(Uuid::now_v7, |(id, ..)| *id);
+    let id = before
+        .as_ref()
+        .map_or_else(Uuid::now_v7, |before| before.id);
     // Its people would trust the other page as they do ours.
     if let Some(official) =
         (note.app.as_deref()).filter(|app| app.starts_with(yapp_protocol::official::ID_PREFIX))
@@ -217,24 +275,35 @@ async fn record(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(before.map(|(_, package, version, _)| (package, version)))
+    Ok(before.map(|before| (before.package, before.version)))
 }
 
 /// Take the game called `name` away. Apps delete what it kept when they next read the list.
-/// `None` if there is none.
+/// `None` if there is none. One whose bot is official stays away: the server doesn't bring its
+/// own at the next start ([`super::shipped`]).
 pub async fn remove(
     pool: &PgPool,
     store: &ObjectStore,
     name: &str,
 ) -> anyhow::Result<Option<GameId>> {
-    let row: Option<(Uuid, Uuid)> =
-        sqlx::query_as("DELETE FROM games WHERE lower(name) = lower($1) RETURNING id, package")
-            .bind(name)
-            .fetch_optional(pool)
-            .await?;
-    let Some((id, package)) = row else {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "DELETE FROM games WHERE lower(name) = lower($1) RETURNING id, package, app_id",
+    )
+    .bind(name)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, package, app)) = row else {
         return Ok(None);
     };
+    sqlx::query(
+        "INSERT INTO shipped_games_off (app) \
+         SELECT manifest_id FROM apps WHERE id = $1 AND official ON CONFLICT DO NOTHING",
+    )
+    .bind(app)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     delete(store, package).await;
     Ok(Some(GameId::from_uuid(id)))
 }
@@ -257,7 +326,8 @@ pub fn describe_added(added: &Added) -> String {
             None => writeln!(
                 text,
                 "its program is the app {app}, which comes with this server. It runs beside it, \
-                 and hears what people do in this game in a community that added it"
+                 and hears what people do in this game in a community that added it. That says \
+                 nothing for the page: you added this one yourself, so look at its files"
             ),
             Some(developer) => writeln!(
                 text,
