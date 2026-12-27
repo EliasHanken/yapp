@@ -147,7 +147,7 @@ async fn forgot_password_signs_in_with_a_code(pool: PgPool) {
         .unwrap();
     assert_eq!(after.user().username, "dana");
     assert!(
-        eventually(Duration::from_secs(5), || async {
+        eventually(support::PATIENCE, || async {
             after.connection() == ConnectionState::Online
                 && before.connection() == ConnectionState::AuthExpired
         })

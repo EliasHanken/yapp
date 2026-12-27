@@ -487,6 +487,7 @@ async fn no_address_says_whose_sound_you_listen_to(pool: PgPool) {
     room.alice_shares().await;
     bob.app.listen(alice.id);
     assert!(bob.comes_to_play(Some((alice.id, 70))).await);
+    assert!(bob.sees(alice.id, Some(&[bob.id])).await);
     bob.app.stop_listening();
     assert!(bob.comes_to_play(None).await && bob.sees(alice.id, Some(&[])).await);
     alice.app.stop_only_sound();

@@ -17,7 +17,7 @@ async fn a_new_workspace_and_channel_show_up_at_once_here_and_live_elsewhere(poo
     let alice = env.client("alice").await;
     let bob = env.client("bob").await;
     let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
-    assert!(eventually(Duration::from_secs(5), || async { online(&bob) }).await);
+    assert!(eventually(support::PATIENCE, || async { online(&bob) }).await);
 
     // Shown to the creator straight away, no waiting for a sync.
     let ws = alice.create_workspace("Board Games").await.unwrap();
@@ -53,7 +53,7 @@ async fn a_new_workspace_and_channel_show_up_at_once_here_and_live_elsewhere(poo
             .any(|w| w.channels.iter().any(|c| c.id == ch))
     };
     assert!(
-        eventually(Duration::from_secs(5), bob_sees).await,
+        eventually(support::PATIENCE, bob_sees).await,
         "bob's channel list updates live"
     );
 }
@@ -112,7 +112,7 @@ async fn the_owner_promotes_a_member_who_then_sees_the_new_role(pool: PgPool) {
             .any(|w| w.id == ws && w.standing.role() == Role::Admin)
     };
     assert!(
-        eventually(Duration::from_secs(5), bob_role).await,
+        eventually(support::PATIENCE, bob_role).await,
         "bob's client learns it live"
     );
     bob.create_channel(ws, "admins-can", ChannelKind::Private, ChannelMedium::Text)
@@ -128,7 +128,7 @@ async fn a_removed_member_loses_the_workspace_and_its_messages_live(pool: PgPool
     let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
     // Alice's client knows #general once it's online; sending sooner can race its sync.
     for c in [&alice, &bob] {
-        assert!(eventually(Duration::from_secs(5), || async { online(c) }).await);
+        assert!(eventually(support::PATIENCE, || async { online(c) }).await);
     }
     alice
         .send_message(env.s.a_general, "for members")
@@ -139,7 +139,7 @@ async fn a_removed_member_loses_the_workspace_and_its_messages_live(pool: PgPool
             .map(|h| !h.is_empty())
             .unwrap_or(false)
     };
-    assert!(eventually(Duration::from_secs(5), bob_has).await);
+    assert!(eventually(support::PATIENCE, bob_has).await);
 
     // Private channel membership, as seen from the client.
     alice
@@ -161,7 +161,7 @@ async fn a_removed_member_loses_the_workspace_and_its_messages_live(pool: PgPool
             && bob.search("members", 10).unwrap().is_empty()
     };
     assert!(
-        eventually(Duration::from_secs(5), gone).await,
+        eventually(support::PATIENCE, gone).await,
         "bob's device forgets the workspace and what was said in it"
     );
 }
@@ -240,7 +240,7 @@ async fn invite_links_name_the_servers_public_origin(pool: PgPool) {
     let bob = env.client("bob").await;
     let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
     assert!(
-        eventually(Duration::from_secs(5), || async {
+        eventually(support::PATIENCE, || async {
             online(&carol) && online(&bob)
         })
         .await

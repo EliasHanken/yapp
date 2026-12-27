@@ -40,7 +40,7 @@ use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// A device is online again after an outage.
 const BACK: Duration = Duration::from_secs(35);
 const WINDOW: ShareTarget = ShareTarget::Window(7);

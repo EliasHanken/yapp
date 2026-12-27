@@ -19,7 +19,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::scheduled::{EditScheduledRequest, ScheduledMessageDto};
 use yapp_server::app::Config;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);

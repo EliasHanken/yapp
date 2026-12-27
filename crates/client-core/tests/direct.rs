@@ -17,7 +17,7 @@ async fn a_dm_appears_for_both_and_carries_messages_live(pool: PgPool) {
     let bob = env.client("bob").await;
     let online = |c: &yapp_client_core::ClientHandle| c.connection() == ConnectionState::Online;
     assert!(
-        eventually(Duration::from_secs(5), || async {
+        eventually(support::PATIENCE, || async {
             online(&bob) && online(&alice)
         })
         .await
@@ -38,7 +38,7 @@ async fn a_dm_appears_for_both_and_carries_messages_live(pool: PgPool) {
     let names: Vec<_> = mine[0].others.iter().map(|u| u.username.as_str()).collect();
     assert_eq!(names, ["bob"], "named by the other people, not me");
     assert!(
-        eventually(Duration::from_secs(5), || async {
+        eventually(support::PATIENCE, || async {
             bob.directs().unwrap().iter().any(|d| d.id == dm)
         })
         .await,
@@ -52,7 +52,7 @@ async fn a_dm_appears_for_both_and_carries_messages_live(pool: PgPool) {
         };
         v.rows(0..v.len()).unwrap().iter().any(|m| m.body == "psst")
     };
-    assert!(eventually(Duration::from_secs(5), bob_got).await);
+    assert!(eventually(support::PATIENCE, bob_got).await);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

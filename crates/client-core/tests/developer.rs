@@ -21,7 +21,7 @@ const MANIFEST: &str = "manifest = 1\nid = \"alice.dice\"\nname = \"Dice\"\nvers
 
 async fn online(c: &ClientHandle) {
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             c.connection() == ConnectionState::Online
         })
         .await

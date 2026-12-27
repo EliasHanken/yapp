@@ -61,7 +61,7 @@ async fn an_admin_invites_someone_who_registers_and_lands_in_the_workspace(pool:
         .client;
     assert_eq!(dana.user().username, "dana");
     assert!(
-        eventually(Duration::from_secs(5), || async {
+        eventually(support::PATIENCE, || async {
             dana.connection() == ConnectionState::Online
         })
         .await

@@ -34,7 +34,7 @@ use yapp_terminal::local::{App, Listener, Tell, Told, Why};
 use yapp_terminal::wire::{Look, Row, Run, Update};
 use yapp_terminal::{State, View};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// Longer than anything takes here that would come.
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -1022,6 +1022,9 @@ async fn nothing_leaves_without_the_server_while_screens_are_cleared(pool: PgPoo
 async fn a_packet_counts_only_for_the_share_on_the_seat(pool: PgPool) {
     let mut w = World::new(pool).await;
     let alice = w.env.s.alice;
+    // Whatever was to follow on his coming in has come.
+    assert!(eventually(T, || async { w.bob.company_known() }).await);
+    tokio::time::sleep(QUIET).await;
     // Bob's app hasn't let go yet of one that is over.
     w.bob.pretend_terminal(alice, screen(1, "one"));
     let from = alice.to_string();

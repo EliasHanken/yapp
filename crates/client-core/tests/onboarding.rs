@@ -94,7 +94,7 @@ async fn a_newcomer_who_signs_up_lands_in_the_links_channel(pool: PgPool) {
     // Given only once the workspace list is held here, so the channel is too.
     let mut landing = None;
     assert!(
-        eventually(Duration::from_secs(5), || {
+        eventually(support::PATIENCE, || {
             landing = landing.or_else(|| dana.take_landing());
             let got = landing.is_some();
             async move { got }
