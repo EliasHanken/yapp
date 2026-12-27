@@ -445,9 +445,7 @@ pub const FEATURES: &[&str] = &[
 /// Settings don't mention it. Taken out, all of that is on.
 ///
 /// `voice.listen.v1` is here until the app can share only sound, and listen.
-///
-/// `games.table.v1` is here until the app sits at one.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_LISTEN, GAMES_TABLE];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_LISTEN];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

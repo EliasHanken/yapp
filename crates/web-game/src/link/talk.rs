@@ -115,9 +115,12 @@ pub enum Said {
     Now { m: Message },
     /// YAPP's part of the page missed something ([`Heard::Missed`]) and asks to come in afresh.
     Afresh,
+    /// The page listens from now on: somebody there wants to hear a table.
+    Listens,
 }
 
-/// What YAPP's part of the page posts to the window. Only what's [`Said`] goes on to the app.
+/// What YAPP's part of the page posts to the window. What's [`Said`] goes on to the app, and
+/// that it listens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Posted {
     /// A new page begins: nobody listens there yet.
@@ -139,9 +142,31 @@ pub enum Heard {
         from: Who,
         m: Message,
     },
-    /// More waited for the page than may wait: it was let go, all of it, and the page has to
-    /// come in afresh.
+    /// More waited for the page than may wait, or the line to the table was lost for a while:
+    /// what was said is gone, and the page has to come in afresh.
     Missed,
+    /// Who is at the table now. Not at one, nobody is, and there's no `me`.
+    Here {
+        me: Option<u8>,
+        /// Whose page leads, where no program does.
+        lead: Option<u8>,
+        /// Whoever has been there the longest first.
+        people: Vec<Somebody>,
+    },
+}
+
+/// Somebody at the table, as a page knows them: there's nothing else it's told.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Somebody {
+    pub seat: u8,
+    pub name: String,
+}
+
+impl fmt::Debug for Somebody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Somebody({})", self.seat)
+    }
 }
 
 /// Why something a page posted went no further. Never what it was.
@@ -183,7 +208,7 @@ impl Said {
         let fits = match &said {
             Said::Say { m, .. } => m.fits(LONGEST_SAY),
             Said::Now { m } => m.fits(LONGEST_NOW),
-            Said::Afresh => true,
+            Said::Afresh | Said::Listens => true,
         };
         fits.then_some(said).ok_or(Refused::TooLong)
     }
@@ -224,6 +249,7 @@ impl Heard {
         match self {
             Heard::Say { m, .. } | Heard::Now { m, .. } => m.fits(LONGEST_HEARD),
             Heard::Missed => true,
+            Heard::Here { .. } => self.to_line().len() <= LONGEST_HEARD_LINE,
         }
     }
 
@@ -236,7 +262,7 @@ impl Heard {
     pub fn now_from(&self) -> Option<Who> {
         match self {
             Heard::Now { from, .. } => Some(*from),
-            Heard::Say { .. } | Heard::Missed => None,
+            Heard::Say { .. } | Heard::Missed | Heard::Here { .. } => None,
         }
     }
 }
@@ -426,6 +452,11 @@ mod tests {
         }
     }
 
+    fn somebody(seat: u8, name: &str) -> Somebody {
+        let name = name.to_owned();
+        Somebody { seat, name }
+    }
+
     /// A message of exactly `size` bytes.
     fn long(size: usize) -> String {
         format!("\"{}\"", "x".repeat(size - 2))
@@ -442,6 +473,7 @@ mod tests {
                 m: message(&long(LONGEST_NOW)),
             },
             Said::Afresh,
+            Said::Listens,
         ];
         for said in all {
             let line = said.to_line();
@@ -476,7 +508,7 @@ mod tests {
             "opened",
             "{}",
             "null",
-            r#""listens""#,
+            r#""begins""#,
             r#"{"say":{"to":"all"}}"#,
             r#"{"say":{"m":1}}"#,
             r#"{"say":{"to":"all","m":1,"more":2}}"#,
@@ -546,6 +578,16 @@ mod tests {
                 m: message(r#"{"at":[1,2]}"#),
             },
             Heard::Missed,
+            Heard::Here {
+                me: Some(2),
+                lead: Some(1),
+                people: vec![somebody(1, "Åsa \" \\"), somebody(2, "Bo")],
+            },
+            Heard::Here {
+                me: None,
+                lead: None,
+                people: Vec::new(),
+            },
         ];
         for heard in all {
             let line = heard.to_line();
@@ -563,6 +605,9 @@ mod tests {
             r#"{"say":{"from":"program","m":1,"more":1}}"#,
             "{\"say\":{\"from\":\"program\",\n\"m\":1}}",
             r#""afresh""#,
+            // What the server tells the app is more than a page may know.
+            r#"{"here":{"me":1,"lead":1,"people":[{"seat":1,"user_id":"7","name":"Bo"}]}}"#,
+            r#"{"here":{"lead":1,"people":[]}}"#,
         ] {
             assert_eq!(Heard::read(odd), None, "{}", odd.len());
         }
@@ -586,7 +631,15 @@ mod tests {
             from: Who::Seat(1),
             m: message(secret),
         };
-        let printed = format!("{said:?} {heard:?} {:?}", Posted::Said(said.clone()));
+        let here = Heard::Here {
+            me: Some(1),
+            lead: Some(1),
+            people: vec![somebody(1, "hunter2")],
+        };
+        let printed = format!(
+            "{said:?} {heard:?} {here:?} {:?}",
+            Posted::Said(said.clone())
+        );
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(printed.contains("Message(22 bytes)"), "{printed}");
     }

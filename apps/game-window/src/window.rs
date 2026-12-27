@@ -14,7 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
 use yapp_web_game::link::later::Later;
-use yapp_web_game::link::talk::{Door, Posted, Refused};
+use yapp_web_game::link::talk::{Door, Posted, Refused, Said};
 use yapp_web_game::link::{Ask, End, LONGEST_ASK, Play, StoreId, TO_LEAVE, Tell};
 use yapp_web_game::package::{Error, Package};
 use yapp_web_game::page::RULES;
@@ -795,7 +795,11 @@ impl Shown {
                 page.road.begins();
                 return;
             }
-            Posted::Listens => page.road.listens(),
+            Posted::Listens => {
+                // Only from here on does somebody need a table.
+                say(Tell::Talk(Said::Listens));
+                page.road.listens()
+            }
             Posted::Said(said) => return say(Tell::Talk(said)),
         };
         page.hand(lines, &self.to_loop);

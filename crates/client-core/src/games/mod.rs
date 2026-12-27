@@ -3,11 +3,13 @@
 //!
 //! A game's package is kept beside the cache under its digest, and checked before it's kept.
 //! What a game itself keeps is the window's to store; which stores there are, and forgetting
-//! them, is in [`stores`]. Playing where others see it is in [`seats`], and hearing in which web
-//! views games may be played in [`word`].
+//! them, is in [`stores`]. Playing where others see it is in [`seats`], what the players' pages
+//! say to each other in [`talk`] and [`table`], and hearing in which web views games may be
+//! played in [`word`].
 
 pub(crate) mod seats;
 mod stores;
+mod table;
 pub mod talk;
 mod window;
 mod word;
@@ -92,7 +94,7 @@ struct Held {
     /// `None` until the server said.
     list: Option<Listed>,
     plays: HashMap<GameId, Playing>,
-    /// The tables games talk at. `None`: nobody is at any yet.
+    /// The tables games talk at instead of the server's, in tests.
     tables: Option<Arc<dyn talk::Tables>>,
 }
 
@@ -247,7 +249,7 @@ const PACKAGES: &str = "packages";
 /// Fetch and play `game`, in `inside` of the app if there's one, until its window closes: how
 /// it ended.
 async fn play(
-    sh: &Shared,
+    sh: &Arc<Shared>,
     window: &GameWindow,
     game: &GameDto,
     inside: Option<Place>,
@@ -287,9 +289,9 @@ async fn play(
             inside,
             web_views: window.web_views.clone(),
         });
-        // Only now, with its window about to be there, is the game at a table.
+        // Only now, with its window about to be there, can the game be at a table.
         let tables = sh.games.lock().tables.clone();
-        let tables = tables.unwrap_or_else(|| Arc::new(talk::Nobody));
+        let tables = tables.unwrap_or_else(|| Arc::new(table::AtTheServer(sh.clone())));
         let mut table = tables.open(game.id, ears);
         window::run(&window.program, &start, Some(file), asks, news, &mut *table).await
     };
