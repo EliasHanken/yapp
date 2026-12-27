@@ -56,7 +56,12 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    does, with the right `games`. We never call a program, and never run one. The game still has no internet.
 9. **A program learns who plays only after that person's yes,** by a random number that is different for each person, app
    and community, and never by a name or an account. The person can take it back; then the number is gone, and the program
-   is told to forget it.
+   is told to forget it. **What the game's page stores would name them just as well.** So a game with a program keeps things
+   on the player's computer apart for each community, only for somebody it knows there, and in a new place after a yes was
+   taken back. A guest's page keeps nothing once its window closes, and starts afresh when it's played somewhere else. A
+   game that gets a program later starts with an empty store. An app too old to do that isn't offered such a game. **What
+   remains:** while one window stays open its page remembers, also when the seat was lost for a moment or given up while
+   nobody was at the computer; and a page can tell a computer by how it draws or computes, which no store has to do with.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
 

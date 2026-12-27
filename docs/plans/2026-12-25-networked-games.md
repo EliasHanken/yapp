@@ -119,7 +119,8 @@ message, both ways:
 ```
 
 `here` comes each time somebody comes or goes. **Each time the program connects** it's told all of it anew: a `here` for every
-table, also where nobody moved, then `tables` once with all there are, and only then what pages say. A ping comes every 5 s,
+table, also where nobody moved, then `tables` once with all it's at, and only then what pages say. A table where somebody
+plays alone can come later, when the server has no room for one more of those; it keeps its name. A ping comes every 5 s,
 also without a table, so after 12 s of nothing at all a program knows that its line is dead and connects again. It says
 `{"say":{"table":"…","to":"all","m":…}}` or `"to":{"seat":3}`, `{"now":{"table":"…","m":…}}`, and `{"forgot":{"player":"…"}}`
 once it has. A game is linked to its app by whoever runs the server, in the game's note
@@ -282,7 +283,23 @@ name the program can learn. So Ada sits at the table only after the question, an
 - **The number belongs to the app where it was added.** Removing the app from a community throws the numbers away, as it
   does what the bot stored. Added again, everybody is somebody new.
 - **Taking it back** makes that person get up from the game first, or the seat would tie the old number to the new one. The
-  program is told to forget at once, or when it next connects, and again each time until it says it has.
+  program is told to forget at once, or when it next connects, and again each time until it says it has, for **30 days** at
+  most. After that we let go of the number too: a host who hasn't answered for a month won't, and the number is the last
+  thing here that says there was somebody.
+- **A yes counts from when they next sit down.** Said at the table, it would tell the program who the guest there was.
+- **With the account** the person is gone from the tables at once, and each app is told to forget at a moment of its own
+  within **7 days.** Told in the same second, two hosts could see that they knew the same person.
+- **What the page stores** could name a person as well as our number does. So a game with a program has one store for each
+  community, only for whoever said yes there, and a new one after they took it back. A guest has none: it goes with the
+  window, and the window starts afresh for another channel or after getting up. A game that gets a program starts with an
+  empty store. Games without a program keep things as before. An app that doesn't know this (`games.program.v1`) isn't
+  offered such a game.
+
+**What remains.** While a window stays open its page remembers, so a guest who loses the line for a minute, or comes back to
+the computer after a while, is somebody the *page* knows, though we give them a new seat. A yes said meanwhile, or taken back
+on another device while nobody sat there, can be tied to that same evening. What a page learned before its game got a
+program, and passed to others in that sitting, isn't taken back. And a page can tell one computer from another by how it
+draws, how fast it computes and what fonts there are: no store has to do with that.
 
 ## 6. Trust
 
@@ -308,10 +325,13 @@ name the program can learn. So Ada sits at the table only after the question, an
 |---|---|
 | One message | 16 KB with `say`, 1 KB with `now`; 64 KB from a program |
 | A seat | 30 messages and 32 KB a second up, both kinds together. The window drops what's over; the server drops nothing, it reads that one connection more slowly |
-| A program to one seat / to all it serves | 256 KB a second, 1 MB at once / 1 MB a second, and 600 messages a second (*added with #698*) |
+| A program to one seat / to all it serves | 256 KB a second, and no more at once / 1 MB a second, and 600 messages a second, whatever is in them (*added with #698*) |
+| A program and somebody whose line is slow (*added with #698*) | It fills at most 256 KB of the 512 KB that may wait for them. What's more waits at that table, and the other tables go on. After 10 s they're cut off and come in afresh, or one person could hold up all tables of a program |
+| Programs' connections (*added with #698*) | 50 on the server, 3 of one app in one community while they take turns. Each is looked at every second |
 | A program, beside that (*added with #698*) | What it says and hears counts in what the table and all tables send, and waits for its turn as one more player. 1 MB may wait for it, then its connection ends. 256 KB of what it said may wait for a turn, then nothing more is read from it. One connection for an app in a community: a later one takes its place |
 | A table | 16 people, watchers included |
-| The server | 20 tables with more than one person, or with one and a program (*#698*); then the row says "Too many games are going on. YAPP tries again soon", and the app asks about once a minute |
+| Somebody alone with a program (*added with #698*) | 20 tables, counted apart: people who play alone never keep friends from playing. A table more than that has no program until there's room, and the page sees that it isn't there. When friends leave, whoever stays keeps the program |
+| The server | 20 tables with more than one person; then the row says "Too many games are going on. YAPP tries again soon", and the app asks about once a minute |
 | Sent by one table (*added with #697*) | 2 MB a second. Sixteen who walk take a fifth of it; sixteen who say all they may would make it 8. Then a `say` waits and of `now` the newest does |
 | Sent by all tables together (*added with #697*) | 4 MB a second, or what whoever runs the server sets. 20 tables of ten who walk take 1.8 to 3, by how much a game says of each step. It's 34 Mbit/s of a line that carries calls too. What it costs the processor is under Measured |
 | Whose turn it is (*added with #697*) | Where a table or the server has sent all it may, it's shared by bytes: each table gets as much as any other, each player as much as any other at their table. Whoever needs less, as people who walk do, hardly waits |

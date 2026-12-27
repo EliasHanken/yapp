@@ -399,7 +399,9 @@ A game may have **a program of its own**, for what one page can't keep: a world,
 server. It's an app like any bot, runs on a computer of whoever adds that app to a community, and connects here from
 there. `app` in the note says which one, and that app has to be registered here first. `add` prints who registered it. The
 program is told who sits where, by numbers and never by name, and what people do in that game. Without the line, or with
-another app's id, it hears nothing.
+another app's id, it hears nothing, and an app that no game names can't connect. A server takes 50 such connections, and
+20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
+game that had none, what people had saved in that game goes:** the program could have known them again by it.
 
 From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
 that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and

@@ -10,9 +10,14 @@
 //!
 //! 1. **Each time it connects,** it hears who is at every table of its game, one
 //!    [`ProgramHears::Here`] each, also where nobody moved while it was away, and then which
-//!    tables those were ([`ProgramHears::Tables`]): any other it knew from before is gone.
-//!    Nothing else comes before `Tables`, but [`ProgramHears::Gone`] for a table that ends in
-//!    that moment.
+//!    tables those were ([`ProgramHears::Tables`]). Nothing else comes before `Tables`, but
+//!    [`ProgramHears::Gone`] for a table that ends in that moment.
+//!
+//!    **What it may rely on:** it's at the tables in `Tables` and at no other. Every table of its
+//!    game with two people or more is among them, if it may serve it. One where somebody plays
+//!    alone can be missing: the server carries only so many of those. It comes with a `Here` of
+//!    its own once there's room, and has the name it had before. So a table that's missing is
+//!    over, or waits: nobody at it hears the program, and what it knew of it may be needed again.
 //! 2. After that, who is there each time that changes, and [`ProgramHears::Gone`].
 //! 3. What a page says to `"program"` arrives in order, from its seat. What pages say to each
 //!    other it doesn't hear.
@@ -23,7 +28,15 @@
 //! **Who somebody is, it isn't told:** no account, no name, no channel. A person is a seat, and
 //! has a number of their own ([`GamePlayerId`]) only once they said yes to that. The number is
 //! random for each person, app and community. When they take it back, the program hears
-//! [`ProgramHears::Forget`], until it has said [`ProgramSays::Forgot`].
+//! [`ProgramHears::Forget`], each time it connects, until it has said [`ProgramSays::Forgot`] or
+//! 30 days are over. From the first `Forget` on it never hears that number again. A yes counts
+//! from when they next sit down: who sits there as a guest stays one. `Forget` can come long after
+//! somebody was last seen, up to a week later, and says nothing about when they decided it.
+//!
+//! **How fast:** what it says beyond its limits waits, and everything after it. One message more
+//! than there's room for, for somebody whose line is slow, waits at that table; the other tables
+//! go on until 256 KB wait. After ten seconds that person is cut off, and comes in afresh.
+//! Everything the program sends counts, `forgot` too.
 //!
 //! **A dead line:** a WebSocket ping comes every 5 seconds, also when there's no table. A program
 //! that got nothing for 12 seconds, no word and no ping, should connect again: its new
@@ -32,7 +45,9 @@
 //!
 //! One connection for each community's app: a later one replaces it. It ends as soon as the app
 //! may not do this any more, with [`crate::bot_gateway::close`]'s codes and
-//! [`crate::game_tables::close::TOO_SLOW`].
+//! [`crate::game_tables::close::TOO_SLOW`]; also once no game names the app. The later one takes
+//! the place only when it's known that it may be there. An app that is no game's program is
+//! refused with `403`, and with `429` when the server has as many programs as it takes.
 
 use serde::{Deserialize, Serialize};
 use yapp_domain::{AppId, GameLabel, GamePlayerId, ProgramTableId, WorkspaceId};
@@ -48,8 +63,9 @@ pub enum ProgramHears<M> {
         game: GameLabel,
         people: Vec<ProgramPersonDto>,
     },
-    /// Once each time the program connects, after a `Here` for each: these are all the tables
-    /// there are. What pages said meanwhile comes after it.
+    /// Once each time the program connects, after a `Here` for each: these are all the tables it's
+    /// at. Of those where somebody plays alone some may come later (above). What pages said
+    /// meanwhile comes after it.
     Tables(Vec<ProgramTableId>),
     /// Everybody left it, or the program may not serve it any more.
     Gone { table: ProgramTableId },
@@ -60,7 +76,7 @@ pub enum ProgramHears<M> {
         from: u8,
         m: M,
     },
-    /// This player took their yes back: delete all there is about them.
+    /// This player took their yes back, or deleted their account: delete all there is about them.
     Forget { player: GamePlayerId },
 }
 
