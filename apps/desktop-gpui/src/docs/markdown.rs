@@ -1,11 +1,13 @@
 //! A doc's Markdown, read into the blocks the page draws: headings, points, numbered and
-//! ticked items, quotes, code, lines and paragraphs. What's in a line (bold, italic, code,
+//! ticked items, quotes, code, tables, lines and paragraphs. What's in a line (bold, italic, code,
 //! links) is read as in a message (`client_core::format`).
 //!
-//! Anything else is shown as it's written: tables, pictures, and HTML, which never runs.
+//! Anything else is shown as it's written: pictures, and HTML, which never runs.
 //! Unlike most Markdown, a line break is one, as it is in a message.
 
 use yapp_client_core::format::code_blocks;
+
+use super::table::{self, Table};
 
 /// How far in an item may stand: deeper ones stand there too.
 const DEEPEST: usize = 5;
@@ -31,6 +33,8 @@ pub(crate) enum Kind {
     },
     Quote,
     Code,
+    /// Its cells are in [`Block::table`], and it has no text.
+    Table,
     /// `---`: a line across, without a text.
     Line,
     Paragraph,
@@ -43,6 +47,7 @@ pub(crate) struct Block {
     pub(crate) text: String,
     /// The language named after a code block's fence.
     pub(crate) language: Option<String>,
+    pub(crate) table: Option<Table>,
 }
 
 impl Block {
@@ -51,6 +56,7 @@ impl Block {
             kind,
             text: text.to_owned(),
             language: None,
+            table: None,
         }
     }
 
@@ -68,20 +74,22 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
     // Whether the last block can take the next line.
     let mut open = false;
     let mut code = code_blocks(markdown).into_iter().peekable();
-    let mut in_code_until = 0;
+    // Where the code or the table that was read last ends.
+    let mut taken_until = 0;
     let mut start = 0;
     for line in markdown.split('\n') {
         let at = start;
         start += line.len() + 1;
-        if at < in_code_until {
+        if at < taken_until {
             continue;
         }
         if let Some(b) = code.next_if(|b| b.range.contains(&at)) {
-            in_code_until = b.range.end;
+            taken_until = b.range.end;
             out.push(Block {
                 kind: Kind::Code,
                 text: markdown[b.body].to_owned(),
                 language: b.language.map(|l| markdown[l].to_owned()),
+                table: None,
             });
             (open, indents) = (false, Vec::new());
             continue;
@@ -115,6 +123,16 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
                 _ => out.push(Block::new(Kind::Quote, text)),
             }
             (open, indents) = (true, Vec::new());
+        } else if let Some((table, len)) = {
+            let until = code.peek().map_or(markdown.len(), |b| b.range.start);
+            table::starting(&markdown[at..until.max(at)])
+        } {
+            taken_until = at + len;
+            out.push(Block {
+                table: Some(table),
+                ..Block::new(Kind::Table, "")
+            });
+            (open, indents) = (false, Vec::new());
         } else {
             match out.last_mut() {
                 Some(last) if open && takes(last.kind, indent) => last.goes_on(words),
@@ -134,7 +152,7 @@ fn takes(kind: Kind, indent: usize) -> bool {
     match kind {
         Kind::Paragraph => true,
         Kind::Item { .. } => indent > 0,
-        Kind::Heading(_) | Kind::Quote | Kind::Code | Kind::Line => false,
+        Kind::Heading(_) | Kind::Quote | Kind::Code | Kind::Table | Kind::Line => false,
     }
 }
 
@@ -261,6 +279,24 @@ mod tests {
         assert_eq!(read[1].text, "# not a heading\n\n- nor an item");
         assert_eq!(read[1].language.as_deref(), Some("sh"));
         assert_eq!(read[2].text, "said\ntwice");
+    }
+
+    #[test]
+    fn a_table_goes_from_its_names_to_the_first_line_without_a_pipe() {
+        let read = blocks("Tries:\n|Boss|No|\n|--|--|\n|Zul|12|\nSo far.\n\na | b\nc | d");
+        let kinds: Vec<Kind> = read.iter().map(|b| b.kind).collect();
+        let words = Kind::Paragraph;
+        assert_eq!(kinds, [words, Kind::Table, words, words]);
+        assert_eq!(read[1].table.as_ref().unwrap().cells.len(), 4);
+        assert_eq!(read[2].text, "So far.");
+        assert_eq!(read[3].text, "a | b\nc | d", "no line under its names");
+    }
+
+    #[test]
+    fn a_table_ends_where_code_starts() {
+        let read = blocks("|a|\n|-|\n```a|b\n1\n```");
+        let kinds: Vec<Kind> = read.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [Kind::Table, Kind::Code]);
     }
 
     #[test]

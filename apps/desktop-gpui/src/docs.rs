@@ -12,6 +12,7 @@ mod editor;
 mod markdown;
 mod page;
 mod reader;
+mod table;
 #[cfg(test)]
 mod tests;
 

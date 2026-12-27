@@ -458,3 +458,41 @@ fn a_server_that_doesnt_answer_is_tried_again(cx: &mut TestAppContext) {
     f.click("docs-retry-all");
     f.sees("ListItem", "House rules. Ada, just now");
 }
+
+#[gpui::test]
+fn a_wide_table_moves_sideways_by_itself(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let names: Vec<String> = (0..12).map(|i| format!("Raid number {i}")).collect();
+    let text = format!("|{}|\n{}|\n|Zul|", names.join("|"), "|--".repeat(12));
+    let ws = f.ws;
+    f.kept.lock().unwrap().add(ws, "Tries", &text);
+    f.at_docs();
+    f.click("doc-Tries");
+    f.sees("ColumnHeader", "Raid number 0");
+    assert!(f.has("Cell", "Raid number 0: Zul"));
+    let table = f.o.cx.debug_bounds("doc-table-0").unwrap();
+    let window = f.o.cx.update(|window, _| window.viewport_size());
+    assert!(table.right() < window.width, "{table:?} in {window:?}");
+    // Tab goes round until it's at the table.
+    let first = |f: &mut Fx<'_>| f.o.cx.debug_bounds("doc-cell-0-0").unwrap();
+    let before = first(&mut f);
+    let moved = (0..60).any(|_| {
+        f.keys("tab right");
+        first(&mut f).left() < before.left()
+    });
+    assert!(moved, "no key moved the table");
+    f.keys("left");
+    assert_eq!(first(&mut f), before);
+}
+
+#[gpui::test]
+fn a_table_shows_in_the_preview_before_its_saved(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.click("docs-new-1");
+    f.keys("tab");
+    f.types("| Boss | Tries |\n|:--|--:|\n| Zul | 12 |");
+    f.click("doc-preview");
+    f.sees("ColumnHeader", "Tries");
+    assert!(f.has("Cell", "Tries: 12"), "{:#?}", f.named());
+}
