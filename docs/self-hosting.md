@@ -33,13 +33,21 @@ git clone https://github.com/EliasHanken/yapp.git && cd yapp
 ```
 
 **Ready-made.** The [releases](https://github.com/EliasHanken/yapp/releases) named "Server" hold
-`yapp-server` for Linux on x86-64 and ARM. Take the newest one, here 0.0.8:
+`yapp-server` for Linux on x86-64 and ARM (`aarch64` in the names). Take the newest one. Its
+SHA-256 is in the summary of the run that built it, under
+[server-release](https://github.com/EliasHanken/yapp/actions/workflows/server-release.yml): copy it
+from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-curl -fLO https://github.com/EliasHanken/yapp/releases/download/server-v0.0.8/yapp-server-0.0.8-x86_64-linux.tar.gz
-tar -xzf yapp-server-0.0.8-x86_64-linux.tar.gz ./yapp-server
-sudo install -m 0755 yapp-server /usr/local/bin/
+version=<the newest, such as 0.0.10>
+sha256=<from the run's summary>
+file=yapp-server-$version-x86_64-linux.tar.gz
+curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
+echo "$sha256  $file" | sha256sum -c && tar -xzf "$file" ./yapp-server \
+  && sudo install -m 0755 yapp-server /usr/local/bin/
 ```
+
+It prints `OK` after the file's name. If it says `FAILED`, nothing is installed: don't use the file.
 
 **Or build it yourself**, with [rustup](https://rustup.rs) (it fetches the right version of Rust by
 itself) and a C compiler:
@@ -579,11 +587,22 @@ sudo mv /var/lib/yapp/data /var/lib/yapp/data.old
 sudo -u postgres createdb --owner yapp yapp
 ```
 
-**Then, on either,** restore, put the key back and start:
+**Then, on either,** restore:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/restore.sh /var/backups/yapp/<date>'
-echo '<the key, as base64 printed it>' | base64 -d | sudo install -o yapp -m 0600 /dev/stdin /var/lib/yapp/data/two-factor.key
+```
+
+Put the key back. This asks for it, so it doesn't end up in your shell's history. Paste it as
+`base64` printed it, and press Enter; nothing shows as you paste:
+
+```sh
+read -rsp 'Key: ' key; echo "$key" | base64 -d | sudo install -o yapp -m 0600 /dev/stdin /var/lib/yapp/data/two-factor.key; unset key
+```
+
+And start the server:
+
+```sh
 sudo systemctl daemon-reload && sudo systemctl enable --now yapp
 ```
 
