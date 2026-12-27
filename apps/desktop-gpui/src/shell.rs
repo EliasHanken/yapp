@@ -1159,6 +1159,9 @@ impl Shell {
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { user_id }) => {
                 self.card_may_have_changed(Some(user_id), cx);
+                if user_id == self.client.user_id() {
+                    self.you_changed(cx);
+                }
                 self.channel_members.may_be_old();
                 self.workspace_apps.forget();
                 self.refresh_list();
@@ -3600,6 +3603,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.profile_images.set_scale(window.scale_factor());
+        self.ready_your_card(window.scale_factor(), cx);
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);

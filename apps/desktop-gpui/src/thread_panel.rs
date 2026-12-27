@@ -749,6 +749,12 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .cursor_pointer()
                                     .hover(|s| s.underline())
+                                    .on_mouse_down(MouseButton::Left, {
+                                        let author = row.author.clone();
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.card_ahead(&author, cx)
+                                        })
+                                    })
                                     .on_click({
                                         let author = row.author.clone();
                                         cx.listener(move |this, click, window, cx| {

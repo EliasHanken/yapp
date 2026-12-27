@@ -214,7 +214,7 @@ impl Cache {
                 "DELETE FROM remembered WHERE place = ?1 AND kind IN ('member', 'everyone')",
                 [&place],
             )?;
-            if !few {
+            if !few || !workspace_exists(tx, &place)? {
                 return Ok(());
             }
             write(tx, Kind::Everyone, place.clone(), NONE, &order_said)?;
@@ -242,7 +242,10 @@ impl Cache {
                     params![place, blob(who.as_uuid())],
                 )?;
             }
-            write_members(tx, &place, said)
+            match workspace_exists(tx, &place)? {
+                true => write_members(tx, &place, said),
+                false => Ok(()),
+            }
         })
         .await
     }
@@ -260,9 +263,12 @@ impl Cache {
                 ..role
             })
             .collect();
-        let said = text(&looks)?;
-        self.remember(move |tx| write(tx, Kind::Roles, blob(workspace.as_uuid()), NONE, &said))
-            .await
+        let (place, said) = (blob(workspace.as_uuid()), text(&looks)?);
+        self.remember(move |tx| match workspace_exists(tx, &place)? {
+            true => write(tx, Kind::Roles, place, NONE, &said),
+            false => Ok(()),
+        })
+        .await
     }
 
     /// Who could read `channel` when last asked, with the names they have by now.
@@ -345,12 +351,12 @@ fn held(members: &[MemberDto]) -> Result<Vec<(Vec<u8>, String)>> {
         .collect()
 }
 
+/// You're still in it: it may have gone while the answer was on its way.
+fn workspace_exists(tx: &Transaction<'_>, place: &[u8]) -> Result<bool> {
+    Ok((tx.prepare_cached("SELECT 1 FROM workspaces WHERE id = ?1")?).exists([place])?)
+}
+
 fn write_members(tx: &Transaction<'_>, place: &[u8], said: Vec<(Vec<u8>, String)>) -> Result<()> {
-    // The workspace went while the answer was on its way.
-    let there = (tx.prepare("SELECT 1 FROM workspaces WHERE id = ?1")?).exists([place])?;
-    if !there {
-        return Ok(());
-    }
     for (id, said) in said {
         put(tx, Kind::Member, place, &id, &said)?;
     }

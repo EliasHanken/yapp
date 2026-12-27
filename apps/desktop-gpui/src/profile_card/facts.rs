@@ -8,28 +8,33 @@ use gpui::{
 };
 use yapp_client_core::friends::FriendState;
 
-use super::{CardAction, CardContent, Fetched, OnAction, model, shown_name};
+use super::{CardAction, CardContent, OnAction, model, shown_name};
 use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
+use crate::remote::Known;
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::tooltip::Tooltip;
+use crate::ui::waiting::waiting;
 
 /// The narrowest a fact is: half the card, so two stand side by side.
 const HALF: f32 = 146.0;
+/// The place of a fact that isn't known yet: its line and the room for its ring.
+const FACT_PLACE: (f32, f32) = (HALF, 21.5);
 
 /// "Friends" and "2 workspaces shared" beside each other, and under them the names of
 /// those workspaces once asked for.
 pub fn facts(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
     let friends = (content.friend == Some(FriendState::Friends)).then(|| friends(content, t));
-    let shared = content.in_common.as_ref();
-    let shared = shared.map(|names| in_common(names, content.in_common_open, on, t));
-    if friends.is_none() && shared.is_none() {
+    let asked = content.in_common.as_ref();
+    let count = asked.map(|names| in_common(names, content.in_common_open, on, t));
+    if friends.is_none() && count.is_none() {
         return None;
     }
-    let names = match &content.in_common {
-        Some(Fetched::Ready(names)) if content.in_common_open && !names.is_empty() => Some(
+    let shared = content.in_common.as_ref().and_then(Known::value);
+    let names = match shared {
+        Some(names) if content.in_common_open && !names.is_empty() => Some(
             div()
                 .debug_selector(|| "in-common-names".to_owned())
                 .text_size(px(t.size.small))
@@ -44,7 +49,7 @@ pub fn facts(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         .gap_x(px(14.0))
         .gap_y(px(6.0))
         .children(friends)
-        .children(shared);
+        .children(count);
     Some(
         div()
             .flex()
@@ -86,12 +91,15 @@ fn friends(content: &CardContent, t: &Theme) -> AnyElement {
 
 /// How many workspaces you share: once they're known, a button that names them all under
 /// it. Its tooltip names the first few and its accessible name every one.
-fn in_common(shared: &Fetched<Vec<String>>, open: bool, on: OnAction, t: &Theme) -> AnyElement {
+fn in_common(shared: &Known<Vec<String>>, open: bool, on: OnAction, t: &Theme) -> AnyElement {
     let c = t.colors;
     let count = model::in_common_count(shared);
+    if *shared == Known::Unknown {
+        return waiting("card-in-common-coming", count, FACT_PLACE, t).into_any_element();
+    }
     let fact = fact(Icon::Members, count.clone(), t).id("card-in-common");
-    let names = match shared {
-        Fetched::Ready(names) if !names.is_empty() => names,
+    let names = match shared.value() {
+        Some(names) if !names.is_empty() => names,
         _ => {
             return fact
                 .role(Role::Label)

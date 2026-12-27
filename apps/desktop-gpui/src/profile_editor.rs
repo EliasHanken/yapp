@@ -45,6 +45,7 @@ use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::outcome;
 use crate::ui::save_bar::{SaveBarIds, save_bar};
+use crate::ui::waiting::waiting;
 
 /// What would be saved: the name and bio that differ from the saved ones, trimmed.
 #[derive(Debug, Default, PartialEq)]
@@ -72,11 +73,12 @@ fn edits(saved_name: &str, saved_bio: &str, name: &str, bio: &str) -> Edits {
 /// colour and local time changed, not saved.
 #[derive(Debug, Clone, PartialEq)]
 struct Draft {
-    name: String,
-    bio: String,
+    /// As typed; `None` for what wasn't touched, which is whatever's saved by then.
+    name: Option<String>,
+    bio: Option<String>,
     picture: Option<ImageChange>,
     banner: Option<ImageChange>,
-    status: String,
+    status: Option<String>,
     status_end: Ending,
     colour: Option<Option<ProfileColour>>,
     local_time: Option<bool>,
@@ -86,13 +88,13 @@ struct Draft {
 }
 
 impl Draft {
-    fn new(name: impl Into<String>, bio: impl Into<String>) -> Self {
+    fn new(name: Option<String>, bio: Option<String>) -> Self {
         Draft {
-            name: name.into(),
-            bio: bio.into(),
+            name,
+            bio,
             picture: None,
             banner: None,
-            status: String::new(),
+            status: None,
             status_end: Ending::default(),
             colour: None,
             local_time: None,
@@ -125,11 +127,24 @@ impl Drafts {
 /// The banner's group, so Change banner shows while the pointer is over it.
 const BANNER_GROUP: &str = "profile-banner";
 
+/// How asking for the newest profile goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Asking {
+    /// By its number: an answer to an earlier one is dropped.
+    Now(u64),
+    /// There was no answer. What was seen before is shown, if anything was.
+    Failed,
+}
+
 pub struct ProfileEditor {
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
+    /// As it was last seen, then as the server has it.
     profile: Remote<ProfileDto>,
+    /// The server is being asked for it; `None` once it answered.
+    asking: Option<Asking>,
+    asks: u64,
     name: Entity<TextInput>,
     bio: Entity<TextInput>,
     images: ProfileImages,
@@ -311,6 +326,8 @@ impl ProfileEditor {
             rt,
             client,
             profile: Remote::Loading,
+            asking: None,
+            asks: 0,
             name,
             bio,
             images: ProfileImages::default(),
@@ -322,13 +339,17 @@ impl ProfileEditor {
             _subs: subs,
             _tasks: Vec::new(),
         };
+        let me = editor.client.user_id();
+        if let Some(seen) = editor.client.remembered_profile(me) {
+            editor.loaded(Remote::Loaded(seen), cx);
+        }
         editor.load(cx);
         editor
     }
 
     /// Load the profile again if the last load failed (#117).
     pub fn retry_if_failed(&mut self, cx: &mut Context<Self>) {
-        if self.profile.retry() {
+        if self.profile.retry() || self.asking == Some(Asking::Failed) {
             self.load(cx);
             cx.notify();
         }
@@ -337,10 +358,17 @@ impl ProfileEditor {
     fn load(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let me = client.user_id();
+        self.asks += 1;
+        let this_ask = Asking::Now(self.asks);
+        self.asking = Some(this_ask);
         let job = self.rt.spawn(async move { client.profile(me).await });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let profile = Remote::from_result(job.await);
-            let _ = this.update(cx, |this, cx| this.loaded(profile, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.asking == Some(this_ask) {
+                    this.newest_answered(profile, cx);
+                }
+            });
         }));
     }
 
@@ -360,6 +388,15 @@ impl ProfileEditor {
         self.loaded(Remote::Loaded(saved), cx);
     }
 
+    fn newest_answered(&mut self, profile: Remote<ProfileDto>, cx: &mut Context<Self>) {
+        let answered = profile.loaded().is_some();
+        self.asking = (!answered).then_some(Asking::Failed);
+        match answered || self.profile.loaded().is_none() {
+            true => self.loaded(profile, cx),
+            false => cx.notify(),
+        }
+    }
+
     /// The profile arrived (or didn't): show it, with what you changed last time
     /// Settings was open if you didn't save it.
     fn loaded(&mut self, profile: Remote<ProfileDto>, cx: &mut Context<Self>) {
@@ -367,22 +404,20 @@ impl ProfileEditor {
         if let Remote::Loaded(p) = &self.profile {
             let p = p.clone();
             self.remember_extras(&p);
-            match cx
-                .try_global::<Drafts>()
-                .and_then(|d| d.get(p.user.id))
-                .cloned()
-            {
-                Some(draft) => {
-                    let (picture, banner) = draft.base;
-                    self.picture = changes::still_waiting(draft.picture, picture, p.user.avatar);
-                    self.banner = changes::still_waiting(draft.banner, banner, p.banner);
-                    self.status_end = draft.status_end;
-                    self.colour = draft.colour;
-                    self.local_time = draft.local_time;
-                    self.fill_with(draft.name, draft.bio, draft.status, cx);
-                }
-                None => self.fill(&p, cx),
+            let me = p.user.id;
+            let draft = cx.try_global::<Drafts>().and_then(|d| d.get(me)).cloned();
+            if let Some(draft) = &draft {
+                let (picture, banner) = draft.base;
+                self.picture =
+                    changes::still_waiting(draft.picture.clone(), picture, p.user.avatar);
+                self.banner = changes::still_waiting(draft.banner.clone(), banner, p.banner);
+                self.status_end = draft.status_end.clone();
+                self.colour = draft.colour;
+                self.local_time = draft.local_time;
             }
+            // What wasn't touched is as it's saved now, so saving never puts back what it
+            // was.
+            self.fill(&p, draft, cx);
         }
         cx.notify();
     }
@@ -396,21 +431,24 @@ impl ProfileEditor {
         self.saved_local_time = profile.utc_offset_minutes.is_some() || self.client.local_time_on();
     }
 
-    /// Show `profile` in the fields.
-    fn fill(&mut self, profile: &ProfileDto, cx: &mut Context<Self>) {
-        let (name, bio) = (profile.user.display_name.clone(), profile.bio.clone());
-        let status = self
-            .saved_status
-            .as_ref()
-            .map(|s| s.text.clone())
-            .unwrap_or_default();
-        self.fill_with(name, bio, status, cx);
-    }
-
-    fn fill_with(&mut self, name: String, bio: String, status: String, cx: &mut Context<Self>) {
-        self.name.update(cx, |i, cx| i.set_text(name, cx));
-        self.bio.update(cx, |i, cx| i.set_text(bio, cx));
-        self.status.update(cx, |i, cx| i.set_text(status, cx));
+    /// Show `profile` in the fields, with what `draft` has typed over it.
+    fn fill(&mut self, profile: &ProfileDto, draft: Option<Draft>, cx: &mut Context<Self>) {
+        let (name, bio, status) = draft.map_or((None, None, None), |d| (d.name, d.bio, d.status));
+        let saved_status = self.saved_status.as_ref().map(|s| s.text.clone());
+        let fields = [
+            (
+                &self.name,
+                name.unwrap_or_else(|| profile.user.display_name.clone()),
+            ),
+            (&self.bio, bio.unwrap_or_else(|| profile.bio.clone())),
+            (&self.status, status.or(saved_status).unwrap_or_default()),
+        ];
+        for (field, text) in fields {
+            // Set only if it differs: whoever is typing keeps their place.
+            if field.read(cx).text() != text {
+                field.update(cx, |i, cx| i.set_text(text, cx));
+            }
+        }
     }
 
     /// The name and bio Save would save now; nothing until the profile has loaded.
@@ -521,15 +559,23 @@ impl ProfileEditor {
         self.status_end
             .follow(self.status.read(cx).text(), saved, now);
         let unsaved = self.changed(cx).any();
+        let typed = |field: &Entity<TextInput>, saved: &str| {
+            let text = field.read(cx).text();
+            (text != saved).then(|| text.to_owned())
+        };
+        let status = self.saved_status.as_ref().map_or("", |s| s.text.as_str());
         let draft = Draft {
             picture: self.picture.clone(),
             banner: self.banner.clone(),
-            status: self.status.read(cx).text().to_owned(),
+            status: typed(&self.status, status),
             status_end: self.status_end.clone(),
             colour: self.colour,
             local_time: self.local_time,
             base: (current.user.avatar, current.banner),
-            ..Draft::new(self.name.read(cx).text(), self.bio.read(cx).text())
+            ..Draft::new(
+                typed(&self.name, &current.user.display_name),
+                typed(&self.bio, &current.bio),
+            )
         };
         let drafts = cx.default_global::<Drafts>();
         if unsaved {
@@ -610,7 +656,7 @@ impl ProfileEditor {
         self.colour = None;
         self.local_time = None;
         self.result = None;
-        self.fill(&p, cx);
+        self.fill(&p, None, cx);
         self.edited(cx);
     }
 
@@ -652,6 +698,7 @@ impl ProfileEditor {
 
     /// Show what a save got done; whatever didn't go stays changed, to try again.
     fn saved(&mut self, saved: Saved, cx: &mut Context<Self>) {
+        let newer = saved.profile.is_some();
         if let Some(profile) = saved.profile {
             self.profile = Remote::Loaded(profile);
         }
@@ -683,6 +730,13 @@ impl ProfileEditor {
         });
         // The fields keep what's typed: saved, it's no longer a change.
         self.edited(cx);
+        // An answer from before the save would undo it on the page.
+        if matches!(self.asking, Some(Asking::Now(_))) {
+            match newer {
+                true => self.asking = None,
+                false => self.load(cx),
+            }
+        }
     }
 
     /// The status was saved without the end its words said: the field shows it as saved.
@@ -712,7 +766,7 @@ impl ProfileEditor {
             Shown::Saved(id) => Some(BannerFile::Saved(id)),
             Shown::Nothing => None,
         };
-        let made = file.and_then(|file| {
+        let made = file.map(|file| {
             self.images
                 .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |e| {
                     &mut e.images
@@ -957,7 +1011,10 @@ impl Render for ProfileEditor {
         let t = self.theme;
         let c = t.colors;
         let profile = match &self.profile {
-            Remote::Loading => return div().text_color(c.muted).child("Loading…"),
+            Remote::Loading => {
+                let place = (profile_card::WIDTH, 260.0);
+                return div().child(waiting("editor-coming", "Loading your profile…", place, &t));
+            }
             Remote::Failed(e) => {
                 let retry = retry_button("profile-retry", &t)
                     .on_click(cx.listener(|this, _, _, cx| this.retry_if_failed(cx)));
@@ -1379,7 +1436,7 @@ mod tests {
         let (view, cx, rt) = editor(cx, false);
         // The runtime is driven here, so let the profile it asked for fail first.
         assert!(form::testing::run_jobs_until(&rt, cx, |cx| {
-            cx.update(|_, cx| matches!(view.read(cx).profile, Remote::Failed(_)))
+            cx.update(|_, cx| view.read(cx).asking == Some(Asking::Failed))
         }));
         cx.update(|_, cx| view.update(cx, |e, cx| e.pretend_saved(saved(), cx)));
         let dir = tempfile::tempdir().unwrap();
@@ -1468,13 +1525,94 @@ mod tests {
     fn an_unsaved_draft_is_kept_for_its_account_until_saved_or_undone() {
         let (ada, bob) = (UserId::new(), UserId::new());
         let mut drafts = Drafts::default();
-        drafts.keep(ada, Draft::new("Ada", "Typed but not saved"));
-        assert_eq!(
-            drafts.get(ada),
-            Some(&Draft::new("Ada", "Typed but not saved"))
-        );
+        let typed = Draft::new(None, Some("Typed but not saved".into()));
+        drafts.keep(ada, typed.clone());
+        assert_eq!(drafts.get(ada), Some(&typed));
         assert_eq!(drafts.get(bob), None, "another account's draft isn't shown");
         drafts.forget(ada);
         assert_eq!(drafts.get(ada), None);
+    }
+
+    /// An editor over a server that takes a moment, for someone whose profile was `before`
+    /// when last seen and is `now` by now.
+    fn seen_before(
+        cx: &mut TestAppContext,
+        before: ProfileDto,
+        now: ProfileDto,
+    ) -> (
+        Entity<ProfileEditor>,
+        &mut VisualTestContext,
+        tokio::runtime::Runtime,
+        tempfile::TempDir,
+    ) {
+        cx.update(crate::keys::bind_keys);
+        let held = std::sync::Arc::new(std::sync::Mutex::new(before.clone()));
+        let at = held.clone();
+        let (rt, client, dir) = form::testing::client_served(move |_| {
+            let profile = serde_json::to_string(&*at.lock().unwrap()).unwrap();
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                (200, profile)
+            }
+        });
+        let me = client.user_id();
+        let of_me = |profile: ProfileDto| ProfileDto {
+            user: UserDto {
+                id: me,
+                ..profile.user
+            },
+            ..profile
+        };
+        *held.lock().unwrap() = of_me(before);
+        rt.block_on(client.profile(me)).expect("seen");
+        *held.lock().unwrap() = of_me(now);
+        let handle = crate::job::Jobs::on(rt.handle());
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            ProfileEditor::new(handle, client, Theme::load(true), window, cx)
+        });
+        (view, cx, rt, dir)
+    }
+
+    fn typed(cx: &mut VisualTestContext, view: &Entity<ProfileEditor>) -> (String, String) {
+        cx.update(|_, cx| {
+            let e = view.read(cx);
+            let text = |i: &Entity<TextInput>| i.read(cx).text().to_owned();
+            (text(&e.name), text(&e.bio))
+        })
+    }
+
+    #[gpui::test]
+    fn the_newest_profile_replaces_what_wasnt_touched_and_only_that(cx: &mut TestAppContext) {
+        let newer = ProfileDto {
+            bio: "Newer".into(),
+            user: UserDto {
+                display_name: "Ada L.".into(),
+                ..saved().user
+            },
+            ..saved()
+        };
+        let (view, cx, rt, _dir) = seen_before(cx, saved(), newer);
+        assert_eq!(typed(cx, &view), ("Ada".into(), "Hi".into()), "at once");
+        let name = cx.update(|_, cx| view.read(cx).name.clone());
+        name.update(cx, |i, cx| i.set_text("Countess", cx));
+        let came = form::testing::run_jobs_until(&rt, cx, |cx| typed(cx, &view).1 == "Newer");
+        assert!(came, "the bio wasn't touched");
+        assert_eq!(typed(cx, &view).0, "Countess", "what's typed stays");
+        let edits = cx.update(|_, cx| view.read(cx).edits(cx));
+        assert_eq!(edits.name.as_deref(), Some("Countess"));
+        assert_eq!(edits.bio, None, "saving doesn't put the old one back");
+    }
+
+    #[gpui::test]
+    fn a_draft_from_before_doesnt_bring_back_what_wasnt_typed(cx: &mut TestAppContext) {
+        let (view, cx, _rt) = editor(cx, true);
+        let bio = cx.update(|_, cx| view.read(cx).bio.clone());
+        bio.update(cx, |i, cx| i.set_text("Mine", cx));
+        cx.run_until_parked();
+        // Settings opened again: by now you're called something else.
+        let mut newer = cx.update(|_, cx| view.read(cx).profile.loaded().cloned().unwrap());
+        newer.user.display_name = "Ada L.".into();
+        cx.update(|_, cx| view.update(cx, |e, cx| e.loaded(Remote::Loaded(newer), cx)));
+        assert_eq!(typed(cx, &view), ("Ada L.".into(), "Mine".into()));
     }
 }

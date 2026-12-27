@@ -448,7 +448,7 @@ impl Shell {
         let size = self.theme.layout.avatar_size;
         let picture = self.render_avatar(&row.author, size, cx);
         let author = row.author.clone();
-        let menu_for = row.author.clone();
+        let (menu_for, ahead) = (row.author.clone(), row.author.clone());
         div()
             .id(("msg-author-picture", row.local_id as u64 as usize))
             .role(Role::Button)
@@ -459,6 +459,10 @@ impl Shell {
             .flex_none()
             .h(px(size))
             .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.card_ahead(&ahead, cx)),
+            )
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
                 this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
@@ -489,7 +493,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let author = row.author.clone();
-        let menu_for = row.author.clone();
+        let (menu_for, ahead) = (row.author.clone(), row.author.clone());
         let place = MenuPlace::Author(pane, row.local_id);
         let colour = author_colour(self.chosen_paint(row.author.id), &t);
         div()
@@ -508,6 +512,10 @@ impl Shell {
                     .when_some(colour, |d, colour| d.text_color(colour))
                     .cursor_pointer()
                     .hover(|s| s.underline())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.card_ahead(&ahead, cx)),
+                    )
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
                         // What the badge means, and what the bot can do, is on its app card.

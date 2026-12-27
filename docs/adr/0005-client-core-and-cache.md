@@ -31,6 +31,9 @@ commands, and know nothing about the wire protocol or storage.
   incompatible cache is deleted and rebuilt from the server. The cache is a cache, not a
   source of truth, except for unsent outbox rows. Those are exported to a sidecar JSON
   before a rebuild.
+- **What was last seen of people** (#835) is kept in one table, `remembered`, by kind and
+  place, so a screen can draw it before the server answers. It's replaced by each answer,
+  forgotten by triggers with what it came from, and never says what someone may do.
 - **Local search:** an FTS5 virtual table over cached message bodies, for the search
   overlay. Server search is M1.
 - **HTTP:** `reqwest` with rustls. **WebSocket:** `tokio-tungstenite` with rustls.

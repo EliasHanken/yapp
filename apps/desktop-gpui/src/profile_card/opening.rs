@@ -9,19 +9,20 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful,
-    Styled as _, Subscription, Task, Window, canvas, px,
+    Styled as _, Subscription, Window, canvas, px,
 };
 use yapp_client_core::profile_extras::device_utc_offset;
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, ChannelMedium};
+use yapp_domain::{ChannelId, ChannelMedium, Power, ProfileImageId, UserId, WorkspaceId};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use super::model::{self, CardAction, Opener};
-use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
-use crate::avatar::BannerFile;
+use super::{BANNER_ROOM, CardContent, Own, PICTURE, Room, StatusFailed, StatusLine};
+use crate::avatar::{Banner, BannerFile};
 use crate::calls::offers_call;
 use crate::double_click::On;
 use crate::popover::{ClosingPress, may_click, pressed_at};
+use crate::remote::Known;
 use crate::room_row::join_word;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
@@ -30,6 +31,9 @@ use crate::ui::menu::{self, UnderButton};
 use crate::ui::steady::Steady;
 
 mod app;
+mod asking;
+#[cfg(test)]
+mod at_once_tests;
 mod roles;
 #[cfg(test)]
 mod tests;
@@ -38,7 +42,7 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct ProfileCards {
     open: Option<OpenCard>,
-    closed_by: ClosingPress<yapp_domain::UserId>,
+    closed_by: ClosingPress<UserId>,
     /// Where the open card's More is.
     more: UnderButton,
     /// Redraws the card when the sentence on it ends.
@@ -48,13 +52,15 @@ pub(crate) struct ProfileCards {
     /// Your status, on your card whenever that's open: words you haven't set are still there
     /// when you open it again, until the app closes.
     status: Option<(Entity<StatusLine>, Subscription)>,
+    /// What's being asked about people.
+    asks: asking::Asks,
     /// Where your bar is, for the card that rises above it.
     bar: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl ProfileCards {
     #[cfg(test)]
-    pub(crate) fn whose(&self) -> Option<yapp_domain::UserId> {
+    pub(crate) fn whose(&self) -> Option<UserId> {
         self.open.as_ref().map(|card| card.user.id)
     }
 
@@ -90,13 +96,11 @@ pub(crate) struct OpenCard {
     user: UserDto,
     opener: Opener,
     at: Point<Pixels>,
-    profile: Fetched<ProfileDto>,
-    /// The latest ask for it: an answer to an earlier one is dropped.
-    asking: Option<Task<()>>,
+    profile: Known<ProfileDto>,
     /// The room Join leads to, and since when it shows.
     join: (Option<ChannelId>, Steady),
-    /// None on your own card.
-    in_common: Option<Fetched<Vec<String>>>,
+    /// The workspaces you share; none on your own card.
+    in_common: Option<Known<Vec<WorkspaceId>>>,
     /// Whether the workspaces you share are named.
     in_common_open: bool,
     focus: FocusHandle,
@@ -172,7 +176,7 @@ impl Shell {
     /// for; `None` when the click closes the card it opened instead.
     fn should_open_card(
         &mut self,
-        user: yapp_domain::UserId,
+        user: UserId,
         click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -236,14 +240,13 @@ impl Shell {
         self.profile_card.open = Some(OpenCard {
             opener,
             at,
-            profile: Fetched::Loading,
-            asking: None,
+            profile: Known::from_seen(self.client.remembered_profile(shown)),
             join: Default::default(),
-            in_common: (!yours).then_some(Fetched::Loading),
+            in_common: (!yours).then(|| Known::from_seen(self.client.remembered_in_common(shown))),
             in_common_open: false,
             focus,
             return_focus,
-            user: user.clone(),
+            user,
             explained: None,
             setting_roles: None,
             status,
@@ -251,11 +254,12 @@ impl Shell {
         });
         let now = cx.background_executor().now();
         self.profile_images.retry_banners(now);
-        self.fetch_profile(user.clone(), cx);
+        self.ask_profile(shown, false, cx);
         if !yours {
-            self.fetch_in_common(user, cx);
+            self.ask_in_common(shown, cx);
         }
         if let Some(ws) = self.workspaces.get(self.ws_ix).map(|w| w.id) {
+            self.member_roles.seen_before(ws, shown, &self.client);
             self.look_again_at(ws, shown, cx);
         }
         cx.notify();
@@ -363,16 +367,12 @@ impl Shell {
 
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
     /// anyone's (`None`). Ask for it again if it's theirs, showing what's there meanwhile.
-    pub(crate) fn card_may_have_changed(
-        &mut self,
-        whose: Option<yapp_domain::UserId>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn card_may_have_changed(&mut self, whose: Option<UserId>, cx: &mut Context<Self>) {
         let Some(card) = self.profile_card.open.as_ref() else {
             return;
         };
         if card.app.is_none() && whose.is_none_or(|user| user == card.user.id) {
-            self.fetch_profile(card.user.clone(), cx);
+            self.ask_profile(card.user.id, true, cx);
         }
     }
 
@@ -389,58 +389,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn fetch_profile(&mut self, user: UserDto, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let whose = user.id;
-        let job = self.rt.spawn(async move { client.profile(whose).await });
-        let asking = cx.spawn(async move |this, cx| {
-            let answer = (job.await).unwrap_or_else(|e| Err(ClientError::Network(e.to_string())));
-            let _ = this.update(cx, |this, cx| {
-                if let Some(card) = this.card_of(whose) {
-                    card.profile = model::answered(&card.profile, answer);
-                    cx.notify();
-                }
-            });
-        });
-        if let Some(card) = self.card_of(whose) {
-            card.asking = Some(asking);
-        }
-    }
-
-    /// Which of your workspaces they're in, asking each for its members.
-    fn fetch_in_common(&mut self, user: UserDto, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let workspaces: Vec<_> = self
-            .workspaces
-            .iter()
-            .map(|w| (w.id, w.name.clone()))
-            .collect();
-        let job = self.rt.spawn(async move {
-            let mut found = Vec::with_capacity(workspaces.len());
-            for (id, name) in workspaces {
-                let members = client.members(id).await?;
-                found.push((name, members.iter().any(|m| m.user.id == user.id)));
-            }
-            Ok::<_, yapp_client_core::ClientError>(model::in_common(found))
-        });
-        cx.spawn(async move |this, cx| {
-            let fetched = match job.await {
-                Ok(Ok(names)) => Fetched::Ready(names),
-                Ok(Err(e)) => Fetched::Failed(e.to_string()),
-                Err(e) => Fetched::Failed(e.to_string()),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(card) = this.card_of(user.id) {
-                    card.in_common = Some(fetched);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// The open card, if it's `user`'s (an answer for a card since closed is dropped).
-    fn card_of(&mut self, user: yapp_domain::UserId) -> Option<&mut OpenCard> {
+    fn card_of(&mut self, user: UserId) -> Option<&mut OpenCard> {
         self.profile_card
             .open
             .as_mut()
@@ -490,16 +440,12 @@ impl Shell {
     fn person_card(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let card = self.profile_card.open.as_ref()?;
         let (user, focus) = (card.user.clone(), card.focus.clone());
-        let (bio, banner_id, latest) = match &card.profile {
-            Fetched::Ready(p) => (Fetched::Ready(p.bio.clone()), p.banner, p.user.clone()),
-            Fetched::Loading => (Fetched::Loading, None, user.clone()),
-            Fetched::Failed(why) => (Fetched::Failed(why.clone()), None, user.clone()),
-        };
-        let fetched = match &card.profile {
-            Fetched::Ready(p) => Some(p.clone()),
-            _ => None,
-        };
-        let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
+        let profile = card.profile.value().cloned();
+        let bio = card.profile.map(|p| p.bio.clone());
+        let latest = profile.as_ref().map_or(user.clone(), |p| p.user.clone());
+        let in_common = (card.in_common.as_ref())
+            .map(|known| known.map(|shared| self.names_of_workspaces(shared)));
+        let in_common_open = card.in_common_open;
         let status = card.status.clone();
         let (explained, setting_roles) = (card.explained, card.setting_roles.clone());
         let picture = latest.avatar.and_then(|id| {
@@ -508,13 +454,10 @@ impl Shell {
                     &mut s.profile_images
                 })
         });
-        let banner = banner_id.and_then(|id| {
-            let file = BannerFile::Saved(id);
-            self.profile_images
-                .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |s| {
-                    &mut s.profile_images
-                })
-        });
+        let banner = match &profile {
+            Some(profile) => profile.banner.map(|id| self.banner_for_card(id, cx)),
+            None => Some(Banner::coming()),
+        };
         let can_call = offers_call(&self.client, &latest);
         let me = self.client.user_id();
         let there = self.voice_room_of(latest.id);
@@ -528,9 +471,10 @@ impl Shell {
         let now = time::OffsetDateTime::now_utc();
         let sentence = self.client.status_text_of(latest.id);
         let extras = model::extras(
-            self.client.server_has_profile_extras(),
+            // What was seen before has them only from a server that did.
+            self.client.server_has_profile_extras() || profile.is_some(),
             &super::shown_name(&latest),
-            fetched.as_ref(),
+            profile.as_ref(),
             sentence.as_ref(),
             (latest.id != me).then(|| device_utc_offset().minutes()),
             now,
@@ -544,10 +488,18 @@ impl Shell {
         self.profile_card.minute_turns.follow(turns, cx);
         let friend = self.friend_state_for(&latest);
         let official = self.is_official(&latest, cx);
-        let roles = (self.workspaces.get(self.ws_ix))
-            .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
-            .unwrap_or_default();
+        let place = self.workspaces.get(self.ws_ix);
+        let (looks, coming) = place.map_or((None, false), |w| {
+            let looks = self.member_roles.looks_of(w.id, latest.id);
+            (looks, self.member_roles.is_coming(w.id, latest.id))
+        });
+        let roles = match (looks, coming) {
+            (None, true) => None,
+            (looks, _) => Some(looks.unwrap_or_default().to_vec()),
+        };
         let sets_roles = self.settable_on_card(latest.id).is_some();
+        let may_set_roles =
+            coming && place.is_some_and(|w| w.standing.may(Power::ManageRoles)) && latest.id != me;
         let own = status.map(|status| Own {
             presence: self.chosen_presence(),
             connected: self.connection == ConnectionState::Online,
@@ -576,6 +528,7 @@ impl Shell {
             roles,
             explained,
             sets_roles,
+            may_set_roles,
             setting_roles,
         };
         let shell = cx.entity().downgrade();
@@ -587,9 +540,23 @@ impl Shell {
         Some(super::card(content, &focus, on, &self.theme))
     }
 
+    fn banner_for_card(&mut self, id: ProfileImageId, cx: &mut Context<Self>) -> Banner {
+        let file = BannerFile::Saved(id);
+        self.profile_images
+            .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |s| {
+                &mut s.profile_images
+            })
+    }
+
+    /// The names of `shared`, those of them you're still in.
+    fn names_of_workspaces(&self, shared: &[WorkspaceId]) -> Vec<String> {
+        let yours = self.workspaces.iter();
+        model::in_common(yours.map(|w| (w.name.clone(), shared.contains(&w.id))))
+    }
+
     /// The voice room `user` is in, by id and name: one of your workspaces' voice
     /// channels, while who is in voice is known.
-    pub(crate) fn voice_room_of(&self, user: yapp_domain::UserId) -> Option<(ChannelId, String)> {
+    pub(crate) fn voice_room_of(&self, user: UserId) -> Option<(ChannelId, String)> {
         if !self.client.voice_known() {
             return None;
         }

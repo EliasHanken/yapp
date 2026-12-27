@@ -75,7 +75,9 @@ impl ChannelMembers {
     ) -> &Remote<Vec<UserDto>> {
         if self.channel != Some(channel) {
             self.channel = Some(channel);
-            self.members = Remote::Loading;
+            // Who could read it when last asked, until the newest is here.
+            let seen = client.remembered_readers(channel);
+            self.members = seen.map_or(Remote::Loading, Remote::Loaded);
             self.old = true;
         }
         if std::mem::take(&mut self.old) {
@@ -358,7 +360,7 @@ impl Shell {
                     self.voice_ring(u.id),
                 );
                 let shown = self.client.status_of(u.id);
-                let person = u.clone();
+                let (person, ahead) = (u.clone(), u.clone());
                 let menu_for = u.clone();
                 div()
                     .id(("details-person", ix))
@@ -383,6 +385,10 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover).text_color(c.text))
                     .focus_visible(|s| s.border_color(c.focus_ring))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.card_ahead(&ahead, cx)),
+                    )
                     .on_click(cx.listener(move |this, click, window, cx| {
                         let opener = Opener::DetailsPanel;
                         this.listed_person_clicked(person.clone(), opener, click, window, cx)
