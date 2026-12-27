@@ -38,6 +38,7 @@ one's look.
 - **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)): the rules, the board, and settings with moves made ahead, a whole game with clocks and draws. Nobody can open it in YAPP yet
 - **Tables on our server** ([#697](https://github.com/EliasHanken/yapp/issues/697)), where the pages of people who play together talk to each other
 - **Friends in the sidebar have their menu**, by right-click and by keyboard ([#845](https://github.com/EliasHanken/yapp/pull/845))
+- **YAPP stays with you on Windows** ([#515](https://github.com/EliasHanken/yapp/issues/515)): close the window, and it goes on as an icon by the clock
 
 Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
 shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).

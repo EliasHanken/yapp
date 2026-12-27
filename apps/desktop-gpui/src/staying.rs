@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp, Entity, Global, Subscription, Task, WeakEntity, Window};
 use tokio::sync::{mpsc, oneshot};
-use yapp_client_core::StayPrefs;
+use yapp_client_core::{StayPrefs, VoiceInput};
 use yapp_domain::ChannelId;
 
 use crate::call_button::{MicrophonePress, press_microphone};
@@ -28,13 +28,6 @@ use crate::lifecycle::{self, PutAway};
 use crate::notifications::deliver;
 use crate::notifications::rules::{Notice, Post, Tag};
 use crate::shell::Shell;
-
-/// Whether YAPP does this. Not yet: it comes with 0.0.7. Turning it on also needs, in
-/// `packaging/windows/yapp.iss`:
-/// - `CloseApplications=force`: Setup ends a YAPP that doesn't close when it's asked, as
-///   there may be no window to close it by;
-/// - the uninstaller closing a YAPP whose window is away, which it doesn't do by itself.
-const ON: bool = false;
 
 /// While the window is away, how often the icon is looked for, and how many times in a row it
 /// may be missing before the window comes back: a taskbar that starts again is back sooner.
@@ -238,7 +231,8 @@ impl Global for Staying {}
 
 /// From now on YAPP stays, where the system has a place for its icon.
 pub(crate) fn start(cx: &mut App) {
-    if !ON {
+    // A test puts no icon by the clock of whoever runs it.
+    if !crate::HAS_DEVICES {
         return;
     }
     let (tell, told) = mpsc::unbounded_channel();
@@ -500,7 +494,10 @@ impl Shell {
         let unheard = self.unheard_because().is_some();
         let press = press_microphone(self.client.voice_choice(), unheard);
         let microphone = match (press, unheard) {
-            (MicrophonePress::Mute, false) if self.client.push_to_talk_key().is_some() => {
+            // Not by the key: it's kept when you go back to an open microphone.
+            (MicrophonePress::Mute, false)
+                if self.client.voice_input() == VoiceInput::PushToTalk =>
+            {
                 Microphone::PushToTalk
             }
             (MicrophonePress::Mute, false) => Microphone::Open,

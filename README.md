@@ -88,7 +88,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
 | Making your own panel | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Not yet; you see who plays | Not yet; you see who plays |
-| Staying on after you close the window | Yes | Not yet; closing it quits YAPP | Not yet; closing it quits YAPP |
+| Staying on after you close the window | Yes | Yes, tried on two Windows 11 PCs | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
 
 The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a

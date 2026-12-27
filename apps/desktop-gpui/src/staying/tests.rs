@@ -458,6 +458,28 @@ fn a_press_meant_to_mute_never_opens_the_microphone(cx: &mut TestAppContext) {
     assert!(choice.self_mute, "still muted");
 }
 
+/// The key is kept when you go back to an open microphone, and there may be none yet.
+#[gpui::test]
+fn push_to_talk_is_said_only_while_you_chose_it(cx: &mut TestAppContext) {
+    use yapp_client_core::VoiceInput;
+    let mut clock = staying(in_call(cx, YourCamera::Off));
+    let client = clock.o.shell.read_with(clock.o.cx, |s, _| s.client.clone());
+    for (input, key, says) in [
+        (VoiceInput::PushToTalk, None, Microphone::PushToTalk),
+        (VoiceInput::PushToTalk, Some("v"), Microphone::PushToTalk),
+        (VoiceInput::Open, Some("v"), Microphone::Open),
+    ] {
+        clock.o.rt.block_on(async {
+            client.set_voice_input(input).await.expect("kept");
+            client.set_push_to_talk_key(key).await.expect("kept");
+        });
+        clock.o.shell(|_, _, cx| cx.notify());
+        assert_eq!(clock.call().microphone, says, "{input:?} with {key:?}");
+        let open = says == Microphone::Open;
+        assert_eq!(clock.shows().microphone_is_open(), open);
+    }
+}
+
 #[gpui::test]
 fn settings_offer_it_only_where_yapp_can_stay(cx: &mut TestAppContext) {
     use crate::settings::SettingsTab::Notifications;
