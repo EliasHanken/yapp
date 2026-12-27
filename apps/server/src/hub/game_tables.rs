@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use time::OffsetDateTime;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use yapp_domain::{ChannelId, GameId, GameTableId, SessionId, UserId};
 use yapp_protocol::game_seats::TableWish;
@@ -19,6 +20,8 @@ pub struct TableSeat {
     pub number: u8,
     pub channel: ChannelId,
     pub game: GameId,
+    /// When they sat down at this table, from whichever device.
+    pub since: OffsetDateTime,
     /// Cancelled as the seat ends, or as another device of theirs takes it over.
     pub over: CancellationToken,
 }
@@ -27,22 +30,24 @@ pub struct TableSeat {
 pub(super) struct Place {
     pub(super) table: GameTableId,
     number: u8,
+    since: OffsetDateTime,
     over: DropGuard,
 }
 
 impl Place {
-    fn at(table: GameTableId, number: u8) -> Place {
+    fn at(table: GameTableId, number: u8, since: OffsetDateTime) -> Place {
         let over = CancellationToken::new().drop_guard();
         Place {
             table,
             number,
+            since,
             over,
         }
     }
 
     /// The same place, from another device: the one that had it is out.
     pub(super) fn taken_over(&mut self) {
-        *self = Place::at(self.table, self.number);
+        *self = Place::at(self.table, self.number, self.since);
     }
 
     fn seat(&self, (channel, game): (ChannelId, GameId)) -> TableSeat {
@@ -50,6 +55,7 @@ impl Place {
             number: self.number,
             channel,
             game,
+            since: self.since,
             over: self.over.token().clone(),
         }
     }
@@ -121,7 +127,7 @@ impl GameTables {
             }
         }
         table.last = number;
-        Place::at(id, number)
+        Place::at(id, number, OffsetDateTime::now_utc())
     }
 
     /// Somebody got up from `place`. A table without anybody is gone.

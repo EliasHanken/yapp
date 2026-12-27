@@ -8,10 +8,14 @@ use futures_util::FutureExt as _;
 use reqwest::Method;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use yapp_domain::{AppId, GamePlayerId, ProgramTableId, WorkspaceId};
-use yapp_protocol::apps::InstallAppResponse;
+use yapp_domain::{AppId, GamePlayerId, ProgramTableId, SessionId, WorkspaceId};
+use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::bot_gateway::close as bot_close;
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto, ProgramHears};
+use yapp_protocol::game_seats::SeatGameDto;
+use yapp_protocol::games::{GameKind, GameListResponse};
+use yapp_server::apps::panels::Whose;
+use yapp_server::hub::WantedTable;
 use yapp_web_game::link::talk::LONGEST_HEARD;
 
 use super::app_support::manifest_for;
@@ -172,6 +176,13 @@ impl Evening {
     async fn takes_back(&self, who: &Player, ws: WorkspaceId, app: AppId) {
         let r = self.player_at(Method::DELETE, &who.token, ws, app).await;
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn gets_up(&self, who: &Player) {
+        let up = self.c.http.delete(self.c.url("/v1/games/seat"));
+        let up = up.bearer_auth(&who.token);
+        let up = up.header("Yapp-Features", APP.join(","));
+        assert!(up.send().await.unwrap().status().is_success());
     }
 
     async fn known_to(&self, who: &Player) -> Vec<KnownToDto> {
@@ -393,6 +404,14 @@ async fn only_the_apps_token_with_the_right_gets_in(pool: PgPool) {
     );
     assert_eq!(refused(&alice.token).await, Some(401), "a person's");
     assert_eq!(refused(&other.token).await, Some(403), "without the right");
+    let no_games =
+        e.c.bot_app(&alice.token, "com.example.nogame", GAMES, "")
+            .await;
+    assert_eq!(
+        refused(&no_games.token).await,
+        Some(403),
+        "it's no game's program"
+    );
     // A program's token is nobody's at a table.
     let table = e.sits(&alice, e.general).await.table.unwrap();
     let mut at = e.connect(&app.token, table).await;
@@ -517,13 +536,20 @@ async fn a_game_that_has_another_program_now_leaves_the_first(pool: PgPool) {
     let e = Evening::new(pool).await;
     let (alice, bob) = (e.player("alice").await, e.player("bob").await);
     let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let other = a_game(&e.c, "Chess").await;
+    e.names_program(other, Some(app.installation.app_id)).await;
     let (mut bobs, b) = e.plays(&bob).await;
     let mut program = e.program(&app.token).await;
     let table = program.comes().await[0].0;
     e.names_program(e.game, None).await;
+    // It has another game, so it stays, though not at this table.
     assert_eq!(program.hears().await, ProgramHears::Gone { table });
     sees_program(&mut bobs, false, "it isn't its game any more").await;
     program.hears_nothing("and that's all").await;
+    // With no game at all it has no business here.
+    e.names_program(other, None).await;
+    let code = program.is_closed("no game names it").await;
+    assert_eq!(code, Some(bot_close::REVOKED));
 
     // Alice comes to a table that was opened when the game had another program: Bob comes in
     // afresh, so that both know each other the same way.
@@ -611,6 +637,52 @@ async fn a_later_connection_takes_the_place_of_the_first(pool: PgPool) {
     }
     bobs.sends(say(PROGRAM, "1")).await;
     assert_eq!(second.hears().await, heard(there[0].0, b, json!(1)));
+}
+
+/// A program may take its time to be looked at. Whoever changes something about another app, or
+/// about a person who has nothing to do with it, doesn't wait for that.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_waits_for_no_program_it_has_nothing_to_do_with(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob, carol) = (
+        e.player("alice").await,
+        e.player("bob").await,
+        e.player("carol").await,
+    );
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let mut program = e.program(&app.token).await;
+    program.comes().await;
+    let chess = a_game(&e.c, "Chess").await;
+    let manifest = manifest_for("com.example.chess", "1.0.0", GAMES, "");
+    let r = e.c.register(&carol.token, &manifest).await;
+    let id = r.json::<RegisterAppResponse>().await.unwrap().app.id;
+    let r =
+        e.c.install(&carol.token, e.c.s.ws_b, id, "1.0.0", GAMES)
+            .await;
+    let other: InstallAppResponse = r.json().await.unwrap();
+    e.names_program(chess, Some(id)).await;
+    let state = e.c.srv.state();
+    let its = state.tables.programs().pop().unwrap();
+    let looking = its.looking.lock().await;
+    let soon = Duration::from_secs(5);
+    for (whose, why) in [
+        (Whose::App(other.installation.app_id), "another app"),
+        (Whose::Installation(other.installation.id), "one of it"),
+        (Whose::Keeper(bob.user, None), "somebody without a bot"),
+        (Whose::Keeper(carol.user, None), "another bot's keeper"),
+    ] {
+        let done = tokio::time::timeout(soon, yapp_server::apps::changed(state, whose)).await;
+        assert!(done.is_ok(), "{why}");
+    }
+    for (whose, why) in [
+        (Whose::App(app.installation.app_id), "the app"),
+        (Whose::Installation(app.installation.id), "it"),
+        (Whose::Keeper(alice.user, None), "its keeper"),
+    ] {
+        let done = tokio::time::timeout(QUIET, yapp_server::apps::changed(state, whose)).await;
+        assert!(done.is_err(), "{why}");
+    }
+    drop(looking);
 }
 
 // ---- who somebody is --------------------------------------------------------------------
@@ -812,6 +884,187 @@ async fn whoever_takes_it_back_is_somebody_new(pool: PgPool) {
     }
 }
 
+/// Asking for the same seat again at that very moment doesn't keep them there, and once the
+/// program is to forget their number it doesn't hear it again.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_sits_down_again_as_they_take_it_back_is_somebody_new_too(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let (ws, id) = (e.c.s.ws_a, app.installation.app_id);
+    e.says_yes(&bob, ws, id).await;
+    let mut program = e.program(&app.token).await;
+    program.comes().await;
+    let (mut bobs, _) = e.plays(&bob).await;
+    let number = program.here().await.1[0].1.expect("he said yes");
+    let session: Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+        .bind(bob.user.as_uuid())
+        .fetch_one(&e.c.pool)
+        .await
+        .unwrap();
+
+    // His number is gone, and which game he sits at can't be read for a moment.
+    let mut holds_up = e.c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE games IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holds_up)
+        .await
+        .unwrap();
+    let again = async {
+        let gone = comes_true(async || {
+            let left = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM game_players");
+            left.fetch_one(&e.c.pool).await.unwrap() == 0
+        });
+        assert!(gone.await);
+        tokio::time::sleep(QUIET).await;
+        let hub = &e.c.srv.state().hub;
+        let game = SeatGameDto {
+            id: e.game,
+            name: GameLabel::parse("Pong").unwrap(),
+            kind: GameKind::Web,
+        };
+        let (session, turn) = (SessionId::from_uuid(session), hub.game_turn());
+        let same = WantedTable::One(None);
+        hub.sit_at_table(bob.user, session, e.general, game, turn, same)
+            .unwrap();
+        holds_up.rollback().await.unwrap();
+    };
+    tokio::join!(e.takes_back(&bob, ws, id), again);
+    let code = bobs.ends("he got up").await;
+    assert_eq!(code, Some(table_close::NOT_YOUR_SEAT));
+    let _bobs = e.plays(&bob).await;
+    let mut forget = false;
+    while let Some(word) = program.next(Duration::from_millis(1500)).await {
+        match word.unwrap() {
+            ProgramHears::Forget { player } => forget |= player == number,
+            ProgramHears::Here { people, .. } if forget => {
+                assert!(people.iter().all(|p| p.player.is_none()));
+            }
+            _ => {}
+        }
+    }
+    assert!(forget);
+}
+
+/// A yes said at the table would tell the program who the guest there was all along.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_yes_counts_from_when_they_next_sit_down(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let mut program = e.program(&app.token).await;
+    program.comes().await;
+    let (bobs, seat) = e.plays(&bob).await;
+    let (_, guest) = program.here().await;
+    assert_eq!(guest, [(seat, None)]);
+    e.says_yes(&bob, e.c.s.ws_a, app.installation.app_id).await;
+    // His page comes in afresh, and his app asks for the same seat again.
+    drop(bobs);
+    assert!(matches!(program.hears().await, ProgramHears::Gone { .. }));
+    let (mut bobs, same) = e.plays(&bob).await;
+    assert_eq!(
+        (same, program.here().await.1),
+        (seat, guest),
+        "still a guest"
+    );
+    let told: bool = sqlx::query_scalar("SELECT told FROM game_players")
+        .fetch_one(&e.c.pool)
+        .await
+        .unwrap();
+    assert!(!told);
+    // He gets up and sits down again.
+    e.gets_up(&bob).await;
+    bobs.ends("he got up").await;
+    assert!(matches!(program.hears().await, ProgramHears::Gone { .. }));
+    let _bobs = e.plays(&bob).await;
+    assert!(program.here().await.1[0].1.is_some());
+}
+
+/// Two apps in two communities that are told in the same moment could tell that it was one
+/// person. Each hears of it at a moment of its own, and of the person nothing more at once.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_accounts_apps_are_told_at_moments_of_their_own(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let chess = a_game(&e.c, "Chess").await;
+    let other = e.program_of(chess, "com.example.chess", &alice).await;
+    let ws = e.c.s.ws_a;
+    e.says_yes(&bob, ws, app.installation.app_id).await;
+    e.says_yes(&bob, ws, other.installation.app_id).await;
+    let mut program = e.program(&app.token).await;
+    program.comes().await;
+    let (_bobs, _) = e.plays(&bob).await;
+    let number = program.here().await.1[0].1.unwrap();
+    e.sql(
+        "UPDATE game_players SET told = true WHERE user_id = $1",
+        bob.user,
+    )
+    .await;
+    e.sql(
+        "INSERT INTO account_deletions (user_id, requested_at, delete_messages) \
+         VALUES ($1, now() - interval '100 days', false)",
+        bob.user,
+    )
+    .await;
+    yapp_server::account::deletion::round(e.c.srv.state())
+        .await
+        .unwrap();
+    // The table is gone at once. Not why.
+    assert!(matches!(program.hears().await, ProgramHears::Gone { .. }));
+    let next = program.next(Duration::from_millis(1500)).await;
+    assert_eq!(next, None, "it's told later");
+    let waits: Vec<f64> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM tell_at - now())::float8 FROM game_players_to_forget",
+    )
+    .fetch_all(&e.c.pool)
+    .await
+    .unwrap();
+    assert_eq!(waits.len(), 2);
+    let week = 7.0 * 24.0 * 3600.0;
+    assert!(
+        waits.iter().all(|wait| (1.0..=week).contains(wait)),
+        "{waits:?}"
+    );
+    assert!((waits[0] - waits[1]).abs() > 0.001, "{waits:?}");
+    // Its moment comes.
+    sqlx::query("UPDATE game_players_to_forget SET tell_at = now()")
+        .execute(&e.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        program.hears().await,
+        ProgramHears::Forget { player: number }
+    );
+}
+
+/// One that never says it forgot is asked for thirty days.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_that_never_comes_isnt_waited_for_forever(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let alice = e.player("alice").await;
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let [old, new] = [(); 2].map(|()| GamePlayerId::random());
+    for (player, days) in [(old, 30), (new, 29)] {
+        sqlx::query(
+            "INSERT INTO game_players_to_forget (player_id, installation_id, tell_at) \
+             VALUES ($1, $2, now() - make_interval(days => $3))",
+        )
+        .bind(player.as_uuid())
+        .bind(app.installation.id.as_uuid())
+        .bind(days)
+        .execute(&e.c.pool)
+        .await
+        .unwrap();
+    }
+    let gone = yapp_server::games::players::sweep(&e.c.pool).await.unwrap();
+    assert_eq!(gone, 1);
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT player_id FROM game_players_to_forget")
+        .fetch_all(&e.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [new.as_uuid()]);
+}
+
 /// From outside the community too, and with the account.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_number_goes_with_the_account_and_with_the_app(pool: PgPool) {
@@ -850,10 +1103,34 @@ async fn a_number_goes_with_the_account_and_with_the_app(pool: PgPool) {
     assert_eq!(count("to forget").await, 0, "nobody is left to tell");
 }
 
+/// Such an app would keep what a game's page stores in one place, evening after evening, so the
+/// program would know its guests again. It isn't offered the game, and gets no seat at it.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_app_that_doesnt_know_programs_finds_none_of_it(pool: PgPool) {
     let e = Evening::new(pool).await;
-    let bob = e.player("bob").await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let listed = async |features: &str| {
+        let asks = e.c.http.get(e.c.url("/v1/games")).bearer_auth(&bob.token);
+        let r = asks.header("Yapp-Features", features).send().await.unwrap();
+        r.json::<GameListResponse>().await.unwrap().games
+    };
+    let sits = async |features: &str| {
+        let asks = e.c.http.put(e.c.url("/v1/games/seat"));
+        let asks = asks.bearer_auth(&bob.token);
+        let asks = asks.header("Yapp-Features", features);
+        let place = json!({ "channel_id": e.general, "game_id": e.game });
+        asks.json(&place).send().await.unwrap().status()
+    };
+    let (old, new) = ("games.v1", "games.v1,games.program.v1");
+    let together = "games.together.v1,games.table.v1";
+    assert_eq!(listed(old).await[0].program, None);
+    assert_eq!(sits(together).await, StatusCode::OK);
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    assert_eq!(listed(old).await, []);
+    assert_eq!(sits(together).await, StatusCode::NOT_FOUND);
+    let app = Some(app.installation.app_id);
+    assert_eq!(listed(new).await[0].program, app);
+    assert_eq!(sits(&APP.join(",")).await, StatusCode::OK);
     let r = e.c.get(&bob.token, "/v1/games/players").await;
     let unknown = e.c.get(&bob.token, "/v1/nothing/here").await;
     assert_eq!(r.status(), unknown.status());
@@ -904,6 +1181,26 @@ async fn a_program_says_words_of_ours_and_only_so_long(pool: PgPool) {
             "none of it arrived"
         );
     }
+}
+
+/// Everything it sends is counted before it's looked at, whatever it says.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_program_that_says_too_much_is_read_more_slowly(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let (mut bobs, _) = e.plays(&bob).await;
+    let mut program = e.program(&app.token).await;
+    let table = program.comes().await[0].0;
+    let made_up = json!({ "forgot": { "player": GamePlayerId::random() } });
+    let start = Instant::now();
+    for _ in 0..1800 {
+        program.sends(made_up.clone()).await;
+    }
+    program.sends(says(table, json!("all"), "x")).await;
+    assert_eq!(bobs.hears().await, r#"{"say":{"from":"program","m":"x"}}"#);
+    let took = start.elapsed();
+    assert!(took > Duration::from_millis(1900), "{took:?}");
 }
 
 /// Too much waits for it: it's out, and the players go on.

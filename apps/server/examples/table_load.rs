@@ -426,7 +426,7 @@ async fn main() {
     println!(
         "{} tables of {} who say {} bytes every {} ms, {} full ones, {seconds:.0} s: {:.1} % of one core, {:.0} MB; \
          said {:.0}, their program heard {:.0}, heard {:.0} lines and {:.0} KB a second, {} connections closed; \
-         {} chat lines: half within {:.1} ms, 95 % within {:.1}, the slowest {:.1}",
+         {} chat lines: half within {:.1} ms, 95 % within {:.1}, 99 % within {:.1}, the slowest {:.1}",
         load.args.walk,
         load.args.people,
         load.args.size,
@@ -442,6 +442,7 @@ async fn main() {
         took.len(),
         at(0.5),
         at(0.95),
+        at(0.99),
         at(1.0),
     );
 }

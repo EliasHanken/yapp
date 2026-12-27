@@ -26,7 +26,7 @@ use yapp_web_game::link::talk::Somebody;
 use yapp_web_game::waits::Waits;
 
 use super::seats::Seated;
-use super::talk::{Ears, Heard, Said, Table, Tables};
+use super::talk::{Ears, Heard, Said, Table, Tables, To};
 use crate::engine::Shared;
 
 /// What may wait for a slow line. More than that, and it's opened anew.
@@ -65,6 +65,7 @@ impl Tables for AtTheServer {
             }
         });
         Box::new(Talks {
+            game,
             line,
             _over: over.drop_guard(),
         })
@@ -73,6 +74,7 @@ impl Tables for AtTheServer {
 
 /// The page's end of it. Dropped, the connection is closed.
 struct Talks {
+    game: GameId,
     line: Arc<Line>,
     _over: DropGuard,
 }
@@ -107,6 +109,17 @@ enum End {
 impl Table for Talks {
     fn said(&mut self, said: Said) {
         self.line.wanted.notify_one();
+        // One that has a program now, and hadn't as it opened, closes in a moment ([`Line::heard`]).
+        let to_program = matches!(
+            said,
+            Said::Say {
+                to: To::Program,
+                ..
+            }
+        );
+        if to_program && !super::has_program(&self.line.sh, self.game) {
+            return;
+        }
         let mut now = self.line.lock();
         let Some(waits) = &mut now.waits else {
             // It's told again who is there, which is nobody.
@@ -295,6 +308,9 @@ impl Line {
     /// A line of the server's. One this app doesn't know is passed over.
     fn heard(&self, game: GameId, line: &str, was_there: &mut bool) {
         if let Some(here) = TableHere::read(line) {
+            if here.program && !super::has_program(&self.sh, game) {
+                return super::got_a_program(&self.sh, game);
+            }
             super::waits_for_room(&self.sh, game, false);
             let mut now = self.lock();
             if now.here.is_none() {

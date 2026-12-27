@@ -115,6 +115,7 @@ async fn come(state: &AppState, hello: &TableHello) -> Result<Here, u16> {
     // there, has none. It ends with whatever ends that, and so does this.
     let seat = (state.hub).seat_at_table(user, session.session_id, hello.table);
     let seat = seat.ok_or(table_close::NOT_YOUR_SEAT)?;
+    let _nobody_takes_theirs_back = state.tables.numbers.read().await;
     let of = players::at_the_table(&state.pool, user, &seat).await;
     let of = of.map_err(|e| {
         tracing::error!(error = %e, "reading whose table a game's is failed");

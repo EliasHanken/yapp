@@ -9,7 +9,7 @@
 //! of its own that has no internet and no session (ADR-0021).
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{GameDigest, GameId, GameLabel};
+use yapp_domain::{AppId, GameDigest, GameId, GameLabel};
 
 /// How a game is played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +39,12 @@ pub struct GameDto {
     /// Of the package, in bytes.
     pub size: u64,
     pub digest: GameDigest,
+    /// The app whose program serves the game's tables ([`crate::game_program`]). What the game
+    /// keeps on a player's computer is then kept apart for each community, and nothing of a
+    /// guest's: the program would know them again by it. An app that doesn't name
+    /// `games.program.v1` isn't told of such a game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<AppId>,
 }
 
 /// `GET /v1/games`.

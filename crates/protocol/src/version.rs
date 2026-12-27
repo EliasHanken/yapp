@@ -263,8 +263,10 @@ pub const GAMES_TABLE: &str = "games.table.v1";
 
 /// Games' own programs ([`crate::game_program`]): `GET /v1/bot/games` for the program, and for
 /// people, being known to it by a number: `GET /v1/games/players` and
-/// `/v1/workspaces/{id}/apps/{app}/player`. An app without it is answered as on an unknown
-/// route; whoever uses it is a guest to every program.
+/// `/v1/workspaces/{id}/apps/{app}/player`, and `program` in [`crate::games::GameDto`]. An app
+/// that names it keeps what such a game stores apart for each community, and nothing for a guest.
+/// One without it is answered as on an unknown route, isn't offered games that have a program,
+/// and gets no seat at one: their programs would know its guests again.
 pub const GAMES_PROGRAM: &str = "games.program.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
@@ -450,9 +452,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-///
-/// `games.program.v1`: the app doesn't ask yet whether a game's program may know somebody.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, GAMES_PROGRAM];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

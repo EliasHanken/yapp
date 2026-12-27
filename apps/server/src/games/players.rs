@@ -6,6 +6,8 @@
 //! Taken back, the number is gone here at once, and the app is told to forget it, for as long as
 //! it hasn't said it did. We can't make it.
 
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -29,6 +31,14 @@ use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::parse_id;
 use crate::hub::TableSeat;
+
+/// How long a program is asked to forget a player, each time it connects, if it never says it
+/// did. Then the number is let go of here: nothing says any more that there was one.
+const ASKED_FOR_DAYS: i32 = 30;
+/// Within how many days after an account is deleted its apps are told. All at once, two hosts who
+/// compare could tell by the moment that they knew the same person.
+const SPREAD_OVER_DAYS: i32 = 7;
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
 fn require(features: &ClientFeatures) -> Result<(), AppError> {
     match features.games_program {
@@ -108,12 +118,14 @@ pub async fn say_yes(
     .fetch_optional(&mut *tx)
     .await?;
     let installation = installation.ok_or(AppError::NotFound)?;
+    // By the clock that says when they sat down ([`at_the_table`]).
     sqlx::query(
-        "INSERT INTO game_players (installation_id, user_id) VALUES ($1, $2) \
+        "INSERT INTO game_players (installation_id, user_id, since) VALUES ($1, $2, $3) \
          ON CONFLICT (installation_id, user_id) DO NOTHING",
     )
     .bind(installation)
     .bind(user.as_uuid())
+    .bind(OffsetDateTime::now_utc())
     .execute(&mut *tx)
     .await?;
     let known_to: Vec<Row> = sqlx::query_as(KNOWN_TO)
@@ -143,11 +155,14 @@ pub async fn take_back(
     let user = session.user.id;
     state.limit_change(user)?;
     to_the_end(async move {
+        // Held until they've got up: nobody comes to a table with the number meanwhile, and its
+        // program isn't told yet.
+        let numbers = state.tables.numbers.write().await;
         let mut conn = state.pool.acquire().await?;
         let which = Some((workspace, app));
         if forget(&mut conn, user, which).await? {
             get_up(&state, &mut conn, user, workspace, app).await?;
-            drop(conn);
+            drop((conn, numbers));
             programs::recheck(&state, |p| {
                 (p.served.app, p.served.workspace) == (app, workspace)
             })
@@ -158,7 +173,10 @@ pub async fn take_back(
     .await
 }
 
-/// `user`'s number at `which` app is gone, or at all of them. Whether there was one.
+/// `user`'s number at `which` app is gone, or with `None` at all of them, as their account goes.
+/// Whether there was one.
+///
+/// Each app of a deleted account is told at a moment of its own, within [`SPREAD_OVER_DAYS`].
 pub(crate) async fn forget(
     conn: &mut PgConnection,
     user: UserId,
@@ -171,13 +189,19 @@ pub(crate) async fn forget(
              WHERE i.id = p.installation_id AND p.user_id = $1 \
              AND ($2::uuid IS NULL OR (i.workspace_id = $2 AND i.app_id = $3)) \
              RETURNING p.id, p.installation_id, p.told), \
-         left_to_say AS (INSERT INTO game_players_to_forget (player_id, installation_id) \
-             SELECT id, installation_id FROM gone WHERE told) \
+         left_to_say AS ( \
+             INSERT INTO game_players_to_forget (player_id, installation_id, tell_at) \
+             SELECT id, installation_id, CASE WHEN $2::uuid IS NULL \
+                 THEN now() + make_interval(mins => 1) \
+                     + random() * (make_interval(days => $4) - make_interval(mins => 1)) \
+                 ELSE now() END \
+             FROM gone WHERE told) \
          SELECT count(*) FROM gone",
     )
     .bind(user.as_uuid())
     .bind(workspace.map(|id| id.as_uuid()))
     .bind(app.map(|id| id.as_uuid()))
+    .bind(SPREAD_OVER_DAYS)
     .fetch_one(conn)
     .await?;
     Ok(gone > 0)
@@ -195,14 +219,19 @@ async fn get_up(
     for seat in state.hub.at_games(&[user]) {
         let of = table_of(conn, seat.channel, seat.game).await?;
         if of.is_some_and(|of| (of.workspace, of.app) == (Some(workspace), Some(app))) {
-            state.hub.end_held_games(&[seat]);
+            // Also if they've said once more meanwhile that they sit there.
+            state.hub.get_up_from(user, seat.channel, seat.game);
         }
     }
     Ok(())
 }
 
 /// The table of whoever has `seat`, and the number its program knows `user` by, if they said
-/// yes to one. From now on it may have heard of it. `None`: the game or the channel is gone.
+/// yes to one before they sat down: said there, it would tell the program who the guest at that
+/// seat was all along. From now on it may have heard of it. `None`: the game or the channel is
+/// gone.
+///
+/// Whoever calls this holds [`super::tables::Tables::numbers`] until they're at the table.
 pub(super) async fn at_the_table(
     pool: &PgPool,
     user: UserId,
@@ -218,11 +247,12 @@ pub(super) async fn at_the_table(
     let player: Option<Uuid> = sqlx::query_scalar(
         "UPDATE game_players p SET told = true FROM app_installations i \
          WHERE i.id = p.installation_id AND i.app_id = $1 AND i.workspace_id = $2 \
-         AND p.user_id = $3 RETURNING p.id",
+         AND p.user_id = $3 AND p.since < $4 RETURNING p.id",
     )
     .bind(app.as_uuid())
     .bind(workspace.as_uuid())
     .bind(user.as_uuid())
+    .bind(seat.since)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(Some((of, player.map(GamePlayerId::from_uuid))))
@@ -264,10 +294,12 @@ pub(super) async fn to_forget(
 ) -> Result<Vec<GamePlayerId>, AppError> {
     let players: Vec<Uuid> = sqlx::query_scalar(
         "SELECT player_id FROM game_players_to_forget WHERE installation_id = $1 \
-         ORDER BY since, player_id LIMIT $2",
+         AND tell_at <= now() AND tell_at > now() - make_interval(days => $3) \
+         ORDER BY tell_at, player_id LIMIT $2",
     )
     .bind(installation.as_uuid())
     .bind(i64::try_from(most).unwrap_or(i64::MAX))
+    .bind(ASKED_FOR_DAYS)
     .fetch_all(pool)
     .await?;
     Ok(players.into_iter().map(GamePlayerId::from_uuid).collect())
@@ -285,6 +317,36 @@ pub(super) async fn forgotten(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Let go of the numbers no program said it forgot in time. Returns how many.
+pub async fn sweep(pool: &PgPool) -> Result<u64, AppError> {
+    let gone = sqlx::query(
+        "DELETE FROM game_players_to_forget WHERE tell_at <= now() - make_interval(days => $1)",
+    )
+    .bind(ASKED_FOR_DAYS)
+    .execute(pool)
+    .await?;
+    Ok(gone.rows_affected())
+}
+
+/// [`sweep`] now and then, until shutdown.
+pub fn spawn_sweeper(state: AppState) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(SWEEP_EVERY);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            match sweep(&state.pool).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(numbers = n, "games' programs never said they forgot"),
+                Err(e) => tracing::warn!(error = %e, "sweeping players' old numbers failed"),
+            }
+        }
+    });
 }
 
 /// An app that knows the person whose export it is.

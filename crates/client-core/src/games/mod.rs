@@ -20,10 +20,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::task::JoinHandle;
-use yapp_domain::{GameId, UserId};
+use yapp_domain::{AppId, ChannelId, GameId, UserId};
+use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
-use yapp_web_game::link::{Ask, End, Play, Start};
+use yapp_web_game::link::{Ask, End, Play, Start, StoreId};
 pub use yapp_web_game::link::{OLDEST_MACOS, inside};
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
@@ -32,6 +33,7 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
+use stores::Keeps;
 use talk::Ears;
 pub use window::GameWindow;
 use window::{Asked, Asks, News};
@@ -103,25 +105,50 @@ struct Listed {
     /// Those this app can play.
     playable: GameList,
     /// All there are, of kinds this app doesn't know too: what a game kept goes only with it.
-    ids: Arc<HashSet<GameId>>,
+    /// Each with the app whose program serves it, if there's one.
+    ids: Arc<HashMap<GameId, Option<AppId>>>,
     digests: Arc<HashSet<String>>,
+    /// The apps whose programs know you. `None`: that couldn't be fetched.
+    known_to: Option<Arc<Vec<KnownToDto>>>,
 }
 
-impl From<Vec<GameDto>> for Listed {
-    fn from(mut games: Vec<GameDto>) -> Listed {
-        let ids = games.iter().map(|game| game.id).collect();
+impl Listed {
+    fn of(mut games: Vec<GameDto>, known_to: Option<Vec<KnownToDto>>) -> Listed {
+        let ids = games.iter().map(|game| (game.id, game.program)).collect();
         let digests = games.iter().map(|game| game.digest.to_string()).collect();
         games.retain(|game| game.kind == GameKind::Web);
         Listed {
             playable: Arc::new(games),
             ids: Arc::new(ids),
             digests: Arc::new(digests),
+            known_to: known_to.map(Arc::new),
         }
+    }
+
+    /// The stores in which `game` keeps things for the account whose folder for games is `dir`.
+    /// `None`: that isn't known.
+    fn stores_of(&self, dir: &Path, game: GameId) -> Option<Vec<StoreId>> {
+        let Some(app) = self.ids.get(&game).copied().flatten() else {
+            return Some(vec![stores::store_id(dir, game, &Keeps::Here)]);
+        };
+        let known_to = self.known_to.as_ref()?.iter();
+        let its = known_to.filter(|to| to.app_id == app).cloned();
+        let stores = its.map(|to| stores::store_id(dir, game, &Keeps::KnownTo(to)));
+        Some(stores.collect())
+    }
+
+    /// Those of all games.
+    fn stores(&self, dir: &Path) -> Option<HashSet<StoreId>> {
+        let each = self.ids.keys().map(|game| self.stores_of(dir, *game));
+        let all: Option<Vec<_>> = each.collect();
+        Some(all?.into_iter().flatten().collect())
     }
 }
 
 struct Playing {
     now: GameNow,
+    /// Whether it was opened as a game that has a program.
+    has_program: bool,
     /// Whether it was last asked to be inside the app, and its picture while it is.
     wanted_inside: bool,
     picture: Option<PictureId>,
@@ -185,7 +212,11 @@ pub(crate) fn look_again(sh: &Arc<Shared>) {
 
 async fn fetch_list(sh: &Shared) -> Result<()> {
     let games = sh.api.games().await?;
-    sh.games.lock().list = Some(games.into());
+    let known_to = match games.iter().any(|game| game.program.is_some()) {
+        true => sh.api.known_to().await.ok(),
+        false => Some(Vec::new()),
+    };
+    sh.games.lock().list = Some(Listed::of(games, known_to));
     let _ = sh.events.send(ClientEvent::GamesChanged);
     Ok(())
 }
@@ -231,6 +262,53 @@ fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
     }
 }
 
+/// Whether `game` was opened here as one that has a program.
+fn has_program(sh: &Shared, game: GameId) -> bool {
+    let held = sh.games.lock();
+    held.plays.get(&game).is_some_and(|p| p.has_program)
+}
+
+/// `game` has a program now, and hadn't as its window opened here. That page may have read what
+/// it once stored, wherever it was played: it closes, and the next one has a new store.
+fn got_a_program(sh: &Arc<Shared>, game: GameId) {
+    if let Some(playing) = sh.games.lock().plays.get(&game) {
+        playing.asks.send(Ask::Leave);
+    }
+    look_again(sh);
+}
+
+/// Where `game` keeps its things as it opens to be played in `channel`, or by yourself.
+async fn keeps(sh: &Shared, game: &GameDto, channel: Option<ChannelId>) -> Keeps {
+    let Some(app) = game.program else {
+        return Keeps::Here;
+    };
+    let me = &sh.user;
+    let workspaces = sh.cache.workspaces(me.id, &me.username).unwrap_or_default();
+    let in_it = |id: ChannelId| {
+        let mut all = workspaces.iter();
+        all.find(|w| w.channels.iter().any(|c| c.id == id))
+    };
+    let Some(workspace) = channel.and_then(in_it).map(|w| w.id) else {
+        return Keeps::Nothing;
+    };
+    // You may have said so, or taken it back, on another device since.
+    match sh.api.known_to().await {
+        Ok(known_to) => {
+            let to = known_to.iter();
+            let mut to = to.filter(|to| (to.workspace_id, to.app_id) == (workspace, app));
+            let to = to.next().cloned();
+            if let Some(list) = &mut sh.games.lock().list {
+                list.known_to = Some(Arc::new(known_to));
+            }
+            to.map_or(Keeps::Nothing, Keeps::KnownTo)
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "asking who knows you failed");
+            Keeps::Nothing
+        }
+    }
+}
+
 /// Whether `game` waits for the server to have room for one more that people play together.
 fn waits_for_room(sh: &Shared, game: GameId, waits: bool) {
     change(sh, game, |playing| playing.no_room = waits);
@@ -256,11 +334,13 @@ async fn package_of(sh: &Shared, dir: &Path, game: &GameDto) -> Result<PathBuf> 
 const PACKAGES: &str = "packages";
 
 /// Fetch and play `game`, in `inside` of the app if there's one, until its window closes: how
-/// it ended.
+/// it ended. `channel`: where others see it.
+#[allow(clippy::too_many_arguments)] // One call, below.
 async fn play(
     sh: &Arc<Shared>,
     window: &GameWindow,
     game: &GameDto,
+    channel: Option<ChannelId>,
     inside: Option<Place>,
     mut asks: Asked,
     ears: Ears,
@@ -278,7 +358,8 @@ async fn play(
         }
     };
     now(sh, game.id, GameNow::Opening);
-    let made = window.make_store(&sh.kept_files, dir, game.id).await;
+    let keeps = keeps(sh, game, channel).await;
+    let made = window.make_store(&sh.kept_files, dir, game.id, keeps).await;
     let store = match made {
         Ok(store) => store,
         Err(e) => {
@@ -293,7 +374,7 @@ async fn play(
             size: file.metadata().await?.len(),
             digest: game.digest.to_string(),
             name: game.name.to_string(),
-            store,
+            store: store.0,
             stores: window.stores(),
             inside,
             web_views: window.web_views.clone(),
@@ -407,6 +488,8 @@ impl ClientHandle {
 
     fn open_game(&self, game: GameId, window: GameWindow, inside: Option<Place>) -> Result<()> {
         let sh = self.shared.clone();
+        let shown = self.shown_game().filter(|place| place.game == game);
+        let channel = shown.map(|place| place.channel);
         let mut held = self.shared.games.lock();
         if held.plays.get(&game).is_some_and(|p| p.now.is_on()) {
             drop(held);
@@ -420,21 +503,26 @@ impl ClientHandle {
         let found = list.and_then(|list| list.iter().find(|g| g.id == game).cloned());
         let game = found.ok_or(ClientError::NotFound)?;
         let (asks, asked) = window::asks();
-        let id = game.id;
+        let (id, has_program) = (game.id, game.program.is_some());
         let ears = Ears::of(asks.clone());
         // The lock is held until the task is written down: it can't end before that.
         let task = crate::spawning::spawn(async move {
             let end = tokio::select! {
-                end = play(&sh, &window, &game, inside, asked, ears) => end,
+                end = play(&sh, &window, &game, channel, inside, asked, ears) => end,
                 // Dropped, the window's process is ended.
-                () = sh.cancel.cancelled() => GameNow::Closed,
+                () = sh.cancel.cancelled() => return now(&sh, id, GameNow::Closed),
             };
             now(&sh, id, end);
+            // What a guest's page stored goes now, and at the next look if that fails.
+            if let Err(e) = window.forget_lost().await {
+                tracing::warn!(error = %e, "looking for what games no longer keep failed");
+            }
         });
         held.plays.insert(
             id,
             Playing {
                 now: GameNow::Fetching,
+                has_program,
                 wanted_inside: inside.is_some(),
                 picture: None,
                 busy: false,
@@ -451,6 +539,15 @@ impl ClientHandle {
     /// Bring `game`'s window to the front.
     pub fn show_game(&self, game: GameId) {
         self.ask_game(game, Ask::Show);
+    }
+
+    /// Whether the window of `game` has to be another one to be played at `place`. With a program
+    /// it is unless others see it there now: what its page remembers and stored elsewhere, or
+    /// before you got up, would tell the program who sits there.
+    fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
+        let is_open = self.game_now(place.game).is_on();
+        let has_program = has_program(&self.shared, place.game);
+        is_open && has_program && self.shown_game() != Some(place)
     }
 
     /// Give `game` a window of its own, with its page as it is.
@@ -484,13 +581,18 @@ impl ClientHandle {
         let Some(list) = self.shared.games.lock().list.clone() else {
             return Ok(());
         };
-        self.shared.games.close(|id| !list.ids.contains(id)).await;
-        (self.shared.games.lock().plays).retain(|id, _| list.ids.contains(id));
+        (self.shared.games)
+            .close(|id| !list.ids.contains_key(id))
+            .await;
+        (self.shared.games.lock().plays).retain(|id, _| list.ids.contains_key(id));
         let dir = games_dir(&self.shared.cache_path, self.shared.user.id);
         let packages = dir.join(PACKAGES);
         let tidying = self.shared.kept_files.unless_ended(move || {
             stores::keep_only(&packages, |name| list.digests.contains(name))?;
-            stores::keep_only_of(&dir, &list.ids)
+            match list.stores(&dir) {
+                Some(these) => stores::keep_only_these(&dir, &these),
+                None => Ok(()),
+            }
         });
         tidying.await?;
         window.forget_lost().await
@@ -501,8 +603,15 @@ impl ClientHandle {
     pub async fn forget_saves(&self, game: GameId, window: &GameWindow) -> Result<()> {
         self.shared.games.close(|id| *id == game).await;
         let dir = games_dir(&self.shared.cache_path, self.shared.user.id);
-        let files = &self.shared.kept_files;
-        window.forget_saves(files, dir, game).await?;
+        let list = self.shared.games.lock().list.clone();
+        let stores = match list {
+            Some(list) => list.stores_of(&dir, game),
+            None => Some(vec![stores::store_id(&dir, game, &Keeps::Here)]),
+        };
+        for store in stores.ok_or(ClientError::SavesNotDeleted)? {
+            let files = &self.shared.kept_files;
+            window.forget_saves(files, dir.clone(), store).await?;
+        }
         now(&self.shared, game, GameNow::Closed);
         Ok(())
     }
@@ -511,7 +620,7 @@ impl ClientHandle {
     #[cfg(feature = "testing")]
     pub fn pretend_games(&self, games: Vec<GameDto>) {
         self.shared.server_games.store(true, Ordering::Relaxed);
-        self.shared.games.lock().list = Some(games.into());
+        self.shared.games.lock().list = Some(Listed::of(games, Some(Vec::new())));
         let _ = self.shared.events.send(ClientEvent::GamesChanged);
     }
 
@@ -532,6 +641,7 @@ impl ClientHandle {
     pub fn pretend_game_now(&self, game: GameId, now: GameNow) {
         let (asks, _) = window::asks();
         let playing = Playing {
+            has_program: false,
             now,
             wanted_inside: false,
             picture: None,

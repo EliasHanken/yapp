@@ -362,6 +362,13 @@ impl Hub {
         self.end_game_seats(|who, seat| turns.get(&who) == Some(&seat.turn));
     }
 
+    /// `user` gets up if they sit at `game` in `channel`, whichever request got them that seat.
+    pub fn get_up_from(&self, user: UserId, channel: ChannelId, game: GameId) {
+        self.end_game_seats(|who, seat| {
+            who == user && (seat.channel, seat.game.id) == (channel, game)
+        });
+    }
+
     /// `users` can't read `channels` any more.
     pub(super) fn leave_games_in(&self, users: &[UserId], channels: &[ChannelId]) {
         self.end_game_seats(|who, seat| users.contains(&who) && channels.contains(&seat.channel));
