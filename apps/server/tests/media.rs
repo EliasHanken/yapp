@@ -203,6 +203,7 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
         MediaSource::ScreenShare,
         MediaSource::ScreenShareAudio,
         MediaSource::Camera,
+        MediaSource::SecondScreen,
     ];
     assert_eq!(
         pass.sources, speak_and_share,

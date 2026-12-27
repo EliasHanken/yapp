@@ -59,6 +59,7 @@ impl Opened<'_> {
                 muted_by_staff: false,
                 terminal: None,
                 aside: None,
+                second_share: None,
             };
             s.client.pretend_in_call(room, vec![me], YourCamera::Off);
             s.on_event(Some(ClientEvent::CallChanged), cx);

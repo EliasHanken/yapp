@@ -183,6 +183,7 @@ fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }]);
         s.on_event(Some(ClientEvent::VoiceChanged), cx);
     });

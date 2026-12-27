@@ -91,6 +91,7 @@ mod rooms;
 mod saved;
 mod scheduled;
 mod search;
+mod second_share;
 mod sections;
 mod slow_mode;
 mod soundboard;

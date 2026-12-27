@@ -609,7 +609,7 @@ async fn a_name_you_didnt_leave_there_is_taken_back(pool: PgPool) {
         SessionId::from_uuid(session),
         call.lounge,
         hub.request_turn(),
-        a,
+        (a, yapp_protocol::share::ShareSlot::First),
     )
     .unwrap();
     assert!(eventually(T, || async { call.proxy.asked_for(WATCHING) == 1 }).await);
