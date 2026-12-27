@@ -2,6 +2,9 @@
 //! number, in which community and since when, and "Forget me here" for each. Communities you've
 //! left are among them: that's the only place where you'd still find those.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Role, StatefulInteractiveElement as _, Styled as _, div, px,
@@ -63,15 +66,18 @@ async fn all(client: &ClientHandle) -> Result<Vec<Knows>, ClientError> {
             since: to.since,
         })
         .collect();
-    let mut asked = std::collections::HashMap::new();
+    let mut asked = HashMap::new();
     for one in all.iter_mut().filter(|one| one.community.is_some()) {
         let ProgramThere { workspace, app } = one.there;
-        if !asked.contains_key(&workspace) {
-            // Unsaid, a program isn't taken for one of YAPP's.
-            let apps = client.workspace_apps(workspace).await;
-            asked.insert(workspace, apps.map(|r| r.apps).unwrap_or_default());
-        }
-        one.official = (asked[&workspace].iter()).any(|a| a.official && a.app_id == Some(app));
+        let apps = match asked.entry(workspace) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                // Unsaid, a program isn't taken for one of YAPP's.
+                let apps = client.workspace_apps(workspace).await;
+                new.insert(apps.map(|r| r.apps).unwrap_or_default())
+            }
+        };
+        one.official = (apps.iter()).any(|a| a.official && a.app_id == Some(app));
     }
     Ok(all)
 }
