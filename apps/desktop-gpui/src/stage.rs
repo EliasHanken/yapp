@@ -52,7 +52,7 @@ mod tile_menu;
 mod tile_size;
 
 use arrange::LaidOut;
-pub(crate) use kinds::{TileAction, TileId};
+pub(crate) use kinds::{Brings, InGame, Kind, Shown, TileAction, TileId};
 use moving::Arranging;
 use order::Order;
 use ringing::Ghost;
@@ -524,12 +524,14 @@ impl Shell {
     }
 
     /// What's shared in `people`'s call, which is yours: screens and windows, then
-    /// terminals, your own of each first.
+    /// terminals, your own of each first, and the game you play there.
     fn shared_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<TileId> {
         let shares = self.share_tiles_in(people).into_iter();
         let terminals = self.terminal_tiles_in(people).into_iter();
+        let game = (self.client.voice_here()).and_then(|call| self.game_tile_in(call));
         (shares.map(|share| TileId::Share(share.user)))
             .chain(terminals.map(TileId::Terminal))
+            .chain(game)
             .collect()
     }
 

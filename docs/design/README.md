@@ -185,7 +185,19 @@ mockup's colour keeps its other jobs:
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
-- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
+- A game inside YAPP (not in a release yet, #804) and its chat are one surface: a hairline
+  between them, no frame around either, and the channel's header over both. Our bar is
+  always over the game, also with only the picture. The line under it says whether the game
+  has your keys. A click or `Enter` on it gives them, `Esc` takes them back, and the next
+  `Esc` puts the game away; it's never closed by going elsewhere. While the game has them,
+  only `Esc`, push-to-talk and what goes with `⌘` (`Ctrl` on Windows and Linux) are YAPP's:
+  `Tab`, `⌥↑` and `⇧Esc` are the game's. What lies over it has them only meanwhile. When the
+  game ends, its place says so and keeps the keys. When it doesn't answer, the line under it asks
+  whether to wait or to close it.
+- Where the keys go when what had them is gone (`escape.rs`): back to what had them before,
+  if that's drawn; if not, and you closed it, to where you write; if it went by itself, they
+  stay on the window. What happens by itself never takes you from a game to a text box.
+- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share, camera or game you made large; again, or
   `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
 - A row says less where there's less room, by its own width and not the window's
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,

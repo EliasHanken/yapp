@@ -96,6 +96,7 @@ impl Driver {
             DirectWord::Said(room, DirectOffer::Withdrawn | DirectOffer::Unknown) => {
                 course.withdrawn(room)
             }
+            DirectWord::OfferedWithSeat(room, asked) => course.offered_with_seat(room, asked, now),
             DirectWord::Signal { room, from, signal } => course.signal(room, from, signal, now),
             DirectWord::CallOff(them) => {
                 let with = course.with().map(|pair| pair.them);

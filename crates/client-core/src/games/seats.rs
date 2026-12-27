@@ -22,6 +22,7 @@ use yapp_protocol::game_seats::{
 };
 use yapp_protocol::http::{ErrorCode, ListWorkspacesResponse};
 
+use super::inside::Place;
 use super::{GameNow, GameWindow};
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
@@ -695,26 +696,47 @@ impl ClientHandle {
         place: GamePlace,
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
-        let ready = self.ready_to_show(place.game);
-        let afresh = self.starts_afresh_at(place);
+        self.begin_game(place.game, Some(place.channel), None, window)
+    }
+
+    /// Play `game` where the readers of `seen_in` see it ([`Self::play_game_in`]), or else by
+    /// yourself ([`Self::play_game`]); in `inside` of the app if there's a place for it, as with
+    /// [`Self::play_game_inside`].
+    pub fn begin_game(
+        &self,
+        game: GameId,
+        seen_in: Option<ChannelId>,
+        inside: Option<Place>,
+        window: GameWindow,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let place = seen_in.map(|channel| GamePlace { game, channel });
+        let ready = match place {
+            Some(_) => self.ready_to_show(game),
+            None => Ok(()),
+        };
+        let afresh = place.filter(|place| self.starts_afresh_at(*place));
         let mut wish = 0;
-        if ready.is_ok() {
-            wish = (self.shared.game_seats).show((!afresh).then_some(place));
-            changed(&self.shared);
+        match place {
+            Some(_) if ready.is_ok() => {
+                wish = (self.shared.game_seats).show(place.filter(|_| afresh.is_none()));
+                changed(&self.shared);
+            }
+            Some(_) => {}
+            None => self.hide_game(game),
         }
         let client = self.clone();
         async move {
             ready?;
-            if afresh {
-                client.shared.games.close(|id| *id == place.game).await;
+            if let Some(place) = afresh {
+                client.shared.games.close(|id| *id == game).await;
                 if !client.shared.game_seats.show_after(wish, place) {
                     return Ok(());
                 }
                 changed(&client.shared);
             }
-            let playing = client.open_game(place.game, window, None);
-            if playing.is_err() {
-                client.hide_game(place.game);
+            let playing = client.open_game(game, window, inside);
+            if playing.is_err() && place.is_some() {
+                client.hide_game(game);
             }
             playing
         }
