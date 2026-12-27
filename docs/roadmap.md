@@ -35,8 +35,9 @@ one's look.
 
 **0.0.10**: chess, games inside YAPP, and an app that feels instant. Nothing else starts before it's out. On `main` so far:
 
-- **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)): the rules and a whole game, with clocks and draws. Nobody can open it in YAPP yet
+- **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)): the rules, the board, and settings with moves made ahead, a whole game with clocks and draws. Nobody can open it in YAPP yet
 - **Tables on our server** ([#697](https://github.com/EliasHanken/yapp/issues/697)), where the pages of people who play together talk to each other
+- **Friends in the sidebar have their menu**, by right-click and by keyboard ([#845](https://github.com/EliasHanken/yapp/pull/845))
 
 Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
 shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).
@@ -62,9 +63,10 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 | | What people get | Plan |
 |---|---|---|
 | [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel** between two people, with friends who watch, three looks and moves made ahead. Mac and Windows first | [Chess](plans/2026-12-26-chess.md) |
-| [#804](https://github.com/EliasHanken/yapp/issues/804) | **Games inside YAPP** on a Mac, with the chat beside them | [Play together](plans/2026-12-25-play-together.md) |
+| [#804](https://github.com/EliasHanken/yapp/issues/804) | **Games inside YAPP** on a Mac, with the chat beside them. Switched off in the release until it was tried on macOS 15 and 26 | [Play together](plans/2026-12-25-play-together.md) |
 | [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699) | **A game's own program joins its table**, and one question before a game knows who you are | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#835](https://github.com/EliasHanken/yapp/issues/835), [#837](https://github.com/EliasHanken/yapp/issues/837), [#838](https://github.com/EliasHanken/yapp/issues/838) | **What you've seen before opens at once**, without a flash of the default; channels and profiles are fetched before you click; and a test keeps it fast | In the issues |
+| [#847](https://github.com/EliasHanken/yapp/issues/847) | **A way back in without recovery codes**: whoever runs the server can make one for you, and you're told | In the issue |
 
 ### 0.0.11: the music bot and more games
 
@@ -127,6 +129,9 @@ Thought through, and **not to be built until the founder says so**: a
 [whiteboard and shared notes](plans/2026-12-22-notes-and-whiteboard.md) ([#762](https://github.com/EliasHanken/yapp/issues/762)),
 [live captions](plans/2026-12-22-captions.md) ([#763](https://github.com/EliasHanken/yapp/issues/763)), [Decisions](plans/2026-12-22-decisions.md) and
 [search by meaning](plans/2026-12-22-search-by-meaning.md).
+
+**"Seen" under your messages** (founder 2026-12-27): it's sometimes nice not to know, and nobody should
+feel they have to answer. Others never see what you've read.
 
 YAPP makes no finished AI features of its own (founder 2026-12-23). It gives people the
 parts, such as MCP, bots and panels, and they bring their own AI.
