@@ -389,21 +389,27 @@ mod tests {
         let (client, channel) = o.shell(|s, _, _| (s.client.clone(), s.channel.expect("open")));
         o.rt.block_on(client.send_message(channel, "hello"))
             .expect("queued");
+        // One in 360 people has Rose from their id.
+        let me = client.user_id();
+        let rose = Some(ProfileColour::Rose);
+        let chosen = match Paint::of(me, None) == Paint::of(me, rose) {
+            true => Some(ProfileColour::Teal),
+            false => rose,
+        };
         o.shell(|s, _, cx| {
-            s.client.pretend_colour(Some(ProfileColour::Rose));
+            s.client.pretend_colour(chosen);
             s.refresh_list();
             cx.notify();
         });
         assert!(o.until(|s| s.list.as_ref().is_some_and(|l| l.len() == 1)));
         o.cx.run_until_parked();
-        let me = client.user_id();
         let faces = |o: &mut Opened<'_>, colour| {
             let fill = Paint::of(me, colour).fill();
             let is = |quad: &&gpui::Quad| quad.background.as_solid() == Some(fill);
             o.cx.update(|window, _| window.painted_quads().iter().filter(is).count())
         };
         assert_eq!(faces(&mut o, None), 0, "the one from your id");
-        let yours = faces(&mut o, Some(ProfileColour::Rose));
+        let yours = faces(&mut o, chosen);
         assert!(yours >= 2, "on the bar and beside the message: {yours}");
     }
 
