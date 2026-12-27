@@ -175,7 +175,7 @@ screen (#717), `voice.listen.v1` adds only sound and who listens (#713). The ser
 | Piece | What |
 |---|---|
 | `voice.company` (a frame) | All there is to say about one call: who watches whose share, who shares only sound (`from`, `since`) and who listens to it, and whose app can't say what it watches. `from` is the program's name, 1 to 60 characters, cleaned as display names are; may be missing |
-| `PUT`, `DELETE /v1/voice/share/{user_id}/watch` | You watch that share; said before the picture is received |
+| `PUT`, `DELETE /v1/voice/watching` | `{ user_id }`: you watch that share, or stopped; said before the picture is received. Whose it is stands in the body, as with listening, so in no log of addresses |
 | `PUT`, `DELETE /v1/voice/only-sound` | From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit. (`/v1/voice/sound` is the soundboard's) |
 | `PUT`, `DELETE /v1/voice/listening` | `{ user_id }`, in the same room, not with a block between you |
 | `ReclaimVoiceRequest.only_sound` | So it survives our server's restart. Who watches and listens says so again |

@@ -1396,7 +1396,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::start_share).delete(http::stop_share),
         )
         .route(
-            "/v1/voice/share/{user_id}/watch",
+            "/v1/voice/watching",
             axum::routing::put(crate::voice::company::http::watch)
                 .delete(crate::voice::company::http::unwatch),
         )

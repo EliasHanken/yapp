@@ -62,6 +62,33 @@ fn typed(o: &mut Opened<'_>) -> String {
     o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
 }
 
+/// The channel follows its newest message: closing the thread, you type on in the message box.
+/// On the summary, letters would go nowhere and Space open the thread again.
+#[gpui::test]
+fn after_a_thread_you_type_on_in_the_message_box(cx: &mut TestAppContext) {
+    for width in [1400.0, 760.0] {
+        let mut o = channel(cx, true, true);
+        o.bring_to_front();
+        o.cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.0)));
+        o.shell(|s, window, cx| {
+            s.focus_composer(window, cx);
+            let row = s.list.as_mut().expect("open").row(0).expect("a message");
+            s.open_thread(&row, window, cx);
+        });
+        o.cx.run_until_parked();
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+        o.cx.simulate_input("See you there");
+        o.cx.run_until_parked();
+        assert_eq!(typed(&mut o), "See you there", "at {width}");
+        let (closed, follows) = o.shell(|s, _, _| {
+            let list = &s.list.as_ref().expect("open").state;
+            (s.thread.is_none(), list.is_following_tail())
+        });
+        assert!(closed && follows, "{closed} {follows} at {width}");
+    }
+}
+
 /// How many messages the open thread shows, if one is open.
 fn in_thread(s: &crate::shell::Shell) -> Option<usize> {
     s.thread.as_ref().map(|t| t.list.len())

@@ -76,21 +76,18 @@ impl ThreadReturn {
 
     /// Where focus goes as the thread closes, given where the channel draws the
     /// root's summary (`summary_at`), and whether the channel follows its newest
-    /// message. A summary on screen takes focus as it is; one off screen is scrolled to,
-    /// unless the channel is following its newest messages, which it would stop doing
-    /// (and you'd be taken back to an old message): then the composer.
+    /// message. There you type on: the composer has it, also with the summary on screen,
+    /// where letters would go nowhere, Space open the thread again, and new messages push
+    /// it out. Further up you're reading: the summary takes focus, as it is or scrolled to.
     pub(crate) fn on_close(
         &self,
         summary_at: impl FnOnce(i64) -> Option<SummaryAt>,
         following_tail: bool,
     ) -> AfterClose {
         match self.root.and_then(summary_at) {
-            Some(SummaryAt {
-                on_screen: true, ..
-            }) => AfterClose::Summary { reveal: None },
-            Some(SummaryAt { ix, .. }) if !following_tail => {
-                AfterClose::Summary { reveal: Some(ix) }
-            }
+            Some(at) if !following_tail => AfterClose::Summary {
+                reveal: (!at.on_screen).then_some(at.ix),
+            },
             _ => AfterClose::Composer,
         }
     }
@@ -111,8 +108,8 @@ pub(crate) enum AfterClose {
     /// The summary under the root, first scrolled to this row if it's off screen.
     Summary { reveal: Option<usize> },
     /// The channel's composer: the root's summary isn't drawn in the channel (it's not
-    /// held, has no replies left or is folded, its author blocked), or reaching it would
-    /// stop the channel following its newest messages.
+    /// held, has no replies left or is folded, its author blocked), or the channel is
+    /// at its newest message, where you type on.
     Composer,
 }
 
@@ -369,7 +366,8 @@ impl Shell {
         }
     }
 
-    /// Close the thread; the caret goes back to the channel's composer.
+    /// Close the thread; the keys go back to its summary, or at the newest message to the
+    /// channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
@@ -850,18 +848,17 @@ mod tests {
             AfterClose::Composer,
             "not drawn"
         );
-        // #243 review: on screen, nothing scrolls, so a channel following its newest
-        // messages keeps following.
-        for following in [true, false] {
+        assert_eq!(
+            back.on_close(|_| at(5, true), false),
+            AfterClose::Summary { reveal: None },
+            "on screen, nothing scrolls"
+        );
+        for on_screen in [true, false] {
             assert_eq!(
-                back.on_close(|_| at(5, true), following),
-                AfterClose::Summary { reveal: None }
+                back.on_close(|_| at(5, on_screen), true),
+                AfterClose::Composer,
+                "at the newest message you type on"
             );
         }
-        assert_eq!(
-            back.on_close(|_| at(5, false), true),
-            AfterClose::Composer,
-            "not yanked away from new messages to an old one"
-        );
     }
 }

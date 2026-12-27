@@ -24,13 +24,13 @@
 		}
 	}
 	# Caddy's own log (to journald): its errors can carry the request too (a 502 while
-	# the server is down logs its URI), so no query string (T54), and no webhook token
-	# either: log_skip keeps hook URLs out of the access logs, not out of this one (T72).
-	# /v1/hooks/<id>/<token>/github becomes /v1/hooks/<id>/…, a query string becomes …;
-	# and /passkeys/<page> becomes /passkeys/… (T97).
+	# the server is down logs its URI), and log_skip doesn't reach it. So it takes the same
+	# out of an address as the access logs below, which say what and why.
 	log default {
 		format filter {
-			request>uri regexp ^(/v1/hooks/[^/?]+/|/passkeys/)[^?]*|[?].* $1…
+			request>uri regexp `(?i)^((?:https?://[^/?]+)?/+(?:i/|passkeys/|v1/hooks/|v1/bot/storage/))[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
+			request>headers>Referer delete
+			resp_headers delete
 		}
 	}
 }
@@ -54,12 +54,23 @@
 			# 14 days, like journald (T54).
 			roll_keep_for 336h
 		}
-		# No query string ever reaches a log (T54): LiveKit's clients open
-		# /rtc?access_token=<a pass into a call>, and search and GIF search carry what
-		# people typed (?q=…). Paths stay. The `regexp` field filter is from the log
-		# directive's docs above.
+		# What an address loses before it is logged, each time leaving "…". The rest stays, so
+		# that it still shows which route is asked for, how often and with what answer:
+		# - what follows /i/, /passkeys/ and /v1/hooks/, which is secret (T52, T97, T72), and
+		#   /v1/bot/storage/, where a bot may keep something under a person's name;
+		# - the query string: LiveKit's clients open /rtc?access_token=<a pass into a call>,
+		#   and search and GIF search carry what people typed (?q=…);
+		# - every id (a UUID, with or without hyphens, percent-encoded too): beside the IP
+		#   address, /v1/account/blocks/<id> or /v1/friends/<id>/wave says who has to do with
+		#   whom (T54, T91).
+		# One expression, as the documentation doesn't say that a field takes several. A
+		# Referer is an address too. None of an answer's headers are kept: Location, in Caddy's
+		# own redirect to https too, is the whole address again, Content-Disposition a file's
+		# name, and the status and size have fields of their own.
 		format filter {
-			request>uri regexp [?].* ?
+			request>uri regexp `(?i)^((?:https?://[^/?]+)?/+(?:i/|passkeys/|v1/hooks/|v1/bot/storage/))[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
+			request>headers>Referer delete
+			resp_headers delete
 		}
 	}
 }
