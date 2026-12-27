@@ -166,9 +166,7 @@ fn the_header_keeps_its_buttons_and_the_name_in_the_smallest_window(cx: &mut Tes
     resize(&mut o, (560.0, 400.0));
     let title = o.cx.debug_bounds("channel-title").expect("the title");
     let plus = o.cx.debug_bounds("panel-add").expect("the +");
-    let last =
-        o.cx.debug_bounds("toggle-details")
-            .expect("the last button");
+    let last = o.cx.debug_bounds("open-members").expect("the last button");
     assert!(last.right() <= px(560.0), "{last:?}");
     assert!(title.right() <= plus.left(), "{title:?} {plus:?}");
     assert!(title.size.width >= px(50.0), "{title:?}");

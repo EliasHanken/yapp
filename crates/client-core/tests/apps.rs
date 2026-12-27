@@ -142,7 +142,7 @@ async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
 /// Bob does nothing: his app is told to look again, and then finds the bot (or not).
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_app_added_or_removed_by_someone_else_is_seen_at_once(pool: PgPool) {
-    const T: Duration = Duration::from_secs(10);
+    const T: Duration = support::PATIENCE;
     let env = Env::new(pool).await;
     sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
         .execute(&env.pool)
@@ -186,7 +186,7 @@ async fn an_app_added_or_removed_by_someone_else_is_seen_at_once(pool: PgPool) {
 /// official, and still knows it once it's removed.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_official_app_added_by_someone_else_is_known_as_one(pool: PgPool) {
-    const T: Duration = Duration::from_secs(10);
+    const T: Duration = support::PATIENCE;
     const PROBE: &str = "manifest = 1\nid = \"yapp.probe\"\nname = \"Probe\"\n\
         version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"messages:write\"]\n";
     let key = tempfile::tempdir().unwrap();

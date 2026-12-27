@@ -10,10 +10,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, GameId, GameLabel, UserId};
+use yapp_domain::{ChannelId, GameId, GameLabel, GameTableId, UserId};
 use yapp_protocol::game_seats::{
-    GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TakeGameSeatRequest,
+    GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TableWish, TakeGameSeatRequest,
 };
+use yapp_protocol::game_tables::{TableHello, TableHere, TablePersonDto};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, RateLimitKind, WorkspaceDto};
@@ -56,7 +57,12 @@ fn seat() -> GameSeatDto {
             kind: GameKind::Web,
         },
         since: datetime!(2026-12-25 11:20:00 UTC),
+        table: None,
     }
+}
+
+fn table() -> GameTableId {
+    GameTableId::from_uuid(uid(20))
 }
 
 fn frames() -> [(&'static str, ServerFrame); 3] {
@@ -93,6 +99,7 @@ fn golden_game_seats() {
         &TakeGameSeatRequest {
             channel_id: channel(),
             game_id: GameId::from_uuid(uid(9)),
+            table: None,
         },
     );
     check("set_games_request", &SetGamesRequest { enabled: false });
@@ -106,6 +113,61 @@ fn golden_game_seats() {
         "audit_actions_games",
         &[AuditAction::GamesEnabled, AuditAction::GamesDisabled],
     );
+}
+
+#[test]
+fn golden_seats_at_a_table() {
+    let seat = GameSeatDto {
+        table: Some(table()),
+        ..seat()
+    };
+    check("game_seat_response_table", &GameSeatResponse { seat });
+    let wishes = [None, Some(TableWish::New), Some(TableWish::This(table()))];
+    let requests = wishes.map(|table| TakeGameSeatRequest {
+        channel_id: channel(),
+        game_id: GameId::from_uuid(uid(9)),
+        table,
+    });
+    check("take_game_seat_requests_table", &requests);
+    let read: [TakeGameSeatRequest; 3] =
+        serde_json::from_value(golden("take_game_seat_requests_table")).unwrap();
+    assert_eq!(read, requests);
+}
+
+/// What one side says at a table and the other reads.
+#[test]
+fn golden_game_table() {
+    let hello = TableHello {
+        protocol: 1,
+        token: "secret-token".into(),
+        table: table(),
+    };
+    check("table_hello", &hello);
+    assert!(!format!("{hello:?}").contains("secret-token"));
+    assert_eq!(TableHello::read(&hello.to_line()), Some(hello));
+    let person = |seat, n, name: &str| TablePersonDto {
+        seat,
+        user_id: UserId::from_uuid(uid(n)),
+        name: name.into(),
+    };
+    let here = TableHere {
+        me: 2,
+        lead: 1,
+        people: vec![person(1, 1, "Ada"), person(2, 6, "Bo \u{85}\n")],
+        program: true,
+    };
+    let line = here.to_line();
+    assert!(!line.contains(char::is_control), "one line: {line:?}");
+    assert_eq!(TableHere::read(&line), Some(here));
+    check("table_here", &serde_json::from_str::<Value>(&line).unwrap());
+    let mut newer = golden("table_here");
+    newer["here"]["people"][0]["away"] = json!(true);
+    assert!(TableHere::read(&newer.to_string()).is_some());
+    // From a server that knows no programs.
+    let mut older = golden("table_here");
+    older["here"].as_object_mut().unwrap().remove("program");
+    assert!(!TableHere::read(&older.to_string()).unwrap().program);
+    assert!(TableHere::read(r#"{"say":{"from":{"seat":1},"m":1}}"#).is_none());
 }
 
 #[test]
@@ -132,10 +194,12 @@ fn a_seat_at_a_later_game_for_two_still_reads() {
     let read = ServerFrame::decode(&later.to_string()).unwrap().unwrap();
     let mut game = seat().game;
     game.kind = GameKind::Unknown;
-    assert_eq!(
-        read,
-        ServerFrame::GameJoined(GameSeatDto { game, ..seat() })
-    );
+    let there = GameSeatDto {
+        game,
+        table: Some(table()),
+        ..seat()
+    };
+    assert_eq!(read, ServerFrame::GameJoined(there));
 
     let mut answer = golden("game_seat_response");
     answer["way"] = json!({"url": "wss://play.example.org"});

@@ -9,7 +9,8 @@
 //! with push-to-talk's.
 //!
 //! All of it is let go of whenever a release could go unseen: the window loses the keyboard,
-//! the screen locks, the window closes, or the chat makes way for another screen.
+//! the screen locks, the window closes, or the chat makes way for another screen. The key also
+//! as ⌘ goes down ([`Shell::modifiers_changed`]).
 
 use gpui::{Context, KeyUpEvent, Keystroke, KeystrokeEvent, Subscription, Window};
 use yapp_client_core::VoiceInput;
@@ -56,7 +57,7 @@ const MODIFIERS: &[&str] = &["shift", "control", "alt", "platform", "function"];
 /// Whether `key` is called the same with Shift on every system: A to Z, Space and F1 to F35.
 /// Another is called by what it writes, "å" and then "Å", or on Linux by a name that Shift
 /// changes too, so that its release could be taken for another key's.
-fn keeps_its_name(key: &str) -> bool {
+pub(crate) fn keeps_its_name(key: &str) -> bool {
     match key.strip_prefix('f') {
         Some(number) if !number.is_empty() => (1..=35).any(|n: u8| n.to_string() == number),
         _ => key == "space" || matches!(key.as_bytes(), [b'a'..=b'z']),
@@ -108,6 +109,10 @@ impl Shell {
 
     /// Whether the key was for talking aside: the one that's being set, or the one to hold.
     fn aside_key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        // ⌘ is down, whether or not that was said.
+        if keystroke.modifiers.platform {
+            self.modifiers_changed(keystroke.modifiers, cx);
+        }
         if self.aside.setting_key {
             self.aside_key_chosen(keystroke, cx);
             return true;
@@ -123,6 +128,7 @@ impl Shell {
         }
         if self.may_hold() {
             self.aside.holds.key = Some(keystroke.key.clone());
+            self.modifiers_heard = keystroke.modifiers;
             self.follow_holds(cx);
         }
         true
@@ -130,7 +136,13 @@ impl Shell {
 
     pub(crate) fn aside_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
         if self.aside.holds.key.as_ref() == Some(&ev.keystroke.key) {
-            self.aside.holds.key = None;
+            self.let_go_of_aside_key(cx);
+        }
+    }
+
+    /// The key holds it no longer. What the mouse or Enter holds stays.
+    pub(crate) fn let_go_of_aside_key(&mut self, cx: &mut Context<Self>) {
+        if self.aside.holds.key.take().is_some() {
             self.follow_holds(cx);
         }
     }

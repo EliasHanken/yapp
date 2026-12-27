@@ -32,6 +32,7 @@ mod forums;
 mod forwards;
 mod friends;
 mod games;
+mod games_word;
 mod gifs;
 mod images;
 mod inbox;

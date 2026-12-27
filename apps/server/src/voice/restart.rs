@@ -21,7 +21,7 @@ use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::http::{JoinVoiceResponse, ReclaimVoiceRequest};
 use yapp_protocol::share::{MediaSource, ShareDto};
 
-use super::{Room, refused, rights, room_if_readable};
+use super::{Room, company, refused, rights, room_if_readable};
 use crate::app::AppState;
 use crate::auth::LoginLimiter;
 use crate::authz;
@@ -151,6 +151,15 @@ pub async fn reclaim(
     // Nor without their share: it's the same one as before, so with the time it began, as
     // far as they may share.
     let now = OffsetDateTime::now_utc();
+    // An app that doesn't know such a sound could neither show nor stop it.
+    let keeps = features.listening && may.keeps_only_sound();
+    let only_sound = match req.only_sound.filter(|_| keeps) {
+        Some(sound) => {
+            let mut conn = state.pool.acquire().await?;
+            Some(company::went_on(&mut conn, user, channel, sound, now).await?)
+        }
+        None => None,
+    };
     let arrival = Arrival {
         turn: asked,
         self_mute: req.self_mute || !may.speak,
@@ -159,6 +168,7 @@ pub async fn reclaim(
             since: share.since.min(now),
             ..share
         }),
+        only_sound,
     };
     (state.hub)
         .reclaim_seat(user, session, channel, arrival, call)

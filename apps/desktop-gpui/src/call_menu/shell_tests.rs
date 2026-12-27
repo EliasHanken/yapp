@@ -113,8 +113,8 @@ fn the_arrows_go_into_the_choices_in_more_and_back(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut o), "More");
     o.press("enter");
     assert!(tree(o.cx).has("Menu", "More"));
-    // Microphone, then Sound.
-    o.cx.simulate_keystrokes("down down right");
+    // A sound alone to share, Microphone, then Sound.
+    o.cx.simulate_keystrokes("down down down right");
     assert!(tree(o.cx).has("Menu", "Sound"));
     assert_eq!(ticked(&mut o, "System default (Speakers)"), Some(true));
     o.cx.simulate_keystrokes("left");

@@ -1,13 +1,10 @@
 //! HTTP handlers for side talk (`voice.aside.v1`). An app that doesn't name the feature is
 //! answered as on an unknown route.
 
-use std::convert::Infallible;
-
 use axum::Json;
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequestParts, State};
 use axum::http::StatusCode;
-use axum::http::request::Parts;
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
@@ -18,24 +15,13 @@ use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::json_error;
+use crate::voice::turn::Turn;
 
 /// The app speaks `voice.aside.v1`.
 fn known_to(features: ClientFeatures) -> Result<(), AppError> {
     match features.asides {
         true => Ok(()),
         false => Err(AppError::UnknownEndpoint),
-    }
-}
-
-/// A request's turn ([`crate::hub::Hub::aside_turn`]). A handler takes it first: signing in
-/// is read from the database too, and requests could pass each other there.
-pub struct Turn(u64);
-
-impl FromRequestParts<AppState> for Turn {
-    type Rejection = Infallible;
-
-    async fn from_request_parts(_: &mut Parts, state: &AppState) -> Result<Self, Infallible> {
-        Ok(Turn(state.hub.aside_turn()))
     }
 }
 

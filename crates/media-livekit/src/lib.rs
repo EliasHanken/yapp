@@ -99,6 +99,7 @@ mod noise;
 mod own_volumes;
 mod packets;
 mod playout;
+mod quieter;
 mod receiving;
 mod reception;
 mod rights;
@@ -117,8 +118,8 @@ use std::sync::Arc;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Camera,
-    Connected, DeviceSelection, MediaPass, OpenCamera, PersonVolumes, PreviewRequest, ShareSource,
-    ShareSupport,
+    Connected, DeviceSelection, MediaPass, OnlySoundSupport, OpenCamera, PersonVolumes,
+    PreviewRequest, ProgramSound, ShareSource, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -294,6 +295,21 @@ impl CallEngine for LiveKitEngine {
         Box::pin(async move {
             // Listing asks the window server: not on an async worker.
             tokio::task::spawn_blocking(move || screens.sources())
+                .await
+                .map_err(|e| CallError::Share(format!("listing them stopped: {e}")))?
+                .map_err(|e| CallError::Share(e.to_string()))
+        })
+    }
+
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        self.screens.programs_support()
+    }
+
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
+        let screens = self.screens.clone();
+        Box::pin(async move {
+            // Listing asks the system about each: not on an async worker.
+            tokio::task::spawn_blocking(move || screens.programs())
                 .await
                 .map_err(|e| CallError::Share(format!("listing them stopped: {e}")))?
                 .map_err(|e| CallError::Share(e.to_string()))

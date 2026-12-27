@@ -432,6 +432,12 @@ impl MediaRights {
         limited: false,
     };
 
+    /// A sound they share without a picture goes on. A mute for everyone only silences it,
+    /// as that ends; where their roles don't let them speak, nobody could ever hear it.
+    pub fn keeps_only_sound(&self) -> bool {
+        self.share_screen && (self.speak || self.muted_until.is_some())
+    }
+
     /// When these change by themselves next: a time-out or a mute ends.
     pub fn until(&self) -> Option<OffsetDateTime> {
         let timed_out = match self.held_back {

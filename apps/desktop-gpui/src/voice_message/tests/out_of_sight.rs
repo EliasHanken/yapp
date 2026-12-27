@@ -1,12 +1,13 @@
 //! The microphone is open only while you can see that it is: the recording line, in a
 //! window that shows.
 
-use gpui::{TestAppContext, WindowVisibility};
+use gpui::{Context, TestAppContext, WindowVisibility};
 use yapp_client_core::call::YourCamera;
 use yapp_protocol::http::VoiceStateDto;
 
 use super::*;
 use crate::lifecycle::PutAway;
+use crate::notifications::rules::Click;
 use crate::shell_fixture::COVERS;
 
 /// It stops, and what was said is there, with why.
@@ -143,6 +144,37 @@ fn a_thread_over_the_chat_stops_it(cx: &mut TestAppContext) {
         s.open_thread(&root, window, cx);
     });
     stops(&mut o, "a thread");
+}
+
+/// Recorded in a thread that makes room for the chat: it waits in the thread.
+#[gpui::test]
+fn one_in_a_thread_that_closes_is_kept(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let ann = crate::shell_fixture::person("Ann");
+    let said = crate::shell_fixture::message(o.channel, 1, &ann, "Shall we?");
+    let (channel, root, cache) = (o.channel, said.id, o.client.cache_for_tests());
+    (o.rt.block_on(cache.apply_messages(vec![said]))).expect("kept");
+    o.cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(800.0)));
+    let open_it = move |s: &mut Shell, window: &mut gpui::Window, cx: &mut Context<Shell>| {
+        let root = s.client.message(root).expect("read").expect("kept");
+        s.open_thread(&root, window, cx);
+    };
+    // It's recorded where you write, which only a window in front tells.
+    o.cx.update(|window, _| window.activate_window());
+    o.update(open_it);
+    o.record();
+    o.update(|s, _, cx| s.notification_clicked(Click::Open(channel), cx));
+    assert!(o.update(|s, _, _| s.thread.is_none()));
+    o.wait_until("its thread closed", |o| o.now() == Now::Ready);
+    assert!(o.problem().contains("waits in #general"), "{}", o.problem());
+    o.update(open_it);
+    assert_eq!(o.now(), Now::Ready);
+    let there = Timeline::Thread { channel, root };
+    let shown = o.update(|s, _, _| {
+        let voice = s.voice_messages.now.as_ref().expect("kept");
+        (voice.timeline, s.composer_showing(voice.timeline))
+    });
+    assert_eq!(shown, (there, Some(ComposeTarget::Thread)));
 }
 
 #[gpui::test]

@@ -12,7 +12,7 @@ use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, StuckFile};
 use yapp_video_file::samples::{CAMERA, PLACE, Recipe};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(env: &Env, user: &str) -> ClientHandle {
     let c = env.client(user).await;

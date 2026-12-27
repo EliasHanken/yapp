@@ -221,8 +221,8 @@ impl Shell {
     /// The panel while it's open, for More, which it hangs from: that's where it's chosen.
     pub(crate) fn render_sound_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.soundboard.panel.as_ref()?;
-        // Over the messages; under a large picture the bar is at the bottom.
-        let above = self.watching_large();
+        // Over the messages; the bar is at the bottom where they aren't under the call.
+        let above = self.watching_large() || self.call_fills();
         let (anchor, gap) = match above {
             true => (Anchor::BottomRight, px(-6.0)),
             false => (Anchor::TopRight, px(6.0)),

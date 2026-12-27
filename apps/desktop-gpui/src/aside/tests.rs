@@ -226,6 +226,49 @@ fn it_is_let_go_of_as_the_window_loses_the_keyboard(cx: &mut TestAppContext) {
     }
 }
 
+/// macOS says nothing of a key that comes up while ⌘ is down. The mouse and Enter are let go
+/// of as ever.
+#[gpui::test]
+fn the_key_is_let_go_of_as_command_goes_down(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    for (how, hold) in WAYS {
+        hold(&mut c);
+        assert!(c.is_held(), "{how}");
+        c.o.cx.simulate_modifiers_change(Modifiers::command());
+        c.o.cx.run_until_parked();
+        assert_eq!(c.is_held(), how != "the key", "{how}");
+        c.o.cx.simulate_modifiers_change(Modifiers::none());
+        c.o.cx.run_until_parked();
+        assert_eq!(c.is_held(), how != "the key", "{how}, and ⌘ up again");
+        c.o.shell(|s, _, _| s.let_go_of_aside());
+        c.follows();
+    }
+    c.o.cx.simulate_keystrokes("f8");
+    assert!(c.is_held());
+    c.o.goes_on("cmd-f8", 1);
+    assert!(!c.is_held(), "⌘ is down, though nobody said so");
+}
+
+/// macOS's Ctrl-click is a right click, and so is the end of a click that Ctrl came into.
+#[gpui::test]
+fn the_chip_is_let_go_of_with_control_down(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    let on_it =
+        c.o.cx
+            .debug_bounds("aside-hold")
+            .expect("the chip")
+            .center();
+    for up_at in [on_it, Default::default()] {
+        c.presses_the_chip();
+        assert!(c.is_held());
+        let (right, none) = (MouseButton::Right, Modifiers::default());
+        c.o.cx.simulate_mouse_up(up_at, right, none);
+        assert!(!c.is_held(), "at {up_at:?}");
+    }
+}
+
 #[gpui::test]
 fn it_is_let_go_of_as_the_screen_locks(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
@@ -720,7 +763,7 @@ fn whoever_goes_by_themselves_and_whom_you_cant_hear_is_said(cx: &mut TestAppCon
 }
 
 /// Nor is anyone kept in the dark who has no tiles in view: the list under the room, the
-/// folded call, and what's under and over a share made large all show it.
+/// folded call, and what's along and over a share made large all show it.
 #[gpui::test]
 fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
@@ -768,7 +811,7 @@ fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
         c.o.cx.run_until_parked();
         let mut seen = |what: &'static str| c.o.cx.debug_bounds(what).is_some();
         assert!(seen("call-strip"), "a share is large");
-        assert_eq!(seen(strip), talking, "under it");
+        assert_eq!(seen("aside-sign"), talking, "on their tile along it");
 
         c.o.shell(|s, _, cx| s.toggle_only_picture(cx));
         c.o.cx.run_until_parked();

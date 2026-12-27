@@ -188,6 +188,55 @@ async fn clients_that_did_not_ask_get_no_presence_frames(pool: PgPool) {
     expect_quiet(&mut old_client, "no updates without presence.v1").await;
 }
 
+/// A connection of `user`'s that asked for presence and nothing else, for the hub alone.
+fn registration(
+    conn: yapp_server::hub::ConnId,
+    user: UserId,
+    tx: tokio::sync::mpsc::Sender<yapp_server::hub::EncodedFrame>,
+    kill: yapp_server::hub::KillSwitch,
+) -> yapp_server::hub::Registration {
+    yapp_server::hub::Registration {
+        conn,
+        user,
+        session: yapp_domain::SessionId::new(),
+        channels: vec![],
+        channels_as_of: std::time::Instant::now(),
+        tx,
+        kill,
+        chosen: Presence::Online.into(),
+        presence_rev: 0,
+        blocks: Default::default(),
+        wants_presence: true,
+        wants_voice: false,
+        wants_typing: false,
+        wants_directory: false,
+        wants_calls: false,
+        wants_threads: false,
+        wants_thread_follows: false,
+        wants_forums: false,
+        wants_moderation: false,
+        wants_reminders: false,
+        wants_account: false,
+        wants_profile_extras: false,
+        wants_dm_requests: false,
+        wants_voice_pings: false,
+        wants_friends: false,
+        wants_direct_calls: false,
+        wants_inbox: false,
+        wants_voice_host: false,
+        wants_soundboard: false,
+        wants_terminals: false,
+        wants_company: false,
+        wants_asides: false,
+        wants_passkeys: false,
+        wants_events: false,
+        wants_panels: false,
+        wants_later: false,
+        wants_games_together: false,
+        wants_live_lines: false,
+    }
+}
+
 /// A device that read the stored status before a newer choice was made must not bring
 /// the old one back (it would show an invisible person as online).
 #[test]
@@ -198,43 +247,9 @@ fn an_older_status_never_replaces_a_newer_one() {
     let register = |user, presence: Presence, presence_rev| {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         hub.register(Registration {
-            conn: hub.next_conn_id(),
-            user,
-            session: yapp_domain::SessionId::new(),
-            channels: vec![],
-            channels_as_of: std::time::Instant::now(),
-            tx,
-            kill: KillSwitch::new(),
             chosen: presence.into(),
             presence_rev,
-            blocks: Default::default(),
-            wants_presence: true,
-            wants_voice: false,
-            wants_typing: false,
-            wants_directory: false,
-            wants_calls: false,
-            wants_threads: false,
-            wants_thread_follows: false,
-            wants_forums: false,
-            wants_moderation: false,
-            wants_reminders: false,
-            wants_account: false,
-            wants_profile_extras: false,
-            wants_dm_requests: false,
-            wants_voice_pings: false,
-            wants_friends: false,
-            wants_direct_calls: false,
-            wants_inbox: false,
-            wants_voice_host: false,
-            wants_soundboard: false,
-            wants_terminals: false,
-            wants_asides: false,
-            wants_passkeys: false,
-            wants_events: false,
-            wants_panels: false,
-            wants_later: false,
-            wants_games_together: false,
-            wants_live_lines: false,
+            ..registration(hub.next_conn_id(), user, tx, KillSwitch::new())
         });
         rx
     };
@@ -265,6 +280,56 @@ fn an_older_status_never_replaces_a_newer_one() {
             status: Status::Idle,
             status_text: None,
         }]
+    );
+}
+
+/// Everyone connects at once after a restart, and hears of all the others before the server
+/// has begun to empty their queues.
+#[test]
+fn many_arriving_at_once_dont_fill_the_queue_of_someone_still_connecting() {
+    use yapp_server::hub::{Hub, KillSwitch, Watchers};
+    let hub = Hub::new(4);
+    let join = |user: UserId| {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (conn, kill) = (hub.next_conn_id(), KillSwitch::new());
+        hub.register(registration(conn, user, tx, kill.clone()));
+        (conn, kill, rx)
+    };
+    let bob = UserId::new();
+    let (conn, kill, mut told) = join(bob);
+    let others: Vec<UserId> = (0..20).map(|_| UserId::new()).collect();
+    let _held: Vec<_> = others.iter().map(|user| join(*user)).collect();
+    for user in &others {
+        hub.announce_presence(*user, &Watchers::now(vec![bob]));
+    }
+    assert!(
+        !kill.is_killed(),
+        "bob isn't too slow: nobody read for him yet"
+    );
+    assert!(
+        told.try_recv().is_err(),
+        "and nothing waits before his list"
+    );
+
+    // The last of them came to share something with bob after his list was read. The first
+    // was made invisible meanwhile.
+    hub.set_presence(others[0], Presence::Invisible.into(), 1);
+    hub.announce_presence(others[0], &Watchers::now(vec![bob]));
+    let read = Watchers::now(others[..19].to_vec());
+    let seen: std::collections::HashSet<UserId> = hub
+        .snapshot(conn, bob, &read, false)
+        .into_iter()
+        .map(|e| e.user_id)
+        .collect();
+    assert_eq!(seen, others[1..].iter().copied().collect());
+
+    hub.set_presence(others[1], Presence::DoNotDisturb.into(), 1);
+    hub.announce_presence(others[1], &Watchers::now(vec![bob]));
+    let frame = ServerFrame::decode(&told.try_recv().unwrap()).unwrap();
+    assert!(
+        matches!(frame, Some(ServerFrame::PresenceUpdated(e))
+            if (e.user_id, e.status) == (others[1], Status::DoNotDisturb)),
+        "what changes afterwards comes as it happens"
     );
 }
 

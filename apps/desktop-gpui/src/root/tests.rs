@@ -138,3 +138,29 @@ fn without_a_link_the_welcome_comes_at_once(cx: &mut TestAppContext) {
     assert_eq!(w.asks_about(), None);
     assert!(w.welcomes());
 }
+
+/// Show, once a picture is sent: also where its channel's call has the chat's room.
+#[gpui::test]
+fn what_you_sent_is_shown_also_in_a_call(cx: &mut TestAppContext) {
+    let w = started(cx, &[]);
+    let (root, shell) = (w.root.clone(), w.shell.clone());
+    let channel = w.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let channel = s.workspaces[0].channels[0].id;
+            let ada = yapp_domain::UserId::new();
+            let seats = [(ada, true), (s.client.user_id(), false)]
+                .map(|(user, shares)| crate::watch_and_talk::tests::seat(channel, user, shares));
+            s.client.pretend_in_voice(channel, seats.into());
+            s.client.watch_share(ada);
+            s.select_channel(channel, cx);
+            s.enlarged_share = Some(ada);
+            s.place_chat(yapp_client_core::call::ChatPlace::Away, window, cx);
+            channel
+        })
+    });
+    w.cx.run_until_parked();
+    assert!(!shell.read_with(w.cx, |s, _| s.chat_in_sight()));
+    w.cx.update(|_, cx| root.update(cx, |root, cx| root.show_captured(channel, cx)));
+    w.cx.run_until_parked();
+    assert!(shell.read_with(w.cx, |s, _| s.chat_in_sight()));
+}

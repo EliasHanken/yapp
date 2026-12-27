@@ -362,6 +362,7 @@ impl Shell {
                 let menu_for = u.clone();
                 div()
                     .id(("details-person", ix))
+                    .debug_selector(|| format!("details-person-{}", u.username))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!(
                         "{}, {}. View profile",
@@ -384,7 +385,7 @@ impl Shell {
                     .focus_visible(|s| s.border_color(c.focus_ring))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         let opener = Opener::DetailsPanel;
-                        this.toggle_profile_card(person.clone(), opener, click, window, cx)
+                        this.listed_person_clicked(person.clone(), opener, click, window, cx)
                     }))
                     // Their menu, as on a message's author or a sidebar conversation; the
                     // keys reach the same actions through the card's More.

@@ -29,6 +29,11 @@ const TOLD_APART: f32 = 3.0;
 /// about 0.1 ms, far longer than drawing it once more.
 const DIFFERENT: usize = 1_500;
 
+/// Text to read is no smaller than this; what's wider than its room is cut off or scrolls.
+pub(crate) const READABLE: [f32; 2] = [9.0, 16.0];
+/// Between a tile's edge and the terminal on it.
+pub(crate) const TILE_EDGE: f32 = 4.0;
+
 /// How big the cells are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Cells {
@@ -58,6 +63,16 @@ impl Cells {
         let area = [f32::from(area.width), f32::from(area.height)];
         Cells::of(fit(grid, area, advance(window), [least, most]), window)
     }
+}
+
+/// The rows of `screen` that a tile with room for `room` of them shows: the last ones with
+/// something on them, or the `cursor`'s if that's further down, as that's where it happens.
+pub(crate) fn last_rows(screen: &[Row], cursor: Option<usize>, room: usize) -> Range<usize> {
+    let written = screen.iter().rposition(|row| !row.text().trim().is_empty());
+    let end = written.max(cursor).map_or(0, |last| last + 1);
+    // From the top while all of it fits, so that nothing jumps as the first lines come.
+    let end = end.max(room).min(screen.len());
+    end.saturating_sub(room)..end
 }
 
 /// How wide a letter is for each pixel of its size.
@@ -477,11 +492,33 @@ mod tests {
     }
 
     #[test]
-    fn the_smallest_tile_still_has_letters_in_a_usual_terminal() {
-        // Inside its edges; a letter of the app's font is a little wider than 0.6.
-        let (width, height) = crate::stage::SMALLEST_TERMINAL;
-        let text = fit([80, 24], [width - 2.0, height - 2.0], 0.602, [1.0, 9.0]);
-        assert!(text >= TOLD_APART, "{text}");
+    fn a_small_tile_shows_where_the_screen_ends() {
+        let line = |text: &str| row(vec![run(text, Attrs::default())]);
+        let mut screen: Vec<Row> = (0..24).map(|_| Row::default()).collect();
+        assert_eq!(last_rows(&screen, None, 5), 0..5, "nothing on it yet");
+        for (i, text) in ["$ make", "one", "two", "$"].into_iter().enumerate() {
+            screen[i] = line(text);
+        }
+        assert_eq!(last_rows(&screen, Some(3), 5), 0..5, "from its top");
+        assert_eq!(last_rows(&screen, Some(3), 2), 2..4, "its last two");
+        assert_eq!(last_rows(&screen, None, 2), 2..4, "without a cursor too");
+        assert_eq!(last_rows(&screen, Some(6), 2), 5..7, "where you write");
+        screen[23] = line("status");
+        assert_eq!(last_rows(&screen, Some(3), 5), 19..24);
+        assert_eq!(last_rows(&screen, Some(3), 40), 0..24);
+        screen[22] = line("   ");
+        screen[23] = Row::default();
+        assert_eq!(last_rows(&screen, Some(3), 2), 2..4, "spaces are nothing");
+    }
+
+    #[test]
+    fn the_smallest_tile_has_three_lines_of_eighteen_columns_to_read() {
+        // A letter of the app's font is a little wider than 0.6.
+        let ([least, _], (width, height)) = (READABLE, crate::stage::SMALLEST_TERMINAL);
+        let (wide, high) = (18.0 * least * 0.602, 3.0 * (least * ROW).ceil());
+        let around = 2.0 * (TILE_EDGE + 1.0);
+        assert!(wide <= width - around, "{wide}");
+        assert!(high <= height - around - crate::stage::LABEL_ROOM, "{high}");
     }
 
     #[test]

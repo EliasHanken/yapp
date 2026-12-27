@@ -105,10 +105,9 @@ impl Shell {
             MenuPlace::Window
             | MenuPlace::Author(..)
             | MenuPlace::ThreadAuthor
-            | MenuPlace::Stage(_)
-            | MenuPlace::Share(_) => self.channel,
-            MenuPlace::VoiceList(_) => self.client.voice_channel_of(user),
-            MenuPlace::Conversation(_) => None,
+            | MenuPlace::Stage(_) => self.channel,
+            MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => self.client.voice_channel_of(user),
+            MenuPlace::Conversation(_) | MenuPlace::Friend(_) => None,
         }?;
         let name = self.channel_in_words(channel)?;
         let mine = self.standing_in_workspace_of(channel)?;

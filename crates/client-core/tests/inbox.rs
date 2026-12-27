@@ -22,7 +22,7 @@ use yapp_protocol::inbox::InboxKind;
 use yapp_protocol::reports::{ReportReason, ResolveAction};
 use yapp_server::app::Config;
 
-const T: Duration = Duration::from_secs(15);
+const T: Duration = support::PATIENCE;
 
 async fn sent(c: &ClientHandle, key: ClientMessageId) -> MessageId {
     let id = || {

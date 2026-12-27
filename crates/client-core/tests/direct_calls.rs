@@ -15,7 +15,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, IncomingCall, RingEnd};
 use yapp_domain::{ChannelId, UserId};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(clients: &[&ClientHandle]) {
     let up = || async {

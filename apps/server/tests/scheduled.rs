@@ -41,6 +41,18 @@ fn in_ms(ms: i64) -> OffsetDateTime {
     OffsetDateTime::now_utc() + time::Duration::milliseconds(ms)
 }
 
+const HOUR: i64 = 3_600_000;
+
+/// As if `hours` had gone by for all that waits: a test does what it wants before a message is
+/// due in its own time, and then it's due at once.
+async fn hours_pass(pool: &PgPool, hours: i32) {
+    sqlx::query("UPDATE scheduled_messages SET send_at = send_at - make_interval(hours => $1)")
+        .bind(hours)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 fn rfc3339(at: OffsetDateTime) -> String {
     at.format(&time::format_description::well_known::Rfc3339)
         .unwrap()
@@ -133,7 +145,7 @@ async fn a_scheduled_message_is_its_authors_alone_until_it_goes_out(pool: PgPool
     let ch = c.s.a_general;
 
     let waiting = c
-        .scheduled(&alice, ch, "see you at nine", in_ms(1200))
+        .scheduled(&alice, ch, "see you at nine", in_ms(HOUR))
         .await;
     assert_eq!(waiting.body, "see you at nine");
     assert_eq!(waiting.channel_id, ch);
@@ -169,6 +181,7 @@ async fn a_scheduled_message_is_its_authors_alone_until_it_goes_out(pool: PgPool
     let r = c.cancel(&bob, waiting.id).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 
+    hours_pass(&c.pool, 2).await;
     // At its time it goes out as Alice's, as any message does, and leaves her list.
     let sent = next_matching(&mut bob_ws, "message.created", |f| match f {
         ServerFrame::MessageCreated { message } => Some(message),
@@ -306,7 +319,7 @@ async fn edits_and_cancels_apply_until_it_is_sent(pool: PgPool) {
     let mut alice_ws = c.gateway(&alice).await;
     let ch = c.s.a_general;
 
-    let dropped = c.scheduled(&bob, ch, "never mind", in_ms(800)).await;
+    let dropped = c.scheduled(&bob, ch, "never mind", in_ms(HOUR)).await;
     assert_eq!(
         c.cancel(&bob, dropped.id).await.status(),
         StatusCode::NO_CONTENT
@@ -316,12 +329,12 @@ async fn edits_and_cancels_apply_until_it_is_sent(pool: PgPool) {
         StatusCode::NOT_FOUND
     );
 
-    let moved = c.scheduled(&bob, ch, "first draft", in_ms(60_000)).await;
+    let moved = c.scheduled(&bob, ch, "first draft", in_ms(3 * HOUR)).await;
     let r = c
         .edit_scheduled(
             &bob,
             moved.id,
-            json!({"body": "final words", "send_at": rfc3339(in_ms(800)), "silent": true}),
+            json!({"body": "final words", "send_at": rfc3339(in_ms(HOUR)), "silent": true}),
         )
         .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -329,6 +342,8 @@ async fn edits_and_cancels_apply_until_it_is_sent(pool: PgPool) {
     assert_eq!(edited.body, "final words");
     assert!(edited.silent);
     assert_eq!(edited.id, moved.id);
+    // Past its new time, and not its old one.
+    hours_pass(&c.pool, 2).await;
 
     let sent = next_matching(&mut alice_ws, "message.created", |f| match f {
         ServerFrame::MessageCreated { message } => Some(message),
@@ -423,12 +438,13 @@ async fn losing_access_before_its_time_drops_it_and_tells_the_author(pool: PgPoo
     let mut alice_ws = c.gateway(&alice).await;
     let mut bob_ws = c.gateway(&bob).await;
     let ch = c.s.a_general;
-    let waiting = c.scheduled(&bob, ch, "from the past", in_ms(800)).await;
+    let waiting = c.scheduled(&bob, ch, "from the past", in_ms(HOUR)).await;
     sqlx::query("DELETE FROM memberships WHERE user_id = $1")
         .bind(c.s.bob.as_uuid())
         .execute(&c.pool)
         .await
         .unwrap();
+    hours_pass(&c.pool, 2).await;
 
     // Bob's devices learn it failed, and why; it waits in his list until he removes it.
     let failed = next_matching(&mut bob_ws, "scheduled.changed", |f| match f {
@@ -477,7 +493,9 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
     let c = Ctx::with_config(pool.clone(), quick()).await;
     let alice = c.login("alice").await;
     let ch = c.s.a_general;
-    let waiting = c.scheduled(&alice, ch, "while you slept", in_ms(400)).await;
+    let waiting = c
+        .scheduled(&alice, ch, "while you slept", in_ms(HOUR))
+        .await;
     // A send that committed but crashed before leaving the queue: the message exists
     // already, under the same key.
     let posted: MessageDto = c
@@ -492,7 +510,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
         .unwrap();
     sqlx::query(
         "INSERT INTO scheduled_messages (id, author_id, channel_id, client_message_id, body, send_at) \
-         VALUES (gen_random_uuid(), $1, $2, $3, 'half done', now() + interval '400 milliseconds')",
+         VALUES (gen_random_uuid(), $1, $2, $3, 'half done', now() + interval '1 hour')",
     )
     .bind(c.s.alice.as_uuid())
     .bind(ch.as_uuid())
@@ -502,7 +520,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
     .unwrap();
     let Ctx { srv, .. } = c;
     srv.shutdown().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    hours_pass(&pool, 2).await;
 
     let srv = spawn(
         AppState::with_config(server_pool(&pool), quick()),
@@ -588,10 +606,11 @@ async fn a_silent_message_says_so_to_everyone_reading_it(pool: PgPool) {
         .schedule(
             &alice,
             ch,
-            json!({"client_message_id": uuid::Uuid::now_v7(), "body": "later, quietly", "silent": true, "send_at": rfc3339(in_ms(500))}),
+            json!({"client_message_id": uuid::Uuid::now_v7(), "body": "later, quietly", "silent": true, "send_at": rfc3339(in_ms(HOUR))}),
         )
         .await;
     assert!(r.json::<ScheduledMessageDto>().await.unwrap().silent);
+    hours_pass(&c.pool, 2).await;
     let later = next_matching(&mut bob_ws, "message.created", |f| match f {
         ServerFrame::MessageCreated { message } if message.body == "later, quietly" => {
             Some(message)
@@ -609,11 +628,12 @@ async fn a_timed_out_authors_scheduled_message_fails_and_says_why(pool: PgPool) 
     let c = Ctx::with_config(pool, quick()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
-    let waiting = c.scheduled(&bob, ch, "after the break", in_ms(300)).await;
+    let waiting = c.scheduled(&bob, ch, "after the break", in_ms(HOUR)).await;
     assert_eq!(
         c.time_out(&alice, c.s.ws_a, c.s.bob, 60).await,
         StatusCode::NO_CONTENT
     );
+    hours_pass(&c.pool, 2).await;
     eventually(async || {
         c.mine(&bob).await.iter().any(|m| {
             m.id == waiting.id && m.failed.as_deref().is_some_and(|f| f.contains("timed out"))
@@ -634,38 +654,34 @@ async fn a_scheduled_message_waits_its_turn_under_slow_mode(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
-    assert_eq!(c.set_slow_mode(&alice, ch, 5).await, StatusCode::NO_CONTENT);
-    assert_eq!(c.say(&bob, ch, "first").await.status(), StatusCode::CREATED);
-    let waiting = c.scheduled(&bob, ch, "second", in_ms(200)).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(
-        c.history(&alice, ch)
-            .await
-            .iter()
-            .all(|m| m.body != "second")
+    let slow = 600;
+    assert_eq!(
+        c.set_slow_mode(&alice, ch, slow).await,
+        StatusCode::NO_CONTENT
     );
+    assert_eq!(c.say(&bob, ch, "first").await.status(), StatusCode::CREATED);
+    let waiting = c.scheduled(&bob, ch, "second", in_ms(HOUR)).await;
+    hours_pass(&c.pool, 2).await;
+    // Due again at its turn, not tried every round until then.
+    let its_turn = in_ms(i64::from(slow) * 1000 / 2);
+    let put_off = async || c.mine(&bob).await.iter().all(|m| m.send_at > its_turn);
+    eventually(put_off).await;
     let mine = c.mine(&bob).await;
     assert_eq!(mine.len(), 1, "still waiting");
     assert_eq!(mine[0].id, waiting.id);
     assert!(mine[0].failed.is_none(), "{mine:?}");
-    // Due again at its turn, not tried every round until then.
-    assert!(
-        mine[0].send_at > waiting.send_at + time::Duration::seconds(2),
-        "{mine:?}"
-    );
-    let sent = async {
-        while c
-            .history(&alice, ch)
-            .await
-            .iter()
-            .all(|m| m.body != "second")
-        {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    let sent = async || {
+        let history = c.history(&alice, ch).await;
+        history.iter().any(|m| m.body == "second")
     };
-    tokio::time::timeout(Duration::from_secs(8), sent)
+    assert!(!sent().await);
+    // Its turn comes.
+    sqlx::query("UPDATE slow_mode_posts SET posted_at = posted_at - interval '1 hour'")
+        .execute(&c.pool)
         .await
-        .expect("sent in its turn");
+        .unwrap();
+    hours_pass(&c.pool, 1).await;
+    eventually(sent).await;
     assert!(c.mine(&bob).await.is_empty());
 }
 
@@ -676,7 +692,7 @@ async fn a_scheduled_message_due_before_agreeing_to_the_rules_fails(pool: PgPool
     let c = Ctx::with_config(pool, quick()).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ch = c.s.a_general;
-    let waiting = c.scheduled(&bob, ch, "after the rules", in_ms(300)).await;
+    let waiting = c.scheduled(&bob, ch, "after the rules", in_ms(HOUR)).await;
     let r = c
         .put_json(
             &alice,
@@ -685,6 +701,7 @@ async fn a_scheduled_message_due_before_agreeing_to_the_rules_fails(pool: PgPool
         )
         .await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    hours_pass(&c.pool, 2).await;
     eventually(async || {
         c.mine(&bob)
             .await
@@ -698,4 +715,50 @@ async fn a_scheduled_message_due_before_agreeing_to_the_rules_fails(pool: PgPool
             .iter()
             .all(|m| m.body != "after the rules")
     );
+}
+
+/// Two changes at once: what the later one left is what an app is told last, though the list
+/// read for the first took longer.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_list_read_before_a_change_isnt_told_after_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let bob = c.login("bob").await;
+    let ch = c.s.a_general;
+    let mut ws = c.gateway(&bob).await;
+    // The first list read, with what it found, waits for as long as the test holds this lock.
+    for sql in [
+        "CREATE SEQUENCE lists",
+        "CREATE FUNCTION first_list_waits() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN \
+           IF current_query() LIKE '%ORDER BY send_at, id' AND nextval('lists') = 1 THEN \
+             PERFORM pg_advisory_xact_lock(1); END IF; RETURN true; END $$",
+        "ALTER TABLE scheduled_messages RENAME TO scheduled_kept",
+        "CREATE VIEW scheduled_messages AS SELECT * FROM scheduled_kept WHERE first_list_waits()",
+    ] {
+        sqlx::query(sql).execute(&c.pool).await.unwrap();
+    }
+    let mut held = c.pool.begin().await.unwrap();
+    let lock = sqlx::query("SELECT pg_advisory_xact_lock(1)");
+    lock.execute(&mut *held).await.unwrap();
+
+    let first = c.scheduled(&bob, ch, "never mind", in_ms(HOUR));
+    let then = async {
+        c.someone_waits().await;
+        let id = sqlx::query_scalar("SELECT id FROM scheduled_kept");
+        let id = ScheduledMessageId::from_uuid(id.fetch_one(&c.pool).await.unwrap());
+        assert_eq!(c.cancel(&bob, id).await.status(), StatusCode::NO_CONTENT);
+        held.commit().await.unwrap();
+    };
+    tokio::join!(first, then);
+    assert!(c.mine(&bob).await.is_empty());
+    let last = c.scheduled(&bob, ch, "this one", in_ms(HOUR)).await;
+
+    let mut told = Vec::new();
+    while told.last() != Some(&vec![last.id]) {
+        let list = next_matching(&mut ws, "scheduled.changed", |f| match f {
+            ServerFrame::ScheduledChanged(l) => Some(l.messages),
+            _ => None,
+        });
+        told.push(list.await.iter().map(|m| m.id).collect::<Vec<_>>());
+    }
+    assert_eq!(told, [vec![], vec![last.id]]);
 }

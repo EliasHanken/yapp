@@ -115,6 +115,11 @@ impl Shell {
         self.show_toast(line, None, cx);
     }
 
+    /// Whether the notice is there.
+    pub(crate) fn says_you_moved(&self) -> bool {
+        self.moved.showing.is_some()
+    }
+
     fn moved_notice_goes(&mut self, cx: &mut Context<Self>) {
         if let Some(showing) = self.moved.showing.take() {
             self.notification_of_move_over(showing.moved.to, cx);

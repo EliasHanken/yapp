@@ -179,7 +179,7 @@ pub async fn upload(
         let uploaded =
             registry::upload(&state.pool, session.user.id, app, official, &req.manifest).await?;
         // Where it's installed it may run on that version now, with other panels.
-        panels::tell_of(&state, Whose::App(app)).await;
+        super::changed(&state, Whose::App(app)).await;
         Ok(Json(uploaded))
     })
     .await
@@ -199,7 +199,7 @@ pub async fn update_app(
         let (updated, stopped_or_started) =
             registry::update(&state.pool, session.user.id, app, &change).await?;
         if stopped_or_started {
-            panels::tell_of(&state, Whose::App(app)).await;
+            super::changed(&state, Whose::App(app)).await;
         }
         Ok(Json(updated))
     })
@@ -227,7 +227,7 @@ pub async fn set_killed(
     require_instance_admin(&state, &session).await?;
     to_the_end(async move {
         if registry::set_killed(&state.pool, session.user.id, app, req.killed).await? {
-            panels::tell_of(&state, Whose::App(app)).await;
+            super::changed(&state, Whose::App(app)).await;
         }
         Ok(StatusCode::NO_CONTENT)
     })
@@ -288,7 +288,7 @@ pub async fn approve(
         let actor = session.user.id;
         let approved =
             installs::approve_upgrade(&state.pool, actor, installation, &approval).await?;
-        panels::tell_of(&state, Whose::Installation(installation)).await;
+        super::changed(&state, Whose::Installation(installation)).await;
         Ok(Json(approved))
     })
     .await
@@ -324,7 +324,7 @@ async fn set_enabled(
             installs::set_enabled(&state.pool, session.user.id, id, enabled).await?;
         if changed {
             state.members_changed(installation.workspace_id);
-            panels::tell_of(&state, Whose::Installation(id)).await;
+            super::changed(&state, Whose::Installation(id)).await;
         }
         Ok(Json(installation))
     })
@@ -343,8 +343,8 @@ pub async fn rotate_token(
         // The bot is kept out with whoever holds its token: it may be in other channels now.
         if let Some(workspace) = another_holder {
             state.members_changed(workspace);
-            panels::tell_of(&state, Whose::Installation(installation)).await;
         }
+        super::changed(&state, Whose::Installation(installation)).await;
         Ok(Json(BotTokenResponse { token }))
     })
     .await

@@ -23,7 +23,7 @@ impl Shell {
         if self.has_modal() || self.confirming.is_some() {
             return;
         }
-        if self.step_in_image_viewer(forward, window, cx) {
+        if self.step_in_image_viewer(forward, window, cx) || self.tab_brings_bar(window, cx) {
             return;
         }
         self.let_boxes_rest();
@@ -74,7 +74,7 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
         open(self, cx);
-        if !self.channel_covered(cx) && !self.writing_beside(window, cx) {
+        if !self.channel_covered() && !self.writing_beside(window, cx) {
             self.focus_composer(window, cx);
         }
     }
@@ -91,13 +91,33 @@ impl Shell {
     /// push-to-talk still work. Not to the message box, where a second Enter would send
     /// what's written there.
     pub(crate) fn keep_the_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_open(Layer::EnlargedShare, cx) {
-            // Something enlarged covers it: given back when that closes (`return_keys`).
-            self.keys_before_enlarged = window.focused(cx);
+        if self.over_picture.had_the_keys() {
+            // What lay on a picture went: they were only there meanwhile.
+            return window.focus(&self.focus, cx);
+        }
+        let had_them = window.focused(cx);
+        let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
+        let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
+        let chat = |keys| self.chat_unseen() && self.is_in_chat(keys, cx);
+        let chat = had_them.as_ref().is_some_and(chat);
+        if tile || chat || self.is_open(Layer::EnlargedShare, cx) {
+            // Something enlarged covers it, or was that tile: given back when that closes
+            // (`return_keys`).
+            self.keep_for_later(had_them, cx);
             window.focus(&self.focus, cx);
             return;
         }
         let held_it = window.focus_lost_restore_target(cx);
+        // A button of an edit that went once pressed: you're still in the edit.
+        if let Some(edit) = &self.editing
+            && held_it
+                .as_ref()
+                .is_some_and(|held| edit.around.contains(held))
+        {
+            // Once this draw is over: it wouldn't draw the text again to take letters.
+            let text = edit.input.focus_handle(cx);
+            return cx.defer_in(window, move |_, window, cx| window.focus(&text, cx));
+        }
         window.focus(&held_it.unwrap_or_else(|| self.focus.clone()), cx);
     }
 }

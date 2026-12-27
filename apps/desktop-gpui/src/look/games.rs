@@ -30,6 +30,7 @@ fn game(shell: &Shell, name: &str) -> Result<GameDto, String> {
         by_keyboard: true,
         size: 1,
         digest: yapp_domain::GameDigest::parse(&digest).map_err(|e| e.to_string())?,
+        program: None,
     };
     list.push(game.clone());
     shell.client.pretend_games(list);
@@ -61,6 +62,7 @@ pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<
                     kind: game.kind,
                 },
                 since: OffsetDateTime::now_utc() + time::Duration::seconds(seats.len() as i64),
+                table: None,
             });
         }
     }
