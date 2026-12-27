@@ -115,7 +115,9 @@ impl DocsPage {
         let chosen = self.cursor == Some(id);
         // Of a folder it's only what's in it that matters.
         let saved = (!folder).then(|| who_and_when(doc, now, &self.tz));
-        let about: Vec<String> = saved.into_iter().chain(line.holds_in_words()).collect();
+        let closed = doc.closed.then(|| "only some see it".to_owned());
+        let about = saved.into_iter().chain(line.holds_in_words());
+        let about: Vec<String> = about.chain(closed).collect();
         let says = match folder {
             true => format!("{title}. Folder, {}", about.join(", ")),
             false => format!("{title}. {}", about.join(", ")),
@@ -210,6 +212,9 @@ impl DocsPage {
             .child(arrow)
             .child(icon(glyph, t.layout.icon, c.muted).flex_none())
             .child(self.two_lines(doc.title.clone(), about.join(" · ")))
+            .when(doc.closed, |d| {
+                d.child(icon(Icon::PrivateChannel, 14.0, c.muted).flex_none())
+            })
             .children(more)
             .children(shown);
         self.kept_in_sight(row, chosen, window)

@@ -469,7 +469,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, DOCS_ACCESS];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

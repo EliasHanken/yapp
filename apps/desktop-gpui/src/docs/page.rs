@@ -22,6 +22,7 @@ use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
+use super::access::AccessTarget;
 use super::editor::{DocEditor, EditorEvent, Subject};
 use super::moving::Target;
 use super::naming::Naming;
@@ -54,6 +55,8 @@ pub(crate) enum DocsAsk {
     OpenLink(SharedString, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
     Delete(Box<DocSummaryDto>, usize),
+    /// Show who sees and changes it, then [`DocsPage::access_changed`].
+    Access(AccessTarget),
     /// Ask which of these it goes to, then [`DocsPage::move_to`].
     Move(Box<DocSummaryDto>, Vec<Target>),
     /// Ask for a name, then [`DocsPage::named`].

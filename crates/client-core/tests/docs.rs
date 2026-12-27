@@ -7,7 +7,8 @@ mod support;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ClientError, ConnectionState, DocSaved};
-use yapp_domain::DocKind;
+use yapp_domain::{DocChangers, DocKind};
+use yapp_protocol::docs::SetDocAccessRequest;
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) {
@@ -18,7 +19,7 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
             c.connection() == ConnectionState::Online
         });
         assert!(up.await);
-        assert!(c.server_has_docs() && c.server_has_doc_trees());
+        assert!(c.server_has_docs() && c.server_has_doc_trees() && c.server_has_doc_access());
     }
     let ws = env.s.ws_a;
     let raids = alice.new_doc_folder(ws, None, "Raids").await.unwrap();
@@ -61,4 +62,32 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
     assert!(untold.is_err(), "one is inside");
     alice.delete_doc(raids, 1).await.unwrap();
     assert!(bob.docs(ws).await.unwrap().docs.is_empty());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_closed_doc_is_gone_for_the_others(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let ws = env.s.ws_a;
+    let plans = alice.new_doc(ws, None, "Plans", "Friday").await.unwrap();
+    let plans = plans.summary.id;
+    assert_eq!(bob.docs(ws).await.unwrap().docs.len(), 1);
+    let now = alice.doc_access(plans).await.unwrap();
+    assert!(now.everyone);
+    let closed = SetDocAccessRequest {
+        from: now.version,
+        everyone: false,
+        roles: Vec::new(),
+        people: Vec::new(),
+        changers: DocChangers::AsAbove,
+        change_roles: Vec::new(),
+        change_people: Vec::new(),
+    };
+    let set = alice.set_doc_access(plans, &closed).await.unwrap();
+    assert!(!set.everyone && set.version > now.version);
+    assert!(bob.docs(ws).await.unwrap().docs.is_empty());
+    let read = bob.doc(plans).await;
+    assert!(matches!(read, Err(ClientError::NotFound)), "{read:?}");
+    let theirs = bob.doc_access(plans).await;
+    assert!(matches!(theirs, Err(ClientError::NotFound)), "{theirs:?}");
 }

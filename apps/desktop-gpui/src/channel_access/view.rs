@@ -407,7 +407,8 @@ impl AccessPage {
             let id = role.id;
             let flip = (on || !full)
                 .then(|| cx.listener(move |this, _, _, cx| this.change(|d| d.flip(what, id), cx)));
-            let chip = role_chip(what, role, on, &self.theme);
+            let key = what.map_or("see", ChannelUse::as_str);
+            let chip = role_chip(key, role, on, &self.theme);
             match flip {
                 Some(flip) => chip.on_click(flip),
                 None => chip.opacity(0.5).cursor_default(),
@@ -438,10 +439,9 @@ impl AccessPage {
     }
 }
 
-/// A role to list: ticked when it is.
-fn role_chip(what: Option<ChannelUse>, role: &RoleDto, on: bool, t: &Theme) -> Stateful<Div> {
+/// A role to list for `what`: ticked when it is.
+pub(crate) fn role_chip(what: &str, role: &RoleDto, on: bool, t: &Theme) -> Stateful<Div> {
     let c = t.colors;
-    let what = what.map_or("see", ChannelUse::as_str);
     div()
         .id(SharedString::from(format!("access-{what}-{}", role.id)))
         .role(Role::CheckBox)

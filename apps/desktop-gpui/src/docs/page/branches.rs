@@ -5,6 +5,7 @@ use gpui::{Context, Window};
 use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
+use super::super::access::AccessTarget;
 use super::super::editor::Subject;
 use super::super::moving::{self, Target};
 use super::super::naming::Naming;
@@ -22,6 +23,8 @@ pub(super) enum DocAction {
     Rename,
     /// Asks where to.
     Move,
+    /// Who sees and changes it.
+    Access,
     /// With what's in it (asks first).
     Delete,
 }
@@ -169,6 +172,10 @@ impl DocsPage {
         if take_out && self.client.server_has_doc_trees() {
             menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
         }
+        if self.may_set_access(doc) {
+            let access = MenuItem::new(Access, "Who can see it…").icon(Icon::PrivateChannel);
+            menu = menu.item(access);
+        }
         if take_out {
             let delete = MenuItem::new(Delete, "Delete").icon(Icon::Delete).danger();
             menu = menu.separator().item(delete);
@@ -195,10 +202,28 @@ impl DocsPage {
                 DocAction::NewFolder => cx.emit(DocsAsk::Name(Naming::Folder(inside))),
                 DocAction::Rename => cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc)))),
                 DocAction::Move => self.ask_where_to(doc, cx),
+                DocAction::Access => self.show_access(doc, cx),
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
             }
         }
         cx.notify();
+    }
+
+    /// You may say who sees and changes `doc`: whoever may change the workspace's settings,
+    /// which goes for the top of its docs, and the doc.
+    pub(super) fn may_set_access(&self, doc: &DocSummaryDto) -> bool {
+        let runs = self.may_write_in(doc.workspace_id);
+        self.client.server_has_doc_access() && runs && self.may_change(doc)
+    }
+
+    pub(super) fn show_access(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        let over = self.way_to(&doc).last().map(|over| over.title.clone());
+        cx.emit(DocsAsk::Access(AccessTarget { doc, over }));
+    }
+
+    /// Who sees or changes something in `workspace` was set.
+    pub(crate) fn access_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        self.reload(workspace, cx);
     }
 
     fn ask_where_to(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {

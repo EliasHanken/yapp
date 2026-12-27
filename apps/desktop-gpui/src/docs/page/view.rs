@@ -115,6 +115,17 @@ impl DocsPage {
                         .debug_selector(|| "docs-history".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| this.open_history(cx))),
                 )
+                .when(self.may_set_access(&inside.about), |d| {
+                    let about = inside.about.clone();
+                    d.child(
+                        IconButton::new("docs-access", Icon::PrivateChannel, "Who can see it")
+                            .build(&t)
+                            .debug_selector(|| "docs-access".to_owned())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_access(about.clone(), cx)
+                            })),
+                    )
+                })
                 .when(may_write && read, |d| {
                     d.child(
                         button("docs-edit", Icon::Edit, "Edit")
@@ -323,7 +334,10 @@ impl DocsPage {
         });
         let about = &text.doc.summary;
         let saved = who_and_when(about, OffsetDateTime::now_utc(), &self.tz);
-        let under = format!("Saved by {saved}");
+        let under = match about.closed {
+            true => format!("Saved by {saved} · Only some see it"),
+            false => format!("Saved by {saved}"),
+        };
         let words = match text.reader.is_empty() {
             true => div()
                 .text_color(c.muted)

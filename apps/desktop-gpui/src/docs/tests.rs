@@ -7,15 +7,17 @@ use std::sync::{Arc, Mutex};
 use gpui::{Modifiers, TestAppContext};
 use serde::Serialize;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelKind, DocId, DocKind, WorkspaceId};
+use yapp_domain::{ChannelKind, DocChangers, DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
-    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
-    SaveDocRequest,
+    DocAccessResponse, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
+    NewDocRequest, SaveDocRequest, SetDocAccessRequest,
 };
-use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail};
+use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse};
+use yapp_protocol::roles::ListRolesResponse;
 
 use crate::a11y_tree;
 use crate::form::testing::{Asked, client_served, run_jobs_until};
+use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::rooms::shell_tests::{Opened, channel, two_workspaces};
 use crate::shell::Shell;
 use crate::shell_fixture::person;
@@ -28,6 +30,8 @@ struct Kept {
     may_write: bool,
     /// It doesn't answer as it should.
     broken: bool,
+    /// Who sees and changes a doc, once that's been set.
+    access: Option<SetDocAccessRequest>,
 }
 
 fn json(status: u16, body: &impl Serialize) -> (u16, String) {
@@ -55,6 +59,23 @@ fn version(of: &DocDto, version: u32, by: &str, title: String, text: String) -> 
             ..of.summary.clone()
         },
         text,
+    }
+}
+
+/// Who sees and changes a doc, once set as `set`.
+fn told_access(set: Option<&SetDocAccessRequest>) -> DocAccessResponse {
+    let someone = |id: &yapp_domain::UserId| yapp_protocol::http::UserDto {
+        id: *id,
+        ..person("Tom")
+    };
+    DocAccessResponse {
+        version: set.map_or(1, |s| s.from + 1),
+        everyone: set.is_none_or(|s| s.everyone),
+        roles: set.map_or(Vec::new(), |s| s.roles.clone()),
+        people: set.map_or(Vec::new(), |s| s.people.iter().map(someone).collect()),
+        changers: set.map_or(DocChangers::AsAbove, |s| s.changers),
+        change_roles: set.map_or(Vec::new(), |s| s.change_roles.clone()),
+        change_people: Vec::new(),
     }
 }
 
@@ -124,6 +145,15 @@ impl Kept {
             let may_write = self.may_write;
             return json(200, &DocsResponse { docs, may_write });
         }
+        if let ["workspaces", _, listed] = parts[..] {
+            let raiders = a_role("Raiders", &[]);
+            let roles = built_ins().into_iter().chain([raiders]).collect();
+            let members = vec![a_member("Tom", yapp_domain::Role::Member, &[])];
+            return match listed {
+                "roles" => json(200, &ListRolesResponse { roles }),
+                _ => json(200, &ListMembersResponse { members }),
+            };
+        }
         let ["docs", id, rest @ ..] = &parts[..] else {
             return refused(404, ErrorCode::NotFound);
         };
@@ -144,6 +174,15 @@ impl Kept {
                     200,
                     versions.iter().find(|d| d.summary.version == n).unwrap(),
                 )
+            }
+            ("GET", ["access"]) => json(200, &told_access(self.access.as_ref())),
+            ("PUT", ["access"]) => {
+                let set: SetDocAccessRequest = serde_json::from_str(&asked.body).unwrap();
+                for version in &mut self.docs[at] {
+                    version.summary.closed = !set.everyone;
+                }
+                self.access = Some(set);
+                json(200, &told_access(self.access.as_ref()))
             }
             ("PUT", ["place"]) => {
                 let to: MoveDocRequest = serde_json::from_str(&asked.body).unwrap();
@@ -689,4 +728,54 @@ fn a_page_is_moved_to_a_place_found_by_typing(cx: &mut TestAppContext) {
         kept.docs[0][0].summary.parent,
         Some(kept.docs[3][0].summary.id)
     );
+}
+
+#[gpui::test]
+fn a_page_is_closed_to_all_but_a_role_and_someone_added(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.shell(|s, _, _| {
+        let ws = s.workspaces[1].id;
+        let me = yapp_domain::Standing::built_in(yapp_domain::Role::Owner);
+        s.client.pretend_all_to_run(ws, me)
+    });
+    f.at_docs();
+    f.keys("down right down shift-f10 up up enter");
+    assert!(
+        f.has("Dialog", "Who can see and change Bosses"),
+        "{:#?}",
+        f.named()
+    );
+    f.sees("RadioButton", "Everyone who sees Raids");
+    assert!(f.has("RadioButton", "As what it’s in"));
+    assert!(
+        !f.has("CheckBox", "Raiders"),
+        "only once it isn't for everyone"
+    );
+    f.click("doc-access-see-some");
+    f.click("doc-access-see-Raiders");
+    f.click("doc-access-change-everyone");
+    f.click("doc-access-save");
+    f.sees(
+        "TreeItem",
+        "Bosses. Ada, just now, 1 inside, only some see it",
+    );
+    let kept = f.kept.lock().unwrap();
+    let set = kept.access.as_ref().unwrap();
+    assert!(!set.everyone && set.roles.len() == 1 && set.from == 1);
+    assert_eq!(set.changers, DocChangers::Everyone);
+}
+
+#[gpui::test]
+fn who_sees_a_doc_is_offered_only_to_those_who_may_set_it(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    assert!(f.has("Button", "Who can see it"));
+    f.shell(|s, _, cx| {
+        s.client.pretend_docs(false);
+        cx.notify();
+    });
+    f.keys("escape");
+    f.click("doc-House rules");
+    f.sees("Heading", "Be kind");
+    assert!(!f.has("Button", "Who can see it"), "an older server");
 }

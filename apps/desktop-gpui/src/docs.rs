@@ -2,13 +2,14 @@
 //! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them as the tree
 //! they stand in ([`tree`]), shows one ([`reader`], from the blocks of [`markdown`]) with its
 //! history, and has the editor ([`editor`]). The shell opens links, names folders ([`naming`]),
-//! asks where one goes ([`moving`]) and before something is lost.
+//! asks where one goes ([`moving`]), who sees it ([`access`]) and before something is lost.
 //!
 //! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
 //! the page aside with what's being written in it, until you're back.
 //!
 //! On a server without docs none of it shows.
 
+mod access;
 mod editor;
 mod markdown;
 mod moving;
@@ -28,6 +29,8 @@ use time::OffsetDateTime;
 use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
+#[cfg(test)]
+pub(crate) use self::access::pretend_access;
 pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
 pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
 #[cfg(test)]
@@ -192,6 +195,7 @@ impl Shell {
                 self.ask(sure, window, cx);
             }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),
+            DocsAsk::Access(target) => self.open_doc_access(target.clone(), page, window, cx),
             DocsAsk::Move(doc, targets) => {
                 self.move_doc((**doc).clone(), targets.clone(), page, window, cx)
             }

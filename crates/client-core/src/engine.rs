@@ -17,9 +17,9 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_TREE,
-    EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_TOGETHER, INBOX, LINK_CARDS,
-    LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
+    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
+    DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_TOGETHER, INBOX,
+    LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
     PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
     THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES,
     VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
@@ -172,6 +172,8 @@ pub(crate) struct Shared {
     pub(crate) server_docs: std::sync::atomic::AtomicBool,
     /// Whether they stand in a tree (`docs.tree.v1`).
     pub(crate) server_doc_trees: std::sync::atomic::AtomicBool,
+    /// Whether each says who sees and changes it (`docs.access.v1`).
+    pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
@@ -688,6 +690,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_docs.store(
                 ready.features.iter().any(|f| f == DOCS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_doc_access.store(
+                ready.features.iter().any(|f| f == DOCS_ACCESS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_doc_trees.store(

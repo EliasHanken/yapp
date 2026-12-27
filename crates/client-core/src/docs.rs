@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
-    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
-    SaveDocRequest,
+    DocAccessResponse, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
+    NewDocRequest, SaveDocRequest, SetDocAccessRequest,
 };
 use yapp_protocol::http::ErrorCode;
 
@@ -36,12 +36,18 @@ impl ClientHandle {
         self.shared.server_doc_trees.load(Ordering::Relaxed)
     }
 
-    /// Pretend the server has docs, and whether in a tree, for an app's tests with an offline
-    /// client.
+    /// Whether each doc there says who sees and changes it (`docs.access.v1`).
+    pub fn server_has_doc_access(&self) -> bool {
+        self.shared.server_doc_access.load(Ordering::Relaxed)
+    }
+
+    /// Pretend the server has docs, and whether in a tree and with who sees them, for an app's
+    /// tests with an offline client.
     #[cfg(feature = "testing")]
     pub fn pretend_docs(&self, in_a_tree: bool) {
         self.shared.server_docs.store(true, Ordering::Relaxed);
         (self.shared.server_doc_trees).store(in_a_tree, Ordering::Relaxed);
+        (self.shared.server_doc_access).store(in_a_tree, Ordering::Relaxed);
     }
 
     /// `workspace`'s docs by title, without their texts, and whether you may write them.
@@ -156,5 +162,22 @@ impl ClientHandle {
         let told = [("inside", inside.to_string())];
         let sent = self.shared.api.send_query(Method::DELETE, &path, &told);
         Ok(sent.await?)
+    }
+
+    /// Who sees and who changes `doc`, as it says itself; for those who may set it.
+    pub async fn doc_access(&self, doc: DocId) -> Result<DocAccessResponse, ClientError> {
+        let path = format!("/v1/docs/{doc}/access");
+        Ok(self.shared.api.get_json(&path).await?)
+    }
+
+    /// Set that. What holds then: you're in it, whoever you named.
+    pub async fn set_doc_access(
+        &self,
+        doc: DocId,
+        to: &SetDocAccessRequest,
+    ) -> Result<DocAccessResponse, ClientError> {
+        let path = format!("/v1/docs/{doc}/access");
+        let set = self.shared.api.send_json(Method::PUT, &path, to).await?;
+        Ok(set.json().await.map_err(transport)?)
     }
 }

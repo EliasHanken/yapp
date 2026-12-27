@@ -129,6 +129,7 @@ pub(crate) enum ModalKind {
     SectionName,
     DocName,
     MoveDoc,
+    DocAccess,
     EventForm,
 }
 
