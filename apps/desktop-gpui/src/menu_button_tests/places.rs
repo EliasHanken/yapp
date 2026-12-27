@@ -81,6 +81,8 @@ fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
         s.focus_composer(window, cx);
     });
     o.cx.simulate_input("half a thought");
+    // What's read late moves the messages by a few pixels, and a press meets nothing then.
+    o.run_jobs();
     (o, section)
 }
 
