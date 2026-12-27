@@ -17,8 +17,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -26,6 +26,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use uuid::Uuid;
@@ -276,28 +277,41 @@ impl Load {
         let counts = self.counts.clone();
         tokio::spawn(async move {
             let (mut to, mut from) = ws.split();
-            let mut news: HashMap<ProgramTableId, BTreeMap<u8, Value>> = HashMap::new();
-            let mut every = tokio::time::interval(GATHERS);
-            loop {
-                tokio::select! {
-                    frame = from.next() => {
-                        let Some(Ok(frame)) = frame else { break };
-                        let Message::Text(text) = frame else { continue };
-                        for line in text.split('\n') {
-                            if let Ok(ProgramHears::Say { table, from, m }) = serde_json::from_str(line) {
-                                news.entry(table).or_default().insert(from, m);
-                                counts.add(&counts.told, 1);
-                            }
-                        }
-                    }
-                    _ = every.tick() => {
-                        for (table, m) in news.drain() {
-                            let now = ProgramSays::Now { table, m };
-                            let now = serde_json::to_string(&now).unwrap();
-                            let _ = to.send(Message::text(now)).await;
+            // Where everybody was last. It goes on hearing while it waits to be heard, or it
+            // would be cut off once it says more than it may.
+            let news: Mutex<HashMap<ProgramTableId, BTreeMap<u8, Value>>> = Mutex::default();
+            let hears = async {
+                while let Some(Ok(frame)) = from.next().await {
+                    let Message::Text(text) = frame else { continue };
+                    for line in text.split('\n') {
+                        if let Ok(ProgramHears::Say { table, from, m }) = serde_json::from_str(line)
+                        {
+                            let mut news = news.lock().unwrap();
+                            news.entry(table).or_default().insert(from, m);
+                            counts.add(&counts.told, 1);
                         }
                     }
                 }
+            };
+            let says = async {
+                let mut every = tokio::time::interval(GATHERS);
+                every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                loop {
+                    every.tick().await;
+                    let tables: Vec<_> = news.lock().unwrap().keys().copied().collect();
+                    for table in tables {
+                        let m = news.lock().unwrap().remove(&table);
+                        let now = ProgramSays::Now { table, m };
+                        let now = serde_json::to_string(&now).unwrap();
+                        if to.send(Message::text(now)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                () = hears => {}
+                () = says => {}
             }
             counts.closed.fetch_add(1, Relaxed);
         });
