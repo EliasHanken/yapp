@@ -301,6 +301,9 @@ mod trial {
         fn words(&self) -> String {
             let in_words = |said| match said {
                 Said::Unheard(Some(Unheard::OutputOff)) => "; says the Mac's sound is off".into(),
+                Said::Unheard(Some(Unheard::OnlyByYou)) => {
+                    "; says the Mac's sound is off, and it's heard".into()
+                }
                 Said::Unheard(Some(Unheard::NothingComes)) => {
                     "; says macOS may not allow it".into()
                 }

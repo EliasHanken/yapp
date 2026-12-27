@@ -54,11 +54,13 @@ pub(crate) fn why_not(client: &ClientHandle) -> Option<String> {
     }
 }
 
-/// Why the others don't hear the sound you share, on the sign and in its menu.
+/// Why the others don't hear the sound you share, or that they do though you don't: on the
+/// sign and in its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Trouble {
     CantSpeak,
     OutputOff,
+    OnlyByYou,
     NothingComes,
 }
 
@@ -74,6 +76,7 @@ impl Trouble {
         match (silenced, unheard) {
             (true, _) => Some(Trouble::CantSpeak),
             (_, Some(Unheard::OutputOff)) => Some(Trouble::OutputOff),
+            (_, Some(Unheard::OnlyByYou)) => Some(Trouble::OnlyByYou),
             (_, Some(Unheard::NothingComes)) => Some(Trouble::NothingComes),
             (false, None) => None,
         }
@@ -83,7 +86,8 @@ impl Trouble {
     pub(crate) fn short(self) -> &'static str {
         match self {
             Trouble::CantSpeak => "Its sound isn't sent while you can't speak here.",
-            Trouble::OutputOff => "The others hear nothing: this computer's sound is off.",
+            Trouble::OutputOff => "The others hear nothing now: this computer's sound is off.",
+            Trouble::OnlyByYou => "Your Mac is muted, but others still hear it.",
             Trouble::NothingComes => "The others may hear nothing of it.",
         }
     }
@@ -95,8 +99,12 @@ impl Trouble {
                 "Its sound isn't sent while you can't speak here. It comes back when you can."
             }
             Trouble::OutputOff => {
-                "The others hear nothing: this computer's sound is off or all the way down, and \
-                 the program's goes silent with it. Turn it up to be heard."
+                "The others hear nothing now, and this computer's sound is off or all the way down. \
+                 Turn it up to be heard. They may hear it all the same later on. Only Stop ends it."
+            }
+            Trouble::OnlyByYou => {
+                "Your Mac is muted or turned all the way down, but others still hear the program. \
+                 Only Stop ends it."
             }
             Trouble::NothingComes => {
                 "The others may hear nothing of it. YAPP may not be allowed to record sound: \
@@ -307,6 +315,14 @@ mod tests {
             said(&OnlySound::Starting(player()), failed()).as_deref(),
             Some("Couldn't share the sound of Player: it went quiet")
         );
+    }
+
+    /// Where the sound goes to a screen, for one, the others may go on hearing it.
+    #[test]
+    fn a_silent_mac_isnt_said_to_keep_it_from_the_others() {
+        let whole = Trouble::OutputOff.whole();
+        assert!(whole.contains("may") && whole.contains("Only Stop ends it."));
+        assert!(Trouble::OutputOff.short().contains("now"));
     }
 
     #[test]

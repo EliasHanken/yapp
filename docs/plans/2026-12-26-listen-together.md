@@ -63,7 +63,7 @@ Not listening           Listening               The sharer's own tile
 Side bar, on the call's card, wherever you are in YAPP
  others   ♪ Ada shares Spotify            [Listen]
           Others see that you listen
-          ♪ Ada's Spotify       (volume)  [Stop listening]
+          ♪ Ada's Spotify       (volume)  [Stop]
           You and Bo are listening
 At the top of YAPP, the one line for all you share
  Ada      Sharing the sound of Spotify    Bo and Mira are listening   (i) [Stop sharing]
@@ -180,9 +180,10 @@ to the room; the room's voices step back 6 dB, as side talk decided, when someon
 | **Linux** | None: listening works, sharing doesn't yet | | PipeWire, slice 6 of the share-sound plan |
 
 **Mac: Core Audio taps, not the system's picker (#712). Decided by the founder on 26 December 2026,** after two trials that
-day on macOS 27.0.1, each by one person with one player; nothing was kept or sent.
+day on macOS 27.0.1, each by one person with one player; nothing was kept or sent. Trial 4 on 27 December did the same with our own
+capture (`scripts/program-sound-trial.sh`).
 
-| | The system's picker (ScreenCaptureKit), trial 1 | [Core Audio taps][taps], trial 2 |
+| | The system's picker (ScreenCaptureKit), trial 1 | [Core Audio taps][taps], trials 2 and 4 |
 |---|---|---|
 | From | macOS 15.2: before, nothing says which app was picked | macOS 14.2 by [the header and the sample][taps]. We promise 14.4, which [a much used example][audiocap] names |
 | A player without an open window | Not in the list; its window had to be opened | Listed and heard: a program is chosen, not a window |
@@ -190,13 +191,18 @@ day on macOS 27.0.1, each by one person with one player; nothing was kept or sen
 | Refused | | Not tried. Documented: no error, only silence, and [no public way to ask][audiocap] |
 | What the sharer sees | A sign on the player's window too. It looked as if the screen was shared | No sign was seen, and it didn't look like sharing the screen. Apple describes a [purple dot][dots]. So our own line has to say it |
 | Still heard by the sharer | Yes | Yes |
-| Mac muted | **Silent for the others** (-90 dB, -7 dB before and after) | **Silent too** (-90 dB, -23 dB before and after) |
-| Volume turned down | Not tried | Not tried: trial 4, `scripts/program-sound-trial.sh`, which also has another program play meanwhile, and starts the player again |
+| Mac muted | **Silent for the others** (-90 dB, -7 dB before and after) | **Not the same each time.** Trial 2: silent (-90 dB, -23 dB before and after). Trial 4, on the MacBook's own speakers: silent for the person, and as loud as before in the capture (-45 dB). So others can go on hearing it. Why trial 2 was silent isn't known; its tap and device were made differently |
+| Volume turned down | Not tried | Trial 4: no difference for the others (-42 dB as usual, -44 dB turned down, -45 dB after) |
+| Another program plays | Not tried | Trial 4: nothing of it is heard, with the player paused |
 | Window closed, music on | -90 dB, but the player may have been quit at that step: **not known** | Goes on, as loud (-23 dB) |
-| Player quit | The stream didn't end by itself | Silent, and the Mac's sound no longer knows the program: so we can tell |
+| Player quit | The stream didn't end by itself | Silent, and the Mac's sound no longer knows the program: so we can tell. Trial 4: the capture ended by itself, and heard nothing of the player once it was started again |
 
-**Why taps, though both go silent with the Mac:** they need no open window and don't look like sharing the screen. That others
-hear nothing while the sharer's Mac is muted is accepted. There is no workaround, only a line to the sharer.
+**Why taps:** they need no open window and don't look like sharing the screen.
+
+**Muting the Mac is no way to stop.** While it's muted others can go on hearing the program, on its own speakers too. Stop is
+what ends it, and the line at the top says so while it's muted: that others still hear it, or, if nothing comes, that they hear
+nothing now. The Mac's volume changes nothing for the others. The player's own does (Spotify at about 2/5 gave -42 dB, which is
+faint, against -23 dB in trial 2), and the dialog says so.
 The sound of a screen or window share stays as it is, with the picker.
 
 **Which program, without looking at all that runs:** only when you open the list, the Mac is asked which programs have a
@@ -214,7 +220,10 @@ tell which are that program's own: a browser starts new ones as it plays.
   that isn't possible. New processes of the program are found by where they lie.
 
 **What the sharer is told**, besides that it's on (`OnlySound::On`, `unheard`):
-- **The Mac's sound is off** (`Unheard::OutputOff`): muted or all the way down, and nothing came for a second.
+- **The Mac's sound is off** (`Unheard::OutputOff`): muted or all the way down, and nothing came for a
+  second. It says too that only Stop ends it.
+- **You don't hear it, the others do** (`Unheard::OnlyByYou`): muted or all the way down, and sound still came a second after
+  that. "Your Mac is muted, but others still hear it."
 - **Nothing comes** (`Unheard::NothingComes`): the program has a sound on and so has the Mac, and in five seconds nothing was
   heard, nor ever since you began. Most likely YAPP isn't allowed: "allow it in System Settings". It's a guess, as a program can
   play silence, so it's worded as one. Once anything was heard it's not said any more.
@@ -349,7 +358,7 @@ the quieting's numbers, tried by the founder and a friend with real music and re
 shares; ⇧⌘L only listens.
 
 **Decided after the trials** (founder, 2026-12-26): the Mac's sound comes from Core Audio taps, not from the system's picker,
-and while the sharer's Mac is muted the others hear nothing (section 4).
+and it's neither sure nor promised that the others hear nothing while the sharer's Mac is muted (section 4).
 
 [smtc]: https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmanager
 [sessions]: https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nn-audiopolicy-iaudiosessionmanager2

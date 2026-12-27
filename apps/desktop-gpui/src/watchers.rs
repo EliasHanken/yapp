@@ -8,9 +8,9 @@
 //! back yet: then that comes first, before the names there are.
 
 use gpui::{
-    Anchor, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored,
-    deferred, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{UserId, only_whats_drawn};
 use yapp_protocol::http::UserDto;
@@ -324,10 +324,15 @@ pub(crate) fn render_beside(
     Some(sign.into_any_element())
 }
 
-/// `words` by the tile of `size` that this is put into, while the keys are on that: over its
+/// `words` by the tile of `size` that this is put into, while the keys are on that (`tile`): over its
 /// label, or above it where it has none. They lie over what's around the tile, so they're
 /// whole however small it is.
-pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme) -> AnyElement {
+pub(crate) fn render_while_it_has_keys(
+    words: String,
+    tile: Option<FocusHandle>,
+    size: TileSize,
+    t: &Theme,
+) -> AnyElement {
     let up = match size.detail() {
         Detail::Sign => size.height + 4.0,
         Detail::Label | Detail::All => OVER_THE_LABEL,
@@ -338,6 +343,7 @@ pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme)
         .bottom(px(up))
         .child(WordsByKeys {
             words: words.into(),
+            tile,
             theme: *t,
         })
         .into_any_element()
@@ -347,13 +353,16 @@ pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme)
 #[derive(IntoElement)]
 struct WordsByKeys {
     words: SharedString,
+    /// What has the keys while they're on the tile.
+    tile: Option<FocusHandle>,
     theme: Theme,
 }
 
 impl RenderOnce for WordsByKeys {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         // A press leaves the keys on the tile, and these would stay in the way.
-        if !window.last_input_was_keyboard() {
+        let on_it = self.tile.is_some_and(|tile| tile.is_focused(window));
+        if !on_it || !window.last_input_was_keyboard() {
             return div().into_any_element();
         }
         let t = self.theme;
@@ -366,15 +375,7 @@ impl RenderOnce for WordsByKeys {
             .text_size(px(t.size.caption))
             .text_color(t.colors.toast_text)
             .child(self.words);
-        let shown = div()
-            .id("words-by-keys")
-            // Only so that it knows of the keys on the tile around it.
-            .focusable()
-            .tab_stop(false)
-            .max_w(px(WIDEST))
-            .invisible()
-            .in_focus(|s| s.visible())
-            .child(words);
+        let shown = div().max_w(px(WIDEST)).child(words);
         let by_the_tile = anchored()
             .anchor(Anchor::BottomLeft)
             .snap_to_window_with_margin(MARGIN)

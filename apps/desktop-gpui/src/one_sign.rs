@@ -408,9 +408,9 @@ impl Shell {
             .gap(Theme::space(2))
             .child(
                 div()
-                    // Gives way before who may hear it unasked: what it's of is beside it too.
+                    // Gives way before what may not be as you think: who hears it.
                     .min_w(px(60.0))
-                    .flex_shrink(1e2)
+                    .flex_shrink(1e4)
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(line.clone()),
@@ -422,7 +422,7 @@ impl Shell {
                     .role(Role::Status)
                     .aria_label(trouble.short())
                     .min_w_0()
-                    .flex_shrink(1e4)
+                    .flex_shrink(1e2)
                     .truncate()
                     .text_color(c.warning)
                     .child(trouble.short())

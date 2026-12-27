@@ -57,11 +57,14 @@ pub enum OnlySoundSupport {
 }
 
 /// Why the others hear nothing of a sound that is captured, as far as the system lets us
-/// tell.
+/// tell; or that they do though you don't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unheard {
-    /// This computer's own sound is off, and the program's goes silent with it (macOS).
+    /// This computer's own sound is off, and nothing of the program's comes (macOS).
     OutputOff,
+    /// This computer's own sound is off, and the program's comes all the same: you hear
+    /// nothing, and the others do.
+    OnlyByYou,
     /// The program plays and the computer's sound is on, yet nothing has come so far. Most
     /// likely the person, or whoever runs their computer, doesn't allow this app to record
     /// sound: macOS doesn't say so, and lets it change in System Settings alone. The program

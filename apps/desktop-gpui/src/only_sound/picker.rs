@@ -28,7 +28,9 @@ const NAMELESS: &str = "A program without a name";
 const NOT_HERE: &str = "Not here? Start playing in it, then look again.";
 /// Of macOS, where it can't be told whose sound it is that comes from a part any app may use,
 /// as Safari's pages, or from a program that isn't an app.
-const NEVER: &str = "Safari can't be shared, nor can some players that aren't apps.";
+const NEVER: &str = "Safari can't be shared.";
+/// Of macOS too: turning the computer down changes nothing for the others.
+const HOW_LOUD: &str = "How loud others hear it is set in the player, not with your Mac's volume.";
 /// Said while the server hasn't told who is there, or some may not be back after a restart.
 const NOT_KNOWN: &str =
     "It isn't known yet who is in the call. Someone's old app may play it unasked.";
@@ -305,6 +307,7 @@ impl SoundPickerDialog {
         says.extend(self.old_apps().who_cant_say());
         says.extend((!self.all_known()).then(|| NOT_KNOWN.to_owned()));
         says.push("Use headphones, or others may hear it twice.".to_owned());
+        says.extend(cfg!(target_os = "macos").then(|| HOW_LOUD.to_owned()));
         if let Some(before) = self.client.only_sound().of() {
             says.push(format!("It takes the place of {}.", named(before)));
         }
@@ -405,9 +408,9 @@ impl Render for SoundPickerDialog {
                         .flex_wrap()
                         .gap(Theme::space(2))
                         .child(NOT_HERE)
+                        .when(cfg!(target_os = "macos"), |d| d.child(NEVER))
                         .child(again),
                 )
-                .when(cfg!(target_os = "macos"), |d| d.child(NEVER))
         });
         let before = self.before_you_do();
         let before = (!before.is_empty()).then(|| {

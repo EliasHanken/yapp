@@ -282,7 +282,10 @@ impl Shell {
             .overflow_hidden()
             .bg(t.colors.rail);
         let label = (detail != Detail::Sign).then(|| self.render_shared_label(tile, size));
-        let by_keys = (tile.described()).map(|words| render_while_it_has_keys(words, size, &t));
+        let by_keys = (tile.described()).map(|words| {
+            let keys = self.stage_look.keys_of(tile.id);
+            render_while_it_has_keys(words, keys, size, &t)
+        });
         // Opened, its buttons have hints of their own, and its label says who watches.
         let hint = tile.described().filter(|_| tile.shown == Shown::Closed);
         self.pressed(frame, tile, size, cx)

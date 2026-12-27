@@ -392,6 +392,34 @@ fn what_says_it_on_a_tile_leaves_the_face_free(cx: &mut TestAppContext) {
     assert_eq!(seen, [true; 2], "both kinds were drawn");
 }
 
+/// The keys may be on what holds every tile, as after a dialog closed.
+#[gpui::test]
+fn only_the_tile_that_has_the_keys_says_who_listens(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let (ada, bo) = (c.ada, c.bo);
+    c.share(&[(ada, "Player", &[bo])], &[]);
+    c.o.press("tab");
+    c.o.keys_to_tile(TileId::Person(ada));
+    assert!(c.drawn("words-by-keys".into()));
+    c.o.keys_to_tile(TileId::Person(bo));
+    assert!(!c.drawn("words-by-keys".into()), "on another");
+    c.o.shell(|s, window, cx| window.focus(&s.focus.clone(), cx));
+    assert!(!c.drawn("words-by-keys".into()), "around them all");
+}
+
+#[gpui::test]
+fn what_you_hear_keeps_its_name_in_the_side_bar(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    c.share(&[(ada, "Player", &[])], &[]);
+    c.click(format!("line-listen-{ada}"), MouseButton::Left);
+    assert!(c.says("Stop listening to Ada's Player"));
+    let button = c.o.cx.debug_bounds(format!("line-listen-{ada}").leak());
+    let line = c.o.cx.debug_bounds(format!("sharer-{ada}").leak());
+    let (button, line) = (button.expect("Stop"), line.expect("the line"));
+    assert!(button.size.width < line.size.width * 0.3, "{button:?}");
+}
+
 #[gpui::test]
 fn who_sees_it_has_the_whole_width_of_the_side_bar(cx: &mut TestAppContext) {
     let mut c = call(cx);

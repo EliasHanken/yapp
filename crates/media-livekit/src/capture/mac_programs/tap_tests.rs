@@ -404,7 +404,8 @@ fn it_follows_the_output_to_another_device_and_rate() {
     }));
     scene.passes(5.0, Some(&LOUD));
     assert_eq!(scene.mac.done(), [""; 0]);
-    assert_eq!(scene.said(), [], "and it's heard all the same");
+    let by_others = Said::Unheard(Some(Unheard::OnlyByYou));
+    assert_eq!(scene.said(), [by_others], "it's heard all the same");
 }
 
 #[test]
@@ -491,6 +492,31 @@ fn the_computers_sound_is_off_and_on_again() {
     assert_eq!(scene.said(), [], "said once");
     scene.mac.plays_on(Some(SPEAKERS));
     scene.passes(0.5, Some(&SILENT));
+    assert_eq!(scene.said(), [Said::Unheard(None)]);
+}
+
+/// A muted Mac can give the program's sound all the same: whoever muted it hears nothing, and
+/// may think that nobody does.
+#[test]
+fn the_computers_sound_is_off_and_it_comes_all_the_same() {
+    let mut scene = Scene::new();
+    let off = Output {
+        off: true,
+        ..SPEAKERS
+    };
+    scene.passes(5.0, Some(&LOUD));
+    scene.mac.plays_on(Some(off));
+    scene.passes(0.5, Some(&LOUD));
+    assert_eq!(scene.said(), [], "it may only be on its way out");
+    scene.passes(2.0, Some(&LOUD));
+    let by_others = Said::Unheard(Some(Unheard::OnlyByYou));
+    assert_eq!(scene.said(), [by_others.clone()]);
+    scene.passes(2.0, Some(&SILENT));
+    assert_eq!(scene.said(), [Said::Unheard(Some(Unheard::OutputOff))]);
+    scene.passes(0.5, Some(&LOUD));
+    assert_eq!(scene.said(), [by_others]);
+    scene.mac.plays_on(Some(SPEAKERS));
+    scene.passes(0.5, Some(&LOUD));
     assert_eq!(scene.said(), [Said::Unheard(None)]);
 }
 

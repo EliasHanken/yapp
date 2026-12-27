@@ -201,6 +201,11 @@ impl Standing {
         tiles.find(|(_, tile)| *tile == keys).map(|(id, _)| *id)
     }
 
+    /// What has the keys while they're on the tile `id`.
+    pub(crate) fn keys_of(&self, id: TileId) -> Option<FocusHandle> {
+        self.keys.get(&id).cloned()
+    }
+
     /// `drawn`, the tile `id`, has its own; Tab goes to it if it's the stage's stop.
     pub(crate) fn with_keys(&self, drawn: Stateful<Div>, id: TileId) -> Stateful<Div> {
         match self.keys.get(&id) {

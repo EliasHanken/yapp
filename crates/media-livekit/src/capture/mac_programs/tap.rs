@@ -171,6 +171,8 @@ pub(super) struct Following<M: Mac> {
     allowed: bool,
     /// Since when the program plays with the computer's sound on.
     on_since: Option<Instant>,
+    /// Since when the computer's sound is off.
+    off_since: Option<Instant>,
     said: Option<Unheard>,
     /// Whether a process is the app's, for those of which that can't change any more.
     settled: HashMap<Process, bool>,
@@ -201,6 +203,7 @@ impl<M: Mac> Following<M> {
             last_loud: now,
             allowed: false,
             on_since: None,
+            off_since: None,
             said: None,
             settled: HashMap::new(),
         };
@@ -288,7 +291,11 @@ impl<M: Mac> Following<M> {
             true => _ = self.on_since.get_or_insert(now),
             false => self.on_since = None,
         }
-        self.say(self.unheard(output, now));
+        match output.is_some_and(|output| output.off) {
+            true => _ = self.off_since.get_or_insert(now),
+            false => self.off_since = None,
+        }
+        self.say(self.unheard(now));
 
         let made_for = MadeFor {
             processes,
@@ -335,11 +342,16 @@ impl<M: Mac> Following<M> {
         !self.allowed && self.on_since.is_some_and(|at| now - at >= NOTHING_COMES)
     }
 
-    /// Why nobody hears it, if that can be told.
-    fn unheard(&self, output: Option<Output>, now: Instant) -> Option<Unheard> {
-        let silent = now - self.last_loud >= SILENT_FOR;
-        if silent && output.is_some_and(|output| output.off) {
-            return Some(Unheard::OutputOff);
+    /// Why nobody hears it, or only the person doesn't, if that can be told.
+    fn unheard(&self, now: Instant) -> Option<Unheard> {
+        if let Some(off) = self.off_since {
+            if now - self.last_loud >= SILENT_FOR {
+                return Some(Unheard::OutputOff);
+            }
+            // Not what was on its way as it was turned off.
+            if self.last_loud.saturating_duration_since(off) >= SILENT_FOR {
+                return Some(Unheard::OnlyByYou);
+            }
         }
         self.nothing_comes(now).then_some(Unheard::NothingComes)
     }

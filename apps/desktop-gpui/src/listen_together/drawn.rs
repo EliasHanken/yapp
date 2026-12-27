@@ -24,6 +24,8 @@ use crate::ui::menu::ShowMenu;
 use crate::ui::tooltip::Tooltip;
 use crate::watchers::render_while_it_has_keys;
 
+/// The place of the button on a line in the side bar.
+const IN_THE_SIDE_BAR: &str = "line";
 /// How many of those who share have a line in the side bar; the rest are in the list.
 const LINES: usize = 2;
 /// Over the top of a tile: how far from its edge, how high the line with Listen is and the
@@ -71,7 +73,12 @@ impl Shell {
     ) -> Stateful<gpui::Div> {
         let t = self.theme;
         let (user, heard) = (sharer.user, sharer.heard);
-        let words = if heard { STOP } else { LISTEN };
+        let words = match (heard, place) {
+            // Beside whose sound it is, which needs the room.
+            (true, IN_THE_SIDE_BAR) => "Stop",
+            (true, _) => STOP,
+            (false, _) => LISTEN,
+        };
         let id = SharedString::from(format!("{place}-listen-{user}"));
         small(secondary_button(id.clone(), words, &t), &t)
             .debug_selector(move || id.to_string())
@@ -196,7 +203,7 @@ impl Shell {
                             .child(words),
                     )
                     .children(volume)
-                    .child(self.render_listen("line", sharer, true, cx)),
+                    .child(self.render_listen(IN_THE_SIDE_BAR, sharer, true, cx)),
             )
             .child(
                 div()
@@ -244,7 +251,10 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let strip = (size.roomy()).then(|| self.render_sound_strip(user, size, cx));
         let words = self.sound_by_keys(user);
-        let words = words.map(|words| render_while_it_has_keys(words, size, &self.theme));
+        let words = words.map(|words| {
+            let keys = self.stage_look.keys_of(TileId::Person(user));
+            render_while_it_has_keys(words, keys, size, &self.theme)
+        });
         strip.flatten().into_iter().chain(words).collect()
     }
 
