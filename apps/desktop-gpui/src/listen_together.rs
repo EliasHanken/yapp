@@ -3,6 +3,7 @@
 //! listens, and that is said before you do. How you share one is `only_sound.rs`.
 
 use gpui::{AnyElement, App, Context, Window, actions, point, px};
+use time::OffsetDateTime;
 use yapp_domain::{ChannelId, UserId};
 
 use crate::icons::Icon;
@@ -12,7 +13,7 @@ use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 use crate::watchers::{Doing, Watchers, YOU, listed};
 
 mod drawn;
-pub(crate) use drawn::STRIP_ROOM;
+pub(crate) use drawn::strip_room;
 
 actions!(
     yapp_listening,
@@ -36,6 +37,8 @@ pub(crate) struct Sharer {
     pub name: String,
     /// Which program's, if it has a name.
     pub from: Option<String>,
+    /// When it began: theirs from another time is another.
+    pub since: OffsetDateTime,
     /// You hear it now.
     pub heard: bool,
 }
@@ -95,6 +98,7 @@ impl Shell {
             user: sound.user_id,
             name: self.name_in_call(sound.user_id),
             from: sound.from,
+            since: sound.since,
             heard: heard == Some(sound.user_id),
         };
         others.map(sharer).collect()
@@ -206,8 +210,18 @@ impl Shell {
             return;
         };
         if !is_heard && call == Some(was_in) && !self.client.is_blocked(before.user) {
-            let what = the_sound_of(before.from.as_deref());
-            self.show_toast(format!("{} stopped sharing {what}.", before.name), None, cx);
+            let sounds = self.client.only_sounds();
+            let mut same = sounds.iter().filter(|s| s.user_id == before.user);
+            let goes_on = same.any(|s| s.since == before.since);
+            let says = match self.client.company_known() && !goes_on {
+                true => {
+                    let what = the_sound_of(before.from.as_deref());
+                    format!("{} stopped sharing {what}.", before.name)
+                }
+                // The server says no. Why isn't told, so neither is it guessed here.
+                false => format!("{} can't be listened to now.", before.sound()),
+            };
+            self.show_toast(says, None, cx);
         }
     }
 

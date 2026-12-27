@@ -102,6 +102,10 @@ pub(crate) struct Sign {
     pub line: String,
     /// Who watches and listens, where that's known.
     pub watching: Option<String>,
+    /// Who may hear your sound unasked, in few words.
+    pub may_hear: Option<String>,
+    /// The rest of `watching`, for beside that.
+    pub briefly: Option<String>,
     /// Why the others hear nothing of your sound.
     pub trouble: Option<Trouble>,
     /// Whether others can see something now.
@@ -259,15 +263,24 @@ pub(crate) fn sign(
     let several = parts.len() > 1;
     let mut names = Vec::new();
     let mut watching = Vec::new();
+    let (mut may_hear, mut briefly) = (None, Vec::new());
     let mut between = Vec::new();
     for part in &parts {
         match &part.stage {
             Stage::Out { name, taken_by } => {
                 names.push(name.clone().unwrap_or_else(|| part.yours().to_owned()));
-                watching.extend(taken_by.as_ref().map(|by| match several {
-                    true => by.words(Some(part.yours())),
-                    false => by.words(None),
-                }));
+                let Some(by) = taken_by else {
+                    continue;
+                };
+                let words = by.words(several.then(|| part.yours()));
+                match by.may_hear_it() {
+                    Some(they) => {
+                        may_hear = Some(they);
+                        briefly.extend(by.briefly());
+                    }
+                    None => briefly.push(words.clone()),
+                }
+                watching.push(words);
             }
             Stage::Between(words) => between.push(words.clone()),
         }
@@ -288,6 +301,8 @@ pub(crate) fn sign(
         of,
         line: line.join(". "),
         watching: (!watching.is_empty()).then(|| watching.join(" ")),
+        may_hear,
+        briefly: (!briefly.is_empty()).then(|| briefly.join(" ")),
         trouble: Trouble::of(sound.sound),
         out,
         stop,
@@ -393,7 +408,9 @@ impl Shell {
             .gap(Theme::space(2))
             .child(
                 div()
-                    .min_w_0()
+                    // Gives way before who may hear it unasked: what it's of is beside it too.
+                    .min_w(px(60.0))
+                    .flex_shrink(1e2)
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(line.clone()),
@@ -405,16 +422,24 @@ impl Shell {
                     .role(Role::Status)
                     .aria_label(trouble.short())
                     .min_w_0()
-                    .flex_shrink(10.0)
+                    .flex_shrink(1e4)
                     .truncate()
                     .text_color(c.warning)
                     .child(trouble.short())
             }))
-            // Gives way to the line itself: its menu says it whole.
-            .children(sign.watching.clone().map(|watching| {
+            .children(sign.may_hear.clone().map(|they| {
+                div()
+                    .debug_selector(|| "may-hear-it".into())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(c.warning)
+                    .child(they)
+            }))
+            // Gives way to the rest: its menu says it whole.
+            .children(sign.briefly.clone().map(|watching| {
                 div()
                     .min_w_0()
-                    .flex_shrink(1000.0)
+                    .flex_shrink(1e6)
                     .truncate()
                     .text_color(c.soft)
                     .child(watching)

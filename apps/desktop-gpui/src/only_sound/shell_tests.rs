@@ -3,14 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{
     CallState, OnlySound, PretendCall, ProgramSound, ScreenShare, ShareStarted, ShareStop,
     ShareTarget, SoundOf, Unheard, YourCamera,
 };
-use yapp_domain::ChannelUse;
-use yapp_protocol::company::VoiceCompanyDto;
+use yapp_domain::{ChannelId, ChannelUse};
+use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
 use yapp_protocol::http::VoiceStateDto;
 
 use super::{OLD_SERVER, SOUND_RECORDING_SETTINGS};
@@ -122,6 +122,88 @@ impl Sharer<'_> {
         self.o.cx.run_until_parked();
     }
 
+    /// You're in another call now; the app `heard` of it, or not yet.
+    fn moved(&mut self, heard: bool) {
+        self.o.shell(|s, _, cx| {
+            let here = s.client.voice_here().expect("in a call");
+            let you = s.client.voice_in(here)[0];
+            let other = ChannelId::new();
+            let seat = VoiceStateDto {
+                channel_id: other,
+                ..you
+            };
+            s.client.pretend_in_voice(other, vec![seat]);
+            if heard {
+                s.on_event(Some(ClientEvent::VoiceChanged), cx);
+            }
+        });
+        self.o.cx.run_until_parked();
+    }
+
+    /// The `nth` click in a row, on `what`.
+    fn clicks(&mut self, what: &'static str, nth: usize) {
+        self.o.cx.run_until_parked();
+        let bounds = self.o.cx.debug_bounds(what).expect(what);
+        let position = match what {
+            // Beside the dialog, which is in its middle.
+            "modal-scrim" => bounds.origin + gpui::point(px(20.0), px(20.0)),
+            _ => bounds.center(),
+        };
+        let (modifiers, button) = (Modifiers::none(), MouseButton::Left);
+        self.o.cx.simulate_mouse_move(position, None, modifiers);
+        self.o.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count: nth,
+            first_mouse: false,
+        });
+        self.o.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count: nth,
+        });
+        self.o.cx.run_until_parked();
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.o.shell(|s, _, _| s.modal_is(ModalKind::SoundPicker))
+    }
+
+    /// Ida is in the call too, whose app is too old to say if they listen. These listen to
+    /// what you share, if that's on.
+    fn with_ida(&mut self, listeners: &[&str]) {
+        let ida = person("Ida");
+        let mut people: Vec<_> = listeners.iter().map(|name| person(name)).collect();
+        let listeners = people.iter().map(|person| person.id).collect();
+        people.push(ida.clone());
+        let client = self.o.shell(|s, _, _| s.client.clone());
+        (self.o.rt.block_on(client.pretend_people(people))).expect("kept");
+        self.o.shell(|s, _, cx| {
+            let lounge = s.channel.expect("the lounge");
+            let you = s.client.voice_in(lounge)[0];
+            let theirs = VoiceStateDto {
+                user_id: ida.id,
+                ..you
+            };
+            let yours = OnlySoundDto {
+                user_id: you.user_id,
+                from: Some("Player".into()),
+                since: time::OffsetDateTime::UNIX_EPOCH,
+                listeners,
+            };
+            let on = s.client.only_sound().of().is_some();
+            s.client.pretend_in_voice(lounge, vec![you, theirs]);
+            s.client.pretend_company(VoiceCompanyDto {
+                silent: vec![ida.id],
+                sounds: on.then_some(yours).into_iter().collect(),
+                ..VoiceCompanyDto::none(lounge)
+            });
+            cx.notify();
+        });
+    }
+
     fn offered(&mut self, command: Command) -> bool {
         let here = self.o.shell(|s, _, cx| s.here(&[], cx));
         crate::palette::commands(command.label(), &here).contains(&command)
@@ -146,6 +228,7 @@ fn you_pick_what_plays_and_read_who_hears_it_and_what_name_they_see(cx: &mut Tes
     assert!(s.says("goes to lounge, from all its windows and tabs"));
     assert!(s.says("Others see its name: “Films”."));
     assert_eq!(s.says("Safari"), cfg!(target_os = "macos"));
+    assert!(!s.says("window instead"), "nobody knows that it helps");
     assert!(!s.says("too old"));
     assert_eq!(s.catch_up(), OnlySound::Off, "nothing before you say so");
 
@@ -181,24 +264,142 @@ fn you_pick_what_plays_and_read_who_hears_it_and_what_name_they_see(cx: &mut Tes
 fn you_read_who_may_hear_it_unasked_before_you_start(cx: &mut TestAppContext) {
     let mut s = sharer(cx, &["Player"]);
     s.open();
-    let ida = person("Ida");
-    let client = s.o.shell(|s, _, _| s.client.clone());
-    (s.o.rt.block_on(client.pretend_people(vec![ida.clone()]))).expect("kept");
+    s.with_ida(&[]);
+    assert!(s.says("Ida's app is too old to say if they listen. They may hear it."));
+    assert!(!s.says("choose whether to listen"), "not all of them do");
+}
+
+/// Nobody has said yet who else is there, as just after you joined.
+#[gpui::test]
+fn while_its_not_known_who_is_there_you_read_that_before_you_start(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    s.open();
+    assert!(s.says("It isn't known yet who is in the call"));
+    assert!(!s.says("choose whether to listen"));
     s.o.shell(|s, _, cx| {
         let lounge = s.channel.expect("the lounge");
-        let you = s.client.voice_in(lounge)[0];
-        let theirs = VoiceStateDto {
-            user_id: ida.id,
-            ..you
-        };
-        s.client.pretend_in_voice(lounge, vec![you, theirs]);
-        s.client.pretend_company(VoiceCompanyDto {
-            silent: vec![ida.id],
-            ..VoiceCompanyDto::none(lounge)
-        });
+        let seats = s.client.voice_in(lounge);
+        s.client.pretend_in_voice(lounge, seats);
+        s.client.pretend_company(VoiceCompanyDto::none(lounge));
         cx.notify();
     });
-    assert!(s.says("Ida's app is too old to say if they listen. They may hear it."));
+    assert!(!s.says("It isn't known yet"));
+    assert!(s.says("The others choose whether to listen."));
+}
+
+/// It would go to people you didn't mean.
+#[gpui::test]
+fn what_you_pick_goes_to_the_call_you_read_and_to_no_other(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    s.open();
+    s.moved(true);
+    assert!(!s.is_open(), "it closes with that call");
+    s.o.press("enter");
+    assert_eq!(s.catch_up(), OnlySound::Off);
+
+    // Moved again, and you press before the app heard of it.
+    s.open();
+    s.moved(false);
+    s.o.press("enter");
+    assert_eq!(s.catch_up(), OnlySound::Off);
+    assert!(s.says("You're in another call now, so nothing was shared."));
+}
+
+#[gpui::test]
+fn a_pick_that_no_longer_plays_isnt_swapped_for_another(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Films", "Player"]);
+    s.open();
+    s.o.cx.simulate_keystrokes("down");
+    *s.playing.lock().unwrap() = vec!["Album", "Films"];
+    s.o.tab_to("Look again");
+    s.o.press("enter");
+    s.o.run_jobs();
+    assert_eq!(s.listed(), (vec!["Album".into(), "Films".into()], None));
+    assert!(s.says("“Player” no longer plays anything. Pick another."));
+    s.clicks("sound-picker-share", 1);
+    assert!(s.is_open());
+    assert_eq!(s.catch_up(), OnlySound::Off);
+    // Nor when you look once more.
+    s.o.tab_to("Look again");
+    s.o.press("enter");
+    s.o.run_jobs();
+    assert_eq!(s.listed().1, None);
+    s.o.cx.simulate_keystrokes("down");
+    assert_eq!(s.listed().1.as_deref(), Some("Album"), "from the first on");
+    s.o.press("enter");
+    let shared = s.catch_up();
+    assert_eq!(shared.of().and_then(|of| of.name.as_deref()), Some("Album"));
+}
+
+/// Pressed again before the list was there.
+#[gpui::test]
+fn looking_twice_at_once_keeps_the_pick(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Films", "Player"]);
+    s.open();
+    s.o.cx.simulate_keystrokes("down");
+    let playing = s.playing.clone();
+    let answer_waits = playing.lock().unwrap();
+    s.clicks("sound-picker-again", 1);
+    assert!(s.listed().0.is_empty(), "it looks still");
+    s.clicks("sound-picker-again", 1);
+    drop(answer_waits);
+    s.o.run_jobs();
+    assert_eq!(s.listed().1.as_deref(), Some("Player"));
+}
+
+/// The dialog comes up under the pointer, between the two clicks on what opens it.
+#[gpui::test]
+fn the_click_that_opened_it_shares_nothing(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Films", "Player"]);
+    for what in ["sound-picker-share", "program-sound-1"] {
+        s.open();
+        for nth in [2, 3] {
+            s.clicks(what, nth);
+            assert!(s.is_open(), "{what}, {nth}");
+        }
+        assert_eq!(s.catch_up(), OnlySound::Off, "{what}");
+        assert_eq!(s.listed().1.as_deref(), Some("Films"), "{what}");
+        s.o.press("escape");
+    }
+    // Beside the dialog it doesn't close it either.
+    s.open();
+    s.clicks("modal-scrim", 2);
+    assert!(s.is_open());
+    s.o.press("escape");
+    // Nor does a key still held from choosing it in the search.
+    s.open();
+    s.o.goes_on("enter", 3);
+    assert_eq!(s.catch_up(), OnlySound::Off);
+
+    // Both clicks on the same row, or it's only picked.
+    s.clicks("program-sound-0", 1);
+    s.clicks("program-sound-1", 2);
+    assert!(s.is_open());
+    assert_eq!(s.listed().1.as_deref(), Some("Player"));
+    s.clicks("program-sound-1", 1);
+    s.clicks("program-sound-1", 2);
+    assert!(!s.is_open());
+    let shared = s.catch_up();
+    assert_eq!(
+        shared.of().and_then(|of| of.name.as_deref()),
+        Some("Player")
+    );
+}
+
+/// Whoever may hear it unasked matters more than the names of who said they listen.
+#[gpui::test]
+fn in_a_narrow_window_the_line_keeps_who_may_hear_it_unasked(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    sound_is(&mut s.o, player_on());
+    s.with_ida(&["Ada", "Bo", "Mira", "Noor"]);
+    let mut wide = |width: f32| {
+        s.o.cx.simulate_resize(size(px(width), px(800.0)));
+        s.o.cx.run_until_parked();
+        let words = s.o.cx.debug_bounds("may-hear-it").expect("it's said");
+        words.size.width
+    };
+    let (whole, narrow) = (wide(1800.0), wide(1100.0));
+    assert!(whole - narrow < px(1.0), "{whole} and {narrow}");
 }
 
 #[gpui::test]
@@ -262,6 +463,8 @@ fn it_ends_when_nobody_is_there_also_before_it_began(cx: &mut TestAppContext) {
         (PutAway::ScreenLocked, "when the screen locked"),
         (PutAway::Asleep, "went to sleep"),
         (PutAway::SwitchedUser, "when you switched users"),
+        // Nothing in sight would say any more that it goes on.
+        (PutAway::WindowClosed, "when you closed the window"),
     ] {
         sound_is(&mut s.o, player_on());
         assert!(!s.says("Your shared sound"), "{away:?}: read and done with");
@@ -282,9 +485,18 @@ fn it_ends_when_nobody_is_there_also_before_it_began(cx: &mut TestAppContext) {
         s.goes(away);
         assert_eq!(s.catch_up().of(), None, "{away:?}");
     }
+}
+
+#[gpui::test]
+fn a_closed_window_ends_the_sound_and_leaves_the_screen_on(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    let screen = ShareTarget::Screen(1);
+    (s.o).shell(|s, _, _| (s.client).pretend_sharing(screen, ShareStarted::default()));
     sound_is(&mut s.o, player_on());
     s.goes(PutAway::WindowClosed);
-    assert_eq!(s.catch_up(), player_on(), "you may still listen yourself");
+    assert_eq!(s.catch_up(), OnlySound::Stopped(ShareStop::You));
+    let share = s.o.shell(|s, _, _| s.client.screen_share());
+    assert_eq!(share, ScreenShare::On(screen));
 }
 
 #[gpui::test]

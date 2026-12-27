@@ -5,11 +5,13 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{ProgramSound, ShareSoundState};
+use yapp_domain::ChannelId;
 
 use super::{named, why_not};
 use crate::form;
@@ -26,9 +28,10 @@ const NAMELESS: &str = "A program without a name";
 const NOT_HERE: &str = "Not here? Start playing in it, then look again.";
 /// Of macOS, where it can't be told whose sound it is that comes from a part any app may use,
 /// as Safari's pages, or from a program that isn't an app.
-const NEVER: &str = "Safari is never in the list, nor are some players that aren't apps: their \
-                     sound can't be shared by itself. Try sharing Safari's window instead, with \
-                     the window's sound on.";
+const NEVER: &str = "Safari can't be shared, nor can some players that aren't apps.";
+/// Said while the server hasn't told who is there, or some may not be back after a restart.
+const NOT_KNOWN: &str =
+    "It isn't known yet who is in the call. Someone's old app may play it unasked.";
 
 pub(crate) enum SoundPickerEvent {
     Dismiss,
@@ -42,42 +45,39 @@ enum Listing {
     /// None can be shared from here, and why.
     NotHere(String),
     Loading,
-    /// With which of them is picked; meaningless while there's none.
-    Listed(Vec<ProgramSound>, usize),
+    Listed(Vec<ProgramSound>),
     Failed(String),
 }
 
 impl Listing {
-    fn picked(&self) -> Option<&ProgramSound> {
+    fn programs(&self) -> &[ProgramSound] {
         match self {
-            Listing::Listed(programs, at) => programs.get(*at),
-            _ => None,
+            Listing::Listed(programs) => programs,
+            _ => &[],
         }
     }
+}
 
-    fn count(&self) -> usize {
-        match self {
-            Listing::Listed(programs, _) => programs.len(),
-            _ => 0,
-        }
-    }
-
-    fn pick(&mut self, ix: usize) {
-        if let Listing::Listed(programs, at) = self
-            && ix < programs.len()
-        {
-            *at = ix;
-        }
-    }
+/// Which program is to be shared. It's never swapped for another by itself.
+enum Pick {
+    /// The first there is, until there was one.
+    First,
+    /// This one, as long as it's in the list.
+    This(ProgramSound),
 }
 
 pub(crate) struct SoundPickerDialog {
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
-    /// The call it goes to.
-    room: String,
+    /// The call it goes to, and what that is called.
+    room: (ChannelId, String),
     listing: Listing,
+    pick: Pick,
+    /// The row clicked last: a double-click has both of its clicks on one.
+    clicked: Option<ProgramSound>,
+    /// The clicks going on began in here, not on what opened it.
+    clicks_are_ours: bool,
     /// The programs: the one the keys are on is the pick.
     grid: Grid,
     scroll: ScrollHandle,
@@ -89,7 +89,7 @@ impl SoundPickerDialog {
     pub(crate) fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,
-        room: String,
+        room: (ChannelId, String),
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -100,6 +100,9 @@ impl SoundPickerDialog {
             client,
             room,
             listing: Listing::Loading,
+            pick: Pick::First,
+            clicked: None,
+            clicks_are_ours: false,
             grid: Grid::new(scroll.clone(), cx),
             scroll,
             focus: cx.focus_handle(),
@@ -109,40 +112,66 @@ impl SoundPickerDialog {
         dialog
     }
 
-    /// Look which programs play now, keeping the pick if it still does.
+    /// The call it names may have ended, or you're in another: it goes with that.
+    pub(crate) fn follow_call(&self, cx: &mut Context<Self>) {
+        if self.client.voice_here() != Some(self.room.0) {
+            cx.emit(SoundPickerEvent::Dismiss);
+        }
+    }
+
+    /// Where in the list the pick is: nowhere, once it no longer plays.
+    fn picked_at(&self) -> Option<usize> {
+        let Pick::This(pick) = &self.pick else {
+            return None;
+        };
+        self.listing.programs().iter().position(|p| p == pick)
+    }
+
+    fn picked(&self) -> Option<&ProgramSound> {
+        self.listing.programs().get(self.picked_at()?)
+    }
+
+    fn pick(&mut self, ix: usize) {
+        if let Some(program) = self.listing.programs().get(ix) {
+            self.pick = Pick::This(program.clone());
+        }
+    }
+
+    /// These play now.
+    fn listed(&mut self, listing: Listing) {
+        self.listing = listing;
+        if matches!(self.pick, Pick::First) {
+            self.pick(0);
+        }
+        self.grid.holds(self.listing.programs().len());
+        self.grid.light(self.picked_at().unwrap_or(0));
+    }
+
+    /// Look which programs play now.
     fn look(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if let Some(why) = why_not(&self.client) {
             self.listing = Listing::NotHere(why);
             return;
         }
-        let before = self.listing.picked().cloned();
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.program_sounds().await });
         self.listing = Listing::Loading;
         self._load = Some(cx.spawn(async move |this, cx| {
             let listing = match job.await {
-                Ok(Ok(programs)) => {
-                    let still = |p: &ProgramSound| Some(p.id) == before.as_ref().map(|b| b.id);
-                    let at = programs.iter().position(still).unwrap_or(0);
-                    Listing::Listed(programs, at)
-                }
+                Ok(Ok(programs)) => Listing::Listed(programs),
                 Ok(Err(e)) => Listing::Failed(e.to_string()),
                 Err(e) => Listing::Failed(e.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
-                if let Listing::Listed(_, at) = &listing {
-                    this.grid.holds(listing.count());
-                    this.grid.light(*at);
-                }
-                this.listing = listing;
+                this.listed(listing);
                 cx.notify();
             });
         }));
     }
 
     fn share(&mut self, cx: &mut Context<Self>) {
-        if let Some(program) = self.listing.picked() {
+        if let Some(program) = self.picked() {
             cx.emit(SoundPickerEvent::Picked(program.clone()));
         }
     }
@@ -152,7 +181,12 @@ impl SoundPickerDialog {
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let on_the_list = self.focus.is_focused(window) || self.grid.has_keys(window);
         match e.keystroke.key.as_str() {
-            "enter" if on_the_list => self.share(cx),
+            // Not one still held from what opened this.
+            "enter" if on_the_list => {
+                if !e.is_held {
+                    self.share(cx)
+                }
+            }
             "up" => self.go(Step::Up, window, cx),
             "down" => self.go(Step::Down, window, cx),
             _ => return,
@@ -169,36 +203,51 @@ impl SoundPickerDialog {
     }
 
     fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing.count() > 0
-            && self.grid.enter(window, cx)
-            && let Went::To(ix) = self.grid.step(step)
-        {
-            self.listing.pick(ix);
+        if self.grid.enter(window, cx) {
+            // With nothing picked, begin where the keys are.
+            let went = match self.picked_at() {
+                Some(_) => self.grid.step(step),
+                None => self.grid.lit().map_or(Went::Nowhere, Went::To),
+            };
+            if let Went::To(ix) = went {
+                self.pick(ix);
+            }
         }
         cx.notify();
     }
 
-    /// A row was clicked: pick it, and share it at once on a double click.
+    /// A row was clicked: pick it, and share it at once if both of two clicks were on it.
     fn clicked(&mut self, ix: usize, double: bool, cx: &mut Context<Self>) {
-        self.listing.pick(ix);
+        self.pick(ix);
         self.grid.light(ix);
-        if double {
+        let program = self.picked().cloned();
+        let before = std::mem::replace(&mut self.clicked, program.clone());
+        if double && before == program {
             self.share(cx);
         }
         cx.notify();
     }
 
+    /// A press anywhere in here. The second click on what opened this is about that: nothing
+    /// in here hears of it.
+    fn pressed(&mut self, press: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.clicks_are_ours |= press.click_count == 1;
+        if !self.clicks_are_ours {
+            cx.stop_propagation();
+        }
+    }
+
     fn render_programs(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme;
         let c = t.colors;
-        let Listing::Listed(programs, picked) = &self.listing else {
-            return Vec::new();
-        };
+        let programs = self.listing.programs();
+        let at = self.picked_at();
         let rows = programs.iter().enumerate().map(|(ix, program)| {
-            let picked = ix == *picked;
+            let picked = at == Some(ix);
             let name = SharedString::from(program.name.clone().unwrap_or(NAMELESS.to_owned()));
             let row = div()
                 .id(("program-sound", ix))
+                .debug_selector(move || format!("program-sound-{ix}"))
                 .role(Role::RadioButton)
                 .aria_label(name.clone())
                 .aria_toggled(picked.into())
@@ -227,24 +276,34 @@ impl SoundPickerDialog {
         rows.collect()
     }
 
+    /// Whether it's known of everyone in the call if their app could play it unasked.
+    fn all_known(&self) -> bool {
+        self.client.company_known() && !self.client.watchers_coming_back()
+    }
+
+    /// Those whose apps are from before this, and may play it unasked.
+    fn old_apps(&self) -> Watchers {
+        let cant_say = self.client.cant_say_they_watch().into_iter();
+        Watchers {
+            cant_say: cant_say
+                .map(|user| name_of(self.client.known_user(user).as_ref()))
+                .collect(),
+            doing: Doing::Listen,
+            ..Watchers::default()
+        }
+    }
+
     /// What there is to know before sharing the pick.
     fn before_you_do(&self) -> Vec<String> {
-        let Some(program) = self.listing.picked() else {
+        let Some(program) = self.picked() else {
             return Vec::new();
         };
         let mut says = vec![match &program.name {
             Some(name) => format!("Others see its name: “{name}”."),
             None => "Others see that you share a program's sound, without a name.".to_owned(),
         }];
-        // An app from before may play it unasked.
-        let old_apps = Watchers {
-            cant_say: (self.client.cant_say_they_watch().into_iter())
-                .map(|user| name_of(self.client.known_user(user).as_ref()))
-                .collect(),
-            doing: Doing::Listen,
-            ..Watchers::default()
-        };
-        says.extend(old_apps.who_cant_say());
+        says.extend(self.old_apps().who_cant_say());
+        says.extend((!self.all_known()).then(|| NOT_KNOWN.to_owned()));
         says.push("Use headphones, or others may hear it twice.".to_owned());
         if let Some(before) = self.client.only_sound().of() {
             says.push(format!("It takes the place of {}.", named(before)));
@@ -270,7 +329,7 @@ impl Render for SoundPickerDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        self.grid.holds(self.listing.count());
+        self.grid.holds(self.listing.programs().len());
         let here = !matches!(self.listing, Listing::NotHere(_));
         let words = |text: String, colour| div().text_color(colour).child(text);
         let status = match &self.listing {
@@ -280,26 +339,40 @@ impl Render for SoundPickerDialog {
             )),
             Listing::Loading => Some(("Looking which programs play something…".into(), c.muted)),
             Listing::Failed(why) => Some((format!("Couldn't list what plays: {why}"), c.danger)),
-            Listing::Listed(programs, _) if programs.is_empty() => Some((
+            Listing::Listed(programs) if programs.is_empty() => Some((
                 "No program whose sound can be shared plays anything now.".into(),
                 c.muted,
             )),
-            Listing::Listed(..) => None,
+            Listing::Listed(_) => match &self.pick {
+                Pick::This(gone) if self.picked_at().is_none() => {
+                    let gone = gone.name.as_deref();
+                    let gone = gone.map_or("What you picked".to_owned(), |n| format!("“{n}”"));
+                    let says = format!("{gone} no longer plays anything. Pick another.");
+                    Some((says, c.text))
+                }
+                _ => None,
+            },
         };
         let status = status.map(|(text, colour)| {
             let said = SharedString::from(text.clone());
             let status = div().id("sound-picker-status").role(Role::Status);
             status.aria_label(said).child(words(text, colour))
         });
+        // Not beside an app that may play it all the same.
+        let they_choose = self.all_known() && self.old_apps().cant_say.is_empty();
         let about = here.then(|| {
+            let they_choose = match they_choose {
+                true => " The others choose whether to listen.",
+                false => "",
+            };
             format!(
-                "Everything the program plays goes to {}, from all its windows and tabs. \
-                 The others choose whether to listen.",
-                self.room
+                "Everything the program plays goes to {}, from all its windows and tabs.\
+                 {they_choose}",
+                self.room.1
             )
         });
-        let can_share = self.listing.picked().is_some();
-        let list = can_share.then(|| {
+        let can_share = self.picked().is_some();
+        let list = (!self.listing.programs().is_empty()).then(|| {
             self.grid
                 .frame(
                     div()
@@ -356,7 +429,13 @@ impl Render for SoundPickerDialog {
         let buttons = match here {
             true => buttons.child(close("sound-picker-cancel", "Cancel")).child(
                 button::primary_button("sound-picker-share", "Share sound", can_share, &t)
-                    .on_click(cx.listener(|this, _, _, cx| this.share(cx))),
+                    .debug_selector(|| "sound-picker-share".into())
+                    .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                        // The first of two would have shared already.
+                        if click.click_count() == 1 {
+                            this.share(cx)
+                        }
+                    })),
             ),
             false => buttons.child(close("sound-picker-done", "Close")),
         };
@@ -368,6 +447,7 @@ impl Render for SoundPickerDialog {
                 let says = format!("{about} {NOT_HERE} {never}");
                 d.aria_description(SharedString::from(says.trim_end().to_owned()))
             })
+            .capture_any_mouse_down(cx.listener(Self::pressed))
             .on_key_down(cx.listener(Self::key_down))
             .w(px(420.0))
             .p(Theme::space(5))

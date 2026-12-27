@@ -98,13 +98,10 @@ impl Watchers {
         }
     }
 
-    /// Everyone by name, however many: you should know who sees it. Where you share more than
-    /// one thing, `what` says which.
-    pub(crate) fn words(&self, what: Option<&str>) -> String {
+    /// Those who are named, and that more may be on their way back. `what` as in
+    /// [`Self::words`], with a space before it.
+    fn who(&self, what: &str) -> [Option<String>; 2] {
         let word = self.doing.word();
-        // There is one thing to listen to.
-        let what = what.filter(|_| self.doing == Doing::Watch);
-        let what = what.map_or_else(String::new, |what| format!(" {what}"));
         let known = (!self.names.is_empty()).then(|| {
             let are = match &self.names[..] {
                 [one] if one != YOU => "is",
@@ -119,6 +116,40 @@ impl Watchers {
             Some(_) => "Not known yet who else is.".to_owned(),
             None => format!("Not known yet who's {word}ing{what}."),
         });
+        [known, not_yet]
+    }
+
+    /// Who may hear it without having pressed Listen, in few words: for a line with little
+    /// room, before [`Self::briefly`].
+    pub(crate) fn may_hear_it(&self) -> Option<String> {
+        if self.doing != Doing::Listen {
+            return None;
+        }
+        let who = match &self.cant_say[..] {
+            [] => return None,
+            [one, two, _, ..] => format!("{one}, {two} and {} more", self.cant_say.len() - 2),
+            few => listed(few),
+        };
+        Some(format!("{who} may hear it too"))
+    }
+
+    /// Who listens, for beside [`Self::may_hear_it`], which says the rest.
+    pub(crate) fn briefly(&self) -> Option<String> {
+        if self.cant_say.is_empty() {
+            return Some(self.words(None));
+        }
+        let who: Vec<String> = self.who("").into_iter().flatten().collect();
+        (!who.is_empty()).then(|| who.join(" "))
+    }
+
+    /// Everyone by name, however many: you should know who sees it. Where you share more than
+    /// one thing, `what` says which.
+    pub(crate) fn words(&self, what: Option<&str>) -> String {
+        let word = self.doing.word();
+        // There is one thing to listen to.
+        let what = what.filter(|_| self.doing == Doing::Watch);
+        let what = what.map_or_else(String::new, |what| format!(" {what}"));
+        let [known, not_yet] = self.who(&what);
         let too_old = match (&self.cant_say[..], &known, self.coming_back) {
             ([], ..) => None,
             (_, None, false) => Some(format!(

@@ -26,10 +26,28 @@ use crate::watchers::render_while_it_has_keys;
 
 /// How many of those who share have a line in the side bar; the rest are in the list.
 const LINES: usize = 2;
-/// How far a face moves down for what is over the top of its tile.
-pub(crate) const STRIP_ROOM: f32 = 28.0;
-/// A tile this high has room for who listens, too.
-const ROOM_FOR_WHO: f32 = 150.0;
+/// Over the top of a tile: how far from its edge, how high the line with Listen is and the
+/// one with who listens, and what is around both.
+const STRIP_TOP: f32 = 4.0;
+const STRIP_LINE: f32 = 24.0;
+const WHO_LINE: f32 = 18.0;
+const STRIP_EDGE: f32 = 2.0;
+/// A tile this high has room for who listens, too, clear of a face in a camera's picture.
+const ROOM_FOR_WHO: f32 = 240.0;
+
+/// How high what is over the top of a tile of `size` is.
+fn strip_height(size: TileSize) -> f32 {
+    let who = match size.height >= ROOM_FOR_WHO {
+        true => WHO_LINE,
+        false => 0.0,
+    };
+    STRIP_LINE + who + 2.0 * STRIP_EDGE
+}
+
+/// How far a face moves down for that.
+pub(crate) fn strip_room(size: TileSize) -> f32 {
+    STRIP_TOP + strip_height(size) + STRIP_EDGE
+}
 
 /// A small button in `t`'s caption size.
 fn small(button: Stateful<gpui::Div>, t: &Theme) -> Stateful<gpui::Div> {
@@ -177,15 +195,14 @@ impl Shell {
                             .text_color(c.text)
                             .child(words),
                     )
-                    .children(volume),
+                    .children(volume)
+                    .child(self.render_listen("line", sharer, true, cx)),
             )
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap(px(6.0))
-                    .child(div().flex_1().min_w_0().text_color(c.muted).child(who))
-                    .child(self.render_listen("line", sharer, true, cx)),
+                    .debug_selector(move || format!("sharer-who-{user}"))
+                    .text_color(c.muted)
+                    .child(who),
             )
             .children(self.render_person_menu(place, cx))
             .into_any_element()
@@ -277,12 +294,20 @@ impl Shell {
             (Some(_), false) => SHOWS_SHORT.to_owned(),
             _ => who.words(None),
         };
-        let who = says.then(|| div().max_w_full().truncate().text_color(c.muted).child(who));
+        let who = says.then(|| {
+            div()
+                .h(px(WHO_LINE))
+                .max_w_full()
+                .truncate()
+                .text_color(c.muted)
+                .child(who)
+        });
         let name = from.unwrap_or_else(|| "A program's sound".to_owned());
         let strip = div()
             .debug_selector(move || format!("sound-of-{user}"))
             .absolute()
-            .top(Theme::space(1))
+            .top(px(STRIP_TOP))
+            .h(px(strip_height(size)))
             .left(Theme::space(2))
             .right(Theme::space(2))
             .flex()
@@ -297,20 +322,21 @@ impl Shell {
                     .flex_col()
                     .items_center()
                     .px(px(8.0))
-                    .py(px(2.0))
+                    .py(px(STRIP_EDGE))
                     .rounded(px(t.radius.sm))
                     .bg(c.bg.opacity(0.9))
                     .text_size(px(t.size.caption))
                     .text_color(c.text)
                     .child(
                         div()
+                            .h(px(STRIP_LINE))
                             .max_w_full()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
                             .child(icon(Icon::Sounds, 13.0, c.accent_text))
                             .child(div().min_w_0().truncate().child(name))
-                            .children(button.map(|button| button.tab_stop(reached))),
+                            .children(button.map(|button| button.py(px(1.0)).tab_stop(reached))),
                     )
                     .children(who),
             );

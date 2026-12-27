@@ -178,6 +178,9 @@ pub enum ShareError {
     /// Only some roles may share in this room: nothing was captured.
     #[error("only some roles may share here")]
     NotAllowed,
+    /// It was meant for another call than the one you're in by now: nothing was captured.
+    #[error("you're in another call now, so nothing was shared")]
+    OtherCall,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]

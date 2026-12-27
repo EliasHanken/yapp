@@ -1197,6 +1197,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
+                self.sound_picker_follows_call(cx);
                 self.sounds_changed(cx);
                 self.terminal_dialog_follows_call(cx);
             }
@@ -1398,6 +1399,7 @@ impl Shell {
                     self.your_camera_changed();
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
+                    self.sound_picker_follows_call(cx);
                     self.terminal_dialog_follows_call(cx);
                     self.forget_unwatched_videos(cx);
                     self.forget_unwatched_terminals();
@@ -3987,6 +3989,7 @@ impl Render for Shell {
                 div()
                     .on_children_prepainted(in_view::follow(&modal.scroll))
                     .id("modal-scrim")
+                    .debug_selector(|| "modal-scrim".into())
                     .absolute()
                     .inset_0()
                     .bg(c.scrim)
@@ -4001,7 +4004,12 @@ impl Render for Shell {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.leave_modal(window, cx)),
+                        cx.listener(|this, press: &gpui::MouseDownEvent, window, cx| {
+                            // The second of two clicks is still about what opened it.
+                            if press.click_count == 1 {
+                                this.leave_modal(window, cx)
+                            }
+                        }),
                     )
                     .child(
                         div()

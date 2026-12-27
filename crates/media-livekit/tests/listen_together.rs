@@ -94,7 +94,10 @@ async fn a_programs_sound_is_heard_by_those_who_listen_and_nobody_else(pool: PgP
     stack.everyone_joins(&a, &[&a, &b, &c]).await;
     let (alice, bob, mira) = (&a.client, &b.client, &c.client);
 
-    let shared = alice.share_only_sound(program(PLAYER, "Player")).await;
+    let here = alice.voice_here().expect("in the call");
+    let shared = alice
+        .share_only_sound(program(PLAYER, "Player"), here)
+        .await;
     assert_eq!(shared, Ok(()));
     let all_see = async |listeners: &[UserId]| {
         let there = vec![(a.id, listeners.to_vec())];
@@ -118,7 +121,9 @@ async fn a_programs_sound_is_heard_by_those_who_listen_and_nobody_else(pool: PgP
     assert!(all_see(&[b.id]).await, "after a restart");
     assert!(hears(&bob_hears, PLAYER.1).await);
 
-    let shared = alice.share_only_sound(program(BROWSER, "Browser")).await;
+    let shared = alice
+        .share_only_sound(program(BROWSER, "Browser"), here)
+        .await;
     assert_eq!(shared, Ok(()));
     assert!(hears(&bob_hears, BROWSER.1).await);
 
@@ -129,7 +134,9 @@ async fn a_programs_sound_is_heard_by_those_who_listen_and_nobody_else(pool: PgP
     assert!(eventually(|| async { bob.listening_to().is_none() }).await);
 
     // The next is another, to be listened to anew.
-    let shared = alice.share_only_sound(program(PLAYER, "Player")).await;
+    let shared = alice
+        .share_only_sound(program(PLAYER, "Player"), here)
+        .await;
     assert_eq!(shared, Ok(()));
     assert!(all_see(&[]).await);
     assert!(goes_quiet(&bob_hears).await);

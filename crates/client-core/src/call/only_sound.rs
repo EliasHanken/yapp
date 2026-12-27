@@ -8,7 +8,9 @@ use std::fmt;
 
 use time::OffsetDateTime;
 use tokio::sync::oneshot;
-use yapp_domain::{ChannelUse, MAX_PROGRAM_NAME_CHARS, ProgramName, without_hidden_characters};
+use yapp_domain::{
+    ChannelId, ChannelUse, MAX_PROGRAM_NAME_CHARS, ProgramName, without_hidden_characters,
+};
 use yapp_protocol::company::{OnlySoundDto, OnlySoundGoingOn};
 
 use super::{CallCommand, Calls, CaptureEnd, ShareError, ShareStop};
@@ -111,6 +113,8 @@ pub enum OnlySoundNews {
 /// Asks the driver for it, with who waits for the outcome.
 pub(crate) struct OnlySoundAsk {
     pub(crate) of: ProgramSound,
+    /// The call it's for, and no other.
+    pub(crate) room: ChannelId,
     pub(crate) reply: oneshot::Sender<Result<(), ShareError>>,
 }
 
@@ -147,8 +151,9 @@ pub(super) fn set(sh: &Shared, now: OnlySound) {
 }
 
 impl ClientHandle {
-    /// Share the sound of `of` into your call on this device, without a picture, in place of
-    /// what you shared so before. One person has one sound: that of your screen share stops.
+    /// Share the sound of `of` into your call in `room` on this device, without a picture, in
+    /// place of what you shared so before. In another call by now, it's refused
+    /// ([`ShareError::OtherCall`]). One person has one sound: that of your screen share stops.
     /// Done once it's sent; everyone in the call then sees it and may listen. It stops when
     /// you stop it, leave or move, the call drops, or the program closes: see
     /// [`Self::only_sound`].
@@ -158,16 +163,21 @@ impl ClientHandle {
     pub fn share_only_sound(
         &self,
         of: ProgramSound,
+        room: ChannelId,
     ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
-        let asked = self.ask_for_only_sound(of);
+        let asked = self.ask_for_only_sound(of, room);
         async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
     }
 
     fn ask_for_only_sound(
         &self,
         of: ProgramSound,
+        room: ChannelId,
     ) -> Result<oneshot::Receiver<Result<(), ShareError>>, ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
+        if self.voice_here().is_some_and(|here| here != room) {
+            return Err(ShareError::OtherCall);
+        }
         if !self.may_here(ChannelUse::Share) || !self.may_here(ChannelUse::Speak) {
             return Err(ShareError::NotAllowed);
         }
@@ -178,7 +188,7 @@ impl ClientHandle {
             return Err(ShareError::Failed(why));
         }
         let (reply, answer) = oneshot::channel();
-        let ask = CallCommand::OnlySoundOn(OnlySoundAsk { of, reply });
+        let ask = CallCommand::OnlySoundOn(OnlySoundAsk { of, room, reply });
         if !self.shared.calls.command(ask) {
             return Err(ShareError::Failed("this app can't share sound".into()));
         }

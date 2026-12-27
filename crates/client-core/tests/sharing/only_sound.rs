@@ -63,8 +63,17 @@ impl Person {
             .map(|(who, volume)| (who.parse().unwrap(), volume))
     }
 
+    /// Asks for the sound of `of` in the call it's in.
+    fn asks_to_share(
+        &self,
+        of: ProgramSound,
+    ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
+        let here = self.app.voice_here().expect("in a call");
+        self.app.share_only_sound(of, here)
+    }
+
     async fn shares(&self, of: ProgramSound) {
-        let shared = tokio::time::timeout(T, self.app.share_only_sound(of)).await;
+        let shared = tokio::time::timeout(T, self.asks_to_share(of)).await;
         assert_eq!(shared.expect("in time"), Ok(()));
     }
 
@@ -338,7 +347,7 @@ async fn nothing_is_captured_before_the_server_agreed(pool: PgPool) {
     let room = room(pool).await;
     let (alice, bob) = (&room.alice, &room.bob);
     alice.proxy.hold_answers(Some(ONLY_SOUND));
-    let sharing = tokio::spawn(alice.app.share_only_sound(spotify()));
+    let sharing = tokio::spawn(alice.asks_to_share(spotify()));
     assert!(bob.sees(alice.id, Some(&[])).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(alice.programs().is_empty());
@@ -403,6 +412,19 @@ async fn it_ends_with_its_program_and_one_person_has_one_sound(pool: PgPool) {
     assert_eq!(alice.engine.sounds(), [true, false, true]);
 }
 
+/// You may have been moved between reading where it goes and pressing.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sound_meant_for_another_call_isnt_shared_here(pool: PgPool) {
+    let room = room(pool).await;
+    let alice = &room.alice;
+    let elsewhere = ChannelId::new();
+    let refused = alice.app.share_only_sound(spotify(), elsewhere).await;
+    assert_eq!(refused, Err(ShareError::OtherCall));
+    assert_eq!(alice.app.only_sound(), OnlySound::Off);
+    assert_eq!(alice.proxy.asked_for(ONLY_SOUND), 0, "nobody is told");
+    assert!(alice.programs().is_empty());
+}
+
 /// The list is this device's own business: looked for when the person opens it, never else,
 /// and nothing of it is told to anyone.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -425,7 +447,7 @@ async fn the_programs_that_play_are_looked_for_only_when_asked(pool: PgPool) {
     assert_eq!(alice.app.program_sounds().await, Err(refused.clone()));
     assert_eq!(looked(), 1, "there is nothing to look for");
     let (told, before) = (alice.proxy.asked_for(ONLY_SOUND), alice.programs());
-    assert_eq!(alice.app.share_only_sound(spotify()).await, Err(refused));
+    assert_eq!(alice.asks_to_share(spotify()).await, Err(refused));
     assert_eq!(alice.proxy.asked_for(ONLY_SOUND), told, "nobody is told");
     assert_eq!(alice.programs(), before);
 }
@@ -498,7 +520,7 @@ async fn the_end_of_the_one_before_doesnt_end_the_next(pool: PgPool) {
     let asked = alice.proxy.asked_for(ONLY_SOUND);
     alice.proxy.hold_answers(Some(ONLY_SOUND));
     let player = ProgramSound { id: 8, name: None };
-    let sharing = tokio::spawn(alice.app.share_only_sound(player.clone()));
+    let sharing = tokio::spawn(alice.asks_to_share(player.clone()));
     let asks = || async { alice.proxy.asked_for(ONLY_SOUND) > asked };
     assert!(eventually(T, asks).await);
     let ended = OnlySoundNews::Ended(CaptureEnd::SourceClosed);
@@ -525,7 +547,7 @@ async fn without_the_feature_nothing_of_it_is_there(pool: PgPool) {
     assert!(bob.app.only_sounds().is_empty());
     bob.app.listen(alice.id);
     assert_eq!(bob.app.listening_to(), None);
-    let refused = bob.app.share_only_sound(spotify()).await;
+    let refused = bob.asks_to_share(spotify()).await;
     assert!(matches!(refused, Err(ShareError::Failed(_))));
     let asked = [ONLY_SOUND, LISTENING].map(|path| bob.proxy.asked_for(path));
     assert_eq!(asked, [0, 0]);

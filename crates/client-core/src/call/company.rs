@@ -102,6 +102,12 @@ impl ClientHandle {
         self.shared.calls.company.server_has()
     }
 
+    /// Whether it's known who is with whom in your call. Not yet just after you came in, nor
+    /// while you're offline.
+    pub fn company_known(&self) -> bool {
+        here(&self.shared, |_| ()).is_some()
+    }
+
     /// Who watches the screen `user` shares in your call, yourself included; `None` where that
     /// isn't known ([`says_who_watches`](Self::says_who_watches), or offline). Changes come
     /// with [`ClientEvent::VoiceChanged`].
@@ -118,7 +124,8 @@ impl ClientHandle {
     }
 
     /// Those in your call whose app is too old to say what it watches: one of them may watch
-    /// without being named.
+    /// without being named. Empty too where that isn't known
+    /// ([`company_known`](Self::company_known)).
     pub fn cant_say_they_watch(&self) -> Vec<UserId> {
         here(&self.shared, |said| said.silent.clone()).unwrap_or_default()
     }

@@ -1032,7 +1032,7 @@ impl Shell {
             // The face stands clear of the label, and of a sound they share.
             .when(detail != Detail::Sign, |d| d.pb(px(LABEL_ROOM)))
             .when(size.roomy() && !sound.is_empty(), |d| {
-                d.pt(px(crate::listen_together::STRIP_ROOM))
+                d.pt(px(crate::listen_together::strip_room(size)))
             })
             .overflow_hidden()
             .rounded(px(t.radius.md))
@@ -1041,7 +1041,11 @@ impl Shell {
             .border_color(frame)
             .focus_visible(|s| s.border_color(c.focus_ring))
             .when(tile.ghost.is_some(), |d| d.opacity(0.55))
-            .child(speaking_ring(picture, face, tile.level, ring))
+            .child(
+                div()
+                    .debug_selector(move || format!("face-{who}"))
+                    .child(speaking_ring(picture, face, tile.level, ring)),
+            )
             .children(label)
             .children(sound);
         self.face_with_menu(element, &tile_person, cx)

@@ -140,7 +140,7 @@ pub(crate) fn start_error(e: &ShareError) -> Option<String> {
         ShareError::Busy => {
             Some("A share is still starting or stopping. Try again in a moment.".to_owned())
         }
-        ShareError::TryingOut | ShareError::NotAllowed => {
+        ShareError::TryingOut | ShareError::NotAllowed | ShareError::OtherCall => {
             Some(crate::errors::sentence(&e.to_string()))
         }
         ShareError::Cancelled | ShareError::Stopped | ShareError::Failed(_) => None,
@@ -232,11 +232,17 @@ impl Shell {
         self.your_share.changed(now, &mut self.ended_unseen);
     }
 
-    /// The app went `away` from your sight: your share stops, its sound with it, and so does a
-    /// sound you share alone, and you read
-    /// why when you're back. You no longer see what others see, nor hear what they do. A
-    /// closed window leaves what you share in front of you, so that doesn't stop it.
+    /// The app went `away` from your sight: what you share stops, and you read why when you're
+    /// back. A sound you share alone always does: only the app says that it goes on. A closed
+    /// window leaves the screen you share in front of you, so that goes on.
     pub(crate) fn share_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
+        if self.shares_only_sound() {
+            // The news of it may not have been here yet.
+            self.your_sound_changed();
+            self.ended_unseen.ending(Shown::Sound, away);
+        }
+        // Whatever shows: this also takes back what is on its way.
+        self.stop_only_sound(cx);
         if away == PutAway::WindowClosed {
             return;
         }
@@ -245,13 +251,7 @@ impl Shell {
             self.your_share_changed();
             self.ended_unseen.ending(Shown::Share, away);
         }
-        if self.shares_only_sound() {
-            self.your_sound_changed();
-            self.ended_unseen.ending(Shown::Sound, away);
-        }
-        // Whatever shows: this also takes back what is on its way.
         self.stop_share(cx);
-        self.stop_only_sound(cx);
     }
 
     /// At the top of the main area: why your share stopped or couldn't start, until you close

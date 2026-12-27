@@ -172,6 +172,10 @@ impl Driver {
             let _ = ask.reply.send(Err(ShareError::NotInCall));
             return;
         };
+        if live.room != ask.room {
+            let _ = ask.reply.send(Err(ShareError::OtherCall));
+            return;
+        }
         let going = &mut self.only_sound;
         going.end(&self.sh, Some(live), ShareStop::You, ShareError::Stopped);
         set(&self.sh, OnlySound::Starting(ask.of.clone()));

@@ -8,7 +8,7 @@ use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
     OnlySound, OnlySoundSupport, ProgramSound, ShareError, ShareStop, Unheard,
 };
-use yapp_domain::ChannelUse;
+use yapp_domain::{ChannelId, ChannelUse};
 
 use crate::call_refusals::NO_SHARE;
 use crate::ended_unseen::{EndedUnseen, Shown};
@@ -181,29 +181,38 @@ impl Shell {
         if self.modal_is(ModalKind::SoundPicker) {
             return self.close_modal(window, cx);
         }
-        let room = self.client.voice_here().map(|room| self.call_name(room));
-        let room = room.unwrap_or_else(|| "your call".to_owned());
+        let Some(call) = self.client.voice_here() else {
+            return;
+        };
+        let room = (call, self.call_name(call));
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let dialog = cx.new(|cx| SoundPickerDialog::new(rt, client, room, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
-            |this, _, event: &SoundPickerEvent, window, cx| {
+            move |this, _, event: &SoundPickerEvent, window, cx| {
                 this.close_modal(window, cx);
                 if let SoundPickerEvent::Picked(program) = event {
-                    this.share_sound_of(program.clone(), cx);
+                    this.share_sound_of(program.clone(), call, cx);
                 }
             },
         );
         self.open_modal(ModalKind::SoundPicker, dialog, sub, window, cx);
     }
 
-    /// Share the sound of `program`. How it goes arrives as
+    /// Your call may have ended, or be another one: the list goes, as it names that call.
+    pub(crate) fn sound_picker_follows_call(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.modal_view::<SoundPickerDialog>(ModalKind::SoundPicker) {
+            dialog.update(cx, |dialog, cx| dialog.follow_call(cx));
+        }
+    }
+
+    /// Share the sound of `program` into the call in `room`, and no other. How it goes arrives as
     /// [`yapp_client_core::ClientEvent::ShareChanged`]; only a refusal before it began is said
     /// here.
-    fn share_sound_of(&mut self, program: ProgramSound, cx: &mut Context<Self>) {
+    fn share_sound_of(&mut self, program: ProgramSound, room: ChannelId, cx: &mut Context<Self>) {
         self.your_sound.note = None;
-        let job = (self.rt).spawn(self.client.share_only_sound(program.clone()));
+        let job = (self.rt).spawn(self.client.share_only_sound(program.clone(), room));
         cx.spawn(async move |this, cx| {
             let refused = match job.await {
                 Ok(Err(ShareError::Failed(why))) => Some(couldnt(Some(&program), &why)),

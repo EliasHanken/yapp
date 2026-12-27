@@ -403,6 +403,7 @@ impl Shell {
             true => Fit::Whole,
             false => Fit::Filled,
         };
+        let sound = self.render_sound_on_tile(user, size, cx);
         let video = match self.camera_videos.draw(user, fit, cx) {
             Some(video) => video.into_any_element(),
             None => div()
@@ -410,10 +411,12 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(size.roomy() && !sound.is_empty(), |d| {
+                    d.pt(px(crate::listen_together::strip_room(size)))
+                })
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
-        let sound = self.render_sound_on_tile(user, size, cx);
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))

@@ -74,11 +74,12 @@ impl Call<'_> {
 
     /// Whom you hear no longer shares it: the call forgets them, as its driver does.
     fn over(&mut self) {
+        self.share(&[], &[]);
         self.o.shell(|s, _, cx| {
             s.client.stop_listening();
             s.on_event(Some(ClientEvent::ShareChanged), cx);
         });
-        self.share(&[], &[]);
+        self.o.run_jobs();
     }
 
     fn heard(&mut self) -> Option<UserId> {
@@ -149,6 +150,8 @@ fn nothing_plays_until_you_press_listen_and_you_read_who_sees_it(cx: &mut TestAp
         assert!(says.is_some_and(|says| says.contains(YOUR_NAME_SHOWS)));
     }
 
+    // Tiles with room to say who sees it.
+    c.o.cx.simulate_resize(size(px(1200.0), px(1500.0)));
     for place in ["line", "tile"] {
         c.click(format!("{place}-listen-{ada}"), MouseButton::Left);
         assert_eq!(c.heard(), Some(ada), "{place}");
@@ -335,6 +338,74 @@ fn once_you_block_whom_you_hear_nothing_more_is_said_of_them(cx: &mut TestAppCon
     assert!(!c.says("stopped sharing"));
 }
 
+/// They share it still, and you no longer hear it: the server said no, as after a block.
+#[gpui::test]
+fn what_you_cant_hear_any_more_isnt_said_to_have_stopped(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    let refused = |c: &mut Call<'_>| {
+        c.o.shell(|s, _, cx| {
+            s.client.stop_listening();
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+        });
+    };
+    c.share(&[(ada, "Player", &[])], &[]);
+    c.click(format!("line-listen-{ada}"), MouseButton::Left);
+    refused(&mut c);
+    assert!(c.says("Ada's Player can't be listened to now."));
+    assert!(!c.says("stopped sharing") && !c.says("block"));
+
+    // Nor where it isn't known who shares what.
+    c.o.shell(|s, _, _| s.toasts = Default::default());
+    c.click(format!("line-listen-{ada}"), MouseButton::Left);
+    c.o.shell(|s, _, _| {
+        let elsewhere = VoiceCompanyDto::none(ChannelId::new());
+        s.client.pretend_company(elsewhere);
+    });
+    refused(&mut c);
+    assert!(c.says("Ada's Player can't be listened to now."));
+    assert!(!c.says("stopped sharing"));
+}
+
+/// Over a face or a camera's picture: no more than a line, but on a big tile.
+#[gpui::test]
+fn what_says_it_on_a_tile_leaves_the_face_free(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    c.share(&[(ada, "Player", &[])], &[]);
+    let mut seen = [false; 2];
+    for high in [1500.0, 1200.0, 900.0, 800.0, 700.0, 640.0] {
+        c.o.cx.simulate_resize(size(px(1100.0), px(high)));
+        c.o.cx.run_until_parked();
+        let mut at = |what: &str| c.o.cx.debug_bounds(format!("{what}-{ada}").leak());
+        let Some(strip) = at("sound-of") else {
+            continue;
+        };
+        let (tile, face) = (at("tile").expect("tile"), at("face").expect("face"));
+        assert!(face.top() >= strip.bottom(), "{high}: {strip:?} {face:?}");
+        let share = strip.size.height / tile.size.height;
+        assert!(share < 0.26, "{high}: {share} of {tile:?}");
+        let big = tile.size.height >= px(240.0);
+        assert!(big || strip.size.height <= px(30.0), "{high}: {strip:?}");
+        seen[usize::from(big)] = true;
+    }
+    assert_eq!(seen, [true; 2], "both kinds were drawn");
+}
+
+#[gpui::test]
+fn who_sees_it_has_the_whole_width_of_the_side_bar(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let (ada, bo) = (c.ada, c.bo);
+    c.share(&[(ada, "Player", &[bo])], &[]);
+    let mut at = |what: &str| {
+        let bounds = c.o.cx.debug_bounds(format!("{what}-{ada}").leak());
+        bounds.expect("drawn")
+    };
+    let (line, who, listen) = (at("sharer"), at("sharer-who"), at("line-listen"));
+    assert_eq!(who.size.width, line.size.width - px(16.0));
+    assert!(who.top() >= listen.bottom());
+}
+
 /// As with Watch.
 #[gpui::test]
 fn a_tile_without_room_to_say_who_sees_it_opens_the_menu_that_does(cx: &mut TestAppContext) {
@@ -346,7 +417,7 @@ fn a_tile_without_room_to_say_who_sees_it_opens_the_menu_that_does(cx: &mut Test
         tile.expect("their tile").size.height
     };
     let mut high = 900.0;
-    while line(&mut c) >= px(150.0) {
+    while line(&mut c) >= px(240.0) {
         high -= 20.0;
         c.o.cx.simulate_resize(size(px(1000.0), px(high)));
         c.o.cx.run_until_parked();
@@ -387,7 +458,7 @@ fn a_small_tile_keeps_the_sign_and_the_line_fits_the_side_bar(cx: &mut TestAppCo
         let button = button.expect("Listen");
         assert!(button.right() <= line.right() && button.left() >= line.left());
     }
-    c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
+    c.o.cx.simulate_resize(size(px(1200.0), px(1500.0)));
     c.o.keys_to_tile(TileId::Person(ada));
     c.o.cx.simulate_keystrokes("tab");
     c.o.press("enter");
