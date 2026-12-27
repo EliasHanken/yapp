@@ -14,7 +14,7 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::ShareFrame;
+use yapp_client_core::call::{ShareFrame, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
@@ -89,27 +89,30 @@ impl Shell {
         (!looking).then_some(call)
     }
 
-    /// Whose share the card shows: the one you had large, else the first you watch.
-    pub(crate) fn share_on_card(&self) -> Option<UserId> {
+    /// Which share the card shows: the one you had large, else the first you watch.
+    pub(crate) fn share_on_card(&self) -> Option<ShareId> {
         let people = self.client.voice_in(self.call_elsewhere()?);
         let watched = self.client.watched_shares();
         let mut shares = people
             .iter()
-            .filter(|p| p.sharing.is_some() && watched.contains(&p.user_id.into()))
+            .flat_map(|p| {
+                let both = ShareId::both(p.user_id).into_iter();
+                both.filter(|share| p.share(share.slot).is_some())
+            })
+            .filter(|share| watched.contains(share))
             // One that is popped out is drawn there.
-            .filter(|p| !self.popped_out(crate::pop_out::Target::Share(p.user_id)))
-            .map(|p| p.user_id);
-        let large = (self.enlarged_share).filter(|user| shares.clone().any(|s| s == *user));
+            .filter(|share| !self.popped_out(crate::pop_out::Target::Share(*share)));
+        let large = (self.enlarged_share).filter(|share| shares.clone().any(|s| s == *share));
         large.or_else(|| shares.next())
     }
 
-    /// The waiting picture of `user`'s share, if it goes on the card and is due.
-    pub(crate) fn picture_for_card(&mut self, user: UserId, cx: &App) -> Option<ShareFrame> {
+    /// The waiting picture of `share`, if it goes on the card and is due.
+    pub(crate) fn picture_for_card(&mut self, share: ShareId, cx: &App) -> Option<ShareFrame> {
         let now = Instant::now();
         let takes = !self.call_card_folded
-            && self.share_on_card() == Some(user)
+            && self.share_on_card() == Some(share)
             && picture_due(self.call_card_pictured, now, cx.reduce_motion());
-        let frame = takes.then(|| self.client.share_frame(user)).flatten()?;
+        let frame = takes.then(|| self.client.share_frame(share)).flatten()?;
         self.call_card_pictured = Some(now);
         Some(frame)
     }

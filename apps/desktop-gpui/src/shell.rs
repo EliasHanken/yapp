@@ -17,6 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
+use yapp_client_core::call::ShareId;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
@@ -503,9 +504,9 @@ pub struct Shell {
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
-    pub(crate) share_videos: crate::share_video::Videos,
+    pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
-    pub(crate) enlarged_share: Option<UserId>,
+    pub(crate) enlarged_share: Option<ShareId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
     /// What of yours in the call ended while the app was out of your sight.
@@ -545,8 +546,8 @@ pub struct Shell {
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// The menu of the picture in it.
     pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
-    /// You hid your own share's tile; kept on this device.
-    pub(crate) your_share_hidden: bool,
+    /// You hid your own shares' tiles, each by its slot; the first's is kept on this device.
+    pub(crate) your_share_hidden: [bool; 2],
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
     pub(crate) crash_offer: Option<crate::crash_offer::CrashOffer>,
     /// The after-crash sheet showed this run: it asks once.
@@ -679,7 +680,7 @@ impl Shell {
             cx,
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
-        let your_share_hidden = client.your_share_hidden();
+        let your_share_hidden = [client.your_share_hidden(); 2];
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_look = crate::stage::Standing::new(
             client.stage_share(),
@@ -1355,7 +1356,7 @@ impl Shell {
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { share }) => {
-                return self.share_frame_came(share.user, cx);
+                return self.share_frame_came(share, cx);
             }
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {

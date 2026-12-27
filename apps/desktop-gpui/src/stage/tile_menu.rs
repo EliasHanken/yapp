@@ -310,22 +310,22 @@ impl Shell {
             (TileAction::Bigger(bigger), _) => self.make_tile_bigger(id, bigger, cx),
             (TileAction::Move(way), _) => self.move_tile(id, way, cx),
             (TileAction::Tidy, _) => self.tidy_tiles(cx),
-            (TileAction::Watch, TileId::Share(_)) => {
-                self.open_share(user, cx);
+            (TileAction::Watch, TileId::Share(share)) => {
+                self.open_share(share, cx);
                 self.stage_look.watched(id);
             }
             (TileAction::Watch | TileAction::Large, TileId::Terminal(_)) => {
                 self.open_terminal(user, window, cx)
             }
-            (TileAction::Large, TileId::Share(_)) => self.enlarge_share(Some(user), cx),
+            (TileAction::Large, TileId::Share(share)) => self.enlarge_share(Some(share), cx),
             (TileAction::Large, TileId::Person(_)) => self.enlarge_camera(Some(user), cx),
             (TileAction::Back, _) => self.back_beside_the_others(cx),
-            (TileAction::PopOut, TileId::Share(_)) => self.pop_out(Target::Share(user), cx),
+            (TileAction::PopOut, TileId::Share(share)) => self.pop_out(Target::Share(share), cx),
             (TileAction::PopOut, TileId::Person(_)) => self.pop_out(Target::Person(user), cx),
             (TileAction::OnlyThis | TileAction::TheRestToo, _) => self.toggle_only_picture(cx),
-            (TileAction::Show, TileId::Share(_)) => self.hide_your_share(false, cx),
+            (TileAction::Show, TileId::Share(share)) => self.hide_your_share(share.slot, false, cx),
             (TileAction::Show, TileId::Terminal(_)) => self.hide_your_terminal(false, cx),
-            (TileAction::Hide, TileId::Share(_)) => self.hide_your_share(true, cx),
+            (TileAction::Hide, TileId::Share(share)) => self.hide_your_share(share.slot, true, cx),
             (TileAction::Hide, TileId::Terminal(_)) => self.hide_your_terminal(true, cx),
             (TileAction::Sound(on), _) => self.turn_share_sound(on, cx),
             (TileAction::Volume(volume), _) => {
@@ -337,9 +337,9 @@ impl Shell {
                 cx.notify();
             }
             (TileAction::Message, _) => self.open_conversation_with(user, cx),
-            (TileAction::StopWatching, TileId::Share(_)) => self.close_share(user, cx),
+            (TileAction::StopWatching, TileId::Share(share)) => self.close_share(share, cx),
             (TileAction::StopWatching, TileId::Terminal(_)) => self.close_terminal(user, cx),
-            (TileAction::StopSharing, TileId::Share(_)) => self.stop_share(cx),
+            (TileAction::StopSharing, TileId::Share(share)) => self.stop_share(share.slot, cx),
             (TileAction::StopSharing, TileId::Terminal(_)) => {
                 self.client.stop_terminal();
                 cx.notify();
