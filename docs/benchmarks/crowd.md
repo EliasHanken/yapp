@@ -10,7 +10,8 @@ and the YAPP server), with everyone in one community:
   when the machine is about half as fast.
 - **From about 260, a restart of the server can lock people out for a while.** When everyone
   connects again at the same moment, their apps can be thrown out over and over. This is what
-  gives way first, and it isn't the machine: it's a limit in the server (below).
+  gives way first, and it isn't the machine: it's a limit in the server (below). Corrected since, in
+  [#849](https://github.com/EliasHanken/yapp/pull/849).
 - **500 is fine on an ordinary evening, 700 isn't:** the processors are full, and a message takes
   3 seconds.
 - **Memory was never short:** at most 1.4 of the 4 GB.
@@ -92,9 +93,13 @@ the others' lines again. The same was seen with 1,000 people on 2026-12-21 ([m0-
 
 **Checked:** with room for 8,192 instead of 256 and nothing else changed, 300 people were back in
 5.8 s and 500 in 8.6 s, with nobody thrown out. That shows the cause. It isn't the fix to make: the
-limit protects the server's memory. Better ones to look at, none tried: announce arrivals in
-batches, or keep only the newest status of each person in the line, or leave them out until the app
-has had its first full list, which holds them anyway.
+limit protects the server's memory.
+
+**Corrected since**, in [#849](https://github.com/EliasHanken/yapp/pull/849): who comes and goes stays
+out of an app's line until the app has had its first full list, which holds them anyway. In a build
+with that on `fd7be5fa`, on 2 processors, 300 people were back in 3.9 and 6.8 s and 500 in 8.5 and
+8.2 s, with nobody thrown out (two runs of each, raw files not kept here). The table above is from
+before it.
 
 ## Calls and shared screens
 
