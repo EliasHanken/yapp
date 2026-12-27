@@ -59,12 +59,23 @@ fn version(of: &DocDto, version: u32, by: &str, title: String, text: String) -> 
 
 impl Kept {
     fn add(&mut self, workspace: WorkspaceId, title: &str, text: &str) -> DocDto {
+        self.add_in(workspace, None, DocKind::Page, title, text)
+    }
+
+    fn add_in(
+        &mut self,
+        workspace: WorkspaceId,
+        parent: Option<DocId>,
+        kind: DocKind,
+        title: &str,
+        text: &str,
+    ) -> DocDto {
         let doc = DocDto {
             summary: DocSummaryDto {
                 id: DocId::new(),
                 workspace_id: workspace,
-                kind: DocKind::Page,
-                parent: None,
+                kind,
+                parent,
                 closed: false,
                 may_change: None,
                 title: title.into(),
@@ -95,12 +106,17 @@ impl Kept {
         if self.broken {
             return refused(500, ErrorCode::Internal);
         }
-        let parts: Vec<&str> = asked.path.trim_start_matches("/v1/").split('/').collect();
+        let (path, query) = asked.path.split_once('?').unwrap_or((&asked.path, ""));
+        let told = query
+            .strip_prefix("inside=")
+            .map_or(0, |n| n.parse().unwrap());
+        let parts: Vec<&str> = path.trim_start_matches("/v1/").split('/').collect();
         if let ["workspaces", ws, "docs"] = parts[..] {
             let ws: WorkspaceId = ws.parse().unwrap();
             if asked.method == "POST" {
                 let new: NewDocRequest = serde_json::from_str(&asked.body).unwrap();
-                return json(201, &self.add(ws, &new.title, &new.text));
+                let made = self.add_in(ws, new.parent, new.kind, &new.title, &new.text);
+                return json(201, &made);
             }
             let newest = self.docs.iter().map(|d| d.last().unwrap().summary.clone());
             let docs = newest.filter(|d| d.workspace_id == ws).collect();
@@ -136,7 +152,16 @@ impl Kept {
                 }
             }
             ("DELETE", []) => {
-                self.docs.remove(at);
+                let mut going = vec![id];
+                while let Some(next) = (self.docs.iter()).map(|d| &d[0].summary).find(|d| {
+                    d.parent.is_some_and(|p| going.contains(&p)) && !going.contains(&d.id)
+                }) {
+                    going.push(next.id);
+                }
+                if told != going.len() - 1 {
+                    return refused(409, ErrorCode::Conflict);
+                }
+                self.docs.retain(|d| !going.contains(&d[0].summary.id));
                 (204, String::new())
             }
             _ => refused(404, ErrorCode::NotFound),
@@ -170,7 +195,7 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
     kept.lock().unwrap().add(ws, "House rules", RULES);
     let mut f = Fx { o, kept, ws };
     f.shell(|s, _, cx| {
-        s.client.pretend_docs();
+        s.client.pretend_docs(true);
         cx.notify();
     });
     f
@@ -189,6 +214,13 @@ impl Fx<'_> {
 
     fn has(&mut self, role: &str, label: &str) -> bool {
         a11y_tree::tree(self.o.cx).has(role, label)
+    }
+
+    /// Whether the question on show says `words` under its title.
+    fn warns(&mut self, words: &str) -> bool {
+        let tree = a11y_tree::tree(self.o.cx);
+        let under = tree.one("AlertDialog").description.as_deref();
+        under.is_some_and(|d| d.contains(words))
     }
 
     /// Wait until it's there.
@@ -240,7 +272,7 @@ impl Fx<'_> {
     /// The Docs page, once House rules is listed.
     fn at_docs(&mut self) {
         self.click("open-docs");
-        self.sees("ListItem", "House rules. Ada, just now");
+        self.sees("TreeItem", "House rules. Ada, just now");
     }
 
     /// House rules, open.
@@ -263,7 +295,7 @@ fn docs_are_in_the_sidebar_only_on_a_server_that_has_them(cx: &mut TestAppContex
     o.shell(|s, window, cx| s.open_docs(window, cx));
     assert!(!o.shell(|s, _, _| s.page_open()));
     o.shell(|s, _, cx| {
-        s.client.pretend_docs();
+        s.client.pretend_docs(true);
         cx.notify();
     });
     assert!(a11y_tree::tree(o.cx).has("Button", "Docs"));
@@ -291,11 +323,11 @@ fn a_member_only_reads(cx: &mut TestAppContext) {
     let mut f = gamers(cx, false);
     f.meanwhile("new");
     f.click("open-docs");
-    f.sees("ListItem", "House rules. Tom, just now");
-    assert!(!f.has("Button", "New doc in Gamers"));
+    f.sees("TreeItem", "House rules. Tom, just now");
+    assert!(!f.has("Button", "New page in Gamers"));
     f.click("doc-House rules");
     f.sees("Paragraph", "new");
-    assert!(!f.has("Button", "Edit") && !f.has("Button", "Delete the doc"));
+    assert!(!f.has("Button", "Edit") && !f.has("Button", "Delete the page"));
     f.click("docs-history");
     f.sees("ListItem", "Version 1. Ada, just now");
     f.click("doc-version-1");
@@ -325,7 +357,7 @@ fn a_new_doc_is_written_previewed_and_saved(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
     f.click("docs-new-1");
-    assert!(f.has("Heading", "New doc in Gamers"));
+    assert!(f.has("Heading", "New page in Gamers"));
     f.types("Game night");
     f.keys("enter");
     f.types("# Friday");
@@ -340,7 +372,7 @@ fn a_new_doc_is_written_previewed_and_saved(cx: &mut TestAppContext) {
     assert!(f.has("Heading", "Friday"));
     assert_eq!(f.texts(), [RULES, "# Friday\n- snacks!"]);
     f.keys("escape");
-    f.sees("ListItem", "Game night. Ada, just now");
+    f.sees("TreeItem", "Game night. Ada, just now");
 }
 
 #[gpui::test]
@@ -381,7 +413,7 @@ fn an_older_version_is_put_back_on_top(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.meanwhile("oops");
     f.click("open-docs");
-    f.sees("ListItem", "House rules. Tom, just now");
+    f.sees("TreeItem", "House rules. Tom, just now");
     f.click("doc-House rules");
     f.sees("Paragraph", "oops");
     f.click("docs-history");
@@ -456,5 +488,178 @@ fn a_server_that_doesnt_answer_is_tried_again(cx: &mut TestAppContext) {
     f.sees("Button", "Try again");
     f.kept.lock().unwrap().broken = false;
     f.click("docs-retry-all");
-    f.sees("ListItem", "House rules. Ada, just now");
+    f.sees("TreeItem", "House rules. Ada, just now");
+}
+
+/// Gamers also has the folder Raids with the page Bosses in it, which holds The first.
+fn with_raids(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
+    let f = gamers(cx, may_write);
+    let mut kept = f.kept.lock().unwrap();
+    let raids = kept.add_in(f.ws, None, DocKind::Folder, "Raids", "");
+    let raids = Some(raids.summary.id);
+    let bosses = kept.add_in(f.ws, raids, DocKind::Page, "Bosses", "All of them");
+    let bosses = Some(bosses.summary.id);
+    kept.add_in(f.ws, bosses, DocKind::Page, "The first", "It bites");
+    drop(kept);
+    f
+}
+
+impl Fx<'_> {
+    /// The rows of the list, as a screen reader is told them.
+    fn rows(&mut self) -> Vec<String> {
+        let nodes = a11y_tree::tree(self.o.cx).nodes.into_iter();
+        let rows = nodes
+            .filter(|n| n.role == "TreeItem")
+            .filter_map(|n| n.label);
+        let mut rows: Vec<String> = rows.collect();
+        rows.sort();
+        rows
+    }
+}
+
+const CLOSED: [&str; 2] = ["House rules. Ada, just now", "Raids. Folder, 1 inside"];
+
+#[gpui::test]
+fn the_tree_opens_and_closes_with_the_keys(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.at_docs();
+    assert!(a11y_tree::tree(f.o.cx).with_role("Tree").len() == 1);
+    assert_eq!(f.rows(), CLOSED);
+    f.keys("down right");
+    assert_eq!(f.rows()[0], "Bosses. Ada, just now, 1 inside");
+    // Once open, → goes in; ← goes out, and then closes.
+    f.keys("right right right");
+    assert_eq!(f.rows().len(), 4);
+    f.keys("enter");
+    f.sees("Paragraph", "It bites");
+    f.keys("escape left");
+    assert_eq!(f.rows().len(), 4, "only gone out to Bosses");
+    f.keys("left");
+    assert_eq!(f.rows().len(), 3);
+    f.keys("left left");
+    assert_eq!(f.rows(), CLOSED);
+    // Enter does it too, for a folder: there's nothing to read.
+    f.keys("enter");
+    assert_eq!(f.rows().len(), 3);
+}
+
+#[gpui::test]
+fn the_way_to_a_page_is_over_it_and_leads_back(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.at_docs();
+    f.click("doc-Raids");
+    f.click("doc-arrow-Bosses");
+    assert_eq!(
+        f.rows().len(),
+        4,
+        "the arrow shows what's inside, and opens nothing"
+    );
+    f.click("doc-The first");
+    f.sees("Paragraph", "It bites");
+    for part in ["Gamers", "Raids", "Bosses"] {
+        assert!(f.has("Link", part), "{:#?}", f.named());
+    }
+    f.click("doc-way-2");
+    f.sees("Paragraph", "All of them");
+    f.click("doc-way-1");
+    assert_eq!(f.rows().len(), 4, "a folder is shown in the list, open");
+}
+
+#[gpui::test]
+fn something_new_is_made_inside_from_the_menu(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down shift-f10");
+    assert!(f.has("MenuItem", "New page inside"), "{:#?}", f.named());
+    f.keys("down enter");
+    assert!(f.has("Heading", "New page in Raids"));
+    f.types("Loot");
+    f.click("doc-save");
+    f.sees("Link", "Raids");
+    f.keys("escape");
+    f.sees("TreeItem", "Loot. Ada, just now");
+    let made = f.kept.lock().unwrap().docs.last().unwrap()[0]
+        .summary
+        .clone();
+    let raids = f.kept.lock().unwrap().docs[1][0].summary.id;
+    assert_eq!(made.parent, Some(raids));
+}
+
+#[gpui::test]
+fn a_folder_gets_a_name_and_another_one(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.click("docs-new-folder-1");
+    assert!(f.has("Dialog", "New folder in Gamers"));
+    f.types("Raids");
+    f.keys("enter");
+    f.sees("TreeItem", "Raids. Folder, Empty");
+    f.keys("shift-f10");
+    f.keys("down down down enter");
+    assert!(f.has("Dialog", "Rename the folder"), "{:#?}", f.named());
+    f.types("!");
+    f.keys("enter");
+    f.sees("TreeItem", "Raids!. Folder, Empty");
+}
+
+#[gpui::test]
+fn deleting_says_how_many_go_with_it(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down shift-f10 up enter");
+    assert!(f.warns("this folder and the 2 docs in it"));
+    // Someone puts another in it before the answer: nothing goes, and it says why.
+    let (ws, raids) = (f.ws, f.kept.lock().unwrap().docs[1][0].summary.id);
+    let mut kept = f.kept.lock().unwrap();
+    kept.add_in(ws, Some(raids), DocKind::Page, "Loot", "");
+    drop(kept);
+    f.keys("enter");
+    f.sees("TreeItem", "Raids. Folder, 2 inside");
+    assert_eq!(a11y_tree::tree(f.o.cx).with_role("Alert").len(), 1);
+    assert_eq!(f.texts().len(), 5);
+    f.keys("shift-f10 up enter");
+    assert!(f.warns("this folder and the 3 docs in it"));
+    f.keys("enter");
+    let gone = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+        a11y_tree::tree(cx).with_role("TreeItem").len() == 1
+    });
+    assert!(gone, "{:#?}", f.named());
+    assert_eq!(f.texts(), [RULES]);
+}
+
+#[gpui::test]
+fn a_member_has_no_menu_and_an_older_server_no_folders(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.at_docs();
+    assert!(!f.has("Button", "Menu for Raids"));
+    f.keys("shift-f10");
+    assert!(a11y_tree::tree(f.o.cx).with_role("Menu").is_empty());
+    f.kept.lock().unwrap().may_write = true;
+    f.shell(|s, window, cx| {
+        s.client.pretend_docs(false);
+        s.open_docs(window, cx)
+    });
+    f.sees("Button", "Menu for House rules");
+    assert!(!f.has("Button", "New folder in Gamers"));
+    f.keys("shift-f10");
+    assert!(f.has("MenuItem", "Rename") && !f.has("MenuItem", "New page inside"));
+}
+
+#[gpui::test]
+fn the_deepest_row_fits_the_narrowest_window(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let mut parent = None;
+    for n in 1..=yapp_domain::MAX_DOC_DEPTH {
+        let mut kept = f.kept.lock().unwrap();
+        let made = kept.add_in(f.ws, parent, DocKind::Page, &format!("Level {n}"), "");
+        parent = Some(made.summary.id);
+    }
+    let wide = gpui::px(crate::NARROWEST_WINDOW);
+    (f.o.cx).simulate_resize(gpui::size(wide, gpui::px(600.0)));
+    f.at_docs();
+    f.keys("down right right right right right right right right right right");
+    let last = f.o.cx.debug_bounds("doc-Level 6").expect("shown");
+    assert!(last.right() <= wide, "{last:?}");
+    let more = f.o.cx.debug_bounds("doc-more-Level 6").expect("shown");
+    assert!(more.right() <= last.right() && more.left() > last.left() + gpui::px(100.0));
 }

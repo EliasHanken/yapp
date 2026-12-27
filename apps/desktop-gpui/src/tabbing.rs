@@ -191,7 +191,7 @@ mod tests {
         o.cx.simulate_input("half a thought");
         type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
         client.pretend_events(Some(Vec::new()), &[]);
-        client.pretend_docs();
+        client.pretend_docs(true);
         let pages: [(&str, Page); 5] = [
             ("Activity", |s, window, cx| s.open_activity(window, cx)),
             ("Requests", |s, window, cx| s.open_requests(window, cx)),

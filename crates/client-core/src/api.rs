@@ -858,6 +858,20 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// [`Api::send`] with `query`'s pairs after `path` ([`Api::get_json_query`]).
+    pub(crate) async fn send_query(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(), ApiError> {
+        let mut url = join(&self.base, path);
+        url.query_pairs_mut().extend_pairs(query);
+        let sent = self.http.change(method, url)?;
+        let resp = sent.bearer_auth(self.token.expose()).send().await;
+        check(resp.map_err(transport)?).await.map(drop)
+    }
+
     /// Authenticated POST of JSON already encoded, sent byte for byte; no answer body.
     pub(crate) async fn post_json_bytes(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
         let resp = self

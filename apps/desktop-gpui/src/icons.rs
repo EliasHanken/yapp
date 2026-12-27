@@ -155,6 +155,7 @@ icons! {
     Previous => "chevron-left",
     OpenExternally => "external-link",
     ShowInFolder => "folder-open",
+    Folder => "folder",
     Poll => "chart-no-axes-column",
     More => "ellipsis",
     Bold => "bold",

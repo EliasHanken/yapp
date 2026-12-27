@@ -946,6 +946,14 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_docs(&["down"], "Down", || Box::new(docs::NextDoc)).goes_on(),
     in_docs(&["home"], "The first", || Box::new(docs::FirstDoc)).goes_on(),
     in_docs(&["end"], "The last", || Box::new(docs::LastDoc)).goes_on(),
+    in_docs(&["right"], "Show what’s inside", || {
+        Box::new(docs::OpenBranch)
+    })
+    .goes_on(),
+    in_docs(&["left"], "Hide what’s inside, or go out", || {
+        Box::new(docs::CloseBranch)
+    })
+    .goes_on(),
     in_docs(&["enter"], "Open it", || Box::new(docs::OpenDoc)),
     Key::new(
         &["escape"],

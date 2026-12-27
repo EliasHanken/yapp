@@ -29,10 +29,18 @@ impl ClientHandle {
         self.shared.server_docs.load(Ordering::Relaxed)
     }
 
-    /// Pretend the server has docs, for an app's tests with an offline client.
+    /// Whether they stand in a tree there (`docs.tree.v1`): folders, pages in pages, and moving
+    /// them. Without it there are only pages, next to each other.
+    pub fn server_has_doc_trees(&self) -> bool {
+        self.shared.server_doc_trees.load(Ordering::Relaxed)
+    }
+
+    /// Pretend the server has docs, and whether in a tree, for an app's tests with an offline
+    /// client.
     #[cfg(feature = "testing")]
-    pub fn pretend_docs(&self) {
+    pub fn pretend_docs(&self, in_a_tree: bool) {
         self.shared.server_docs.store(true, Ordering::Relaxed);
+        (self.shared.server_doc_trees).store(in_a_tree, Ordering::Relaxed);
     }
 
     /// `workspace`'s docs by title, without their texts, and whether you may write them.
@@ -59,25 +67,46 @@ impl ClientHandle {
         Ok(self.shared.api.get_json(&path).await?)
     }
 
-    /// Make a doc in `workspace`.
+    /// Make a page in `workspace`, in `parent` or at the top.
     pub async fn new_doc(
         &self,
         workspace: WorkspaceId,
+        parent: Option<DocId>,
         title: &str,
         text: &str,
     ) -> Result<DocDto, ClientError> {
-        let path = format!("/v1/workspaces/{workspace}/docs");
-        let body = NewDocRequest {
+        let page = NewDocRequest {
             title: title.to_owned(),
             text: text.to_owned(),
             kind: DocKind::Page,
-            parent: None,
+            parent,
         };
-        let made = self
-            .shared
-            .api
-            .send_json(Method::POST, &path, &body)
-            .await?;
+        self.make_doc(workspace, &page).await
+    }
+
+    /// Make a folder in `workspace`, in `parent` or at the top.
+    pub async fn new_doc_folder(
+        &self,
+        workspace: WorkspaceId,
+        parent: Option<DocId>,
+        title: &str,
+    ) -> Result<DocDto, ClientError> {
+        let folder = NewDocRequest {
+            title: title.to_owned(),
+            text: String::new(),
+            kind: DocKind::Folder,
+            parent,
+        };
+        self.make_doc(workspace, &folder).await
+    }
+
+    async fn make_doc(
+        &self,
+        workspace: WorkspaceId,
+        new: &NewDocRequest,
+    ) -> Result<DocDto, ClientError> {
+        let path = format!("/v1/workspaces/{workspace}/docs");
+        let made = self.shared.api.send_json(Method::POST, &path, new).await?;
         Ok(made.json().await.map_err(transport)?)
     }
 
@@ -105,14 +134,18 @@ impl ClientHandle {
         }
     }
 
-    /// Delete `doc`, with its versions.
-    pub async fn delete_doc(&self, doc: DocId) -> Result<(), ClientError> {
-        let none = serde_json::json!({});
+    /// Call `doc` something else. Its text stays as it is now.
+    pub async fn rename_doc(&self, doc: DocId, title: &str) -> Result<DocSaved, ClientError> {
+        let now = self.doc(doc).await?;
+        (self.save_doc(doc, now.summary.version, title, &now.text)).await
+    }
+
+    /// Delete `doc`, with its versions and everything in it, which whoever does this was told is
+    /// `inside` others: the server refuses if it isn't.
+    pub async fn delete_doc(&self, doc: DocId, inside: usize) -> Result<(), ClientError> {
         let path = format!("/v1/docs/{doc}");
-        self.shared
-            .api
-            .send_json(Method::DELETE, &path, &none)
-            .await?;
-        Ok(())
+        let told = [("inside", inside.to_string())];
+        let sent = self.shared.api.send_query(Method::DELETE, &path, &told);
+        Ok(sent.await?)
     }
 }

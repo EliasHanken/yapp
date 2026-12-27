@@ -19,6 +19,7 @@ impl ClientHandle {
             &shared.server_webhooks,
             &shared.server_welcome,
             &shared.server_docs,
+            &shared.server_doc_trees,
             &shared.server_mcp,
             &shared.server_soundboard,
         ] {

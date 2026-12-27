@@ -14,11 +14,11 @@ use gpui::{
     actions, div, px,
 };
 use yapp_client_core::{ClientHandle, DocSaved};
-use yapp_domain::{DocText, DocTitle, MAX_DOC_CHARS, WorkspaceId};
+use yapp_domain::{DocText, DocTitle, MAX_DOC_CHARS};
 use yapp_protocol::docs::DocDto;
 
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
-use super::who_changed;
+use super::{Spot, who_changed};
 use crate::errors;
 use crate::form;
 use crate::remote::Remote;
@@ -42,8 +42,8 @@ actions!(yapp_docs, [SaveDoc]);
 
 /// What's being written.
 pub(crate) enum Subject {
-    /// A new doc in the workspace of this name.
-    New(WorkspaceId, String),
+    /// A new page there.
+    New(Spot),
     Change(Box<DocDto>),
 }
 
@@ -84,7 +84,7 @@ impl Focusable for DocEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.reading, &self.subject) {
             (Some(_), _) => self.preview.clone(),
-            (None, Subject::New(..)) => self.title.focus_handle(cx),
+            (None, Subject::New(_)) => self.title.focus_handle(cx),
             (None, Subject::Change(_)) => self.text.focus_handle(cx),
         }
     }
@@ -100,7 +100,7 @@ impl DocEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (title, text) = match &subject {
-            Subject::New(..) => Default::default(),
+            Subject::New(_) => Default::default(),
             Subject::Change(doc) => (doc.summary.title.clone(), doc.text.clone()),
         };
         let colors = input_colors(&theme);
@@ -168,7 +168,7 @@ impl DocEditor {
     pub(crate) fn has_unsaved(&self, cx: &App) -> bool {
         let (title, text) = (self.title.read(cx).text(), self.text.read(cx).text());
         match &self.subject {
-            Subject::New(..) => !(title.trim().is_empty() && text.trim().is_empty()),
+            Subject::New(_) => !(title.trim().is_empty() && text.trim().is_empty()),
             Subject::Change(doc) => title != doc.summary.title || text != doc.text,
         }
     }
@@ -189,7 +189,7 @@ impl DocEditor {
         let client = self.client.clone();
         // The one just written on, or the one that came meanwhile, which has been shown.
         let to = match (&self.subject, &self.theirs) {
-            (Subject::New(workspace, _), _) => Err(*workspace),
+            (Subject::New(spot), _) => Err((spot.workspace, spot.parent)),
             (Subject::Change(doc), None) => Ok((doc.summary.id, doc.summary.version)),
             (Subject::Change(_), Some(theirs)) => Ok((theirs.summary.id, theirs.summary.version)),
         };
@@ -197,8 +197,8 @@ impl DocEditor {
             let (title, text) = (title.as_str(), text.as_str());
             let (doc, version) = match to {
                 Ok(at) => at,
-                Err(workspace) => {
-                    let made = client.new_doc(workspace, title, text).await?;
+                Err((workspace, parent)) => {
+                    let made = client.new_doc(workspace, parent, title, text).await?;
                     return Ok((made, true));
                 }
             };
@@ -261,7 +261,7 @@ impl DocEditor {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let name: SharedString = match &self.subject {
-            Subject::New(_, workspace) => format!("New doc in {workspace}").into(),
+            Subject::New(spot) => format!("New page in {}", spot.name).into(),
             Subject::Change(doc) => format!("Edit {}", doc.summary.title).into(),
         };
         let preview = match self.reading {

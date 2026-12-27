@@ -127,6 +127,7 @@ pub(crate) enum ModalKind {
     KeptOut,
     AddPanel,
     SectionName,
+    DocName,
     EventForm,
 }
 

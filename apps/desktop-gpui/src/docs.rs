@@ -1,7 +1,8 @@
 //! Docs in the app (`docs.v1`, docs/plans/2026-12-27-docs.md): pages of Markdown that a
-//! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them, shows
-//! one ([`reader`], from the blocks of [`markdown`]) with its history, and has the editor
-//! ([`editor`]). The shell opens links and asks before something is lost.
+//! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them as the tree
+//! they stand in ([`tree`]), shows one ([`reader`], from the blocks of [`markdown`]) with its
+//! history, and has the editor ([`editor`]). The shell opens links, names folders ([`naming`])
+//! and asks before something is lost.
 //!
 //! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
 //! the page aside with what's being written in it, until you're back.
@@ -10,10 +11,12 @@
 
 mod editor;
 mod markdown;
+mod naming;
 mod page;
 mod reader;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -21,12 +24,15 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
+use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
+#[cfg(test)]
+pub(crate) use self::naming::pretend_naming;
 pub(crate) use self::page::{
-    BackInDocs, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc, OpenDoc, PAGE_CONTEXT,
-    PreviousDoc,
+    BackInDocs, CloseBranch, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc, OpenBranch,
+    OpenDoc, PAGE_CONTEXT, PreviousDoc,
 };
 use self::page::{DocsAsk, DocsPage};
 use crate::blocking::shown_name;
@@ -42,6 +48,28 @@ pub(crate) struct Docs {
     /// Something else is in the main area.
     aside: bool,
     _sub: Subscription,
+}
+
+/// Where something new goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Spot {
+    workspace: WorkspaceId,
+    /// What it's made in; none for the top of the workspace's.
+    parent: Option<DocId>,
+    /// What that, or the workspace, is called.
+    name: String,
+}
+
+fn is_folder(doc: &DocSummaryDto) -> bool {
+    doc.kind == DocKind::Folder
+}
+
+/// What a doc is called among people: "folder" or "page".
+fn kind_in_words(kind: DocKind) -> &'static str {
+    match kind {
+        DocKind::Folder => "folder",
+        DocKind::Page | DocKind::Unknown => "page",
+    }
 }
 
 /// Who saved this version, in words.
@@ -151,7 +179,7 @@ impl Shell {
         let page = page.downgrade();
         match ask {
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
-            DocsAsk::Say(words) => self.show_toast(*words, None, cx),
+            DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
             DocsAsk::Discard => {
                 let sure = Confirmation::new(asks::discard_doc(), cx, move |_, window, cx| {
                     let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
@@ -159,12 +187,14 @@ impl Shell {
                 .or_stay("Keep writing");
                 self.ask(sure, window, cx);
             }
-            DocsAsk::Delete(doc) => {
+            DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),
+            DocsAsk::Delete(doc, inside) => {
                 let place = self.workspaces.iter().find(|w| w.id == doc.workspace_id);
                 let place = place.map_or("the workspace", |w| &w.name);
-                let (ask, id) = (asks::delete_doc(&doc.title, place), doc.id);
+                let ask = asks::delete_doc(&doc.title, kind_in_words(doc.kind), *inside, place);
+                let (doc, inside) = (doc.clone(), *inside);
                 let sure = Confirmation::new(ask, cx, move |_, _, cx| {
-                    let _ = page.update(cx, |p, cx| p.delete(id, cx));
+                    let _ = page.update(cx, |p, cx| p.delete(&doc, inside, cx));
                 });
                 self.ask(sure, window, cx);
             }
