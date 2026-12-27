@@ -90,6 +90,9 @@ someone has already reviewed.
   it's built. After that it goes the same way as a fix.
 - **Signing in, permissions, updates, people's data, or money:** a security review as well,
   and the founder's yes before it's merged.
+- **Anything else under [Ask first](#ask-first)**, such as a new dependency, a change to what the
+  app and server say to each other or to the database, encryption or the licence: agreed with the
+  founder before you start.
 
 ## Mac, Windows and Linux
 
