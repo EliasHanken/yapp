@@ -98,7 +98,7 @@ pub enum To {
 }
 
 /// Who a page hears something from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
     Seat(u8),
@@ -152,6 +152,8 @@ pub enum Heard {
         lead: Option<u8>,
         /// Whoever has been there the longest first.
         people: Vec<Somebody>,
+        /// The game's own program is there.
+        program: bool,
     },
 }
 
@@ -591,11 +593,13 @@ mod tests {
                 me: Some(2),
                 lead: Some(1),
                 people: vec![somebody(1, "Åsa \" \\"), somebody(2, "Bo")],
+                program: true,
             },
             Heard::Here {
                 me: None,
                 lead: None,
                 people: Vec::new(),
+                program: false,
             },
         ];
         for heard in all {
@@ -615,8 +619,8 @@ mod tests {
             "{\"say\":{\"from\":\"program\",\n\"m\":1}}",
             r#""afresh""#,
             // What the server tells the app is more than a page may know.
-            r#"{"here":{"me":1,"lead":1,"people":[{"seat":1,"user_id":"7","name":"Bo"}]}}"#,
-            r#"{"here":{"lead":1,"people":[]}}"#,
+            r#"{"here":{"me":1,"lead":1,"people":[{"seat":1,"user_id":"7","name":"Bo"}],"program":false}}"#,
+            r#"{"here":{"lead":1,"people":[],"program":false}}"#,
         ] {
             assert_eq!(Heard::read(odd), None, "{}", odd.len());
         }
@@ -644,6 +648,7 @@ mod tests {
             me: Some(1),
             lead: Some(1),
             people: vec![somebody(1, "hunter2")],
+            program: true,
         };
         let printed = format!(
             "{said:?} {heard:?} {here:?} {:?}",

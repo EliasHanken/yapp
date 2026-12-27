@@ -25,6 +25,7 @@ pub(crate) fn game(name: &str) -> GameDto {
         by_keyboard: true,
         size: 5,
         digest: GameDigest::parse(&"0".repeat(64)).unwrap(),
+        program: None,
     }
 }
 

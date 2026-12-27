@@ -2,10 +2,15 @@
 //! file, a package ([`yapp_web_game::package`]). Everyone signed in lists and fetches them.
 //! Only the server's own command adds and removes them ([`operator`]). People sit down at them
 //! in channels, so that others see it and play too ([`seats`]), and their
-//! games' pages talk to each other at a table ([`tables`], [`table_line`]).
+//! games' pages talk to each other at a table ([`tables`], [`table_line`]). A game's own program,
+//! on its host's computer, may be there too ([`programs`], [`program_line`]), and knows people
+//! by numbers of its own ([`players`]).
 
 pub mod http;
 pub mod operator;
+pub mod players;
+pub mod program_line;
+pub mod programs;
 pub mod seats;
 pub mod table_line;
 pub mod tables;
@@ -15,7 +20,7 @@ use axum::http::HeaderMap;
 use sqlx::PgPool;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
-use yapp_domain::{GameDigest, GameId, GameLabel};
+use yapp_domain::{AppId, GameDigest, GameId, GameLabel};
 use yapp_protocol::games::{GameDto, GameKind};
 
 use crate::app::AppState;
@@ -32,6 +37,7 @@ struct Row {
     by_keyboard: bool,
     size: i64,
     digest: String,
+    app_id: Option<Uuid>,
 }
 
 impl TryFrom<Row> for GameDto {
@@ -50,6 +56,7 @@ impl TryFrom<Row> for GameDto {
             by_keyboard: row.by_keyboard,
             size: u64::try_from(row.size).map_err(|_| odd("size"))?,
             digest: GameDigest::parse(&row.digest).map_err(|_| odd("digest"))?,
+            program: row.app_id.map(AppId::from_uuid),
         })
     }
 }
@@ -57,7 +64,7 @@ impl TryFrom<Row> for GameDto {
 /// Every game, by name.
 pub async fn list(pool: &PgPool) -> Result<Vec<GameDto>, AppError> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, name, maker, version, licence, by_keyboard, size, digest FROM games \
+        "SELECT id, name, maker, version, licence, by_keyboard, size, digest, app_id FROM games \
          ORDER BY lower(name)",
     )
     .fetch_all(pool)
