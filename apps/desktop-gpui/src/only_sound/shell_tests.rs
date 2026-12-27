@@ -227,7 +227,8 @@ fn you_pick_what_plays_and_read_who_hears_it_and_what_name_they_see(cx: &mut Tes
     );
     assert!(s.says("goes to lounge, from all its windows and tabs"));
     assert!(s.says("Others see its name: “Films”."));
-    assert_eq!(s.says("Safari"), cfg!(target_os = "macos"));
+    let safari = s.says("Safari's sound can't be shared here.");
+    assert_eq!(safari, cfg!(target_os = "macos"));
     assert!(!s.says("window instead"), "nobody knows that it helps");
     let mac = s.says("is set in the player, not with your Mac's volume");
     assert_eq!(mac, cfg!(target_os = "macos"));
@@ -565,7 +566,7 @@ fn what_keeps_it_from_being_heard_is_on_the_sign_with_the_way_out(cx: &mut TestA
     let off = "The others hear nothing now: this computer's sound is off.";
     assert!(s.tree().has("Status", off));
     sound_is(&mut s.o, on(false, Some(Unheard::OnlyByYou)));
-    let heard = "Your Mac is muted, but others still hear it.";
+    let heard = "Your Mac is muted, but others can still hear it.";
     assert!(s.tree().has("Status", heard));
     sound_is(&mut s.o, on(false, Some(Unheard::NothingComes)));
     assert!(s.tree().has("Status", "The others may hear nothing of it."));

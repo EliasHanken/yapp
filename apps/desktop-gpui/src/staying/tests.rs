@@ -231,7 +231,7 @@ fn the_first_time_it_says_what_goes_on() {
         ..quiet_call()
     };
     let said = still_here(Some(only_sound)).title;
-    assert!(said.contains("still sharing"));
+    assert_eq!(said, "YAPP keeps running", "it ends with the window");
 }
 
 #[gpui::test]

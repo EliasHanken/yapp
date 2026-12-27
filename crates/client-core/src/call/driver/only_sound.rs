@@ -8,12 +8,16 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+use yapp_domain::ChannelId;
 use yapp_protocol::company::OnlySoundRequest;
+use yapp_protocol::http::ErrorCode;
 
 use super::{
     Announcer, Answer, BoxFuture, CallError, CallState, Driver, Live, Outcome, SHARE_START_TIMEOUT,
     ShareError, ShareSoundState, ShareStop, answer_of, company,
 };
+use crate::api::ApiError;
+use crate::call::announce::Refusal;
 use crate::call::only_sound::{OnlySound, OnlySoundAsk, OnlySoundNews, ProgramSound, Unheard, set};
 use crate::engine::Shared;
 
@@ -23,6 +27,8 @@ type Reply = oneshot::Sender<Result<(), ShareError>>;
 #[derive(Default)]
 pub(super) struct GoingOnlySound {
     yours: Yours,
+    /// The call it goes to: the server hears of it for that one alone.
+    room: Option<ChannelId>,
     announcer: Announcer<bool>,
     /// What the server is being told.
     sending: Option<(Said, BoxFuture<'static, Answer>)>,
@@ -127,9 +133,12 @@ impl GoingOnlySound {
         }
         let said = match &mut self.yours {
             Yours::Asking { of, sent, .. } => {
+                let Some(room) = self.room else {
+                    return;
+                };
                 *sent = true;
-                let (sh, req) = (sh.clone(), request(of));
-                let ask = async move { answer_of(sh.api.share_only_sound(&req).await) };
+                let (sh, req) = (sh.clone(), request(of, room));
+                let ask = async move { answer_to_asking(sh.api.share_only_sound(&req).await) };
                 Some((Said::Ask, Box::pin(ask) as BoxFuture<'static, Answer>))
             }
             _ => self.claim(sh),
@@ -138,7 +147,14 @@ impl GoingOnlySound {
     }
 
     fn claim(&mut self, sh: &Arc<Shared>) -> Option<(Said, BoxFuture<'static, Answer>)> {
-        let of = sh.calls.only_sound().of().map(request);
+        // Moved, what it's on in is over in a moment. The next call hears nothing of it.
+        let here = sh.voice.here()?;
+        let of = sh.calls.only_sound();
+        let of = match (of.of(), self.room) {
+            (Some(of), Some(room)) if room == here => Some(request(of, room)),
+            (Some(_), _) => return None,
+            (None, _) => None,
+        };
         let me = sh.user.id;
         let server = company::sounds(sh).map(|all| all.iter().any(|s| s.user_id == me));
         self.announcer.next(of.is_some(), server, Instant::now())?;
@@ -146,16 +162,29 @@ impl GoingOnlySound {
         let say = async move {
             answer_of(match of {
                 Some(req) => sh.api.only_sound_is_on(&req).await,
-                None => sh.api.stop_only_sound().await,
+                None => sh.api.stop_only_sound(here).await,
             })
         };
         Some((Said::Claim, Box::pin(say)))
     }
 }
 
-fn request(of: &ProgramSound) -> OnlySoundRequest {
+fn request(of: &ProgramSound, channel_id: ChannelId) -> OnlySoundRequest {
     OnlySoundRequest {
+        channel_id,
         from: of.name.clone(),
+    }
+}
+
+/// [`answer_of`] the question whether it may start: not found, you aren't in that call any
+/// more, and this device may not have heard yet.
+fn answer_to_asking(said: Result<(), ApiError>) -> Answer {
+    match said {
+        Err(ApiError::Status {
+            code: ErrorCode::NotFound,
+            ..
+        }) => Answer::Refused(Refusal::Elsewhere),
+        said => answer_of(said),
     }
 }
 
@@ -179,6 +208,7 @@ impl Driver {
         let going = &mut self.only_sound;
         going.end(&self.sh, Some(live), ShareStop::You, ShareError::Stopped);
         set(&self.sh, OnlySound::Starting(ask.of.clone()));
+        going.room = Some(ask.room);
         going.yours = Yours::Asking {
             of: ask.of,
             reply: ask.reply,
@@ -236,6 +266,9 @@ impl Driver {
                     silenced: false,
                     unheard: None,
                 };
+            }
+            (Answer::Refused(Refusal::Elsewhere), _) => {
+                self.stop_only_sound(ShareStop::Left, ShareError::OtherCall);
             }
             (Answer::Refused(_), _) => {
                 self.stop_only_sound(ShareStop::NotAllowed, ShareError::NotAllowed);

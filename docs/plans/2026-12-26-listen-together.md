@@ -96,7 +96,8 @@ The sharer: **Stop sharing** on the tile, in the line at the top and in the menu
 | The music is only paused | Goes on, silent. Nobody has to press Listen again |
 | You leave, are moved, or take the call on another device; the connection is lost for good | Ends, and never starts again by itself. A short break, or our server restarting, doesn't end it |
 | You lock, the computer sleeps, another user signs in | Ends, as every share does (question 5) |
-| You close the window | Ends, and you read why when you're back: nothing in sight would say that it goes on. A screen share goes on, as before, and minimizing ends nothing |
+| You close the window | Ends, and you read why when you're back: nothing in sight would say that it goes on. A screen share goes on, as before |
+| You minimize the window, or hide the app (Cmd+H, Hide Others) | Goes on; accepted. The window is one click away, and the line at the top is still there |
 | The server no longer lets you listen, as after a block | "Ada's Spotify can't be listened to now." Not why, and not that it ended |
 | A mute for everyone | Silent until it ends, as a share's sound. Your own mute and deafen don't touch it |
 
@@ -200,7 +201,7 @@ capture (`scripts/program-sound-trial.sh`).
 **Why taps:** they need no open window and don't look like sharing the screen.
 
 **Muting the Mac is no way to stop.** While it's muted others can go on hearing the program, on its own speakers too. Stop is
-what ends it, and the line at the top says so while it's muted: that others still hear it, or, if nothing comes, that they hear
+what ends it, and the line at the top says so while it's muted: that others can still hear it, or, if nothing comes, that they hear
 nothing now. The Mac's volume changes nothing for the others. The player's own does (Spotify at about 2/5 gave -42 dB, which is
 faint, against -23 dB in trial 2), and the dialog says so.
 The sound of a screen or window share stays as it is, with the picker.
@@ -223,7 +224,7 @@ tell which are that program's own: a browser starts new ones as it plays.
 - **The Mac's sound is off** (`Unheard::OutputOff`): muted or all the way down, and nothing came for a
   second. It says too that only Stop ends it.
 - **You don't hear it, the others do** (`Unheard::OnlyByYou`): muted or all the way down, and sound still came a second after
-  that. "Your Mac is muted, but others still hear it."
+  that. "Your Mac is muted, but others can still hear it."
 - **Nothing comes** (`Unheard::NothingComes`): the program has a sound on and so has the Mac, and in five seconds nothing was
   heard, nor ever since you began. Most likely YAPP isn't allowed: "allow it in System Settings". It's a guess, as a program can
   play silence, so it's worded as one. Once anything was heard it's not said any more.
@@ -252,12 +253,14 @@ screen (#717), `voice.listen.v1` adds only sound and who listens (#713). The ser
 | Piece | What |
 |---|---|
 | `voice.company` (a frame) | All there is to say about one call: who watches whose share, who shares only sound (`from`, `since`) and who listens to it, and whose app can't say what it watches. `from` is the program's name, 1 to 60 characters, cleaned as display names are; may be missing |
-| `PUT`, `DELETE /v1/voice/watching` | `{ user_id }`: you watch that share, or stopped; said before the picture is received. Whose it is stands in the body, as with listening, so in no log of addresses |
-| `PUT`, `DELETE /v1/voice/only-sound` | From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit. (`/v1/voice/sound` is the soundboard's) |
-| `PUT`, `DELETE /v1/voice/listening` | `{ user_id }`, in the same room, not with a block between you |
+| `PUT`, `DELETE /v1/voice/watching` | `{ channel_id, user_id }`: you watch that share, or stopped; said before the picture is received. Whose it is stands in the body, as with listening, so in no log of addresses |
+| `PUT`, `DELETE /v1/voice/only-sound` | `{ channel_id, from }`, and `{ channel_id }` to stop. From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit. (`/v1/voice/sound` is the soundboard's) |
+| `PUT`, `DELETE /v1/voice/listening` | `{ channel_id, user_id }`, in the same room, not with a block between you; `{ channel_id }` to stop |
 | `ReclaimVoiceRequest.only_sound` | So it survives our server's restart. Who watches and listens says so again |
 | `ShareDto.sound` (slice 6) | `true` while a screen share has sound: the ♪ the share-sound plan left open |
 
+- **Each request says which call it's for.** You can be moved while it's on its way. Then it begins nothing (`not_found`) and
+  ends nothing in the next call, so nobody there reads what you play or whom you watch.
 - **To the devices in the call only.** The first plan had this in the voice states, which whoever can read the channel gets:
   they would have seen what program you play, and to whom you listen, without being in the call.
 - **In memory only,** beside the seats, and gone with them. No table, no program's name in a log, nothing in the export.

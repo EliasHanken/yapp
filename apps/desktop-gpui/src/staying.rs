@@ -198,9 +198,10 @@ impl Shows {
     }
 }
 
-/// Said the first time the window goes, with your share if one goes on.
+/// Said the first time the window goes, with your share if one goes on. Sound shared alone ends
+/// with the window ([`PutAway::WindowClosed`]).
 fn still_here(call: Option<InCall>) -> Notice {
-    let title = match call.is_some_and(|c| c.screen || c.terminal || c.sound) {
+    let title = match call.is_some_and(|c| c.screen || c.terminal) {
         true => "YAPP keeps running, and you're still sharing",
         false => "YAPP keeps running",
     };

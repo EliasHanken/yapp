@@ -28,7 +28,7 @@ const NAMELESS: &str = "A program without a name";
 const NOT_HERE: &str = "Not here? Start playing in it, then look again.";
 /// Of macOS, where it can't be told whose sound it is that comes from a part any app may use,
 /// as Safari's pages, or from a program that isn't an app.
-const NEVER: &str = "Safari can't be shared.";
+const NEVER: &str = "Safari's sound can't be shared here.";
 /// Of macOS too: turning the computer down changes nothing for the others.
 const HOW_LOUD: &str = "How loud others hear it is set in the player, not with your Mac's volume.";
 /// Said while the server hasn't told who is there, or some may not be back after a restart.

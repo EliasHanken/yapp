@@ -87,7 +87,7 @@ impl Trouble {
         match self {
             Trouble::CantSpeak => "Its sound isn't sent while you can't speak here.",
             Trouble::OutputOff => "The others hear nothing now: this computer's sound is off.",
-            Trouble::OnlyByYou => "Your Mac is muted, but others still hear it.",
+            Trouble::OnlyByYou => "Your Mac is muted, but others can still hear it.",
             Trouble::NothingComes => "The others may hear nothing of it.",
         }
     }
@@ -103,7 +103,7 @@ impl Trouble {
                  Turn it up to be heard. They may hear it all the same later on. Only Stop ends it."
             }
             Trouble::OnlyByYou => {
-                "Your Mac is muted or turned all the way down, but others still hear the program. \
+                "Your Mac is muted or turned all the way down, but others can still hear the program. \
                  Only Stop ends it."
             }
             Trouble::NothingComes => {

@@ -140,6 +140,16 @@ impl Room {
         assert!(self.bob.sees(self.alice.id, Some(&[])).await);
     }
 
+    /// Another call, with nobody in it.
+    async fn studio(&self) -> ChannelId {
+        let (public, voice) = (ChannelKind::Public, ChannelMedium::Voice);
+        let made = self
+            .alice
+            .app
+            .create_channel(self.env.s.ws_a, "studio", public, voice);
+        made.await.unwrap()
+    }
+
     async fn restart(&mut self) {
         self.env.stop_server().await;
         let apps = [&self.alice.app, &self.bob.app, &self.carol.app];
@@ -264,7 +274,7 @@ async fn a_name_you_didnt_leave_at_a_sound_is_taken_back(pool: PgPool) {
     room.alice_shares().await;
     let hub = &room.env.hub;
     let session = room.session_of(bob).await;
-    hub.listen(bob.id, session, hub.request_turn(), alice.id)
+    hub.listen(bob.id, session, room.lounge, hub.request_turn(), alice.id)
         .unwrap();
     assert!(eventually(T, || async { bob.proxy.asked_for(LISTENING) == 1 }).await);
     assert!(alice.sees(alice.id, Some(&[])).await);
@@ -423,6 +433,49 @@ async fn a_sound_meant_for_another_call_isnt_shared_here(pool: PgPool) {
     assert_eq!(alice.app.only_sound(), OnlySound::Off);
     assert_eq!(alice.proxy.asked_for(ONLY_SOUND), 0, "nobody is told");
     assert!(alice.programs().is_empty());
+}
+
+/// The driver looks once more: it may still carry the call from before.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sound_isnt_shared_into_the_call_from_before(pool: PgPool) {
+    let room = room(pool).await;
+    let alice = &room.alice;
+    let studio = room.studio().await;
+    // The app is in the next call, and nothing has its driver look at that before it's asked.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut seats = alice.app.voice_in(room.lounge);
+    seats.iter_mut().for_each(|seat| seat.channel_id = studio);
+    alice.app.pretend_in_voice(studio, seats);
+    let refused = alice.app.share_only_sound(spotify(), studio).await;
+    assert_eq!(refused, Err(ShareError::OtherCall));
+    assert_eq!(alice.proxy.asked_for(ONLY_SOUND), 0, "nobody is told");
+    assert!(alice.programs().is_empty());
+}
+
+/// Moved while the request is on its way: nobody in the next call reads what you play.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sound_asked_for_as_you_are_moved_isnt_shown_in_the_next_call(pool: PgPool) {
+    let room = room(pool).await;
+    let bob = &room.bob;
+    let studio = room.studio().await;
+    // Bob's app doesn't hear of the move yet.
+    bob.proxy.set_holding_downstream(true);
+    (room.alice.app)
+        .move_in_voice(bob.id, room.lounge, studio)
+        .await
+        .unwrap();
+    let asked = tokio::spawn(bob.asks_to_share(spotify()));
+    let put = || async { bob.proxy.asked_for(ONLY_SOUND) == 1 };
+    assert!(eventually(T, put).await);
+    let shown = || async { !room.env.hub.voice_company(studio).sounds.is_empty() };
+    assert!(!eventually(Duration::from_millis(500), shown).await);
+    bob.proxy.set_holding_downstream(false);
+    let answer = tokio::time::timeout(T, asked).await.unwrap().unwrap();
+    let quiet = [Err(ShareError::OtherCall), Err(ShareError::Stopped)];
+    assert!(quiet.contains(&answer), "{answer:?}");
+    assert_eq!(bob.app.only_sound(), OnlySound::Stopped(ShareStop::Left));
+    assert!(bob.programs().is_empty());
+    assert!(room.env.hub.voice_company(studio).sounds.is_empty());
 }
 
 /// A proxy in front of the server keeps the addresses that are asked for, beside where from.

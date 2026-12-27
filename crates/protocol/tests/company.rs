@@ -13,8 +13,8 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{
-    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, VoiceCompanyDto, WatchRequest,
-    WatchedShareDto,
+    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, StopRequest, VoiceCompanyDto,
+    WatchRequest, WatchedShareDto,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::ReclaimVoiceRequest;
@@ -70,11 +70,28 @@ fn company_types() {
     let from = Some("Music".to_owned());
     check(
         "only_sound_request",
-        &OnlySoundRequest { from: from.clone() },
+        &OnlySoundRequest {
+            channel_id: room(),
+            from: from.clone(),
+        },
     );
-    check("only_sound_request_unnamed", &OnlySoundRequest::default());
-    check("watch_request", &WatchRequest { user_id: user(1) });
-    check("listen_request", &ListenRequest { user_id: user(6) });
+    let unnamed = OnlySoundRequest {
+        channel_id: room(),
+        from: None,
+    };
+    check("only_sound_request_unnamed", &unnamed);
+    let watch = WatchRequest {
+        channel_id: room(),
+        user_id: user(1),
+    };
+    check("watch_request", &watch);
+    let listen = ListenRequest {
+        channel_id: room(),
+        user_id: user(6),
+    };
+    check("listen_request", &listen);
+    let stop = StopRequest { channel_id: room() };
+    check("stop_only_sound_or_listening_request", &stop);
     let since = datetime!(2026-12-26 20:00:00 UTC);
     let going_on = ReclaimVoiceRequest {
         only_sound: Some(OnlySoundGoingOn { from, since }),
@@ -113,7 +130,10 @@ fn what_a_newer_server_adds_is_ignored() {
 fn a_programs_name_isnt_written_out() {
     let from = Some("Secret player".to_owned());
     let since = time::OffsetDateTime::UNIX_EPOCH;
-    let asked = yapp_protocol::company::OnlySoundRequest { from: from.clone() };
+    let asked = yapp_protocol::company::OnlySoundRequest {
+        channel_id: room(),
+        from: from.clone(),
+    };
     let going_on = yapp_protocol::company::OnlySoundGoingOn {
         from: from.clone(),
         since,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
-use yapp_protocol::company::OnlySoundDto;
+use yapp_protocol::company::{ListenRequest, OnlySoundDto};
 
 use super::{Announcer, Answer, BoxFuture, Outcome, answer_of, company};
 use crate::call::announce::Claimed;
@@ -50,9 +50,9 @@ impl TellingListening {
                 ..Default::default()
             };
         }
-        if room.is_none() || !sh.calls.company.server_has_sounds() {
+        let Some(channel_id) = room.filter(|_| sh.calls.company.server_has_sounds()) else {
             return;
-        }
+        };
         let me = sh.user.id;
         let sounds = company::sounds(sh);
         // Someone still on the way back after a restart has none there to listen to yet.
@@ -67,8 +67,14 @@ impl TellingListening {
             let sh = sh.clone();
             let say = async move {
                 answer_of(match user {
-                    Some(user) => sh.api.listen(user).await,
-                    None => sh.api.stop_listening().await,
+                    Some(user_id) => {
+                        let req = ListenRequest {
+                            channel_id,
+                            user_id,
+                        };
+                        sh.api.listen(&req).await
+                    }
+                    None => sh.api.stop_listening(channel_id).await,
                 })
             };
             self.sending = Some((want, Box::pin(say)));
