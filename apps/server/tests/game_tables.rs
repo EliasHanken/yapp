@@ -41,6 +41,7 @@ const APP: &[&str] = &[
     "directory.v1",
     "games.together.v1",
     "games.table.v1",
+    "games.program.v1",
 ];
 /// Long enough for something that was sent to have come.
 const QUIET: Duration = Duration::from_millis(300);

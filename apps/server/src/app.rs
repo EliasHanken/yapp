@@ -1800,6 +1800,7 @@ async fn spawn_inner(
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
+    crate::games::players::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
     crate::channel_events::spawn_upkeep(state.clone());
     let drained = CancellationToken::new();

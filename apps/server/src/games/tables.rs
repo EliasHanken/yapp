@@ -33,15 +33,19 @@ use yapp_protocol::game_tables::{MOST_AT_A_TABLE, TableHere, TablePersonDto};
 use yapp_web_game::link::talk::{Allowance, Heard, LONGEST_HEARD_LINE, Said, To, Who};
 use yapp_web_game::waits::{TooMuch, Waits};
 
-use self::program::AtThisTable;
+use self::program::{AtThisTable, ForPrograms};
 use crate::hub::TableSeat;
 
 mod program;
 
-pub use program::{PROGRAM_WAITS, Program, ProgramHere, ProgramOver, Served};
+pub use program::{
+    MOST_PROGRAMS, PROGRAM_SAYS, PROGRAM_SENDS, PROGRAM_WAITS, Program, ProgramHere, ProgramOver,
+    Served,
+};
 
 /// How many tables may have more than one person, on the whole server. One person alone says
-/// nothing to anybody, and doesn't count.
+/// nothing to anybody, and doesn't count. As many again may have one person and a program: people
+/// who play alone never keep friends from playing together.
 pub const MOST_TABLES: usize = 20;
 /// What may wait for one person whose line is slow, in bytes.
 pub const MOST_WAITS: usize = 512 * 1024;
@@ -67,6 +71,12 @@ pub struct Tables {
     a_table_sends: usize,
     held: Mutex<Held>,
     turns: Mutex<Turns>,
+    for_programs: ForPrograms,
+    /// Held to read by whoever learns a person's number at a program from the database until
+    /// they're at the table by it, or until the program is told to forget it. And to write while
+    /// one is taken back, until its person has got up: a program never hears a number again
+    /// after it's to forget it.
+    pub numbers: tokio::sync::RwLock<()>,
     /// Something may go sooner than whoever keeps going thought ([`Tables::keep_going`]).
     sooner: Notify,
 }
@@ -133,9 +143,52 @@ struct Held {
     tables: HashMap<GameTableId, Arc<Table>>,
     /// The programs that are connected.
     programs: HashMap<Served, Arc<Program>>,
-    /// How many have more than one person, or a program.
-    shared: usize,
+    traffic: Traffic,
     next: u64,
+}
+
+/// What goes on at a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Company {
+    /// One person, who says nothing to anybody.
+    None,
+    /// One person, and the program.
+    Program,
+    /// More than one person.
+    People,
+}
+
+/// How many tables there's traffic at.
+#[derive(Debug, Default)]
+struct Traffic {
+    /// Where one person has the program for company.
+    alone: usize,
+    /// Those with more than one person.
+    shared: usize,
+}
+
+impl Traffic {
+    fn count(&mut self, of: Company) -> Option<&mut usize> {
+        match of {
+            Company::None => None,
+            Company::Program => Some(&mut self.alone),
+            Company::People => Some(&mut self.shared),
+        }
+    }
+
+    /// Whether a table where `was` goes on may come to have `is`, with `most` of each.
+    fn has_room(&mut self, was: Company, is: Company, most: usize) -> bool {
+        was == is || self.count(is).is_none_or(|count| *count < most)
+    }
+
+    fn changes(&mut self, was: Company, is: Company) {
+        if let Some(count) = self.count(was) {
+            *count -= 1;
+        }
+        if let Some(count) = self.count(is) {
+            *count += 1;
+        }
+    }
 }
 
 /// Which game a table is of, and where. It stays that for as long as there is the table.
@@ -204,6 +257,8 @@ struct Person {
     voice: Voice,
     /// What the program may send them.
     from_program: Allowance,
+    /// Since when it waits for them, on and off: their line is slower than what it says.
+    holds_up: Option<Instant>,
     line: Arc<Line>,
 }
 
@@ -276,8 +331,8 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Tables {
-    /// At most `most` tables with more than one person, which send `all_send` bytes a second
-    /// together.
+    /// At most `most` tables with more than one person, and as many with one and a program. All
+    /// send `all_send` bytes a second together.
     pub fn new(most: usize, all_send: usize) -> Arc<Tables> {
         Tables::that_send(most, TABLE_SENDS, all_send)
     }
@@ -295,6 +350,8 @@ impl Tables {
                 came: 0,
                 sleeps_until: None,
             }),
+            for_programs: ForPrograms::default(),
+            numbers: tokio::sync::RwLock::default(),
             sooner: Notify::new(),
         })
     }
@@ -332,9 +389,10 @@ impl Tables {
             let out = |p: &Person| {
                 p.user == user || p.seat.number == seat.number || p.seat.over.is_cancelled()
             };
-            let was_shared = state.is_shared();
-            let shared = state.program.is_some() || state.people.iter().any(|p| !out(p));
-            if shared && !was_shared && held.shared >= self.most {
+            let was = state.company();
+            let others = state.people.iter().filter(|p| !out(p)).count();
+            let is = state.company_of(others + 1);
+            if !held.traffic.has_room(was, is, self.most) {
                 return Err(TooManyGames);
             }
             state.remove(out);
@@ -352,10 +410,11 @@ impl Tables {
                 waits: Waits::new(MOST_WAITS),
                 voice: Voice::default(),
                 from_program: program::to_one_seat(),
+                holds_up: None,
                 line: line.clone(),
             });
             state.tell_who_is_here();
-            held.shared = held.shared + usize::from(shared) - usize::from(was_shared);
+            held.traffic.changes(was, is);
             if state.program.is_none()
                 && let Some(served) = state.of.served_by()
                 && let Some(program) = held.programs.get(&served)
@@ -376,23 +435,51 @@ impl Tables {
     }
 
     /// The connection `id` is gone from `table`, if it was still there.
-    fn leave(&self, table: GameTableId, id: u64) {
-        let mut held = lock(&self.held);
-        let Some(there) = held.tables.get(&table).cloned() else {
-            return;
+    fn leave(self: &Arc<Self>, table: GameTableId, id: u64) {
+        let there = {
+            let mut held = lock(&self.held);
+            let Some(there) = held.tables.get(&table).cloned() else {
+                return;
+            };
+            let mut state = lock(&there.state);
+            let was = state.company();
+            if !state.remove(|p| p.id == id) {
+                return;
+            }
+            if state.people.is_empty() {
+                state.closes();
+                held.tables.remove(&table);
+            } else {
+                state.tell_who_is_here();
+            }
+            // Of those who are alone with a program there may be more than new ones may become:
+            // nobody's program goes because their friends did.
+            held.traffic.changes(was, state.company());
+            drop(state);
+            there
         };
-        let mut state = lock(&there.state);
-        let was_shared = state.is_shared();
-        if !state.remove(|p| p.id == id) {
-            return;
+        self.goes_on(&there);
+    }
+
+    /// Somebody at `table` has room again, or is gone: what the program said to them, and what
+    /// it said after that, may have waited only for this.
+    fn goes_on(self: &Arc<Self>, table: &Arc<Table>) {
+        let until = {
+            let turns = &mut *lock(&self.turns);
+            {
+                let there = &mut *lock(&table.state);
+                let waits = (there.program.as_ref()).is_some_and(|at| !at.voice.said.is_empty());
+                if !waits || there.place.is_some() {
+                    return;
+                }
+                there.mark = there.mark.max(turns.reached);
+                turns.put_in_order(table, there);
+            }
+            self.go(turns, Instant::now())
+        };
+        if let Some(until) = until {
+            self.look_at(until);
         }
-        if state.people.is_empty() {
-            state.closes();
-            held.tables.remove(&table);
-        } else {
-            state.tell_who_is_here();
-        }
-        held.shared -= usize::from(was_shared && !state.is_shared());
     }
 
     /// Pass on all that may go at `now`. If something is left, when more may.
@@ -505,7 +592,12 @@ impl Tables {
     /// person (tests and diagnostics).
     pub fn count(&self) -> (usize, usize) {
         let held = lock(&self.held);
-        (held.tables.len(), held.shared)
+        (held.tables.len(), held.traffic.shared)
+    }
+
+    /// How many have one person and a program (tests and diagnostics).
+    pub fn count_alone(&self) -> usize {
+        lock(&self.held).traffic.alone
     }
 }
 
@@ -521,7 +613,7 @@ impl Held {
             return;
         };
         let mut state = lock(&there.state);
-        self.shared -= usize::from(state.is_shared());
+        self.traffic.changes(state.company(), Company::None);
         state.remove(|_| true);
         state.closes();
     }
@@ -577,9 +669,18 @@ impl There {
         all.filter(|i| self.people[*i].is_here()).collect()
     }
 
-    /// Whether there's traffic: more than one person, or the program.
-    fn is_shared(&self) -> bool {
-        self.people.len() + usize::from(self.program.is_some()) > 1
+    fn company(&self) -> Company {
+        self.company_of(self.people.len())
+    }
+
+    /// What goes on here with so many `people`.
+    fn company_of(&self, people: usize) -> Company {
+        match people {
+            0 => Company::None,
+            1 if self.program.is_some() => Company::Program,
+            1 => Company::None,
+            _ => Company::People,
+        }
     }
 
     fn voice(&mut self, of: Speaker) -> Option<&mut Voice> {
@@ -635,6 +736,9 @@ impl There {
                     break;
                 };
                 let (to, came, length) = (said.to, said.came, said.line.len());
+                if from == Speaker::Program && !self.have_room(&here, to, length) {
+                    break;
+                }
                 let hear = self.who_hears(&here, from, to).count();
                 let hear = hear + usize::from(self.program_hears(&here, from, to));
                 let bytes = hear * length;
@@ -753,7 +857,7 @@ impl AtTable {
 
     /// Whether anybody else is at the table, the program too.
     pub fn has_company(&self) -> bool {
-        lock(&self.there.state).is_shared()
+        lock(&self.there.state).company() != Company::None
     }
 
     /// `said` waits for its turn, and whatever may go at `now` goes. If something is left, when
@@ -795,8 +899,18 @@ impl AtTable {
     pub fn take(&self, most: usize) -> Vec<Arc<str>> {
         let mut there = lock(&self.there.state);
         let me = there.people.iter_mut().find(|p| p.id == self.id);
-        let me = me.filter(|me| me.is_here());
-        me.map(|me| me.waits.take(most)).unwrap_or_default()
+        let Some(me) = me.filter(|me| me.is_here()) else {
+            return Vec::new();
+        };
+        let taken = me.waits.take(most);
+        if me.holds_up.is_some() {
+            if me.waits.is_empty() {
+                me.holds_up = None;
+            }
+            drop(there);
+            self.tables.goes_on(&self.there);
+        }
+        taken
     }
 
     /// Returns once they aren't to be here any more.
@@ -846,6 +960,7 @@ mod tests {
             number,
             channel: ChannelId::new(),
             game: GameId::new(),
+            since: time::OffsetDateTime::now_utc(),
             over: CancellationToken::new(),
         }
     }

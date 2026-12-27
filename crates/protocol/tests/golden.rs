@@ -4089,6 +4089,7 @@ fn golden_games() {
             by_keyboard: true,
             size: 301_422,
             digest: GameDigest::parse(&"0f".repeat(32)).unwrap(),
+            program: None,
         }],
     };
     check("game_list", &list);

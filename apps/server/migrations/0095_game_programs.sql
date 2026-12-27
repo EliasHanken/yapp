@@ -22,7 +22,9 @@ CREATE INDEX game_players_by_user ON game_players (user_id);
 CREATE TABLE game_players_to_forget (
     player_id       uuid PRIMARY KEY,
     installation_id uuid NOT NULL REFERENCES app_installations (id) ON DELETE CASCADE,
-    since           timestamptz NOT NULL DEFAULT now()
+    -- The program is told from then on. A deleted account's numbers have a moment each: told in
+    -- one, two apps could tell that they knew the same person.
+    tell_at         timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX game_players_to_forget_by_installation
-    ON game_players_to_forget (installation_id, since);
+    ON game_players_to_forget (installation_id, tell_at);

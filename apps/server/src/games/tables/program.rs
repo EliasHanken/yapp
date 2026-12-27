@@ -12,16 +12,19 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
-use yapp_domain::{AppId, ChannelId, GameId, GamePlayerId, ProgramTableId, UserId, WorkspaceId};
+use yapp_domain::{
+    AppId, ChannelId, GameId, GamePlayerId, InstallationId, ProgramTableId, UserId, WorkspaceId,
+};
 use yapp_protocol::game_program::{ProgramHears, ProgramPersonDto, ProgramSays, ProgramTo};
 use yapp_protocol::game_tables::MOST_AT_A_TABLE;
 use yapp_web_game::link::talk::{Allowance, Heard, LONGEST_HEARD_LINE, Message, To, Who};
 use yapp_web_game::waits::{TooMuch, Waits};
 
-use super::{Done, Speaker, Table, Tables, There, Voice, Waiting, lock};
+use super::{Company, Done, MOST_WAITS, Speaker, Table, Tables, There, Voice, Waiting, lock};
+use crate::places::{Place, Places};
 
 /// What a program sends in a second to all it serves, in bytes: the longest message to a full
 /// table. As many bytes again for what's read and reaches nobody.
@@ -30,7 +33,18 @@ pub const PROGRAM_SENDS: usize = MOST_AT_A_TABLE * LONGEST_HEARD_LINE;
 pub const PROGRAM_SAYS: f64 = 600.0;
 /// What it sends to one seat in a second, and at once.
 const TO_ONE_SEAT: usize = 256 * 1024;
-const AT_ONCE_TO_ONE_SEAT: Duration = Duration::from_secs(4);
+const AT_ONCE_TO_ONE_SEAT: Duration = Duration::from_secs(1);
+/// What may wait for a person as the program says something to them, that included, in bytes. It
+/// waits until there's room: whatever it says, it never throws anybody out by it. The other half
+/// of what may wait for them ([`MOST_WAITS`]) is for what the others say.
+const LEAVES_WAITING: usize = MOST_WAITS / 2;
+/// For how long it waits for one person whose line doesn't keep up. Then their connection is
+/// over: a program has one line for all its tables, and somebody could hold them all up.
+const WAITS_FOR_ONE: Duration = Duration::from_secs(10);
+/// How many connections there may be on the whole server, and of one app in one community: one
+/// is being replaced while the next comes. Each is looked at again every second.
+pub const MOST_PROGRAMS: usize = 50;
+pub const MOST_OF_ONE: usize = 3;
 /// What may wait for a program whose line is slow, in bytes.
 pub const PROGRAM_WAITS: usize = 1024 * 1024;
 /// What it said that may wait for its turn, at all its tables together, in bytes. After that
@@ -57,9 +71,35 @@ pub enum ProgramOver {
     TryAgain,
 }
 
+/// The places there are for programs' connections.
+#[derive(Debug)]
+pub(super) struct ForPrograms {
+    in_all: Arc<Semaphore>,
+    of_one: Arc<Places<Served>>,
+}
+
+impl Default for ForPrograms {
+    fn default() -> ForPrograms {
+        ForPrograms {
+            in_all: Arc::new(Semaphore::new(MOST_PROGRAMS)),
+            of_one: Places::new(MOST_OF_ONE),
+        }
+    }
+}
+
+/// A place for one connection, for as long as this is held.
+#[derive(Debug)]
+pub struct ProgramPlace {
+    _in_all: OwnedSemaphorePermit,
+    _of_one: Place<Served>,
+}
+
 /// A game's program, while it's connected.
 pub struct Program {
     pub served: Served,
+    pub installation: InstallationId,
+    /// Goes up with every one that comes: of two, the later one stays.
+    came: u64,
     /// The app's bot, whose eyes the program has.
     pub bot: UserId,
     /// Looked up again and again, never shown.
@@ -108,6 +148,28 @@ impl std::ops::Deref for ProgramHere {
     }
 }
 
+impl ProgramHere {
+    /// It may be here, as was read since it came: the one before it goes. It's at no table until
+    /// it's said which it may serve ([`Program::serves`]).
+    ///
+    /// If a later one is there already, that one stays and this one goes: what was read for this
+    /// one may be old, such as that its token counts.
+    pub fn takes_its_place(&self) {
+        let before = {
+            let mut held = lock(&self.0.tables.held);
+            let there = held.programs.get(&self.0.served);
+            if there.is_some_and(|there| there.came > self.0.came) {
+                drop(held);
+                return self.0.goes(ProgramOver::Replaced);
+            }
+            held.programs.insert(self.0.served, self.0.clone())
+        };
+        if let Some(before) = before {
+            before.goes(ProgramOver::Replaced);
+        }
+    }
+}
+
 impl Drop for ProgramHere {
     fn drop(&mut self) {
         self.0.goes(ProgramOver::Replaced);
@@ -125,16 +187,34 @@ pub(super) fn to_one_seat() -> Allowance {
 }
 
 impl Tables {
-    /// `served`'s program came, with `token`. It's at no table until it's said which it may
-    /// serve ([`Program::serves`]). One that was there before goes.
-    pub fn program_comes(
+    /// A place for one more connection of `served`'s program, if there's any.
+    pub fn place_for(&self, served: Served) -> Option<ProgramPlace> {
+        let of_one = self.for_programs.of_one.take(served)?;
+        let in_all = self.for_programs.in_all.clone().try_acquire_owned().ok()?;
+        Some(ProgramPlace {
+            _in_all: in_all,
+            _of_one: of_one,
+        })
+    }
+
+    /// A program connected with `token`. It's nowhere yet, and the one that was there before
+    /// stays, until it takes its place ([`ProgramHere::takes_its_place`]).
+    pub fn program(
         self: &Arc<Tables>,
         served: Served,
+        installation: InstallationId,
         bot: UserId,
         token: String,
     ) -> ProgramHere {
-        let program = Arc::new(Program {
+        let came = {
+            let mut held = lock(&self.held);
+            held.next += 1;
+            held.next
+        };
+        ProgramHere(Arc::new(Program {
             served,
+            installation,
+            came,
             bot,
             token,
             tables: self.clone(),
@@ -152,12 +232,7 @@ impl Tables {
             forgets: Mutex::default(),
             over: CancellationToken::new(),
             why: OnceLock::new(),
-        });
-        let before = lock(&self.held).programs.insert(served, program.clone());
-        if let Some(before) = before {
-            before.goes(ProgramOver::Replaced);
-        }
-        ProgramHere(program)
+        }))
     }
 
     /// The programs that are connected.
@@ -220,10 +295,17 @@ impl Program {
             let there = &mut *lock(&table.state);
             let is_there = there.is_served_by(self);
             let may = these.contains(&there.id) && there.of.served_by() == Some(self.served);
-            let was_shared = there.is_shared();
+            let was = there.company();
             match (is_there, may && self.is_here()) {
-                // As many games go on as the server carries: it's looked at again soon.
-                (false, true) if !was_shared && held.shared >= self.tables.most => continue,
+                // As many play alone with a program as may: it's looked at again soon.
+                (false, true)
+                    if was == Company::None
+                        && !held
+                            .traffic
+                            .has_room(was, Company::Program, self.tables.most) =>
+                {
+                    continue;
+                }
                 (false, true) => {
                     there.program = Some(AtThisTable {
                         program: self.clone(),
@@ -238,12 +320,26 @@ impl Program {
                     self.hears(&ProgramHears::Gone { table: there.id });
                     for person in &mut there.people {
                         person.waits.forget(&Who::Program);
+                        person.holds_up = None;
                     }
                     there.tell_people();
                 }
                 (true, true) | (false, false) => continue,
             }
-            held.shared = held.shared + usize::from(there.is_shared()) - usize::from(was_shared);
+            held.traffic.changes(was, there.company());
+        }
+    }
+
+    /// Whoever it has waited for too long at `now` is out: they can come in afresh.
+    pub fn waits_no_longer(&self, now: Instant) {
+        let at: Vec<_> = lock(&self.at).values().cloned().collect();
+        for table in at {
+            for person in &lock(&table.state).people {
+                let since = person.holds_up;
+                if since.is_some_and(|since| now.duration_since(since) >= WAITS_FOR_ONE) {
+                    person.line.too_slow.cancel();
+                }
+            }
         }
     }
 
@@ -260,8 +356,9 @@ impl Program {
         }
     }
 
-    /// Tell it to forget `players`, those it wasn't told of yet.
-    pub fn is_to_forget(&self, players: impl IntoIterator<Item = GamePlayerId>) {
+    /// Tell it to forget `players`, those it wasn't told of yet. No others are waited for.
+    pub fn is_to_forget(&self, players: Vec<GamePlayerId>) {
+        lock(&self.forgets).retain(|player| players.contains(player));
         for player in players {
             if lock(&self.forgets).insert(player) {
                 self.hears_later(line(&ProgramHears::Forget { player }));
@@ -281,11 +378,6 @@ impl Program {
         if forgets.is_empty() {
             self.look_soon();
         }
-    }
-
-    /// How many it was told to forget and hasn't yet.
-    pub fn still_to_forget(&self) -> usize {
-        lock(&self.forgets).len()
     }
 
     fn hears(&self, word: &ProgramHears<Message>) {
@@ -420,6 +512,21 @@ impl Program {
 }
 
 impl There {
+    /// Whether everybody of those `here` who hears what the program says `to` somebody has room
+    /// for `bytes` more. If not, it waits for them from now on.
+    pub(super) fn have_room(&mut self, here: &[usize], to: To, bytes: usize) -> bool {
+        let who: Vec<_> = self.who_hears(here, Speaker::Program, to).collect();
+        let mut all = true;
+        for i in who {
+            let person = &mut self.people[i];
+            if !person.waits.has_room(bytes, LEAVES_WAITING) {
+                person.holds_up.get_or_insert_with(Instant::now);
+                all = false;
+            }
+        }
+        all
+    }
+
     pub(super) fn is_served_by(&self, program: &Arc<Program>) -> bool {
         let at = self.program.as_ref();
         at.is_some_and(|at| Arc::ptr_eq(&at.program, program))
@@ -477,6 +584,10 @@ mod tests {
         Message::new(&format!("\"{}\"", "x".repeat(size - 2))).unwrap()
     }
 
+    fn one_of(tables: &Arc<Tables>, served: Served) -> ProgramHere {
+        tables.program(served, InstallationId::new(), UserId::new(), "token".into())
+    }
+
     /// A game with a program, and that.
     struct Night {
         tables: Arc<Tables>,
@@ -497,7 +608,8 @@ mod tests {
                 app: Some(served.app),
                 workspace: Some(served.workspace),
             };
-            let program = tables.program_comes(served, UserId::new(), "token".into());
+            let program = one_of(&tables, served);
+            program.takes_its_place();
             Night {
                 tables,
                 of,
@@ -536,29 +648,50 @@ mod tests {
         assert!(!format!("{:?}", night.program).contains("token"));
     }
 
+    /// Whoever plays alone never keeps friends from playing together.
     #[test]
-    fn one_person_and_the_program_are_traffic_like_two_people() {
+    fn those_alone_with_a_program_are_counted_apart() {
         let night = Night::new(Tables::new(1, ALL_SEND));
+        let tables = &night.tables;
+        let counts = || (tables.count(), tables.count_alone());
         let [one, other] = [(); 2].map(|()| GameTableId::new());
         let first = night.comes(one, 1);
-        let _second = night.comes(other, 1);
-        assert_eq!(night.tables.count(), (2, 0));
+        let second = night.comes(other, 1);
+        assert_eq!(counts(), ((2, 0), 0));
         night.serves_all();
-        assert_eq!(
-            night.tables.count(),
-            (2, 1),
-            "as many as the server carries"
-        );
+        assert_eq!(counts(), ((2, 0), 1), "one of them, as many as may");
         assert_eq!(night.its_tables().len(), 1);
-        // Nor can two people share the other one.
-        let is_first = night.its_tables() == [lock(&first.at.there.state).id];
-        let without = if is_first { other } else { one };
+        // Two share a table all the same, the one with the program or the other.
+        let served_first = night.its_tables() == [lock(&first.at.there.state).id];
+        let (with, without) = if served_first {
+            (one, other)
+        } else {
+            (other, one)
+        };
+        let friend = night.comes(without, 2);
+        assert_eq!(counts(), ((2, 1), 1));
+        night.serves_all();
+        assert_eq!(night.its_tables().len(), 2, "it's with them too");
+        assert_eq!(counts(), ((2, 1), 1));
         let who = who(2, UserId::new());
-        let more = night.tables.come(without, night.of.clone(), who);
-        assert_eq!(more.unwrap_err(), TooManyGames);
-        night.program.goes(ProgramOver::Revoked);
-        assert_eq!(night.tables.count(), (2, 0));
+        let more = tables.come(with, night.of.clone(), who);
+        assert_eq!(more.unwrap_err(), TooManyGames, "a second table of friends");
+        // Her friend goes, and the program stays with whoever is left.
+        drop(friend);
+        assert_eq!(counts(), ((2, 0), 2));
+        // The next one alone has to wait until there are fewer again.
+        let third = night.comes(GameTableId::new(), 1);
+        night.serves_all();
+        assert_eq!(counts(), ((3, 0), 2));
         drop(first);
+        night.serves_all();
+        assert_eq!(counts(), ((2, 0), 1));
+        drop(second);
+        night.serves_all();
+        assert_eq!(counts(), ((1, 0), 1), "the third one's turn");
+        night.program.goes(ProgramOver::Revoked);
+        assert_eq!(counts(), ((1, 0), 0));
+        drop(third);
     }
 
     #[tokio::test]
@@ -593,9 +726,9 @@ mod tests {
         assert_eq!(waits(To::All, Duration::ZERO), None);
         let wait = waits(To::Seat(1), Duration::ZERO).expect("just above");
         assert!(wait <= Duration::from_secs(1), "{wait:?}");
-        // To one seat: a megabyte at once, and then 256 KB a second.
+        // To one seat: 256 KB at once, and as much a second.
         let later = Duration::from_secs(10);
-        let fits = 1024 * 1024 / line;
+        let fits = 256 * 1024 / line;
         for n in 0..fits {
             assert_eq!(waits(To::Seat(1), later), None, "{n}");
         }
@@ -670,6 +803,140 @@ mod tests {
         const { assert!(TABLE_SENDS > PROGRAM_SENDS) };
     }
 
+    /// What it says to one seat at `table`, once its limits allow it.
+    async fn says_at(night: &Night, table: &Player, m: Message) {
+        let (table, to) = (lock(&table.at.there.state).id, ProgramTo::Seat(1));
+        night.program.pass(ProgramSays::Say { table, to, m }).await;
+    }
+
+    fn from_it(player: &Player) -> usize {
+        let all = player.at.take(usize::MAX);
+        let its = all.iter().filter(|line| line.contains("program\",\"m"));
+        its.count()
+    }
+
+    /// Whatever it says within its limits, it throws nobody out: it waits until there's room.
+    #[tokio::test]
+    async fn it_waits_for_somebody_whose_line_is_slow() {
+        let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let ada = night.comes(GameTableId::new(), 1);
+        let bo = night.comes(GameTableId::new(), 1);
+        night.serves_all();
+        let is_here = || lock(&ada.at.there.state).people[0].is_here();
+        let longest = || message(LONGEST_HEARD);
+        // Ada reads nothing. What she has no room for holds up no other table.
+        for _ in 0..5 {
+            says_at(&night, &ada, longest()).await;
+        }
+        says_at(&night, &bo, message(10)).await;
+        assert_eq!(from_it(&bo), 1);
+        // More than may wait for anybody.
+        let all = MOST_WAITS / LONGEST_HEARD + 1;
+        let says = async {
+            for _ in 5..all {
+                says_at(&night, &ada, longest()).await;
+            }
+        };
+        let reads = async {
+            sleep(Duration::from_secs(4)).await;
+            assert!(is_here(), "she's still there");
+            let mut heard = 0;
+            while heard < all {
+                let more = from_it(&ada);
+                assert!(more <= LEAVES_WAITING / LONGEST_HEARD, "{more}");
+                heard += more;
+                sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(heard, all, "all of it, once she reads");
+        };
+        let both = async { tokio::join!(says, reads) };
+        tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .expect("all of it arrives");
+        assert!(lock(&ada.at.there.state).people[0].holds_up.is_none());
+
+        // Not forever: it has one line for all its tables.
+        for _ in 0..5 {
+            says_at(&night, &ada, longest()).await;
+        }
+        let soon = Instant::now() + WAITS_FOR_ONE - Duration::from_secs(3);
+        night.program.waits_no_longer(soon);
+        assert!(is_here());
+        night
+            .program
+            .waits_no_longer(Instant::now() + WAITS_FOR_ONE);
+        assert!(!is_here());
+        // What waited for her makes room for the others' as she goes.
+        drop(ada);
+        assert_eq!(
+            night.program.room.available_permits(),
+            MAY_WAIT_FOR_ITS_TURN
+        );
+    }
+
+    /// Whoever comes with a token that doesn't count any more doesn't take the place of the one
+    /// that does, however late it's noticed.
+    #[tokio::test]
+    async fn the_one_that_came_last_stays() {
+        let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let ada = night.comes(GameTableId::new(), 1);
+        night.serves_all();
+        let served = night.program.served;
+        let its = |program: &ProgramHere| {
+            let programs = night.tables.programs();
+            programs.len() == 1 && Arc::ptr_eq(&programs[0], program)
+        };
+        // One comes, and isn't let in.
+        let stranger = one_of(&night.tables, served);
+        assert!(night.program.is_here() && its(&night.program));
+        stranger.goes(ProgramOver::Revoked);
+        drop(stranger);
+        assert!(night.program.is_here() && its(&night.program));
+        assert_eq!(night.its_tables().len(), 1);
+        // Two come, and what's read for the first of them takes longer.
+        let old = one_of(&night.tables, served);
+        let new = one_of(&night.tables, served);
+        new.takes_its_place();
+        assert_eq!(night.program.over().await, ProgramOver::Replaced);
+        old.takes_its_place();
+        assert_eq!(old.over().now_or_never(), Some(ProgramOver::Replaced));
+        assert!(new.is_here() && its(&new));
+        drop((old, ada));
+        assert!(its(&new));
+    }
+
+    #[test]
+    fn there_are_so_many_places_for_programs() {
+        let tables = Tables::new(MOST_TABLES, ALL_SEND);
+        let served = || Served {
+            app: AppId::new(),
+            workspace: WorkspaceId::new(),
+        };
+        let one = served();
+        let mut places: Vec<_> = (0..MOST_OF_ONE)
+            .map(|_| tables.place_for(one).unwrap())
+            .collect();
+        assert!(tables.place_for(one).is_none(), "of one");
+        while places.len() < MOST_PROGRAMS {
+            places.push(tables.place_for(served()).unwrap());
+        }
+        assert!(tables.place_for(served()).is_none(), "in all");
+        places.pop();
+        assert!(tables.place_for(served()).is_some());
+    }
+
+    /// One it's not asked for any more, after so long without an answer, makes room for others.
+    #[test]
+    fn it_forgets_whom_it_is_asked_to_and_nobody_else() {
+        let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let [old, new] = [(); 2].map(|()| GamePlayerId::random());
+        night.program.is_to_forget(vec![old]);
+        assert!(night.program.was_to_forget(old));
+        night.program.is_to_forget(vec![new]);
+        assert!(!night.program.was_to_forget(old));
+        assert!(night.program.was_to_forget(new));
+    }
+
     /// Only so much of what it says waits for a turn. Then nothing more is read from it.
     #[tokio::test]
     async fn only_so_much_of_what_it_says_waits() {
@@ -727,7 +994,7 @@ mod tests {
         night.serves_all();
         let (to, m) = (To::Program, message(10));
         ada.at.pass(Said::Say { to, m }).await;
-        night.program.is_to_forget([GamePlayerId::random()]);
+        night.program.is_to_forget(vec![GamePlayerId::random()]);
         let _bo = night.comes(other, 1);
         night.serves_all();
         night.program.tell_all_tables();

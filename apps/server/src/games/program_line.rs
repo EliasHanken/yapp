@@ -3,7 +3,7 @@
 //! [`super::programs`].
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -11,16 +11,16 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use futures_util::stream::SplitStream;
+use tokio::time::sleep;
 use yapp_app_manifest::Scope;
-use yapp_domain::InstallationId;
 use yapp_protocol::bot_gateway::close as bot_close;
 use yapp_protocol::game_program::ProgramSays;
 use yapp_protocol::game_tables::close as table_close;
 use yapp_protocol::gateway::close;
-use yapp_web_game::link::talk::{LONGEST_HEARD, Message as Said};
+use yapp_web_game::link::talk::{Allowance, LONGEST_HEARD, Message as Said};
 
 use super::table_line::{AT_ONCE, Listens, Seen, goodbye, write};
-use super::tables::{Program, ProgramHere, ProgramOver, Served};
+use super::tables::{PROGRAM_SAYS, PROGRAM_SENDS, Program, ProgramHere, ProgramOver, Served};
 use super::{players, programs};
 use crate::app::AppState;
 use crate::apps::api::{count, require};
@@ -33,9 +33,12 @@ use crate::gateway::TaskGauge;
 const LONGEST: usize = LONGEST_HEARD + 128;
 /// How often it's looked at again whether it may be where it is, whatever nobody told us of.
 const LOOKS_EVERY: Duration = Duration::from_secs(1);
+/// When one that finds no place is to try again, in seconds.
+const COMES_AGAIN_IN: u64 = 15;
 
 /// The token is checked before the connection is upgraded: `401` for one that isn't there or
-/// isn't known, `403` for an app that is stopped or hasn't the right `games`.
+/// isn't known, `403` for an app that is stopped, hasn't the right `games` or is no game's
+/// program, and `429` when there are as many connections as there may be.
 pub async fn upgrade(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -46,31 +49,41 @@ pub async fn upgrade(
     let bot = bot::authenticate(&state.pool, &token).await?;
     count(&state, &bot, Use::Read)?;
     require(&bot, Scope::Games)?;
+    if !programs::has_a_game(&state.pool, bot.app).await? {
+        return Err(AppError::Forbidden);
+    }
+    let served = Served {
+        app: bot.app,
+        workspace: bot.workspace,
+    };
+    let place = state
+        .tables
+        .place_for(served)
+        .ok_or(AppError::RateLimited {
+            retry_after_s: COMES_AGAIN_IN,
+            limit: None,
+        })?;
     Ok(ws
         .max_message_size(LONGEST)
         .max_frame_size(LONGEST)
         .write_buffer_size(AT_ONCE)
         .on_upgrade(move |socket| async move {
             let _alive = TaskGauge::enter(&state.gateway_tasks);
-            let served = Served {
-                app: bot.app,
-                workspace: bot.workspace,
-            };
-            let program = state.tables.program_comes(served, bot.user.id, token);
-            talk(socket, &state, program, bot.installation).await;
+            let _place = place;
+            let program = (state.tables).program(served, bot.installation, bot.user.id, token);
+            talk(socket, &state, program).await;
         }))
 }
 
 /// Pass on what's said until it's gone, or may not be here any more.
-async fn talk(
-    socket: WebSocket,
-    state: &AppState,
-    program: ProgramHere,
-    installation: InstallationId,
-) {
+async fn talk(socket: WebSocket, state: &AppState, program: ProgramHere) {
     let (mut to, mut from) = socket.split();
     let seen = Seen::default();
     let looks = async {
+        // The one before it stays until it's known that this one may be here.
+        if programs::may_come(state, &program).await {
+            program.takes_its_place();
+        }
         // From now on it can hear of a table at any moment, and this says which it heard of.
         programs::look(state, &program).await;
         program.tell_all_tables();
@@ -95,7 +108,7 @@ async fn talk(
             ProgramOver::TryAgain => close::SERVER_RESTART,
         }),
         () = state.shutdown.cancelled() => Some(close::SERVER_RESTART),
-        code = read(&mut from, state, &program, installation, &seen) => code,
+        code = read(&mut from, state, &program, &seen) => code,
         () = write(&mut to, state, &**program, &seen) => None,
         () = looks => None,
     };
@@ -112,14 +125,22 @@ async fn read(
     from: &mut SplitStream<WebSocket>,
     state: &AppState,
     program: &Arc<Program>,
-    installation: InstallationId,
     seen: &Seen,
 ) -> Option<u16> {
+    let mut may_say = Allowance::of(Duration::from_secs(1), (PROGRAM_SAYS, PROGRAM_SENDS as f64));
     loop {
         seen.now_we_listen();
         let next = from.next().await;
         // Whatever it says waits here until it may, and nothing more is read meanwhile.
         seen.now_they_wait();
+        // Everything counts, before it's even looked at. What it says to several counts again
+        // for each of them.
+        if let Some(Ok(message)) = &next {
+            let bytes = length(message);
+            while let Some(wait) = may_say.wait_for(bytes, Instant::now()) {
+                sleep(wait).await;
+            }
+        }
         let text = match next {
             Some(Ok(Message::Text(text))) => text,
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -131,7 +152,7 @@ async fn read(
                 if !program.was_to_forget(player) {
                     continue;
                 }
-                match players::forgotten(&state.pool, installation, player).await {
+                match players::forgotten(&state.pool, program.installation, player).await {
                     Ok(()) => program.forgot(player),
                     // It's told again when it next comes.
                     Err(e) => {
@@ -150,6 +171,14 @@ async fn read(
             }
             Err(_) => return Some(close::BAD_FRAME),
         }
+    }
+}
+
+fn length(message: &Message) -> usize {
+    match message {
+        Message::Text(text) => text.len(),
+        Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => data.len(),
+        Message::Close(_) => 0,
     }
 }
 
