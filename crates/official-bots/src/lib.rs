@@ -9,6 +9,9 @@
 //!   gateway. It keeps nothing on disk and reaches nothing but the server on this
 //!   machine; what a bot must remember goes in its storage on the server.
 
+// The desk that plays with it comes next; then this line goes.
+#[cfg_attr(not(test), expect(dead_code, reason = "nothing plays chess yet"))]
+mod chess;
 mod game_night;
 mod kit;
 mod run;
