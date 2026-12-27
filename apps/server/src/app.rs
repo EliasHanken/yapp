@@ -175,6 +175,17 @@ pub struct Config {
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
+    /// Connections to games' tables an account may open, over a window: each one tells
+    /// everybody at the table who is there.
+    pub game_tables_per_user: (usize, Duration),
+    /// Games' tables with more than one person, on the whole server.
+    pub most_game_tables: usize,
+    /// What those tables send in a second, all together, in bytes.
+    pub game_tables_send: usize,
+    /// How often somebody at a table with others is asked for a sign of life, and how long it
+    /// may take: whoever leads and is gone is waited for no longer than that.
+    pub game_table_ping: Duration,
+    pub game_table_silent: Duration,
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -311,6 +322,11 @@ impl Default for Config {
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
             game_seats_per_user: (20, Duration::from_secs(60)),
+            game_tables_per_user: (20, Duration::from_secs(60)),
+            most_game_tables: crate::games::tables::MOST_TABLES,
+            game_tables_send: crate::games::tables::ALL_SEND,
+            game_table_ping: Duration::from_secs(5),
+            game_table_silent: Duration::from_secs(15),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -388,6 +404,7 @@ pub struct AppState {
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub game_seat_limiter: Arc<LoginLimiter>,
+    pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -437,6 +454,9 @@ pub struct AppState {
     /// Gateway connections of each address not signed in yet
     /// ([`Config::gateways_waiting_per_address`]).
     pub gateway_waiting: Arc<Places<ClientKey>>,
+    /// Games' tables, and each account's connections to them.
+    pub tables: Arc<crate::games::tables::Tables>,
+    pub table_places: Arc<Places<yapp_domain::UserId>>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
@@ -478,6 +498,11 @@ impl AppState {
             hub: Arc::new(Hub::new(config.gateway_queue)),
             gateway_places: Places::new(config.gateways_per_account),
             gateway_waiting: Places::new(config.gateways_waiting_per_address),
+            tables: crate::games::tables::Tables::new(
+                config.most_game_tables,
+                config.game_tables_send,
+            ),
+            table_places: Places::new(crate::games::table_line::MOST_AN_ACCOUNT),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,
@@ -563,6 +588,10 @@ impl AppState {
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
+            )),
+            table_limiter: Arc::new(LoginLimiter::new(
+                config.game_tables_per_user.0,
+                config.game_tables_per_user.1,
             )),
             game_seat_limiter: Arc::new(LoginLimiter::new(
                 config.game_seats_per_user.0,
@@ -664,12 +693,14 @@ impl AppState {
     }
 
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
-    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), and before a
-    /// panel's live lines ([`crate::apps::panels::recheck_lines`]).
+    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
+    /// program too ([`crate::games::programs::recheck`]), and before a panel's live lines
+    /// ([`crate::apps::panels::recheck_lines`]).
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
         crate::games::seats::recheck(self, users).await;
+        crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
     }
 
@@ -979,6 +1010,12 @@ pub fn router(state: AppState) -> Router {
             "/v1/games/seat",
             put(crate::games::http::sit).delete(crate::games::http::get_up),
         )
+        .route("/v1/games/players", get(crate::games::players::list))
+        .route(
+            "/v1/workspaces/{id}/apps/{app}/player",
+            put(crate::games::players::say_yes).delete(crate::games::players::take_back),
+        )
+        .route("/v1/games/table", get(crate::games::table_line::upgrade))
         .route("/v1/workspaces/{id}/games", put(crate::games::http::switch))
         .route(
             "/v1/games/{id}/packages/{digest}",
@@ -1575,6 +1612,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
+        .route("/v1/bot/games", get(crate::games::program_line::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
         .route("/v1/bot/channels/{id}/readers", post(apps::bot_readers))
         .route(
@@ -1765,6 +1803,7 @@ async fn spawn_inner(
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
+    crate::games::players::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
     crate::channel_events::spawn_upkeep(state.clone());
     let drained = CancellationToken::new();
@@ -1788,7 +1827,9 @@ async fn spawn_inner(
     crate::link_cards::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
+        // What a game or the chat says is small and can't wait for the last one's answer.
         None => tokio::spawn(async move {
+            let listener = listener.tap_io(|io| drop(io.set_nodelay(true)));
             axum::serve(listener, app)
                 .with_graceful_shutdown(stop)
                 .await

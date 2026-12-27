@@ -84,6 +84,70 @@ fn a_friends_status_says_when_it_ends_in_the_sidebar_and_on_the_page(cx: &mut Te
     a11y_tree::tree(o.cx).labelled(&format!("Mira (@mira), {line}"));
 }
 
+/// Who's `name` among the friends is seen as `status`.
+fn seen_as(o: &mut Opened<'_>, name: &str, status: yapp_domain::Status) {
+    let shell = o.shell.clone();
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            let friends = &s.friend_lists.friends;
+            let friend = friends.iter().find(|f| f.user.username == name);
+            s.client
+                .pretend_shown(friend.expect("a friend").user.id, status, None);
+            cx.notify();
+        })
+    });
+    o.cx.run_until_parked();
+}
+
+/// The name of the open menu, and whether it can write to them.
+fn open_menu(o: &mut Opened<'_>) -> Option<(String, bool)> {
+    let tree = a11y_tree::tree(o.cx);
+    let name = tree.with_role("Menu").first()?.label.clone()?;
+    let items = tree.with_role("MenuItem");
+    let writes = items.iter().any(|i| i.label.as_deref() == Some("Message"));
+    Some((name, writes))
+}
+
+#[gpui::test]
+fn a_friend_in_the_sidebar_has_their_menu(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    seen_as(&mut o, "mira", yapp_domain::Status::Online);
+    let row = o.cx.debug_bounds("sidebar-friend-0").expect("Mira's row");
+    let none = gpui::Modifiers::none();
+    o.cx.simulate_mouse_down(row.center(), gpui::MouseButton::Right, none);
+    o.cx.simulate_mouse_up(row.center(), gpui::MouseButton::Right, none);
+    o.cx.run_until_parked();
+    assert_eq!(open_menu(&mut o), Some(("Mira".to_owned(), true)));
+    // It goes with the row it hangs from, for good.
+    seen_as(&mut o, "mira", yapp_domain::Status::Offline);
+    assert_eq!(open_menu(&mut o), None);
+    seen_as(&mut o, "mira", yapp_domain::Status::Online);
+    assert_eq!(open_menu(&mut o), None);
+}
+
+#[gpui::test]
+fn a_friend_in_the_sidebar_has_their_menu_by_keyboard(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    seen_as(&mut o, "mira", yapp_domain::Status::Online);
+    // The window has the keys, as after a click on nothing.
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| window.focus(&s.focus, cx)));
+    for _ in 0..40 {
+        if focused_label(o.cx).is_some_and(|l| l.starts_with("Mira, Online")) {
+            break;
+        }
+        o.cx.simulate_keystrokes("tab");
+    }
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Mira, Online"));
+    o.cx.simulate_keystrokes("shift-f10");
+    o.cx.run_until_parked();
+    assert_eq!(open_menu(&mut o), Some(("Mira".to_owned(), true)));
+    o.cx.simulate_keystrokes("escape");
+    o.cx.run_until_parked();
+    assert_eq!(open_menu(&mut o), None);
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Mira, Online"));
+}
+
 #[gpui::test]
 fn shortcuts_still_work_when_what_had_the_keys_is_gone(cx: &mut TestAppContext) {
     let mut o = open(cx);

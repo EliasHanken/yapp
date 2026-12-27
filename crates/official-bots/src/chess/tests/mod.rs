@@ -11,9 +11,12 @@
 mod away;
 mod board;
 mod clocks;
+mod desk;
 mod ends;
 mod known;
+mod line;
 mod random;
+mod run;
 mod typed;
 mod written;
 

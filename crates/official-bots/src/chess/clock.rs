@@ -238,6 +238,11 @@ impl Clock {
         }
     }
 
+    /// Whether we were away, and `side` isn't back yet.
+    pub fn is_awaited(&self, side: Side) -> bool {
+        !self.still && matches!(self.seats[side as usize], Seat::Awaited(_))
+    }
+
     /// How long `side` has been gone, if they are.
     pub fn gone_for(&self, side: Side) -> Option<Duration> {
         match self.seats[side as usize] {

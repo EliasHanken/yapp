@@ -25,6 +25,7 @@ pub(crate) fn game(name: &str) -> GameDto {
         by_keyboard: true,
         size: 5,
         digest: GameDigest::parse(&"0".repeat(64)).unwrap(),
+        program: None,
     }
 }
 
@@ -206,6 +207,7 @@ fn who_sees_an_open_game_is_never_said_wrongly(cx: &mut TestAppContext) {
                 kind: GameKind::Web,
             },
             since: time::OffsetDateTime::UNIX_EPOCH,
+            table: None,
         };
         s.client.pretend_game_joined(seat);
     });

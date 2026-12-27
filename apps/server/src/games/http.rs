@@ -53,7 +53,12 @@ pub async fn list(
     features: ClientFeatures,
 ) -> Result<Json<GameListResponse>, AppError> {
     require(features.games)?;
-    let games = super::list(&state.pool).await?;
+    let mut games = super::list(&state.pool).await?;
+    if !features.games_program {
+        // It would keep what the game's page stores in one place, evening after evening, and the
+        // program would know its guests again by that.
+        games.retain(|game| game.program.is_none());
+    }
     Ok(Json(GameListResponse { games }))
 }
 
@@ -81,7 +86,12 @@ pub async fn sit(
     require(features.games_together)?;
     let Json(req) = body.map_err(json_error)?;
     let (user, device) = (session.user.id, session.session_id);
-    let seat = to_the_end(async move { seats::sit(&state, user, device, turn, req).await }).await?;
+    let app = seats::Knows {
+        tables: features.games_table,
+        programs: features.games_program,
+    };
+    let sitting = async move { seats::sit(&state, user, device, turn, req, app).await };
+    let seat = to_the_end(sitting).await?;
     Ok(Json(GameSeatResponse { seat }))
 }
 

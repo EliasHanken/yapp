@@ -35,3 +35,23 @@ pub mod storage;
 pub mod widgets;
 
 pub use installs::is_bot;
+
+use crate::app::AppState;
+use crate::games::programs;
+
+/// What `whose` apps may do, or where, has changed: their games' programs are held to it before
+/// this returns ([`programs`]), and those who see their panels are told.
+pub async fn changed(state: &AppState, whose: panels::Whose) {
+    // Only those it's about: looking at one can take a while, and nobody waits for the others'.
+    let kept = match whose {
+        panels::Whose::Keeper(person, _) => programs::kept_by(state, person).await,
+        panels::Whose::App(_) | panels::Whose::Installation(_) => Vec::new(),
+    };
+    programs::recheck(state, |program| match whose {
+        panels::Whose::App(app) => program.served.app == app,
+        panels::Whose::Installation(id) => program.installation == id,
+        panels::Whose::Keeper(..) => kept.contains(&program.bot),
+    })
+    .await;
+    panels::tell_of(state, whose).await;
+}

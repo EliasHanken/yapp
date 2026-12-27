@@ -1,7 +1,7 @@
 # Networked games: how a game talks
 
-**Status: approved by the founder** (2026-12-25), with all five picks in section 15. The first half of slice 1 is on `main` (#679). The rest
-is for 0.0.11 ([#764](https://github.com/EliasHanken/yapp/issues/764)), but the block world comes later ([#760](https://github.com/EliasHanken/yapp/issues/760)).
+**Status: approved by the founder** (2026-12-25), with all five picks in section 15. The first half of slice 1 is on `main` (#679), and the first half
+of slice 2, the table without a program, is built (#697), and so is the server's end of the program (#698). The rest is for 0.0.11 ([#764](https://github.com/EliasHanken/yapp/issues/764)), but the block world comes later ([#760](https://github.com/EliasHanken/yapp/issues/760)).
 Code read at cda3d8aed. *Not checked* marks what nobody has tried, *read* what we know only from documents or source.
 Sizes (S, M, L) are guesses. The trial is on `spike/net-games`, kept on one Mac and never merged. So is the one with Unity
 and Godot (section 8), whose limits were decided the same day.
@@ -91,9 +91,44 @@ that we call. **What changed:** the relay was turned down because it could be ai
 yapp.say({ card: 7 }, "program");      // or "all", "lead", or one seat
 yapp.now({ at: [4, 12, 9], turn: 1.2 });
 yapp.hear((message, from) => …);       // what came before the first `hear` waits, and comes first
-yapp.me; yapp.people; yapp.program;    // {seat, name}, who's here, whether the program is there
+yapp.me; yapp.people; yapp.lead;       // {seat, name} or null, who's here, the seat of whoever leads
+yapp.program;                          // whether the program is there
 yapp.score("4 of 6 tries");            // for the row, as the game says it
 ```
+
+**As built** (#697): `"all"` is the *others*, `"lead"` is whoever leads, also when that's you. An ear hears
+`{here: {me, lead, people}}` from `"yapp"` each time that changes, and `{missed: true}` after a line that dropped: the table
+keeps nothing, so a page then asks whoever leads how things are. At no table, `yapp.me` is `null` and what's said goes
+nowhere. **Leading** is whoever has been connected the longest. Who comes back after a dropped line keeps the seat and goes to
+the end of that line, so the lead never jumps back.
+
+**With a program** (#698): `yapp.program` says whether it's connected, and `{here: …}` comes again when that changes. What's
+said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages
+say to each other**, with `"all"`, `"lead"` or `now`: a page tells its program what it should know. It answers to all or to
+one seat, or says with `now` how things stand. Who leads doesn't change when a program is there.
+
+**What a program connects to:** `GET /v1/bot/games`, a WebSocket, with its app's token in the header. One line of JSON a
+message, both ways:
+
+```json
+{"here":{"table":"…","game":"Blocks","people":[{"seat":3,"player":"…"},{"seat":4,"player":null}]}}
+{"tables":["…"]}
+{"say":{"table":"…","from":3,"m":{"card":7}}}
+{"gone":{"table":"…"}}
+{"forget":{"player":"…"}}
+```
+
+`here` comes each time somebody comes or goes. **Each time the program connects** it's told all of it anew: a `here` for every
+table, also where nobody moved, then `tables` once with all it's at, and only then what pages say. A table where somebody
+plays alone can come later, when the server has no room for one more of those; it keeps its name. A ping comes every 5 s,
+also without a table, so after 12 s of nothing at all a program knows that its line is dead and connects again. It says
+`{"say":{"table":"…","to":"all","m":…}}` or `"to":{"seat":3}`, `{"now":{"table":"…","m":…}}`, and `{"forgot":{"player":"…"}}`
+once it has. A game is linked to its app by whoever runs the server, in the game's note
+([self-hosting](../self-hosting.md)). The words are in `crates/protocol/src/game_program.rs`.
+
+**A table is part of the seat** of [Play together](2026-12-25-play-together.md), so whatever ends the seat ends it, and no
+right is asked twice. There can be **several tables of one game in a channel** (two pairs at chess): without a wish you sit at
+the oldest with room. The connection opens only once a page listens or says something, so 2048 costs nothing.
 
 YAPP puts this in the page itself, so nobody can ship an old or changed copy. **On the pipe** everything a page says goes
 out as `talk` and one line. The window checks length, rate and control characters first, so a page can't write one of the
@@ -150,7 +185,62 @@ will. If friends still feel it, `now` moves to LiveKit. **That is the test for r
 
 With what each message costs on top (about 80 bytes for TLS and TCP, *worked out*) that's 243 and 108 KB/s sent. So we
 gather: it cost 8 ms. In an evening of three hours our server sends 1.1 GB, and its plan has 20 TB a month (*read*). The
-stand-in took 2 to 4 % of one core. **Ours isn't measured on the small server:** slice 2 does it before anyone plays.
+stand-in took 2 to 4 % of one core.
+
+**What the real server takes** (*measured 2026-12-27 with #697*). **On a Mac with an M5 Pro, not on the small server,** and
+over plain connections, so without what TLS costs. A release build on its own, a minute each, with
+`apps/server/examples/table_load.rs`; other work kept the Mac busy meanwhile. Two people chatted, a line every 0.6 s:
+
+| | Processor, of one core | Memory | Sent, without what TCP adds | A chat line is there: half / 95 % / the slowest |
+|---|---|---|---|---|
+| Nobody plays | 0.2 % | 29 MB | – | 14 / 27 / 42 ms |
+| One table, ten walk | 1.0 % | 25 MB | 162 KB/s | 14 / 29 / 45 ms |
+| 20 tables, ten walk at each | 10.0 % | 92 MB | 3.2 MB/s | 15 / 26 / 39 ms |
+| Three full tables that say all they can, and one where ten walk | 1.6 % | 45 MB | 4.0 MB/s | 13 / 27 / 37 ms |
+| **The worst:** 20 full tables, everybody says 1 KB nearly 30 times a second | 31.8 % | 107 MB | 4.0 MB/s, of the 140 they want | 10 / 17 / 28 ms |
+| The same where all may send 256 KB a second | 13.3 % | 105 MB | 256 KB/s | 14 / 26 / 35 ms |
+
+Nobody was cut off, and beside the three full tables the ten who walk were heard in full. It's the number of messages that
+costs, not their size. **The worst took 95 % of a core at first:** each message looked at everybody who waited. Now it looks
+at its own table and at whoever is first. The line said here was longer than the stand-in's above, so ten who walk send 162 KB/s and not 88. A shared core
+of a small server is slower than one of this Mac's, by how much we don't know. **So it's still to be measured there before
+many play.**
+
+**With a program** (*measured 2026-12-27 with #698*), in a container with what our small server has: two cores and 4 GB, with
+the server and its database in it. Those who play, the program and the two who chat came from beside it. **It's still this
+Mac:** the server was built for Intel and ran translated, and its cores are faster than a shared one. Over plain
+connections. Each of ten tells the program where they walk, 20 times a second, and it tells everybody 15 times a second:
+
+| | Processor, of one core | Memory | Sent to players | A chat line is there: half / 95 % / the slowest |
+|---|---|---|---|---|
+| Nobody plays, before and after | 0.5 and 0.6 % | 34 and 58 MB | – | 9 / 15 / 40 and 10 / 15 / 19 ms |
+| One table, ten walk, no program | 3.0 % | 35 MB | 161 KB/s | 10 / 18 / 31 ms |
+| **One table, ten walk, with a program** | 2.7 % | 40 MB | 97 KB/s | 8 / 12 / 14 ms |
+| The same, beside three full tables that say all they can | 4.1 % | 70 MB | 4.0 MB/s | 9 / 14 / 16 ms |
+| 20 tables, ten walk at each, one program for all | 15.5 % | 100 MB | 1.0 MB/s | 9 / 16 / 27 ms |
+| **An hour:** one table, ten walk, with a program | 5.2 % | 76 MB | 97 KB/s | 14 / 49 / 266 ms |
+
+A minute each, but for the hour, in which nobody was cut off and 6,001 chat lines came. **Half of the lines and 95 % came no
+later than without a game.** The hour and what follows ran while others' builds kept the Mac busy, which slows everything in
+the container, so we took turns, four minutes each, twice. Nobody plays: 48 / 115 / 200 and 50 / 114 / 183 ms. Ten and their
+program: 43 / 117 / 521 and 34 / 91 / 460 ms. **The single slowest line of 401 took longer with a game, both times.** We don't
+know why, and on a quiet Mac it didn't. **So we measured again** the same day, with the limits as they are now and the Mac
+less busy: eight turns of four minutes, 401 chat lines in each.
+
+| Turn | A chat line is there: half / 95 % / 99 % / the slowest |
+|---|---|
+| Nobody plays | 7 / 13 / 19 / 43, 7 / 13 / 20 / 138, 8 / 22 / 57 / 154 and 7 / 14 / 62 / 285 ms |
+| **Ten and their program** | 8 / 14 / 20 / 45, 8 / 15 / 21 / 78, 7 / 11 / 15 / 17 and 6 / 9 / 11 / 13 ms |
+
+**A game made no line later, the slowest ones neither.** Whatever slowed single lines before was the Mac. With a game the
+server took 2.1 to 3.2 % of a core and up to 48 MB. **Twenty who play alone, each with the program,** a minute: 4.1 % and
+50 MB, chat 6 / 17 / 23 / 51 ms. Twenty tables of ten once more: 17.9 % and 103 MB, chat 12 / 25 / 53 / 56 ms. It's still
+to be measured on the small server itself.
+
+At 20 tables the program came to its own limit of 1 MB a second, so
+players heard it 8 times a second and not 15: at this pace one program has room for ten tables of ten. A program has to go
+on listening while it waits to be heard. The first one we wrote didn't, and was cut off at 20 tables because too much waited
+for it. The guide has to say so.
 
 **The world.** A piece is 16 × 16 × 48 blocks, 12 KB. Packed it's 0.4 KB as nature, 0.9 KB when people have built all over
 it. What you see at the start, 121 pieces, was there after 90 to 480 ms (once 980), and 441 pieces after 440. A block was
@@ -173,8 +263,9 @@ saved in about 1 ms, 4 at the slowest, and after a restart the program read all 
 
 ## 5. Who is who
 
-**Without a program,** a game's page gets a seat number, a name and a picture for each at the table. Everyone there sees them
-in the row anyway, and the page can't tell anyone else.
+**Without a program,** a game's page gets a seat number and a name for each at the table. Everyone there sees them in the row
+anyway, and the page can't tell anyone else. **Not the picture yet** (#697): a page has no internet, so we would have to hand
+it the picture itself, up to 16 of them, and no game asks for it so far.
 
 **With a program, the pages know no more than the program does.** Mira's page is by the same maker, so a name it knows is a
 name the program can learn. So Ada sits at the table only after the question, and whoever comes as a guest is "Guest 3" on
@@ -193,6 +284,34 @@ name the program can learn. So Ada sits at the table only after the question, an
   is played is never kept or logged.
 - **Not given, ever:** the account's id, address, e-mail or status. Nor which channel it is, unless the bot reads it.
 
+**As built** (#698), stricter than the above in four places:
+- **The program gets a seat and, after a yes, a number. Never a name.** Who has one is for the server to fill in, in panels
+  (#699). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
+  name on. Whether a yes should bring the names to the pages is decided with the question itself.
+- **It isn't told which channel a table is in, and a table in a channel its bot can't see isn't there for it.** Otherwise
+  someone who's kept out of a channel could follow it through a program of theirs. So a private channel's people let the
+  bot in first, as for anything a bot does. A page that says something to `"program"` there is heard by nobody.
+- **The number belongs to the app where it was added.** Removing the app from a community throws the numbers away, as it
+  does what the bot stored. Added again, everybody is somebody new.
+- **Taking it back** makes that person get up from the game first, or the seat would tie the old number to the new one. The
+  program is told to forget at once, or when it next connects, and again each time until it says it has, for **30 days** at
+  most. After that we let go of the number too: a host who hasn't answered for a month won't, and the number is the last
+  thing here that says there was somebody.
+- **A yes counts from when they next sit down.** Said at the table, it would tell the program who the guest there was.
+- **With the account** the person is gone from the tables at once, and each app is told to forget at a moment of its own
+  within **7 days.** Told in the same second, two hosts could see that they knew the same person.
+- **What the page stores** could name a person as well as our number does. So a game with a program has one store for each
+  community, only for whoever said yes there, and a new one after they took it back. A guest has none: it goes with the
+  window, and the window starts afresh for another channel or after getting up. A game that gets a program starts with an
+  empty store. Games without a program keep things as before. An app that doesn't know this (`games.program.v1`) isn't
+  offered such a game.
+
+**What remains.** While a window stays open its page remembers, so a guest who loses the line for a minute, or comes back to
+the computer after a while, is somebody the *page* knows, though we give them a new seat. A yes said meanwhile, or taken back
+on another device while nobody sat there, can be tied to that same evening. What a page learned before its game got a
+program, and passed to others in that sitting, isn't taken back. And a page can tell one computer from another by how it
+draws, how fast it computes and what fonts there are: no store has to do with that.
+
 ## 6. Trust
 
 | Who | What they can try | What holds | What's left |
@@ -202,11 +321,11 @@ name the program can learn. So Ada sits at the table only after the question, an
 | | Show something ugly it got from another player | Approved games; leave; report the game | Our word filter doesn't reach into a game |
 | **A player** | Change the page and lie: walk through walls, "I won" | A program may check. Without one, nothing does | **A game without a program can be cheated by anyone who wants to** |
 | | Speak for others | The server writes who said it, never the page | |
-| | Bother someone who blocked them | As in a voice room: both can be at a table, and your own app hides their name for you | |
+| | Bother someone who blocked them | As in a voice room: both can be at a table. YAPP's own row and menus hide them for you. **The game doesn't** (*changed with #697*): every page gets the same names, or a page could tell the table who blocked whom | In a game you may read their name |
 | **The program and its host** | Collect who plays, and when | A number of its own for each person, one question, guests | The host knows when you play |
 | | Reach the players' computers | It can only send messages to a page that's behind the walls | |
 | | Lie about scores | Nothing | They're the host's scores, and we call them that |
-| | Send too much | Its own limits; paused by itself at the third time in an hour | |
+| | Send too much | Its own limits: what's over them waits, and nothing more is read from it (*changed with #698*, so nobody has to pause it) | |
 | **Our server** | Read, change, drop everything at a table | Nothing. As with messages | |
 
 **We never say "can't be cheated".** We say who counted: "Scores by Bo".
@@ -216,15 +335,28 @@ name the program can learn. So Ada sits at the table only after the question, an
 | | |
 |---|---|
 | One message | 16 KB with `say`, 1 KB with `now`; 64 KB from a program |
-| A seat | 30 messages and 32 KB a second up, both kinds together |
-| A program to one seat / to all it serves | 256 KB a second, 1 MB at once / 1 MB a second |
+| A seat | 30 messages and 32 KB a second up, both kinds together. The window drops what's over; the server drops nothing, it reads that one connection more slowly |
+| A program to one seat / to all it serves | 256 KB a second, and no more at once / 1 MB a second, and 600 messages a second, whatever is in them (*added with #698*) |
+| A program and somebody whose line is slow (*added with #698*) | It fills at most 256 KB of the 512 KB that may wait for them. What's more waits at that table, and the other tables go on. After 10 s they're cut off and come in afresh, or one person could hold up all tables of a program |
+| Programs' connections (*added with #698*) | Other people's: 50 on the server, 10 for all communities of one owner. YAPP's own bots have places of their own, as each has a connection for every community that added it: 200, and 20 for one owner. So nobody shuts out the games of others by themselves; several accounts together still can. 3 of one app in one community, while they take turns. Each is looked at every second, which costs the database a few small queries, also with nobody playing: what 200 of them cost isn't measured |
+| A program, beside that (*added with #698*) | What it says and hears counts in what the table and all tables send, and waits for its turn as one more player. 1 MB may wait for it, then its connection ends. 256 KB of what it said may wait for a turn, then nothing more is read from it. One connection for an app in a community: a later one takes its place |
 | A table | 16 people, watchers included |
-| The server | 20 tables with more than one person; then "Too many games are going on. Try again soon" |
+| Somebody alone with a program (*added with #698*) | 20 tables, counted apart: people who play alone never keep friends from playing. A table more than that has no program until there's room, and the page sees that it isn't there. When friends leave, whoever stays keeps the program |
+| The server | 20 tables with more than one person; then the row says "Too many games are going on. YAPP tries again soon", and the app asks about once a minute |
+| Sent by one table (*added with #697*) | 2 MB a second. Sixteen who walk take a fifth of it; sixteen who say all they may would make it 8. Then a `say` waits and of `now` the newest does |
+| Sent by all tables together (*added with #697*) | 4 MB a second, or what whoever runs the server sets. 20 tables of ten who walk take 1.8 to 3, by how much a game says of each step. It's 34 Mbit/s of a line that carries calls too. What it costs the processor is under Measured |
+| Whose turn it is (*added with #697*) | Where a table or the server has sent all it may, it's shared by bytes: each table gets as much as any other, each player as much as any other at their table. Whoever needs less, as people who walk do, hardly waits |
+| No sign of life (*added with #697*) | 15 s, asked for every 5 s while others are at the table, and after every 32 KB sent, so a slow line that takes what comes isn't cut off |
+| Connecting to a table (*added with #697*) | 20 times a minute and 3 at once for each account |
 | Sent for all games of a community / of the whole server | 50 GB / 500 GB a month, until an admin / whoever runs the server sets another number |
 | Waiting for one slow person | 512 KB |
 | Waiting for a page's first `hear` | 1 MB |
 | Memory, the window and all of the web view | 2 GB; less on a computer with little memory (section 8) |
 | A page that doesn't answer | After 5 s we ask, after 3 minutes it's closed (section 8) |
+
+**Not built with the table (#697):** the 50 and 500 GB a month, which need a count that outlives a restart and a place where
+an admin sees it (9.6). Until then only the limits a second hold: 4 MB for all tables, which without a pause would be 10 TB a month. **They have to
+come before anything that people leave running for days.**
 
 **Two yeses:** whoever runs the server approves the **page**, as today. Whoever runs a community adds the game's **app**, as
 any bot, with one more right: `games`.
@@ -385,6 +517,16 @@ somebody brings a real game.
 window, the export settings that work, a pretend table to try it without YAPP, and one small example. For Unity the talking
 was about 60 lines. It should use the newer pipeline (URP): the built-in one is smaller and needs no packages, but Unity is
 phasing it out. The world took about 900 lines and half an hour of an AI's writing; a build takes 20 to 100 seconds.
+
+**When the leader goes.** Without a program one page leads, and it can be gone at any moment. The guide says:
+
+- **Look at `yapp.lead` each time you hear `{here: …}`.** If it's you now, go on from what you know. So let every page keep
+  the whole state of the game, not only the leader's.
+- **What you said to the leader may be lost.** If the computer fell asleep it takes up to about 20 seconds until YAPP says
+  that somebody else leads. Say it again to the new one, with a number, so that it doesn't count twice.
+- **Whoever comes back doesn't lead.** They hear `{missed: true}` and ask the leader how things are. A leader answers with
+  the whole state, to that seat alone.
+- **Don't stop for somebody who's silent.** Go on without them after a while the players can see.
 
 **Two traps in Unity,** met in our very bare project; a usual one may not have them:
 
@@ -681,7 +823,7 @@ After Play together's 1c. Slice 1 can go beside its 2c. The clicker comes before
 | # | What | Size | Done when |
 |---|---|---|---|
 | **1. The channel** | `yapp` in the page, `talk` on the pipe, limits in window and app, `score` on the row. In the window and beside the chat. Messages wait for the first `hear`; "The game is busy. Wait or close"; 2 GB of memory | M, 2 PRs | A game that listens after 5 s misses nothing. One silent for 20 s goes on, one silent for good ends after 3 minutes, and *Close* works meanwhile. A game's "4 of 6 tries" stands on a friend's row. The rude page (other words, too long, too many) gets nothing through. The whole attack run holds with all of it |
-| **2. The table, and the program** | Server only: the WebSockets, `say` and `now`, gathering, limits, the right `games`, players' numbers, forgetting | L, 2 PRs | A test program and ten made-up players on a server as small as ours for an hour: **chat is no slower**, the numbers of section 4 again, one player with a dead line holds up nobody. A wrong token, another community's table and a seat that isn't yours get nothing |
+| **2. The table, and the program** | Server only: the WebSockets, `say` and `now`, gathering, limits, the right `games`, players' numbers, forgetting | L, 2 PRs | A test program and ten made-up players on a server as small as ours for an hour: **chat is no slower**, the numbers of section 4 again, one player with a dead line holds up nobody. A wrong token, another community's table and a seat that isn't yours get nothing. **First half built (#697):** the table, with the app's end of it, so that two pages can talk, and the dead line. **Second half built (#698):** the program, `games`, the numbers, forgetting, and the hour in a container as small as our server (section 4). On the small server itself nobody has run it |
 | **3. The clicker** | The app's end: the question, guest, forgetting, program off and back. Names by number in panels | M | The friend's clicker or ours: progress comes back on another Mac, the panel shows the best ten, *Forget me here* makes that name "Someone" |
 | **4. Make your own, and host it** | The helper learns `stays` and the tables, under its new name; the stand-in table in the browser, the guide, the checker, *Try it in YAPP*; *Where should it run?* on what panels built for "always on". **`games add` unpacks `.gz`, takes `.unityweb` or says no; packages travel packed** (its own PR, waits for nothing) | L, 4 PRs | **Unity's default build starts,** and one that can't is refused with the setting to change. Someone who can't code gets a small game going with their AI in an evening. **It's still there after the computer was off and on,** on Windows, Mac and Linux. One helper keeps the clicker and its panel. **If two people can't, stop and mend this first** |
 | **5. Together** | Say to all, the leader, places, watching, coming late, away. Pong for two as a page | M | Pong with a friend in another town. The leader pulls the plug and the game goes on |
@@ -729,7 +871,7 @@ other parts, and anything with `allow-pointer-lock` in the policy, which slice 6
 | Everything on Windows: pointer, speed, `yapp` in WebView2, Unity and Godot | Its attack run in January, then a friend's laptop |
 | Everything on Linux, engines too | Its web view has to be tried first |
 | How it feels on a real line with lost packets | Slice 5 with a friend, and LiveKit only if it's bad |
-| Our server's cost, on two shared cores that also carry calls | Slice 2's hour |
+| Our server's cost, on two shared cores that also carry calls | Slice 2's hour, with its second half |
 | Whether Esc always frees the pointer, and whether Apple keeps those two methods | The walk; then a test in the attack run on each new macOS |
 | Sound in a 3D game, on speakers in a call | The walk of slice 7 |
 | Unity and Godot with real people: the pointer, the sound, how it feels | The founder plays both, then slice 8 |
