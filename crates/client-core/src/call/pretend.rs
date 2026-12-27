@@ -13,8 +13,8 @@ use super::aside::{self, AsideError, AsideWay, AsideWord, TalkingAside};
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
-    ChosenCamera, MicrophoneState, PreviewOf, PreviewSize, ScreenShare, ShareError, ShareFrame,
-    ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
+    ChosenCamera, MicrophoneState, OnlySound, PreviewOf, PreviewSize, ScreenShare, ShareError,
+    ShareFrame, ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -242,6 +242,19 @@ impl PretendCall {
                         (self.client).pretend_share(ScreenShare::Stopped(ShareStop::You));
                     }
                     let _ = reply.send(());
+                }
+                CallCommand::OnlySoundOn(ask) => {
+                    self.client.pretend_only_sound(OnlySound::On {
+                        of: ask.of,
+                        silenced: false,
+                        unheard: None,
+                    });
+                    let _ = ask.reply.send(Ok(()));
+                }
+                CallCommand::OnlySoundOff => {
+                    if sh.calls.only_sound().of().is_some() {
+                        (self.client).pretend_only_sound(OnlySound::Stopped(ShareStop::You));
+                    }
                 }
                 CallCommand::Aside(word) => self.aside(word),
                 _ => {}

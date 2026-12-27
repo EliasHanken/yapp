@@ -314,6 +314,12 @@ pub fn with_hidden_characters_written_out(text: &str) -> String {
     })
 }
 
+/// `text` less everything that draws nothing: what [`has_hidden_characters`] finds, and the
+/// marks and fillers of [`draws_nothing`]. To compare how names look, not to change one.
+pub fn only_whats_drawn(text: &str) -> String {
+    with_each_hidden(text, draws_nothing, |_, _| {})
+}
+
 /// `text`, where `put` says what stands for each character that's hidden, or that `also`
 /// finds at that place.
 fn with_each_hidden(

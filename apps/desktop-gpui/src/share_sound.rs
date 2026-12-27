@@ -43,6 +43,19 @@ impl SoundSwitch {
         }
     }
 
+    /// While you share only the sound of `other`: one person has one sound, so before this
+    /// one takes its place, it says so.
+    fn in_place_of(mut self, other: &str) -> Self {
+        if !self.on {
+            let others = format!("Your sound is {other}'s now, and this takes its place.");
+            self.note = Some(match self.note {
+                Some(note) => format!("{others} {note}"),
+                None => others,
+            });
+        }
+        self
+    }
+
     /// Its row in a menu, where a tick is what you chose: how it stands, too, when it's on
     /// and nothing is sent.
     pub(crate) fn in_menu(&self) -> String {
@@ -162,6 +175,15 @@ fn goes_along(of: &SoundOf, os: &str) -> String {
 }
 
 impl Shell {
+    /// The switch for the sound of the screen or window you share, if it has one.
+    pub(crate) fn your_sound_switch(&self) -> Option<SoundSwitch> {
+        let switch = sound_switch(&self.client.your_share_sound()?);
+        Some(match self.client.only_sound().of() {
+            Some(other) => switch.in_place_of(other.name.as_deref().unwrap_or("a program")),
+            None => switch,
+        })
+    }
+
     /// The switch was pressed: `on` from now on, or off. The first time a share gets its sound
     /// you're told all that goes along; after that it's behind the sign's info button.
     pub(crate) fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -239,6 +261,15 @@ mod tests {
         );
         assert_eq!(of(SoundOf::App(None)).what, "The app's sound");
         assert_eq!(of(SoundOf::Computer).what, "Sound of this computer");
+    }
+
+    #[test]
+    fn beside_a_programs_sound_it_says_that_it_takes_its_place() {
+        let off = switch(films(), ShareSoundState::Off).in_place_of("Player");
+        let note = off.note.expect("said before you press it");
+        assert!(note.starts_with("Your sound is Player's now, and this takes its place. With"));
+        let on = switch(films(), ShareSoundState::On);
+        assert_eq!(on.clone().in_place_of("Player"), on, "it has by now");
     }
 
     #[test]

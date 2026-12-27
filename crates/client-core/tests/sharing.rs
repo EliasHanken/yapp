@@ -14,6 +14,7 @@
 mod support;
 
 mod company;
+mod only_sound;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -28,10 +29,10 @@ use url::Url;
 use yapp_client_core::call::{
     ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace, Connected,
-    DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OwnShareSound, PersonVolumes, Picture,
-    PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames, SharePicking, ShareSoundState,
-    ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget, ShareVolume, SoundOf,
-    TileKind,
+    DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport, OwnShareSound,
+    PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError, ShareFrame,
+    ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop, ShareSupport,
+    ShareTarget, ShareVolume, SoundOf, TileKind,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -112,6 +113,11 @@ struct Placed {
     /// Each volume set for a sharer, in percent, and whether before their share was
     /// received.
     volumes: Vec<(String, u8, bool)>,
+    /// Whose sound it plays that they share without a picture, and how loud, each time that
+    /// changed.
+    listened: Vec<Option<(String, u8)>>,
+    /// Each program whose sound it was asked to send, and each time to stop (`None`).
+    programs: Vec<Option<u64>>,
     /// Where your own share is drawn, and how big, while the app shows it.
     preview: Option<(PreviewSize, ShareFrames)>,
     hung_up: bool,
@@ -135,6 +141,17 @@ struct FakeEngine {
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     /// The next share to be stopped is over once this says so.
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// Why the sound of one program can't be shared here, if it can't.
+    no_programs: Arc<Mutex<Option<String>>>,
+    /// Times it was asked which programs play.
+    looked: Arc<AtomicU32>,
+}
+
+fn fake_programs() -> Vec<ProgramSound> {
+    vec![
+        ProgramSound::new(7, "Player"),
+        ProgramSound::new(8, "Browser"),
+    ]
 }
 
 fn fake_sources() -> Vec<ShareSource> {
@@ -170,6 +187,18 @@ impl CallEngine for FakeEngine {
 
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
         Box::pin(async { Ok(fake_sources()) })
+    }
+
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        match self.no_programs.lock().unwrap().clone() {
+            Some(why) => OnlySoundSupport::NotHere(why),
+            None => OnlySoundSupport::Here,
+        }
+    }
+
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
+        self.looked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(fake_programs()) })
     }
 
     fn connect(
@@ -300,6 +329,20 @@ impl Call for FakeCall {
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
         self.with(|c| c.preview = preview);
+    }
+
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        let to = to.map(|(who, volume)| (who.to_owned(), volume.percent()));
+        self.with(|c| c.listened.push(to));
+    }
+
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        self.with(|c| c.programs.push(Some(id)));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stop_only_sound(&self) {
+        self.with(|c| c.programs.push(None));
     }
 }
 

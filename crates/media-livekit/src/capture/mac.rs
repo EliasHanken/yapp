@@ -41,13 +41,15 @@ use objc2_screen_capture_kit::{
     SCStreamOutput, SCStreamOutputType,
 };
 use yapp_client_core::call::{
-    CaptureEnd, PICK_WAIT, SharePicking, ShareSupport, ShareTarget, SoundOf,
+    CaptureEnd, OnlySoundSupport, PICK_WAIT, ProgramSound, SharePicking, ShareSupport, ShareTarget,
+    SoundOf,
 };
 
+use super::mac_programs;
 use super::mac_sound::FilterSound;
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
-    answer_unless_called_off, fit_within,
+    SoundSource, answer_unless_called_off, fit_within,
 };
 
 /// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
@@ -90,6 +92,15 @@ pub(super) fn at_least(major: isize, minor: isize) -> bool {
         patchVersion: 0,
     };
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(version)
+}
+
+/// Whether the sound of one program can be shared, on a macOS `recent_enough` for it: 14.4, as
+/// for [`support`], though the taps are there from 14.2 ([`mac_programs`]).
+fn programs_support(recent_enough: bool) -> OnlySoundSupport {
+    match recent_enough {
+        true => OnlySoundSupport::Here,
+        false => OnlySoundSupport::NotHere("Sharing only sound needs macOS 14.4 or later.".into()),
+    }
 }
 
 impl ScreenSource for ScreenCaptureKit {
@@ -135,6 +146,22 @@ impl ScreenSource for ScreenCaptureKit {
             shows_this_app,
             sound,
         }))
+    }
+
+    fn programs_support(&self) -> OnlySoundSupport {
+        programs_support(at_least(14, 4))
+    }
+
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        match self.programs_support() {
+            OnlySoundSupport::Here => Ok(mac_programs::playing()),
+            OnlySoundSupport::NotHere(why) => Err(CaptureError::Failed(why)),
+        }
+    }
+
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        let here = self.programs_support() == OnlySoundSupport::Here;
+        here.then(|| mac_programs::sound_of(id))
     }
 }
 

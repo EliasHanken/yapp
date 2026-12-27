@@ -23,10 +23,13 @@ use yapp_protocol::share::{MediaSource, StartShareRequest};
 mod aside;
 mod camera;
 mod direct;
+mod listening;
+mod only_sound;
 mod watching;
 
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
+use super::listening::Listening;
 use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
@@ -106,6 +109,8 @@ struct Live {
     share: LiveShare,
     /// Whose shares it receives, and how loud each one's sound was last to play.
     watching: HashMap<UserId, ShareVolume>,
+    /// The sound it plays that someone shares without a picture, and how loud.
+    listening: Option<(Listening, ShareVolume)>,
     /// How it draws your own share for you, if it does.
     previewing: Option<PreviewSize>,
     /// Your camera in it.
@@ -195,6 +200,8 @@ pub(crate) async fn run(
         direct,
         aside: aside::GoingAside::new(),
         telling: watching::Telling::default(),
+        telling_listening: listening::TellingListening::default(),
+        only_sound: only_sound::GoingOnlySound::default(),
     };
     loop {
         if driver.follow_seat().await == Next::Stop {
@@ -207,6 +214,7 @@ pub(crate) async fn run(
     // What was asked and not looked at yet goes unanswered from here on.
     driver.commands.close();
     camera::end(&driver.sh, driver.live.as_mut(), CameraStop::Left);
+    driver.only_sound.call_over(&driver.sh, ShareStop::Left);
     hang_up(&driver.sh, driver.live.take(), ShareStop::Left).await;
     crate::soundboard::follow(&driver.sh, None);
 }
@@ -236,6 +244,10 @@ struct Driver {
     aside: aside::GoingAside,
     /// The server hears which shares you watch.
     telling: watching::Telling,
+    /// And whose sound you listen to.
+    telling_listening: listening::TellingListening,
+    /// The sound you share without a picture.
+    only_sound: only_sound::GoingOnlySound,
 }
 
 #[derive(PartialEq, Eq)]
@@ -252,6 +264,8 @@ impl Driver {
         let next = self.follow_seat_call().await;
         if next == Next::Continue {
             self.follow_watching();
+            self.follow_listening();
+            self.follow_only_sound();
             self.follow_preview();
             self.announce();
             self.follow_cameras();
@@ -278,6 +292,7 @@ impl Driver {
             }
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
                 self.direct.call_over();
+                self.only_sound.call_over(sh, ShareStop::Left);
                 hang_up(sh, self.live.take(), ShareStop::Left).await;
                 self.aside.call_over(sh);
                 self.retry.reset();
@@ -373,7 +388,12 @@ impl Driver {
     /// Wait until voice state changes, the call reports something, or a retry is due.
     async fn wait(&mut self) -> Next {
         loop {
-            let tell_again = self.telling.wake_at();
+            let tell_again = [
+                self.telling.wake_at(),
+                self.telling_listening.wake_at(),
+                self.only_sound.wake_at(),
+            ];
+            let tell_again = tell_again.into_iter().flatten().min();
             tokio::select! {
                 _ = self.sh.calls_end.cancelled() => return Next::Stop,
                 command = self.commands.recv() => {
@@ -405,6 +425,16 @@ impl Driver {
                     if let Some(user) = refused {
                         self.sh.calls.update_watching(|watching| watching.remove(&user));
                     }
+                    return Next::Continue;
+                },
+                refused = self.telling_listening.answered() => {
+                    if let Some(to) = refused {
+                        super::listening::over(&self.sh, to);
+                    }
+                    return Next::Continue;
+                },
+                turn = self.only_sound.next() => {
+                    self.only_sound_turn(turn);
                     return Next::Continue;
                 },
                 () = sleep_until(tell_again) => return Next::Continue,
@@ -560,6 +590,7 @@ impl Driver {
                             self.stop_share(end.into());
                         }
                         Some(CallEvent::ShareSound(state)) => set_share_sound(&self.sh, state),
+                        Some(CallEvent::OnlySound(news)) => self.only_sound_news(news),
                         Some(CallEvent::ShareShowsThisApp(shows)) => self.share_shows_us(shows),
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
@@ -612,6 +643,7 @@ impl Driver {
         voice::call_stopped(&self.sh);
         camera::end(&self.sh, self.live.as_mut(), CameraStop::CallLost);
         self.direct.call_over();
+        self.only_sound.call_over(&self.sh, ShareStop::CallLost);
         hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
         self.aside.call_over(&self.sh);
         set_state(&self.sh, CallState::Reconnecting);
@@ -625,7 +657,15 @@ impl Driver {
                 self.stop_share(ShareStop::You);
                 let _ = reply.send(());
             }
-            CallCommand::ShareSound(on) => self.send_share_sound(on),
+            CallCommand::ShareSound(on) => {
+                if on {
+                    // One person has one sound.
+                    self.stop_only_sound(ShareStop::You, ShareError::Stopped);
+                }
+                self.send_share_sound(on);
+            }
+            CallCommand::OnlySoundOn(ask) => self.start_only_sound(ask),
+            CallCommand::OnlySoundOff => self.stop_only_sound(ShareStop::You, ShareError::Stopped),
             // Followed once this returns.
             CallCommand::Follow => {}
             CallCommand::BringMicrophoneBack => {
@@ -865,6 +905,47 @@ impl Driver {
         }
     }
 
+    /// Receive the sound you listen to, and no other: as with the shares you watch
+    /// ([`Self::follow_watching`]), it's silent while nobody can say whether it's still the
+    /// same one, and the server hears first that you do ([`listening`]).
+    fn follow_listening(&mut self) {
+        let sh = &self.sh;
+        let here = sh.voice.here();
+        let sounds = company::sounds(sh);
+        if let Some(to) = sh.calls.listening() {
+            let there = (sounds.as_ref()).map(|all| all.iter().any(|sound| to.is(sound)));
+            let coming_back = sh.voice.others_coming_back(std::time::Instant::now());
+            let ended = there == Some(false) && !coming_back;
+            if here.is_none() || ended || sh.blocks.contains(to.user) {
+                super::listening::over(sh, to);
+            }
+        }
+        let want = sh.calls.listening();
+        if sh.voice.seats_known() || here.is_none() {
+            self.telling_listening.follow(sh, here, want);
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let before = live.listening;
+        let received = |to| before.is_some_and(|(now, _)| now == to);
+        let may = |to: &Listening| received(*to) || self.telling_listening.may_receive(*to);
+        let now = want.filter(may).map(|to| {
+            let there = (sounds.iter().flatten()).any(|sound| to.is(sound));
+            let volume = match there {
+                true => share_volume::chosen(sh, to.user),
+                false => ShareVolume::SILENT,
+            };
+            (to, volume)
+        });
+        if now != before {
+            live.listening = now;
+            let named = now.map(|(to, volume)| (to.user.to_string(), volume));
+            live.call
+                .listen(named.as_ref().map(|(who, volume)| (who.as_str(), *volume)));
+        }
+    }
+
     /// Draw your own share as the app shows it now: its frames, as captured, go to the
     /// app under your own id.
     fn follow_preview(&mut self) {
@@ -1070,6 +1151,7 @@ async fn connect(
                 speaking: Speaking::default(),
                 share: LiveShare::Off,
                 watching: HashMap::new(),
+                listening: None,
                 previewing: None,
                 camera: camera::LiveCamera::Off,
                 cameras: HashMap::new(),

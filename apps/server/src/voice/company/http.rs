@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
-use yapp_protocol::company::{ListenRequest, OnlySoundRequest, WatchRequest};
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
 
 use crate::app::AppState;
 use crate::auth::AuthedSession;
@@ -30,13 +30,7 @@ pub async fn watch(
 ) -> Result<StatusCode, AppError> {
     known(features.company)?;
     let Json(req) = body.map_err(json_error)?;
-    super::watch(
-        &state,
-        session.user.id,
-        session.session_id,
-        turn,
-        req.user_id,
-    )?;
+    super::watch(&state, session.user.id, session.session_id, turn, req)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -51,7 +45,13 @@ pub async fn unwatch(
     known(features.company)?;
     let Json(req) = body.map_err(json_error)?;
     let hub = &state.hub;
-    hub.unwatch_share(session.user.id, session.session_id, turn, req.user_id);
+    hub.unwatch_share(
+        session.user.id,
+        session.session_id,
+        req.channel_id,
+        turn,
+        req.user_id,
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -75,11 +75,13 @@ pub async fn stop_sound(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
+    body: Result<Json<StopRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     known(features.listening)?;
+    let Json(req) = body.map_err(json_error)?;
     state
         .hub
-        .stop_sound(session.user.id, session.session_id, turn);
+        .stop_sound(session.user.id, session.session_id, req.channel_id, turn);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -93,13 +95,7 @@ pub async fn listen(
 ) -> Result<StatusCode, AppError> {
     known(features.listening)?;
     let Json(req) = body.map_err(json_error)?;
-    super::listen(
-        &state,
-        session.user.id,
-        session.session_id,
-        turn,
-        req.user_id,
-    )?;
+    super::listen(&state, session.user.id, session.session_id, turn, req)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -109,9 +105,11 @@ pub async fn stop_listening(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
+    body: Result<Json<StopRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     known(features.listening)?;
+    let Json(req) = body.map_err(json_error)?;
     let hub = &state.hub;
-    hub.stop_listening(session.user.id, session.session_id, turn);
+    hub.stop_listening(session.user.id, session.session_id, req.channel_id, turn);
     Ok(StatusCode::NO_CONTENT)
 }

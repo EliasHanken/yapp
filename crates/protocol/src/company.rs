@@ -4,7 +4,9 @@
 //! and nobody outside it any of it: it comes in a frame of its own ([`VoiceCompanyDto`]) to
 //! the devices in the call, and isn't in the voice states that whoever can read the channel
 //! gets. The server keeps it in memory only, and writes it nowhere. Whose share or sound it is
-//! stands in a request's body and never in its address, which a proxy may log.
+//! stands in a request's body and never in its address, which a proxy may log. So does the
+//! call a request is meant for: its device may be moved while it's on its way, and then it
+//! begins nothing (`not_found`) and ends nothing in the next one.
 //!
 //! Watching a screen share (`voice.company.v1`):
 //! - `PUT /v1/voice/watching` ([`WatchRequest`]): you watch theirs from the device in the
@@ -16,11 +18,11 @@
 //! Sharing only sound (`voice.listen.v1`, which goes with `voice.company.v1`):
 //! - `PUT /v1/voice/only-sound` ([`OnlySoundRequest`]): you share the sound of one program,
 //!   without a picture. Send nothing before the answer. Needs the right to share and to speak.
-//!   Sent again it changes the program's name, and `since` stays. `DELETE` stops it. (Not
-//!   `/v1/voice/sound`, which plays one of the soundboard's.)
+//!   Sent again it changes the program's name, and `since` stays. `DELETE` ([`StopRequest`]) stops
+//!   it. (Not `/v1/voice/sound`, which plays one of the soundboard's.)
 //! - `PUT /v1/voice/listening` ([`ListenRequest`]): you listen to theirs, and no longer to
 //!   anyone else's. `not_found` if they share none in your room, `forbidden` with a block
-//!   between you. `DELETE` stops it.
+//!   between you. `DELETE` ([`StopRequest`]) stops it.
 //!
 //! All of it ends with the seat: by leaving, moving, joining again, on another device, or when
 //! the connection is lost for good. Watching ends with that share, listening with that sound. A
@@ -92,8 +94,10 @@ pub struct OnlySoundDto {
 }
 
 /// `PUT /v1/voice/only-sound`.
-#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnlySoundRequest {
+    /// The call it's shared into, and no other.
+    pub channel_id: ChannelId,
     /// As [`OnlySoundDto::from`]; one that isn't such a name is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -113,13 +117,23 @@ pub struct OnlySoundGoingOn {
 /// `PUT` and `DELETE /v1/voice/watching`: whose screen you watch, or no longer do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchRequest {
+    /// The call you both are in.
+    pub channel_id: ChannelId,
     pub user_id: UserId,
 }
 
 /// `PUT /v1/voice/listening`: whose sound you listen to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenRequest {
+    /// The call you both are in.
+    pub channel_id: ChannelId,
     pub user_id: UserId,
+}
+
+/// `DELETE /v1/voice/only-sound` and `/v1/voice/listening`: you no longer do, in that call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopRequest {
+    pub channel_id: ChannelId,
 }
 
 /// What someone listens to is theirs, so a program's name isn't written out for a log: only
@@ -149,6 +163,7 @@ impl fmt::Debug for OnlySoundDto {
 impl fmt::Debug for OnlySoundRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OnlySoundRequest")
+            .field("channel_id", &self.channel_id)
             .field("from", &LeftOut(&self.from))
             .finish()
     }

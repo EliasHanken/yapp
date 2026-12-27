@@ -96,6 +96,8 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         // Playing where others see it was asked for before (`games::seats`).
         (Method::PUT, "/v1/games/seat"),
         (Method::POST, "/v1/voice/media-token"),
+        // Listening is hearing, and the others are told that you do.
+        (Method::PUT, "/v1/voice/listening"),
         // Asked again for those chosen before, and that you talk to them; choosing itself
         // is refused before it comes here (`call::aside`).
         (Method::PUT, "/v1/voice/aside"),
@@ -108,6 +110,8 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/voice"),
         (Method::DELETE, "/v1/games/seat"),
         (Method::DELETE, "/v1/voice/share"),
+        (Method::DELETE, "/v1/voice/only-sound"),
+        (Method::DELETE, "/v1/voice/listening"),
         (Method::DELETE, "/v1/voice/watching"),
         (Method::DELETE, "/v1/voice/aside"),
         (Method::DELETE, "/v1/voice/camera"),
@@ -187,6 +191,9 @@ mod tests {
             (Method::DELETE, "/v1/games/seat"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
+            (Method::DELETE, "/v1/voice/only-sound"),
+            (Method::PUT, "/v1/voice/listening"),
+            (Method::DELETE, "/v1/voice/listening"),
             (Method::PUT, "/v1/voice/watching"),
             (Method::DELETE, "/v1/voice/watching"),
             (Method::DELETE, "/v1/voice/terminal"),
@@ -207,7 +214,6 @@ mod tests {
             (Method::PUT, "/v1/workspaces/01900000/games"),
             (Method::PUT, "/v1/voice/share"),
             (Method::PUT, "/v1/voice/only-sound"),
-            (Method::PUT, "/v1/voice/listening"),
             (Method::PUT, "/v1/voice/camera"),
             (Method::POST, "/v1/voice/sound"),
             (Method::POST, "/v1/workspaces/01900000/sounds"),
