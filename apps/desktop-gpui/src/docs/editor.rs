@@ -18,11 +18,11 @@ use yapp_domain::{DocText, DocTitle, MAX_DOC_CHARS, WorkspaceId};
 use yapp_protocol::docs::DocDto;
 
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
+use super::text_editor::TextEditor;
 use super::who_changed;
 use crate::errors;
 use crate::form;
 use crate::remote::Remote;
-use crate::rich_text::RichColors;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
@@ -33,8 +33,6 @@ use crate::ui::scroll_keys::{self, scrolls};
 
 pub(crate) const EDITOR_CONTEXT: &str = "DocEditor";
 
-/// More rows than a doc may have lines: the page scrolls, not the text in it.
-const ROWS: usize = 100_000;
 /// The count shows once the text is this close to its limit.
 const NEARLY_FULL: usize = MAX_DOC_CHARS / 10 * 9;
 
@@ -68,7 +66,7 @@ pub(crate) struct DocEditor {
     client: ClientHandle,
     subject: Subject,
     title: Entity<TextInput>,
-    text: Entity<TextInput>,
+    text: Entity<TextEditor>,
     reading: Option<Reading>,
     /// What someone else saved since the version this was written on.
     theirs: Option<Box<DocDto>>,
@@ -105,25 +103,23 @@ impl DocEditor {
         };
         let colors = input_colors(&theme);
         let title = cx.new(|cx| TextInput::new("House rules", colors, cx).with_text(title));
-        let rich = RichColors::of(&theme, theme.colors.text);
+        let scroll = ScrollHandle::new();
         let text = cx.new(|cx| {
-            let mut input = TextInput::new("Write it here", colors, cx)
-                .multiline(ROWS)
-                .enter_writes()
-                .formatted(rich)
-                .with_text(text);
-            input.set_label("Text, in Markdown", cx);
-            input
+            let hint = "Write it here";
+            TextEditor::new(&text, "Text, in Markdown", hint, scroll.clone(), theme, cx)
         });
-        for input in [&title, &text] {
-            cx.subscribe(input, |this: &mut Self, _, _: &Changed, cx| {
-                this.went_wrong = None;
-                cx.notify();
-            })
+        cx.subscribe(&title, |this: &mut Self, _, _: &Changed, cx| {
+            this.changed(cx)
+        })
+        .detach();
+        cx.subscribe(&text, |this: &mut Self, _, _: &Changed, cx| {
+            this.changed(cx)
+        })
+        .detach();
+        cx.subscribe(&title, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
             .detach();
-            cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
-                .detach();
-        }
+        cx.subscribe(&text, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
+            .detach();
         // Enter in the title goes on to the text.
         cx.subscribe_in(
             &title,
@@ -147,21 +143,26 @@ impl DocEditor {
             busy: false,
             went_wrong: None,
             preview: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+            scroll,
             save: None,
         }
     }
 
     pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        let rich = RichColors::of(&theme, theme.colors.text);
-        for input in [&self.title, &self.text] {
-            input.update(cx, |i, cx| {
-                i.set_colors(input_colors(&theme), cx);
-                i.set_formatting(rich, cx);
-            });
-        }
+        (self.title).update(cx, |i, cx| i.set_colors(input_colors(&theme), cx));
+        self.text.update(cx, |text, cx| text.set_theme(theme, cx));
         cx.notify();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.went_wrong = None;
+        cx.notify();
+    }
+
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn text_for_bench(&self) -> &Entity<TextEditor> {
+        &self.text
     }
 
     /// Whether leaving would lose something you wrote.
@@ -178,7 +179,7 @@ impl DocEditor {
             return;
         }
         let title = DocTitle::parse(self.title.read(cx).text()).map_err(|e| e.to_string());
-        let text = DocText::parse(self.text.read(cx).text()).map_err(|e| e.to_string());
+        let text = DocText::parse(&self.text.read(cx).text()).map_err(|e| e.to_string());
         let (title, text) = match title.and_then(|title| Ok((title, text?))) {
             Ok(both) => both,
             Err(why) => {
@@ -232,7 +233,7 @@ impl DocEditor {
 
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reading = match self.reading {
-            None => Some(Reading::Mine(Reader::new(self.text.read(cx).text()))),
+            None => Some(Reading::Mine(Reader::new(&self.text.read(cx).text()))),
             Some(_) => None,
         };
         self.read(reading, window, cx);
@@ -390,7 +391,7 @@ impl DocEditor {
     fn render_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let focused = self.text.focus_handle(cx).is_focused(window);
-        let long = self.text.read(cx).text().chars().count();
+        let long = self.text.read(cx).chars();
         let left = MAX_DOC_CHARS.checked_sub(long);
         let count = (long > NEARLY_FULL).then(|| match left {
             Some(left) => div()

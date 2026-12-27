@@ -17,6 +17,7 @@ const TOGETHER: &[&[&str]] = &[
         "takes_tab",
         "can_undo",
         "can_redo",
+        "PageText",
         "Composer",
         "formatting",
         "selected",

@@ -1,0 +1,545 @@
+//! The page editor in a window: its keys, the mouse, input methods, what others write, and
+//! what it draws of a long page.
+#![allow(clippy::unwrap_used)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AppContext as _, ClipboardItem, Entity, EntityInputHandler as _, InteractiveElement as _,
+    Modifiers, MouseButton, MouseDownEvent, StatefulInteractiveElement as _, TestAppContext,
+    VisualTestContext, point, size,
+};
+
+use super::text::Height;
+use super::*;
+use crate::ui::in_view::follow;
+
+/// A page that scrolls, with something over the text, as in Docs.
+struct Page {
+    editor: Entity<TextEditor>,
+    scroll: ScrollHandle,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_children_prepainted(follow(&self.scroll))
+            .child(
+                div()
+                    .id("scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(div().h(px(60.)))
+                    .child(self.editor.clone()),
+            )
+    }
+}
+
+struct Opened<'a> {
+    editor: Entity<TextEditor>,
+    scroll: ScrollHandle,
+    /// What came out of it.
+    edits: Rc<RefCell<Vec<DocEdit>>>,
+    cx: &'a mut VisualTestContext,
+}
+
+/// An editor for `text` with the keys in it, in a window 400 wide and 300 high.
+fn open<'a>(cx: &'a mut TestAppContext, text: &str) -> Opened<'a> {
+    cx.update(crate::keys::bind_keys);
+    let scroll = ScrollHandle::new();
+    let (inner, text) = (scroll.clone(), text.to_owned());
+    let (page, cx) = cx.add_window_view(move |_, cx| Page {
+        editor: cx.new(|cx| {
+            let theme = Theme::load(true);
+            TextEditor::new(&text, "Text", "Write it here", inner.clone(), theme, cx)
+        }),
+        scroll: inner,
+    });
+    cx.simulate_resize(size(px(400.), px(300.)));
+    let editor = page.read_with(cx, |p, _| p.editor.clone());
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let heard = edits.clone();
+    cx.update(|window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+        cx.subscribe(&editor, move |_, edited: &Edited, _| {
+            heard.borrow_mut().push(edited.0.clone())
+        })
+        .detach();
+    });
+    let mut opened = Opened {
+        editor,
+        scroll,
+        edits,
+        cx,
+    };
+    // The caret is at the end, as in every field. Here it begins at the start.
+    opened.put_caret(0, 0);
+    opened
+}
+
+impl Opened<'_> {
+    /// Frames until nothing moves any more.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| window.refresh());
+        }
+        self.cx.run_until_parked();
+    }
+
+    fn text(&self) -> String {
+        self.editor.read_with(self.cx, |e, _| e.text())
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn types(&mut self, words: &str) {
+        self.cx.simulate_input(words);
+        self.settle();
+    }
+
+    fn selected(&self) -> String {
+        (self.editor).read_with(self.cx, |e, _| e.text.slice(e.selection.range()))
+    }
+
+    /// The caret's paragraph and byte.
+    fn caret(&self) -> (usize, usize) {
+        let caret = self.editor.read_with(self.cx, |e, _| e.selection.caret);
+        (caret.paragraph, caret.byte)
+    }
+
+    fn put_caret(&mut self, paragraph: usize, byte: usize) {
+        self.editor.update(self.cx, |e, cx| {
+            e.select(Place::new(paragraph, byte), false, cx)
+        });
+        self.settle();
+    }
+
+    fn theirs(&mut self, edit: &DocEdit) -> bool {
+        let went = self
+            .editor
+            .update(self.cx, |e, cx| e.apply_theirs(edit, cx));
+        self.settle();
+        went
+    }
+
+    /// Where the top of `paragraph` is on screen.
+    fn on_screen(&self, paragraph: usize) -> f32 {
+        self.editor.read_with(self.cx, |e, _| {
+            (e.seen.as_ref().unwrap().bounds.top() + e.top(paragraph)).into()
+        })
+    }
+
+    fn measured(&self) -> usize {
+        self.editor.read_with(self.cx, |e, _| {
+            let all = e.text.paragraphs().iter();
+            all.filter(|p| matches!(p.height, Height::Measured(_)))
+                .count()
+        })
+    }
+
+    /// Where a place is in the window: the middle of the row, at the place's left.
+    fn point_of(&mut self, paragraph: usize, byte: usize) -> gpui::Point<Pixels> {
+        self.editor.update_in(self.cx, |e, window, _| {
+            let shaped = e.shape(paragraph, window).unwrap();
+            let at = shaped.caret(byte, false);
+            let origin = e.seen.as_ref().unwrap().bounds.origin;
+            origin + point(at.x + px(1.), e.top(paragraph) + at.y + shaped.row / 2.)
+        })
+    }
+
+    fn mouse(&mut self, paragraph: usize, byte: usize, clicks: usize, shift: bool) {
+        let position = self.point_of(paragraph, byte);
+        self.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+            button: MouseButton::Left,
+            click_count: clicks,
+            first_mouse: false,
+        });
+    }
+
+    fn mouse_up(&mut self) {
+        self.cx
+            .simulate_mouse_up(point(px(0.), px(0.)), MouseButton::Left, Modifiers::none());
+        self.settle();
+    }
+}
+
+fn lines(n: usize) -> String {
+    let lines: Vec<String> = (0..n).map(|i| format!("line {i}")).collect();
+    lines.join("\n")
+}
+
+#[gpui::test]
+fn writing_deleting_and_undoing_with_the_keys(cx: &mut TestAppContext) {
+    let mut o = open(cx, "");
+    o.types("Räume und");
+    o.press("enter");
+    o.types("- one two");
+    assert_eq!(o.text(), "Räume und\n- one two");
+    o.press("ctrl-backspace");
+    if !cfg!(target_os = "macos") {
+        assert_eq!(o.text(), "Räume und\n- one ");
+        o.press("ctrl-z");
+    }
+    assert_eq!(o.text(), "Räume und\n- one two");
+    o.press("ctrl-z");
+    assert_eq!(o.text(), "Räume und\n- one ");
+    o.press("ctrl-shift-z backspace backspace backspace backspace");
+    assert_eq!(o.text(), "Räume und\n- one");
+    o.press("ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z");
+    assert_eq!(o.text(), "", "all of it");
+    o.press("ctrl-shift-z");
+    assert_eq!(o.text(), "Räume ");
+}
+
+#[gpui::test]
+fn every_change_comes_out_as_an_edit_of_the_text_before(cx: &mut TestAppContext) {
+    let before = "# Räume\n\n- 👍🏽 one\n- two";
+    let mut o = open(cx, before);
+    o.press("down down end backspace");
+    o.types("x");
+    o.press("enter shift-up ctrl-b delete ctrl-z ctrl-z ctrl-a");
+    o.types("new");
+    o.press("ctrl-z ctrl-shift-z enter");
+    let mut text = before.to_owned();
+    for edit in o.edits.borrow().iter() {
+        text = edit.apply(&text).unwrap();
+    }
+    assert_eq!(text, o.text());
+    assert_eq!(text, "new\n");
+}
+
+#[gpui::test]
+fn copying_cutting_and_pasting_several_lines(cx: &mut TestAppContext) {
+    let mut o = open(cx, "one\ntwo\nthree");
+    o.press("shift-down ctrl-x");
+    assert_eq!(o.text(), "two\nthree");
+    let copied = o.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("one\n"));
+    o.cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb".into()));
+    o.press("ctrl-v");
+    assert_eq!(o.text(), "a\nbtwo\nthree");
+    assert_eq!(o.caret(), (1, 1));
+    o.press("ctrl-z ctrl-z");
+    assert_eq!(o.text(), "one\ntwo\nthree");
+    assert_eq!(o.selected(), "one\n");
+}
+
+#[gpui::test]
+fn up_and_down_go_along_the_same_column_over_shorter_rows(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a longer line\nab\n\nanother long one");
+    o.put_caret(0, 8);
+    o.press("down");
+    assert_eq!(o.caret(), (1, 2));
+    o.press("down");
+    assert_eq!(o.caret(), (2, 0));
+    o.press("down");
+    assert_eq!(o.caret(), (3, 8));
+    o.press("down");
+    assert_eq!(o.caret(), (3, 16), "past the last row is the end");
+    o.press("up up up up up");
+    assert_eq!(o.caret(), (0, 0));
+}
+
+#[gpui::test]
+fn home_and_end_stay_on_the_row_of_a_line_that_wraps(cx: &mut TestAppContext) {
+    let mut o = open(cx, &"word ".repeat(40));
+    let rows = o
+        .editor
+        .update_in(o.cx, |e, window, _| e.shape(0, window).unwrap().rows);
+    assert!(rows.len() > 2, "{rows:?}");
+    o.press("down end");
+    assert_eq!(o.caret(), (0, rows[2]), "the end of the second row");
+    o.press("end");
+    assert_eq!(o.caret(), (0, rows[2]), "still that row");
+    o.press("home");
+    assert_eq!(o.caret(), (0, rows[1]));
+    o.press("home");
+    assert_eq!(o.caret(), (0, rows[1]));
+    o.press("shift-end");
+    assert_eq!(o.selected().len(), rows[2] - rows[1]);
+    o.press("right down");
+    assert!(o.caret().1 > rows[2], "on from the start of the third");
+}
+
+#[gpui::test]
+fn only_what_is_in_view_is_shaped(cx: &mut TestAppContext) {
+    let mut o = open(cx, &lines(2_000));
+    let shown = o.measured();
+    assert!((5..40).contains(&shown), "{shown}");
+    let whole = o.editor.read_with(o.cx, |e, _| e.top(usize::MAX));
+    let row = o
+        .editor
+        .read_with(o.cx, |e, _| e.look.as_ref().unwrap().metrics.line_height);
+    assert_eq!(whole, row * 2_000.);
+    o.types("x");
+    assert_eq!(o.measured(), shown, "and typing shapes no others");
+}
+
+#[gpui::test]
+fn the_page_goes_with_the_caret(cx: &mut TestAppContext) {
+    let mut o = open(cx, &lines(500));
+    let in_view = |o: &Opened, paragraph: usize| {
+        let at = o.on_screen(paragraph);
+        assert!((0.0..290.0).contains(&at), "{paragraph} is at {at}");
+    };
+    let (end, start) = match cfg!(target_os = "macos") {
+        true => ("cmd-down", "cmd-up"),
+        false => ("ctrl-end", "ctrl-home"),
+    };
+    o.press(end);
+    assert_eq!(o.caret().0, 499);
+    in_view(&o, 499);
+    o.press("pageup");
+    let up = o.caret().0;
+    assert!((480..497).contains(&up), "{up}");
+    in_view(&o, up);
+    o.press("pagedown");
+    assert_eq!(o.caret().0, 499);
+    o.press(start);
+    in_view(&o, 0);
+    o.press("shift-pagedown shift-pagedown");
+    in_view(&o, o.caret().0);
+    assert!(o.selected().starts_with("line 0\n"));
+    // The wheel leaves it, and writing comes back to it.
+    o.scroll.set_offset(point(px(0.), px(-3_000.)));
+    o.settle();
+    assert!(o.on_screen(o.caret().0) < 0.0);
+    o.types("x");
+    in_view(&o, o.caret().0);
+}
+
+#[gpui::test]
+fn whats_read_stays_where_it_is_while_others_write_over_it(cx: &mut TestAppContext) {
+    let mut o = open(cx, &lines(500));
+    o.scroll.set_offset(point(px(0.), px(-4_000.)));
+    o.settle();
+    let first = o
+        .editor
+        .read_with(o.cx, |e, _| e.seen.as_ref().unwrap().first);
+    assert!(first > 50);
+    let was = o.on_screen(first);
+    // Three lines come at the start, one of them long, and then a hundred go.
+    let long = format!("a\n{}\nb\n", "long ".repeat(60));
+    assert!(o.theirs(&DocEdit::replacing(0, 0, long)));
+    assert_eq!(o.on_screen(first + 3), was);
+    let text = o.text();
+    let hundred = text.match_indices('\n').nth(99).unwrap().0;
+    let gone = text[..hundred + 1].chars().count();
+    assert!(o.theirs(&DocEdit::replacing(0, gone, "")));
+    assert_eq!(o.on_screen(first + 3 - 100), was);
+    // Right over the first line in view.
+    let first = first - 97;
+    let at = o.editor.read_with(o.cx, |e, _| {
+        e.text.count(Count::Chars, Place::new(first, 0))
+    });
+    assert!(o.theirs(&DocEdit::replacing(at, 0, "new\n")));
+    assert_eq!(o.on_screen(first + 1), was);
+}
+
+#[gpui::test]
+fn a_selection_stays_on_its_words_and_undo_takes_back_only_ones_own(cx: &mut TestAppContext) {
+    let mut o = open(cx, "one two three");
+    o.put_caret(0, 4);
+    o.press("shift-right shift-right shift-right");
+    assert_eq!(o.selected(), "two");
+    let came = o.edits.borrow().len();
+    assert!(o.theirs(&DocEdit::replacing(0, 3, "1\n👍🏽")));
+    assert_eq!(o.selected(), "two");
+    assert_eq!(o.edits.borrow().len(), came, "theirs isn't sent back");
+    o.types("2");
+    assert!(o.theirs(&DocEdit::replacing(0, 0, "And ")));
+    assert_eq!(o.text(), "And 1\n👍🏽 2 three");
+    o.press("ctrl-z");
+    assert_eq!(o.text(), "And 1\n👍🏽 two three");
+    assert_eq!(o.selected(), "two");
+    o.press("ctrl-z");
+    assert_eq!(o.text(), "And 1\n👍🏽 two three", "theirs stays");
+    assert!(
+        !o.theirs(&DocEdit::replacing(9_999, 0, "x")),
+        "past the end"
+    );
+}
+
+#[gpui::test]
+fn others_cursors_are_drawn_and_move_with_the_text(cx: &mut TestAppContext) {
+    let mut o = open(cx, "one two");
+    let other = |anchor, cursor| Other {
+        color: gpui::red(),
+        anchor,
+        cursor,
+    };
+    o.editor.update(o.cx, |e, cx| {
+        e.set_others(vec![other(4, 7), other(7, 7)], cx)
+    });
+    o.types("a ");
+    let now = o.editor.read_with(o.cx, |e, _| e.others.clone());
+    assert_eq!(now, [other(6, 9), other(9, 9)]);
+    let editor = o.editor.clone();
+    let (boxes, carets) = o.cx.update(|window, cx| {
+        editor.update(cx, |e, _| {
+            let shaped = e.shape(0, window).unwrap();
+            let shaped = vec![(0, px(0.), shaped)];
+            let frame = e.frame(shaped, Default::default(), px(400.), None, window);
+            frame.counts()
+        })
+    });
+    assert_eq!((boxes, carets), (1, 2));
+}
+
+#[gpui::test]
+fn clicking_dragging_and_double_clicking_select(cx: &mut TestAppContext) {
+    let mut o = open(cx, "one two three\nfour five\nsix");
+    o.mouse(1, 5, 1, false);
+    o.mouse_up();
+    assert_eq!(o.caret(), (1, 5));
+    o.mouse(0, 4, 1, true);
+    o.mouse_up();
+    assert_eq!(o.selected(), "two three\nfour ");
+    o.mouse(0, 5, 2, false);
+    assert_eq!(o.selected(), "two");
+    let to = o.point_of(1, 7);
+    o.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    assert_eq!(o.selected(), "two three\nfour five", "in whole words");
+    o.mouse_up();
+    o.cx.simulate_mouse_move(to, None, Modifiers::none());
+    assert_eq!(o.selected(), "two three\nfour five");
+    o.mouse(1, 2, 3, false);
+    o.mouse_up();
+    assert_eq!(o.selected(), "four five");
+}
+
+#[gpui::test]
+fn a_drag_held_under_the_page_goes_on(cx: &mut TestAppContext) {
+    let mut o = open(cx, &lines(300));
+    o.mouse(0, 0, 1, false);
+    let under = point(px(30.), px(305.));
+    o.cx.simulate_mouse_move(under, MouseButton::Left, Modifiers::none());
+    let first = o.caret().0;
+    for _ in 0..20 {
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        o.cx.run_until_parked();
+    }
+    assert!(o.caret().0 >= first + 15, "{first} to {}", o.caret().0);
+    o.mouse_up();
+    assert!(o.selected().starts_with("line 0\nline 1\n"));
+}
+
+#[gpui::test]
+fn an_input_method_composes_in_its_place_while_others_write(cx: &mut TestAppContext) {
+    let mut o = open(cx, "a\nb ");
+    o.put_caret(1, 2);
+    o.editor.update_in(o.cx, |e, window, cx| {
+        e.replace_and_mark_text_in_range(None, "か", Some(1..1), window, cx);
+        assert_eq!(e.marked_text_range(window, cx), Some(4..5));
+        assert!(
+            e.bounds_for_range(4..5, Default::default(), window, cx)
+                .is_some()
+        );
+    });
+    assert!(o.theirs(&DocEdit::replacing(0, 0, "👍 ")));
+    o.press("ctrl-z enter");
+    assert_eq!(o.text(), "👍 a\nb か", "it isn't done");
+    o.editor.update_in(o.cx, |e, window, cx| {
+        assert_eq!(e.marked_text_range(window, cx), Some(7..8));
+        e.replace_text_in_range(None, "漢字", window, cx);
+        assert_eq!(e.text_length_utf16(window, cx), Some(9));
+        let mut actual = None;
+        let text = e.text_for_range(0..2, &mut actual, window, cx);
+        assert_eq!(text.as_deref(), Some("👍"));
+    });
+    assert_eq!(o.text(), "👍 a\nb 漢字");
+    o.press("ctrl-z");
+    assert_eq!(o.text(), "👍 a\nb ");
+}
+
+#[gpui::test]
+fn formatting_wraps_whats_selected(cx: &mut TestAppContext) {
+    let mut o = open(cx, "Räume\nmake it big");
+    o.put_caret(1, 11);
+    o.press("shift-left shift-left shift-left ctrl-b");
+    assert_eq!(o.text(), "Räume\nmake it **big**");
+    assert_eq!(o.selected(), "big");
+    o.press("ctrl-b");
+    assert_eq!(o.text(), "Räume\nmake it big");
+}
+
+#[gpui::test]
+fn a_screen_reader_finds_a_text_field_with_a_run_for_each_line(cx: &mut TestAppContext) {
+    let o = open(cx, "# one\ntwo");
+    let tree = crate::a11y_tree::tree(o.cx);
+    let field = tree.one("MultilineTextInput");
+    assert_eq!(field.label.as_deref(), Some("Text"));
+    assert_eq!(field.value.as_deref(), Some("# one\ntwo"));
+    for action in ["Focus", "SetValue", "SetTextSelection"] {
+        assert!(field.accepts(action), "{action}");
+    }
+    let runs = tree.children_of(field);
+    let runs: Vec<_> = runs.iter().map(|r| r.value.clone().unwrap()).collect();
+    assert_eq!(runs, ["# one\n", "two"]);
+}
+
+/// Whatever two people do, in whatever order: the editor's text is what the edits make of it.
+#[gpui::test]
+fn the_text_is_always_what_the_edits_make_of_it(cx: &mut TestAppContext) {
+    let mut seed = 11_u64;
+    let mut any = move |below: usize| {
+        // xorshift64
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below.max(1) as u64) as usize
+    };
+    let mut text = "# Räume\n\n```\ncode\n```\n- 👩‍👩‍👦 e\u{301}".to_owned();
+    let o = open(cx, &text);
+    let words = ["a", "\n", "é", "👍🏽", "```\n", "one two", "\u{301}", ""];
+    for round in 0..3_000 {
+        let long = text.chars().count();
+        let at = any(long + 1);
+        let gone = any(4).min(long - at);
+        let added = words[any(words.len())];
+        let edit = DocEdit::replacing(at, gone, added);
+        o.editor.update(o.cx, |e, cx| match any(5) {
+            0 | 1 => {
+                assert!(e.apply_theirs(&edit, cx));
+                text = edit.apply(&text).unwrap();
+            }
+            2 => {
+                let place = e.text.place(Count::Chars, at);
+                e.select(place, any(2) == 0, cx);
+            }
+            _ => {
+                let range = e.selection.range();
+                e.write(range, added, None, How::Keys, cx);
+            }
+        });
+        if any(4) == 0 {
+            let keys = ["ctrl-z", "ctrl-shift-z", "backspace", "left", "shift-right"];
+            o.cx.simulate_keystrokes(keys[any(keys.len())]);
+        }
+        for edit in o.edits.borrow_mut().drain(..) {
+            text = edit.apply(&text).unwrap();
+        }
+        assert_eq!(o.text(), text, "round {round}");
+        o.editor.read_with(o.cx, |e, _| {
+            let fresh = PageText::new(&text);
+            let part = |p: &PageText| p.paragraphs().iter().map(|p| p.part).collect::<Vec<_>>();
+            assert_eq!(part(&e.text), part(&fresh), "round {round}");
+        });
+    }
+}

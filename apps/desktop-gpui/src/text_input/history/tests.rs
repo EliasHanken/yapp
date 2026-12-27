@@ -7,48 +7,69 @@ struct Text {
     history: History,
 }
 
+fn caret(at: usize) -> Selected {
+    Selected {
+        range: at..at,
+        reversed: false,
+    }
+}
+
 impl Text {
+    /// Places are in characters, as in a history.
     fn change(&mut self, range: Range<usize>, added: &str, how: How) {
+        let removed: String = self
+            .content
+            .chars()
+            .skip(range.start)
+            .take(range.len())
+            .collect();
+        let edit = DocEdit::replacing(range.start, range.len(), added);
+        self.content = edit.apply(&self.content).unwrap();
+        let after = caret(range.start + added.chars().count());
         let change = Change {
             at: range.start,
-            removed: self.content[range.clone()].to_owned(),
+            removed,
             added: added.to_owned(),
         };
-        self.content.replace_range(range.clone(), added);
-        let after = Selected::caret(range.start + added.len());
-        self.history
-            .record(change, Selected::caret(range.end), after, how);
+        self.history.record(&change, caret(range.end), after, how);
     }
 
     /// Letter by letter, at the end.
     fn types(&mut self, words: &str) {
         for letter in words.graphemes(true) {
-            let end = self.content.len();
+            let end = self.content.chars().count();
             self.change(end..end, letter, How::Keys);
         }
     }
 
+    /// Someone else does.
+    fn theirs(&mut self, at: usize, removed: usize, text: &str) {
+        let edit = DocEdit::replacing(at, removed, text);
+        self.content = edit.apply(&self.content).unwrap();
+        self.history.others_wrote(&edit);
+    }
+
     fn undo(&mut self) -> &str {
-        if let Some(step) = self.history.undo() {
-            for change in step.changes.iter().rev() {
-                self.make(&change.back());
-            }
-        }
+        self.undo_and_selected();
         &self.content
+    }
+
+    fn undo_and_selected(&mut self) -> Option<Range<usize>> {
+        let selected = self.history.undo(&mut |edit| {
+            let back = edit.undoing(&self.content).ok()?;
+            self.content = edit.apply(&self.content).ok()?;
+            Some(back)
+        });
+        selected.map(|s| s.range)
     }
 
     fn redo(&mut self) -> &str {
-        if let Some(step) = self.history.redo() {
-            for change in &step.changes {
-                self.make(change);
-            }
-        }
+        self.history.redo(&mut |edit| {
+            let back = edit.undoing(&self.content).ok()?;
+            self.content = edit.apply(&self.content).ok()?;
+            Some(back)
+        });
         &self.content
-    }
-
-    fn make(&mut self, change: &Change) {
-        assert_eq!(self.content[change.before()], change.removed);
-        self.content.replace_range(change.before(), &change.added);
     }
 }
 
@@ -151,8 +172,8 @@ fn a_phrase_from_an_input_method_is_one_step_without_its_way_there() {
     text.change(2..2, "k", How::Composing);
     text.change(2..3, "か", How::Composing);
     assert!(!text.history.can_undo(), "not in the middle of it");
-    text.change(2..5, "かn", How::Composing);
-    text.change(2..6, "漢字", How::Keys);
+    text.change(2..3, "かn", How::Composing);
+    text.change(2..4, "漢字", How::Keys);
     assert_eq!(text.content, "a 漢字");
     assert_eq!(text.undo(), "a ");
     assert_eq!(text.redo(), "a 漢字");
@@ -163,7 +184,7 @@ fn a_letter_with_a_dead_key_belongs_to_its_word() {
     let mut text = Text::default();
     text.types("caf");
     text.change(3..3, "´", How::Composing);
-    text.change(3..5, "é", How::Keys);
+    text.change(3..4, "é", How::Keys);
     text.types("s");
     assert_eq!(text.content, "cafés");
     assert_eq!(text.undo(), "");
@@ -175,7 +196,7 @@ fn an_input_method_that_gives_up_leaves_no_step() {
     text.types("a");
     text.change(1..1, "k", How::Composing);
     text.change(1..2, "", How::Composing);
-    text.history.compose_ends();
+    text.history.compose_ends("");
     assert_eq!(text.undo(), "");
     assert!(!text.history.can_undo());
 }
@@ -188,30 +209,96 @@ fn the_oldest_steps_go_first_and_the_last_always_stays() {
     }
     assert_eq!(text.history.done.len(), MOST_STEPS);
     text.change(0..0, &"y".repeat(MOST_TEXT + 1), How::AtOnce);
+    text.change(0..MOST_TEXT + 1, "", How::AtOnce);
     assert_eq!(text.history.done.len(), 1);
-    assert_eq!(text.undo().len(), MOST_STEPS + 20);
+    assert_eq!(text.undo().len(), MOST_TEXT + 1 + MOST_STEPS + 20);
     assert_eq!(text.history.text, 0);
 }
 
 #[test]
-fn two_replacements_that_touch_are_one() {
-    let change = |at, removed: &str, added: &str| Change {
-        at,
-        removed: removed.to_owned(),
-        added: added.to_owned(),
+fn undo_takes_back_ones_own_and_leaves_what_others_wrote() {
+    let mut text = Text::default();
+    text.types("one two");
+    text.theirs(0, 0, "They: ");
+    text.theirs(10, 0, "and ");
+    assert_eq!(text.content, "They: one and two");
+    assert_eq!(text.undo(), "They: one and ");
+    text.theirs(0, 6, "");
+    assert_eq!(text.undo(), "and ");
+    assert_eq!(text.redo(), "one and ");
+    assert_eq!(text.redo(), "one and two");
+}
+
+#[test]
+fn whats_gone_already_isnt_undone_twice() {
+    let mut text = Text::default();
+    text.types("a b");
+    text.theirs(0, 3, "new");
+    assert!(!text.history.can_undo());
+    assert_eq!(text.undo(), "new");
+}
+
+#[test]
+fn a_word_goes_on_while_someone_else_writes() {
+    let mut text = Text::default();
+    text.types("wo");
+    text.theirs(0, 0, "x ");
+    text.types("rd");
+    assert_eq!(text.content, "x word");
+    assert_eq!(text.undo(), "x ");
+}
+
+#[test]
+fn undo_selects_the_words_wherever_they_are_by_now() {
+    let mut text = Text::default();
+    text.types("abc");
+    text.theirs(0, 0, "12");
+    assert_eq!(text.undo_and_selected(), Some(2..2));
+}
+
+/// Two people write, each undoes all of theirs at some time: only the other's is left.
+#[test]
+fn undoing_everything_leaves_what_the_others_wrote_whatever_the_order() {
+    let mut seed = 7_u64;
+    let mut any = |below: usize| {
+        // xorshift64
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below.max(1) as u64) as usize
     };
-    // The text before is "0123456789", and the first puts "abcd" in place of "45".
-    let first = change(4, "45", "abcd");
-    for (next, joined) in [
-        (change(5, "bc", "X"), Some(change(4, "45", "aXd"))),
-        (change(2, "23ab", "X"), Some(change(2, "2345", "Xcd"))),
-        (change(7, "d67", "X"), Some(change(4, "4567", "abcX"))),
-        (change(3, "3abcd6", ""), Some(change(3, "3456", ""))),
-        (change(8, "", "X"), Some(change(4, "45", "abcdX"))),
-        (change(4, "", "X"), Some(change(4, "45", "Xabcd"))),
-        (change(9, "7", "X"), None),
-        (change(0, "01", ""), None),
-    ] {
-        assert_eq!(first.then(&next), joined, "{next:?}");
+    for _ in 0..500 {
+        let mut text = Text::default();
+        for _ in 0..any(30) {
+            let len = text.content.chars().count();
+            let at = any(len + 1);
+            // They write in capitals, and only ever remove their own.
+            match any(4) {
+                0 => text.theirs(at, 0, ["A", "BÉ", "👍🏽"][any(3)]),
+                1 => {
+                    let theirs = |c: char| !c.is_lowercase() && c != ' ';
+                    if text.content.chars().nth(at).is_some_and(theirs) {
+                        text.theirs(at, 1, "");
+                    }
+                }
+                _ => {
+                    let how = [How::Keys, How::AtOnce][any(2)];
+                    text.change(at..at, ["a", " ", "bé"][any(3)], how);
+                }
+            }
+        }
+        let written = text.content.clone();
+        let theirs: String = written
+            .chars()
+            .filter(|c| !c.is_lowercase() && *c != ' ')
+            .collect();
+        while text.history.can_undo() {
+            text.undo();
+        }
+        assert_eq!(text.content, theirs);
+        while text.history.can_redo() {
+            text.redo();
+        }
+        assert_eq!(text.content, written);
     }
 }

@@ -41,7 +41,7 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
-mod a11y;
+pub(crate) mod a11y;
 mod dragging;
 pub(crate) mod history;
 #[cfg(test)]
@@ -61,7 +61,7 @@ use crate::text_model::{
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
-use self::history::{Change, History, How, Selected};
+use self::history::{Change, History, How, Selected, Through};
 use crate::rich_text::{RichColors, styled_runs, underlined};
 use crate::ui::in_view::has_keys_at;
 
@@ -209,8 +209,6 @@ pub struct TextInput {
     /// ⌫ at the very start goes to the owner ([`BackspaceAtStart`]).
     reports_start: bool,
     takes_tab: bool,
-    /// Enter starts a new line ([`TextInput::enter_writes`]).
-    enter_writes: bool,
     /// A word added to its key context, so bindings can be for this kind of input only
     /// (`Composer`: a message composer, whose ⇧Tab goes to its message list).
     kind: Option<&'static str>,
@@ -369,42 +367,36 @@ impl TextInput {
 
     /// Take back the last thing done to the text, or do it again ([`history`]).
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(step) = self.history.undo() else {
-            return;
-        };
-        let back = step.changes.iter().rev().map(Change::back);
-        self.go_through(back.collect(), step.before, window, cx);
+        self.go_through(History::undo, window, cx);
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(step) = self.history.redo() {
-            self.go_through(step.changes, step.after, window, cx);
-        }
+        self.go_through(History::redo, window, cx);
     }
 
-    /// Make `changes` that the history already has, with `selected` after them.
-    fn go_through(
-        &mut self,
-        changes: Vec<Change>,
-        selected: Selected,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Take a `step` in the history, and select what it says.
+    fn go_through(&mut self, step: Through, window: &mut Window, cx: &mut Context<Self>) {
         let mut content = self.content.to_string();
-        for change in changes {
-            if content.get(change.before()) != Some(change.removed.as_str()) {
-                log::error!("the text isn't the one its undo is of: undo is forgotten");
-                self.history.forget();
-                return cx.notify();
-            }
-            content.replace_range(change.before(), &change.added);
-        }
-        self.put(content.into(), selected.range.clone());
-        self.select(selected.range, selected.reversed);
+        let selected = step(&mut self.history, &mut |edit| {
+            let back = edit.undoing(&content).ok()?;
+            content = edit.apply(&content).ok()?;
+            Some(back)
+        });
+        let Some(Selected { range, reversed }) = selected else {
+            return cx.notify();
+        };
+        self.put(content.into(), 0..0);
+        self.select(self.byte_of(range.start)..self.byte_of(range.end), reversed);
         self.revealed = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
         cx.notify();
+    }
+
+    /// The byte of the character that is `chars` from the start.
+    fn byte_of(&self, chars: usize) -> usize {
+        let at = self.content.char_indices().nth(chars);
+        at.map_or(self.content.len(), |(at, _)| at)
     }
 
     /// What a key or an input method replaces: `range_utf16` if it says, else what's being
@@ -444,19 +436,21 @@ impl TextInput {
             return false;
         };
         let change = Change {
-            at: range.start,
+            at: self.content[..range.start].chars().count(),
             removed: self.content[range].to_owned(),
             added: text.to_owned(),
         };
         let before = self.selected();
         self.put(content.into(), selection.unwrap_or(end..end));
-        self.history.record(change, before, self.selected(), how);
+        self.history.record(&change, before, self.selected(), how);
         true
     }
 
     fn selected(&self) -> Selected {
+        let Range { start, end } = self.selected_range;
+        let before = self.content[..start].chars().count();
         Selected {
-            range: self.selected_range.clone(),
+            range: before..before + self.content[start..end].chars().count(),
             reversed: self.selection_reversed,
         }
     }
@@ -759,7 +753,6 @@ impl TextInput {
             ghost: None,
             reports_start: false,
             takes_tab: false,
-            enter_writes: false,
             kind: None,
         }
     }
@@ -780,12 +773,6 @@ impl TextInput {
     pub fn multiline(mut self, max_rows: usize) -> Self {
         self.multiline = true;
         self.max_rows = max_rows.max(1);
-        self
-    }
-
-    /// Enter starts a new line, as in a text of many: ⌘Enter is what submits it.
-    pub fn enter_writes(mut self) -> Self {
-        self.enter_writes = true;
         self
     }
 
@@ -1039,7 +1026,7 @@ impl TextInput {
         if self.marked_range.is_some() || self.send_to_list(ListKey::Enter, cx) {
             return;
         }
-        if self.enter_writes || self.in_code_block() {
+        if self.in_code_block() {
             self.replace_text_in_range(None, "\n", window, cx);
         } else {
             cx.emit(Submit);
@@ -1127,8 +1114,9 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        self.history.compose_ends();
+        if let Some(marked) = self.marked_range.take() {
+            self.history.compose_ends(&self.content[marked]);
+        }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -1162,7 +1150,7 @@ impl EntityInputHandler for TextInput {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
             self.marked_range = None;
-            self.history.compose_ends();
+            self.history.compose_ends("");
         }
         let insertion_start_utf16 = self.offset_to_utf16(range.start);
         let inserted_length_utf16 = new_text.encode_utf16().count();

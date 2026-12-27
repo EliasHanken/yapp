@@ -22,7 +22,7 @@ use crate::text_model::normalize_pasted;
 
 /// The ids of a field's text-run nodes in the last tree, in order. Written while the
 /// tree is built and read when an action names a position in one of them.
-pub(super) type RunIds = Rc<RefCell<Vec<NodeId>>>;
+pub(crate) type RunIds = Rc<RefCell<Vec<NodeId>>>;
 
 impl TextInput {
     /// Names the field for assistive technology, such as the label shown beside it.
@@ -179,13 +179,13 @@ impl Run {
 
 /// A field's text, split the way AccessKit describes it.
 #[derive(Debug, PartialEq)]
-struct AccessibleText {
+pub(crate) struct AccessibleText {
     runs: Vec<Run>,
 }
 
 impl AccessibleText {
     /// `shown` is the text as displayed: the real text, or bullets for a password.
-    fn new(shown: &str) -> AccessibleText {
+    pub(crate) fn new(shown: &str) -> AccessibleText {
         let mut runs = Vec::new();
         let mut start = 0;
         for line in shown.split_inclusive('\n') {
@@ -235,7 +235,7 @@ impl AccessibleText {
     }
 
     /// The byte offset of `position`, given the run ids [`Self::describe`] returned.
-    fn offset_of(&self, run_ids: &[NodeId], position: TextPosition) -> Option<usize> {
+    pub(crate) fn offset_of(&self, run_ids: &[NodeId], position: TextPosition) -> Option<usize> {
         let run = run_ids.iter().position(|id| *id == position.node)?;
         self.offset(run, position.character_index)
     }
@@ -243,7 +243,7 @@ impl AccessibleText {
     /// Adds the runs as children of the field's node and marks the selection on it, from
     /// `anchor` (the end that stays put) to `focus` (the caret), as byte offsets. Returns
     /// the runs' ids, in order, for [`Self::offset_of`].
-    fn describe(
+    pub(crate) fn describe(
         &self,
         anchor: usize,
         focus: usize,

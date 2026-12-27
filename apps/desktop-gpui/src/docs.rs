@@ -14,6 +14,7 @@ mod page;
 mod reader;
 #[cfg(test)]
 mod tests;
+pub(crate) mod text_editor;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
@@ -23,6 +24,8 @@ use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
+#[cfg(feature = "drawing-bench")]
+pub(crate) use self::editor::{DocEditor, Subject};
 pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
 pub(crate) use self::page::{
     BackInDocs, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc, OpenDoc, PAGE_CONTEXT,
