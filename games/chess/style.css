@@ -79,11 +79,13 @@ body {
   gap: 8px;
   padding: 8px 0;
 }
-.player { display: flex; align-items: center; gap: 10px; min-height: 42px; flex: none; }
+/* Each part has its height once and for all, whatever is said in it: a board that moves under
+   the hand puts a piece on the wrong square. */
+.player { display: flex; align-items: center; gap: 10px; height: 42px; flex: none; }
 #middle { width: var(--board); margin: 0 auto; position: relative; flex: none; }
-.who { line-height: 1.3; flex: 0 1 auto; }
+.who { line-height: 1.3; flex: 0 1000 auto; min-width: 48px; }
 .who b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.took { display: flex; height: 20px; }
+.took { display: flex; height: 20px; overflow: hidden; }
 .took:empty { display: none; }
 .took .piece { width: 16px; height: 20px; flex: none; }
 .face {
@@ -92,7 +94,10 @@ body {
   background: hsl(var(--hue) 50% 45%); color: #fff; font-size: 12px; font-weight: 600;
 }
 .says { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; }
-.beside { color: var(--soft); text-align: right; }
+.beside {
+  color: var(--soft); text-align: right; line-height: 16px;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
 .beside.check { color: var(--danger); font-weight: 600; }
 .beside.check::before {
   content: "!"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px;
@@ -113,7 +118,7 @@ body {
 .clock.on.soon { background: #c03530; }
 .away .clock.on { background: var(--hover); color: var(--muted); }
 
-#foot { display: flex; align-items: center; gap: 8px; min-height: 32px; flex: none; }
+#foot { display: flex; align-items: center; gap: 8px; height: 32px; flex: none; }
 #moves { flex: 1; overflow: hidden; white-space: nowrap; display: flex; justify-content: flex-end; }
 #moves.more {
   -webkit-mask: linear-gradient(90deg, transparent, #000 34px);
@@ -186,16 +191,17 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 .menu button:hover, .menu button:focus { background: var(--selected); outline: none; }
 #aloud { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 
-/* Narrow: the last moves above the buttons, and what's said on a line of its own. */
+/* Narrow: the last moves above the buttons, and what's said on a line of its own, which is
+   there also when nothing is. */
 @container game (max-width: 440px) and (min-height: 401px) {
-  #layout { --board: min(100cqw - 16px, (100cqh - 232px) * 386 / 375); width: calc(100cqw - 16px); }
-  #foot { flex-wrap: wrap; }
-  #moves { flex-basis: 100%; }
+  #layout { --board: min(100cqw - 16px, (100cqh - 256px) * 386 / 375); width: calc(100cqw - 16px); }
+  #foot { flex-wrap: wrap; height: 60px; align-content: flex-start; }
+  #moves { flex: 0 0 100%; height: 20px; }
   .buttons, .buttons button { flex: 1; }
-  .player { flex-wrap: wrap; }
-  .says { order: 1; flex-basis: 100%; justify-content: flex-start; }
-  .says:empty { display: none; }
-  .clock { margin-left: auto; }
+  .player { flex-wrap: wrap; gap: 4px 10px; height: 78px; align-content: flex-start; }
+  .who { flex: 1; height: 42px; }
+  .says { order: 1; flex: 0 0 100%; height: 32px; justify-content: flex-start; }
+  .says .beside { text-align: left; }
 }
 /* Low: the board and the clocks, the rest beside it. */
 @container game (max-height: 480px) and (min-width: 441px), (max-height: 400px) {
@@ -209,13 +215,13 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
   #middle { grid-area: board; }
   #them { grid-area: them; }
   #you { grid-area: you; }
-  #foot { grid-area: foot; flex-direction: column; justify-content: center; align-items: stretch; }
+  #foot { grid-area: foot; flex-direction: column; justify-content: center; align-items: stretch; height: auto; }
   #moves { flex: none; }
   .buttons { flex-direction: column; }
-  .player { flex-wrap: wrap; align-content: start; }
-  .player .who { flex: 1; }
+  .player { flex-wrap: wrap; align-content: start; height: auto; }
+  .player .who { flex: 1; min-width: 0; }
   .says { order: 1; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start; }
-  .says .beside { text-align: left; }
+  .says .beside { text-align: left; -webkit-line-clamp: 4; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .board { transition: opacity 0.2s; }

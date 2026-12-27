@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::ChannelId;
 
@@ -15,6 +15,8 @@ use super::game::Game;
 use super::saved::{Unread, Written};
 
 pub const LIVE: &str = "chess:live";
+/// Where a [`LIVE`] goes that can't be read.
+pub const BROKEN: &str = "chess:live:broken";
 /// What this program writes.
 const VERSION: u64 = 1;
 /// Half moves that go to a value of their own together.
@@ -34,6 +36,9 @@ pub struct Live {
     /// Each read on its own: one that's broken harms no other.
     #[serde(default)]
     games: Vec<Value>,
+    /// There were more ends to be read than are in it.
+    #[serde(default)]
+    lost: bool,
 }
 
 /// One game. Short names: twenty have to fit.
@@ -69,12 +74,21 @@ pub struct Older {
 
 impl Live {
     /// `None` for what makes no sense: it's lost, but nobody has to wait for it.
-    pub fn read(value: &Value) -> Result<Option<Live>, Newer> {
+    /// Without a time that can be read it's of `now`: the clocks stood still until then.
+    pub fn read(value: &Value, now: OffsetDateTime) -> Result<Option<Live>, Newer> {
         let version = value.get("v").and_then(Value::as_u64);
         if version.is_some_and(|v| v > VERSION) {
             return Err(Newer);
         }
-        Ok(Live::deserialize(value).ok())
+        if let Ok(live) = Live::deserialize(value) {
+            return Ok(Some(live));
+        }
+        let mut value = value.clone();
+        let millis = now.unix_timestamp_nanos() / 1_000_000;
+        if let Some(at) = value.get_mut("at") {
+            *at = json!(i64::try_from(millis).unwrap_or_default());
+        }
+        Ok(Live::deserialize(&value).ok())
     }
 
     /// The places whose older moves are needed to read it.
@@ -98,15 +112,18 @@ impl Desk {
         }
         // Since then nobody could play.
         let mut desk = Desk::new(live.at.min(now), chance);
+        let mut lost = live.lost;
         for (nth, value) in live.games.into_iter().enumerate() {
             let place = value.get("n").and_then(Value::as_u64);
             let place = place.and_then(|n| usize::try_from(n).ok());
             let Some(place) = place.filter(|n| *n < MOST_GAMES && desk.games[*n].is_none()) else {
                 tracing::warn!(nth, "a game of chess that was kept can't be read");
+                lost = true;
                 continue;
             };
             let Ok(kept) = Kept::deserialize(&value) else {
                 tracing::warn!(nth, "a game of chess that was kept can't be read");
+                lost = true;
                 continue;
             };
             let older = older.get(&place).map(String::as_str).unwrap_or_default();
@@ -125,11 +142,16 @@ impl Desk {
                 }
                 Err(Unread::Newer) => {
                     desk.newer.insert(place, value);
+                    lost = true;
                 }
                 Err(Unread::Damaged) => {
                     tracing::warn!(nth, "a game of chess that was kept is damaged");
+                    lost = true;
                 }
             }
+        }
+        if lost {
+            desk.lost_some(now);
         }
         Ok(desk)
     }
@@ -159,6 +181,7 @@ impl Desk {
             // Away, the time doesn't start anew: it's how long nobody could play.
             at: self.away.unwrap_or(now),
             games,
+            lost: self.has_lost(),
         };
         (live, Ends(ends))
     }

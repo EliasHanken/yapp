@@ -6,7 +6,7 @@ use tokio::task::JoinHandle;
 use yapp_domain::{ChannelId, GameTableId};
 
 use super::super::desk::{Event, PlayerId, Someone, Word};
-use super::super::live::{LIVE, older_key};
+use super::super::live::{BROKEN, LIVE, older_key};
 use super::super::run::play;
 use super::{Duration, SECOND};
 use crate::kit::fake::Fake;
@@ -197,9 +197,9 @@ async fn older_moves_are_kept_before_live_leaves_them_out() {
     // Broken, they harm their own game only.
     keeps.state().kept.insert(older_key(0), json!(5));
     let mut runs = Runs::new(keeps, ChannelId::new()).await;
-    // Another channel: nothing of it there.
     runs.sit(GameTableId::new(), ["ada", "cleo"]).await;
-    assert!(some(&runs.hears(SECOND).await, r#""moves":[]"#));
+    // Ada's game is gone, so nobody is put into another.
+    assert!(some(&runs.hears(SECOND).await, "over"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -208,9 +208,26 @@ async fn what_makes_no_sense_stops_nobody_from_playing() {
         let keeps = Fake::new();
         keeps.state().kept.insert(LIVE.to_owned(), broken.clone());
         let mut runs = Runs::new(keeps, ChannelId::new()).await;
-        runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+        let table = GameTableId::new();
+        runs.sit(table, ["ada", "bo"]).await;
+        // Their game may be among the lost: they're asked first.
+        assert!(some(&runs.hears(SECOND).await, "over"), "{broken}");
+        for seat in [1, 2] {
+            let m = json!("again").to_string();
+            let again = Event::Said { table, seat, m };
+            runs.events.send(again).await.unwrap();
+        }
         assert!(some(&runs.hears(SECOND).await, "\"game\""), "{broken}");
+        // What was there can still be looked at.
+        assert_eq!(runs.keeps.state().kept[BROKEN], broken);
     }
+    // If it can't be put aside, that stops nobody either.
+    let keeps = Fake::new();
+    keeps.state().kept.insert(LIVE.to_owned(), json!(5));
+    keeps.state().broken = Some(BROKEN);
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    runs.sit(GameTableId::new(), ["ada", "bo"]).await;
+    assert!(some(&runs.hears(60 * SECOND).await, "over"));
 }
 
 /// Another bot may be at the tables by then, and its games are the ones to keep.

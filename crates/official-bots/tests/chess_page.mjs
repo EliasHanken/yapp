@@ -269,6 +269,21 @@ const tests = {
     board.up(spot(-50, -50));
     assert.equal(pieces[0]?.style.transform, undefined, "back where it was");
   },
+  "who may have had a game is asked before the next"() {
+    const { state, said } = page();
+    state.hear(game({ over: true, end: { why: "mate", winner: "b", loser: "w" } }));
+    state.hear("over");
+    assert.equal(state.beside("w")?.text, "Bo won by checkmate", "read on");
+    // A page that knows of no game.
+    const other = page().state;
+    other.hear("over");
+    assert.deepEqual([other.where, other.game], ["over", null]);
+    assert.deepEqual(other.actions().foot, [{ id: "again", label: "Play", main: true }]);
+    state.act("again");
+    assert.deepEqual([said, state.where], [["again"], "over"]);
+    state.hear("waiting");
+    assert.deepEqual([state.where, ids(state.actions())], ["waiting", []]);
+  },
   "a full house takes no result from who reads it"() {
     const end = { why: "mate", winner: "b", loser: "w" };
     const { state, said } = page();

@@ -768,6 +768,112 @@ fn a_full_house_takes_no_result_from_who_reads_it() {
     assert_eq!(room.last(ADA)["game"]["ply"], 0);
 }
 
+/// Fills every place, with Ada's and Bo's mate the first that went aside.
+fn a_full_house() -> (Room, Vec<GameTableId>) {
+    let mut room = Room::after("f3 e5 g4 Qh4");
+    room.keep();
+    let mut tables = Vec::new();
+    for n in 0..MOST_GAMES {
+        let table = GameTableId::new();
+        tables.push(table);
+        room.sit_at(table, &[(1, &format!("w{n}")), (2, &format!("b{n}"))]);
+    }
+    (room, tables)
+}
+
+#[test]
+fn nobody_gets_a_game_unasked_after_a_full_house_and_a_restart() {
+    let (mut room, _) = a_full_house();
+    room.starts_again(MINUTE);
+    room.sit(&[ADA, BO]);
+    assert_eq!(
+        (room.last(ADA), room.last(BO)),
+        (json!("over"), json!("over"))
+    );
+    // Once more, before they've answered.
+    room.starts_again(MINUTE);
+    room.sit(&[ADA, BO]);
+    assert_eq!(room.last(ADA), "over");
+    room.wait(20 * MINUTE);
+    assert_eq!(room.last(ADA), "over");
+    let free = room.desk.games.iter_mut().find(|g| g.is_some()).unwrap();
+    *free = None;
+    room.says(ADA, json!("again"));
+    assert_eq!(
+        (room.last(ADA), room.last(BO)),
+        (json!("waiting"), json!("over"))
+    );
+    room.says(BO, json!("again"));
+    assert_eq!(room.last(ADA)["game"]["ply"], 0);
+}
+
+#[test]
+fn after_an_ordinary_restart_nobody_is_asked_first() {
+    let mut room = Room::after("e4");
+    room.starts_again(MINUTE);
+    room.sit_at(GameTableId::new(), &[(1, "Cleo"), (2, "Dan")]);
+    assert_eq!(room.desk.games.iter().flatten().count(), 2);
+}
+
+#[test]
+fn a_game_that_cant_be_read_gives_nobody_another_one_unasked() {
+    let mut room = Room::after("e4 e5");
+    let mut live = serde_json::to_value(room.keep()).unwrap();
+    live["games"][0] = json!({"what": 1});
+    let live = Live::read(&live, room.now).unwrap().unwrap();
+    let chance = fastrand::Rng::with_seed(1);
+    room.desk = Desk::read(live, &BTreeMap::new(), room.now, chance).unwrap();
+    room.happens(Event::There);
+    room.sit(&[ADA, BO]);
+    assert_eq!(room.last(ADA), "over");
+}
+
+#[test]
+fn results_left_open_dont_keep_others_from_playing_for_ever() {
+    let mut room = Room::new();
+    let mut n = 0;
+    // Games that nobody gets up from, until no place is left.
+    let mut tables = Vec::new();
+    loop {
+        let table = GameTableId::new();
+        room.sit_at(table, &[(1, &format!("w{n}")), (2, &format!("b{n}"))]);
+        n += 1;
+        if room.heard[&(table, 1)].last().unwrap() == "busy" {
+            room.sit_at(table, &[]);
+            break;
+        }
+        tables.push(table);
+        let m = json!("give_up").to_string();
+        room.happens(Event::Said { table, seat: 1, m });
+        room.keep();
+    }
+    assert!(tables.len() > MOST_GAMES);
+    room.wait(30 * MINUTE);
+    room.sit(&[ADA, BO]);
+    assert_eq!(room.last(ADA), "busy");
+    room.wait(31 * MINUTE);
+    assert_eq!(room.last(ADA)["game"]["ply"], 0);
+    // The oldest went, and those two aren't put into a new game.
+    let last = |table, seat| room.heard[&(table, seat)].last().unwrap().clone();
+    assert_eq!(last(tables[0], 1), "over");
+    assert_eq!(last(tables[1], 1)["game"]["over"], true);
+}
+
+#[test]
+fn without_a_time_the_games_are_read_all_the_same() {
+    let mut room = Room::after("e4 e5");
+    let live = serde_json::to_value(room.keep()).unwrap();
+    for at in [json!("noon"), json!(null), json!(1e300), json!(i64::MAX)] {
+        let mut live = live.clone();
+        live["at"] = at.clone();
+        let read = Live::read(&live, room.now).unwrap();
+        let read = read.unwrap_or_else(|| panic!("{at}"));
+        let chance = fastrand::Rng::with_seed(1);
+        let desk = Desk::read(read, &BTreeMap::new(), room.now, chance).unwrap();
+        assert_eq!(desk.games.iter().flatten().count(), 1, "{at}");
+    }
+}
+
 #[test]
 fn whoever_isnt_back_yet_is_told_at_once_and_claimed_against_later() {
     let mut room = Room::after("e4 e5");

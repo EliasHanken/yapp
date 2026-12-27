@@ -54,6 +54,8 @@ pub enum Tells {
     Full,
     /// As many games go on as fit.
     Busy,
+    /// No game any more, and none begins before the reader says [`Asks::Again`].
+    Over,
     /// The bot is there.
     There,
     Game(Box<View>),

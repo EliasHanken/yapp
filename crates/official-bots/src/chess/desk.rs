@@ -11,7 +11,7 @@
 //!   seat's [`View`] is made anew, and sent if it isn't what that seat has.
 //! - It knows no time of its own: each call says what time it is when it's handled.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ pub const MOST_GAMES: usize = 20;
 /// Places after those, for games whose end somebody still looks at while others play. They
 /// aren't stored.
 const MOST_ENDS: usize = 60;
+/// If all those are taken too, the first of them goes once it was there for so long.
+const READ_FOR: Duration = Duration::from_secs(60 * 60);
 /// How long each has. A choice comes with the form.
 const LIMIT: Limit = Limit::Ten;
 /// If how it ended can't be kept, it's told after this all the same.
@@ -161,6 +163,9 @@ struct Table {
     people: Vec<Someone>,
     /// Who had White in the last game here: the next time it's the other.
     white: Option<PlayerId>,
+    /// Who may have had a game that this bot doesn't know any more. They get another only
+    /// when they ask for it.
+    asks: BTreeSet<PlayerId>,
 }
 
 /// What a seat was told last, and when.
@@ -183,6 +188,9 @@ pub struct Desk {
     /// Since when the bot isn't at its tables.
     pub(super) away: Option<OffsetDateTime>,
     serial: u64,
+    /// Since when it's at its tables without all the games there were: whoever comes now is
+    /// asked before a game begins, for as long as an end waits to be seen.
+    lost: Option<OffsetDateTime>,
     /// Something isn't kept yet that nobody should wait for: a game began, ended or is gone.
     pub(super) changed: bool,
     chance: fastrand::Rng,
@@ -200,6 +208,7 @@ impl Desk {
             words: Vec::new(),
             away: Some(now),
             serial: 0,
+            lost: None,
             changed: false,
             chance,
         }
@@ -271,6 +280,19 @@ impl Desk {
         self.games.iter().flatten().any(|g| g.ended.is_none())
     }
 
+    /// Some games that went on, or whose end was read, are gone.
+    pub(super) fn lost_some(&mut self, now: OffsetDateTime) {
+        self.lost = Some(now);
+    }
+
+    /// Whether a bot that starts now has to know that ([`Desk::lost_some`]): not all ends
+    /// that are read are stored.
+    pub(super) fn has_lost(&self) -> bool {
+        self.lost.is_some()
+            || self.games[MOST_GAMES..].iter().any(Option::is_some)
+            || self.tables.values().any(|table| !table.asks.is_empty())
+    }
+
     pub(super) fn next_serial(&mut self) -> u64 {
         self.serial += 1;
         self.serial
@@ -280,6 +302,7 @@ impl Desk {
         let Some(since) = self.away.take() else {
             return;
         };
+        self.lost = self.lost.map(|_| now);
         for going in self.games.iter_mut().flatten() {
             going.may_call_off |= now - since >= LONG_AWAY;
             going.game.go_on(now);
@@ -299,6 +322,9 @@ impl Desk {
                     *looks = Looks::NotYet;
                 }
             }
+        }
+        if self.tables.values().any(|table| !table.asks.is_empty()) {
+            self.lost_some(now);
         }
         // Who sits where comes anew.
         self.tables.clear();
@@ -329,12 +355,23 @@ impl Desk {
         let stays = |(at, seat): &Seat| *at != table || before.is_some_and(|b| sits(*seat, b));
         self.told.retain(|seat, _| stays(seat));
         self.asked.retain(|seat, _| stays(seat));
-        let white = self.tables.remove(&table).and_then(|t| t.white);
+        let before = self.tables.remove(&table);
+        let (white, sat, mut asks) = match before {
+            Some(before) => (before.white, before.people, before.asks),
+            None => Default::default(),
+        };
+        asks.retain(|player| people.iter().any(|p| p.player == *player));
+        if self.lost.is_some() {
+            let new = people.iter().map(|p| &p.player);
+            let new = new.filter(|player| !sat.iter().any(|p| p.player == **player));
+            asks.extend(new.filter(|id| !self.knows(channel, id)).cloned());
+        }
         if !people.is_empty() {
             let new = Table {
                 channel,
                 people,
                 white,
+                asks,
             };
             self.tables.insert(table, new);
         }
@@ -352,6 +389,18 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// Whether `player` has a game in `channel`, or an end they haven't seen.
+    fn knows(&self, channel: ChannelId, player: &PlayerId) -> bool {
+        self.games.iter().flatten().any(|going| {
+            let side = going.side_in(channel, player);
+            side.is_some_and(|side| {
+                going
+                    .ended
+                    .is_none_or(|ended| ended.looks[side as usize] != Looks::Seen)
+            })
+        })
     }
 
     fn someone(&self, (table, seat): Seat) -> Option<(&Table, &Someone)> {
@@ -382,9 +431,10 @@ impl Desk {
 
     fn said(&mut self, seat: Seat, m: &str, now: OffsetDateTime) {
         // Nobody sits there: said before they got up.
-        if self.someone(seat).is_none() {
+        let Some((_, someone)) = self.someone(seat) else {
             return;
-        }
+        };
+        let player = someone.player.clone();
         let (since, times) = self.asked.entry(seat).or_insert((now, 0));
         if (now - *since).unsigned_abs() >= Duration::from_secs(1) {
             (*since, *times) = (now, 0);
@@ -400,6 +450,11 @@ impl Desk {
             // It's told everything as if it had just come.
             Asks::Hi => return drop(self.told.remove(&seat)),
             Asks::There => return self.word(seat, &Tells::There),
+            Asks::Again => {
+                if let Some(table) = self.tables.get_mut(&seat.0) {
+                    table.asks.remove(&player);
+                }
+            }
             _ => {}
         }
         let Some((place, side)) = self.game_of(seat) else {
@@ -420,6 +475,7 @@ impl Desk {
         if self.away.is_some() {
             return;
         }
+        self.lost = self.lost.filter(|since| now - *since < WAITS_TO_BE_SEEN);
         for place in &mut self.games {
             let Some(going) = place else { continue };
             let Some(ended) = &mut going.ended else {
@@ -464,7 +520,7 @@ impl Desk {
             let Some((white, black)) = self.waiting(at) else {
                 continue;
             };
-            let Some(place) = self.free_place() else {
+            let Some(place) = self.free_place(now) else {
                 continue;
             };
             let serial = self.next_serial();
@@ -514,15 +570,20 @@ impl Desk {
             })
     }
 
+    fn is_asked(&self, table: GameTableId, someone: &Someone) -> bool {
+        let table = self.tables.get(&table);
+        table.is_some_and(|t| t.asks.contains(&someone.player))
+    }
+
     fn free_at(&self, table: GameTableId) -> impl Iterator<Item = &Someone> {
         let people = self.tables.get(&table).map(|t| t.people.as_slice());
         let people = people.unwrap_or_default().iter();
-        people.filter(move |p| self.game_of((table, p.seat)).is_none())
+        people.filter(move |p| !self.is_asked(table, p) && self.game_of((table, p.seat)).is_none())
     }
 
     /// One nobody uses. If there's none, the game that ended first moves to a place that isn't
     /// stored: whoever reads how it ended goes on reading, and isn't free for another.
-    fn free_place(&mut self) -> Option<usize> {
+    fn free_place(&mut self, now: OffsetDateTime) -> Option<usize> {
         let places = (0..MOST_GAMES).filter(|place| !self.newer.contains_key(place));
         if let Some(free) = places.clone().find(|place| self.games[*place].is_none()) {
             return Some(free);
@@ -532,9 +593,28 @@ impl Desk {
             ended.kept.then_some((ended.at, *place))
         };
         let (_, from) = places.filter_map(|place| over(&place)).min()?;
-        let aside = (MOST_GAMES..self.games.len()).find(|place| self.games[*place].is_none())?;
+        let aside = (MOST_GAMES..self.games.len()).find(|place| self.games[*place].is_none());
+        let aside = aside.or_else(|| self.free_aside(now))?;
         self.games.swap(from, aside);
         Some(from)
+    }
+
+    /// The place of the end that was read the longest, if that's long enough. Whoever still
+    /// sits there is asked before they play again.
+    fn free_aside(&mut self, now: OffsetDateTime) -> Option<usize> {
+        let at = |place: usize| self.games[place].as_ref()?.ended.map(|ended| ended.at);
+        let aside = (MOST_GAMES..self.games.len()).filter_map(|place| Some((at(place)?, place)));
+        let (_, place) = aside.min().filter(|(at, _)| now - *at >= READ_FOR)?;
+        let going = self.games[place].take()?;
+        let looks = going.ended.map(|ended| ended.looks).into_iter().flatten();
+        for (player, looks) in going.players.into_iter().zip(looks) {
+            if let Looks::At(table) = looks
+                && let Some(table) = self.tables.get_mut(&table)
+            {
+                table.asks.insert(player.id);
+            }
+        }
+        Some(place)
     }
 
     fn word(&mut self, (table, seat): Seat, tells: &Tells) {
@@ -585,6 +665,12 @@ impl Desk {
             return Tells::Game(Box::new(going.view(side, next, now)));
         }
         match () {
+            () if self
+                .someone(seat)
+                .is_some_and(|(_, p)| self.is_asked(seat.0, p)) =>
+            {
+                Tells::Over
+            }
             () if self.plays_at(seat.0) => Tells::Full,
             () if self.free_at(seat.0).count() >= 2 => Tells::Busy,
             () => Tells::Waiting,

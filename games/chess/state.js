@@ -26,7 +26,7 @@ class State {
   /** `say(m)` reaches the bot. `now()` is in milliseconds, and never goes back. */
   constructor(say, now) {
     Object.assign(this, { say, now });
-    /** "coming", "waiting", "full", "busy" or "game". */
+    /** "coming", "waiting", "full", "busy", "over" or "game". */
     this.where = "coming";
     this.game = null;
     this.moves = [];
@@ -82,7 +82,7 @@ class State {
     if (m === "there") return "";
     if (m?.no) return this.refused(m.no);
     if (m?.game) return this.stands(m.game);
-    if (["waiting", "full", "busy"].includes(m)) {
+    if (["waiting", "full", "busy", "over"].includes(m)) {
       // How it ended stays to be read, until the player has seen it.
       if (this.game?.end && !this.seen) this.then = m;
       else this.leaves(m);
@@ -289,7 +289,10 @@ class State {
   actions() {
     const { game } = this;
     const none = { them: [], you: [], foot: [] };
-    if (!game) return none;
+    if (!game) {
+      const may = this.where === "over" && !this.away;
+      return may ? { ...none, foot: [{ id: "again", label: "Play", main: true }] } : none;
+    }
     if (this.away) {
       return this.mayCallOffLater ? { ...none, you: [{ id: "later", label: "Call it off" }] } : none;
     }

@@ -20,7 +20,7 @@ use yapp_bot::{Error, Result};
 
 use super::clock::BEAT;
 use super::desk::{Desk, Event, Word};
-use super::live::{Ends, LIVE, Live, Newer, Older, older_key};
+use super::live::{BROKEN, Ends, LIVE, Live, Newer, Older, older_key};
 use crate::kit::rate::{Rate, Used};
 
 /// Where the games are kept: a few values by their keys.
@@ -118,14 +118,19 @@ async fn say(words: &mpsc::Sender<Word>, said: Vec<Word>) -> Result<(), ()> {
 /// write over them. `None`: a later program's, and not ours to touch.
 async fn read(keeps: &impl Keeps) -> Option<Desk> {
     let chance = fastrand::Rng::new();
-    let live = match ask(keeps, LIVE).await.as_ref().map(Live::read) {
-        None => return Some(Desk::new(keeps.now(), chance)),
-        Some(Ok(Some(live))) => live,
-        Some(Ok(None)) => {
-            tracing::error!("the games of chess that were kept can't be read: they're lost");
-            return Some(Desk::new(keeps.now(), chance));
+    let Some(value) = ask(keeps, LIVE).await else {
+        return Some(Desk::new(keeps.now(), chance));
+    };
+    let live = match Live::read(&value, keeps.now()) {
+        Ok(Some(live)) => live,
+        Ok(None) => {
+            tracing::error!(BROKEN, "the games of chess that were kept can't be read");
+            put_aside(keeps, &value).await;
+            let mut desk = Desk::new(keeps.now(), chance);
+            desk.lost_some(keeps.now());
+            return Some(desk);
         }
-        Some(Err(Newer)) => return later(),
+        Err(Newer) => return later(),
     };
     let mut older = BTreeMap::new();
     for place in live.needs() {
@@ -137,6 +142,17 @@ async fn read(keeps: &impl Keeps) -> Option<Desk> {
     Desk::read(live, &older, keeps.now(), chance)
         .ok()
         .or_else(later)
+}
+
+/// A copy, before [`LIVE`] is written anew. Nobody waits for it for long.
+async fn put_aside(keeps: &impl Keeps, value: &Value) {
+    for _ in 0..3 {
+        match keeps.store(BROKEN, value).await {
+            Ok(()) => return,
+            Err(e) => tracing::warn!(error = %e, "can't copy the games that can't be read"),
+        }
+        tokio::time::sleep(ASK_AGAIN).await;
+    }
 }
 
 fn later() -> Option<Desk> {

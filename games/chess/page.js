@@ -80,6 +80,7 @@ const EMPTY = {
   coming: "Coming in…",
   waiting: "Waiting for somebody to play with",
   full: "Two are playing at this table already",
+  over: "Ready for a game?",
   busy: "Too many games are going on. Yours begins as soon as there's room",
 };
 
