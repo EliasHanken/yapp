@@ -153,6 +153,18 @@ const tests = {
     state.here(null);
     assert.equal(state.program(false), false, "nobody is there");
   },
+  "that the bot answers again is said, whatever it says first"() {
+    // Whoever listens would go on hearing that it doesn't.
+    for (const first of ["there", "waiting", game({ moves: [], ply: 0 })]) {
+      const it = page();
+      it.state.hear(game({ moves: ["e4"], ply: 1 }));
+      assert.equal(it.state.program(false), true, "it left");
+      it.state.hear(first);
+      assert.equal(it.state.news[0], "Chess answers again.");
+      it.state.hear("there");
+      assert.deepEqual(it.state.news, [], "once");
+    }
+  },
   "the clock of whoever moves goes by itself, and stands while the bot is silent"() {
     const it = page();
     it.now += 2_500;
