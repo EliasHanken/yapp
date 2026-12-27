@@ -265,8 +265,14 @@ async fn a_program_that_doesnt_keep_up_begins_anew() {
     for _ in 0..11 {
         tells(&mut ws, &many).await;
     }
-    let mut next = both.accepts().await;
-    tells(&mut next, &[json!({"tables": []})]).await;
+    // No new line while all that waits: with every line there would be more of it.
+    let early = timeout(300 * MS, both.listener.accept()).await;
+    assert!(early.is_err(), "a new line, and no room for it");
+    // What's said meanwhile goes nowhere, as whenever there's no line.
+    for _ in 0..10 {
+        let says = both.says.send(say(table, "1"));
+        timeout(SOON, says).await.unwrap().unwrap();
+    }
     let mut said = 0;
     assert_eq!(both.next().await, Happens::There(vec![]));
     loop {
@@ -277,6 +283,8 @@ async fn a_program_that_doesnt_keep_up_begins_anew() {
         }
     }
     assert!((9_000..=10_020).contains(&said), "{said}");
+    let mut next = both.accepts().await;
+    tells(&mut next, &[json!({"tables": []})]).await;
     assert_eq!(both.next().await, Happens::There(vec![]));
 }
 
@@ -323,7 +331,7 @@ async fn what_waits_has_a_limit_whatever_it_is() {
     let table = ProgramTableId::random();
     // Who sits there, again and again, before and after it's at its tables. Nobody reads it.
     for there in [false, true] {
-        let both = Both::new().await;
+        let mut both = Both::new().await;
         let mut ws = both.accepts().await;
         if there {
             tells(&mut ws, &[json!({"tables": []})]).await;
@@ -337,6 +345,8 @@ async fn what_waits_has_a_limit_whatever_it_is() {
         };
         timeout(4 * SOON, full).await.expect("it has to end");
         assert!(sent < 16 << 20, "{sent} bytes, there: {there}");
+        // Once the program has heard what waits there's room for a new line.
+        while there && both.next().await != Happens::Away {}
         both.accepts().await;
     }
     // Small ones: more tables than there can be.
