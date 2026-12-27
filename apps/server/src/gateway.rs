@@ -315,6 +315,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
             // A connection killed while resuming (its access changed) gets no snapshot of
             // channels it may no longer read; it reconnects and gets a fresh one.
             if wants_voice && !kill.is_killed() {
+                // Before the seats: once it has those, an app lets in what nothing was said
+                // of. Changes since registering are queued behind it.
+                if wants_voice_host && let Some(held_back) = hub.held_back(user, session.session_id)
+                {
+                    send_frame(socket, &held_back, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
+                }
                 // Like presence: fresh, with changes since registering queued behind it.
                 let channels: Vec<ChannelId> = readable.keys().copied().collect();
                 let states = hub.voice_states(&channels);
@@ -334,10 +342,6 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
-                // What holds you back in it, if anything does; queued like any change.
-                if wants_voice_host {
-                    hub.tell_rights_again(user, session.session_id);
-                }
                 if wants_direct_calls {
                     direct_calls::connected(state, user, session.session_id);
                 }

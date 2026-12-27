@@ -19,18 +19,13 @@ pub(crate) struct Listening {
     pub(crate) user: UserId,
     /// When it began: theirs from another time is another sound.
     pub(crate) since: OffsetDateTime,
+    /// Your stay in which you asked ([`crate::voice::Voices::stay`]): it's over with that.
+    pub(crate) stay: u64,
 }
 
 impl Listening {
-    fn to(sound: &OnlySoundDto) -> Self {
-        Listening {
-            user: sound.user_id,
-            since: sound.since,
-        }
-    }
-
     pub(crate) fn is(self, sound: &OnlySoundDto) -> bool {
-        self == Listening::to(sound)
+        (self.user, self.since) == (sound.user_id, sound.since)
     }
 }
 
@@ -72,9 +67,14 @@ impl ClientHandle {
         if user == sh.user.id || sh.blocks.contains(user) {
             return;
         }
+        let stay = sh.voice.stay();
         let sounds = self.only_sounds();
         if let Some(sound) = sounds.iter().find(|sound| sound.user_id == user) {
-            self.listen_to(Some(Listening::to(sound)));
+            self.listen_to(Some(Listening {
+                user,
+                since: sound.since,
+                stay,
+            }));
         }
     }
 
@@ -92,6 +92,7 @@ impl ClientHandle {
 
     /// Whose sound you listen to. Changes come with [`ClientEvent::ShareChanged`].
     pub fn listening_to(&self) -> Option<UserId> {
-        self.shared.calls.listening().map(|to| to.user)
+        let to = self.shared.calls.listening()?;
+        (to.stay == self.shared.voice.stay()).then_some(to.user)
     }
 }

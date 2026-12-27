@@ -68,7 +68,7 @@ async fn early_in_a_step() {
 
 async fn online(c: &ClientHandle) {
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             c.connection() == ConnectionState::Online
         })
         .await

@@ -7,7 +7,6 @@ mod support;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
@@ -49,7 +48,7 @@ async fn a_typed_username_never_reaches_the_logs(pool: PgPool) {
     let carol = env.client("carol").await;
     for c in [&alice, &carol] {
         assert!(
-            eventually(Duration::from_secs(10), || async {
+            eventually(support::PATIENCE, || async {
                 c.connection() == ConnectionState::Online
             })
             .await
@@ -60,7 +59,7 @@ async fn a_typed_username_never_reaches_the_logs(pool: PgPool) {
     alice.send_friend_request("  @CaRoL ").await.unwrap();
     carol.accept_friend_request(env.s.alice).await.unwrap();
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             !alice.friend_lists().friends.is_empty()
         })
         .await

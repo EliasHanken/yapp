@@ -416,6 +416,20 @@ that person chose "Just me". Who plays is only in the server's memory. A workspa
 admins can turn it off for their channels, under Games on the Channels page; people can still
 play by themselves.
 
+From app 0.0.9, with a server newer than 0.0.9, everyone in a call sees who in it watches a
+shared screen. People who can read the channel but aren't in the call don't. The server keeps it
+in memory only, not in the database, its own log or an export, until the person stops
+watching or leaves, or the share ends. Someone whose connection breaks stays named for as long as
+their seat is held, up to 30 seconds after the server notices, also for what the same person shares
+next. After a restart the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
+app that is, not whether they do. There's no switch to turn this off.
+
+The same goes for who shares only the sound of a program, which program, and who listens. It takes
+the right to share and to speak. After a restart that sound goes on, if the person may still share it.
+**Listen isn't a lock:** what someone shares is open to everyone in the call. An app up to 0.0.8 plays
+that sound to whoever watches the same person's screen (up to 0.0.3 even without that). The call
+reads whose app that is and that they may hear it, not whether they do.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no

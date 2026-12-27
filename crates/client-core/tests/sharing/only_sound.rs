@@ -281,6 +281,59 @@ async fn a_name_you_didnt_leave_at_a_sound_is_taken_back(pool: PgPool) {
     assert_eq!(bob.plays(), None);
 }
 
+/// Bob listens, and is out of the lounge and in again before the gateway says any of it: by
+/// `glance` into another room whose call hasn't connected, or while the call from before still
+/// hangs up.
+async fn listens_out_and_in_again(pool: PgPool, glance: bool) {
+    let room = room(pool).await;
+    let (alice, bob) = (&room.alice, &room.bob);
+    room.alice_shares().await;
+    bob.app.listen(alice.id);
+    assert!(bob.comes_to_play(Some((alice.id, 70))).await);
+    assert!(alice.sees(alice.id, Some(&[bob.id])).await);
+    let studio = room.studio().await;
+
+    bob.proxy.hold_gateway(true);
+    let _connects;
+    if glance {
+        _connects = bob.engine.hold_connecting();
+        join(&bob.app, studio).await;
+        assert!(bob.engine.comes_to_connect().await);
+        join(&bob.app, room.lounge).await;
+    } else {
+        let over = bob.engine.hold_hanging_up();
+        bob.app.leave_voice().await.unwrap();
+        assert!(bob.engine.comes_to_hang_up().await);
+        join(&bob.app, room.lounge).await;
+        over.send(()).unwrap();
+    }
+    assert!(eventually(T, || async { bob.engine.placed() == 2 }).await);
+    assert!(alice.sees(alice.id, Some(&[])).await, "he left");
+    let heard = || bob.engine.with(1, |c| c.listened.last().cloned().flatten());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(heard(), None, "he hasn't asked for it");
+    assert_eq!(bob.app.listening_to(), None);
+    assert_eq!(bob.listeners(alice.id), None, "what was so then");
+
+    bob.proxy.hold_gateway(false);
+    assert!(bob.sees(alice.id, Some(&[])).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(heard(), None, "still not");
+    bob.app.listen(alice.id);
+    assert!(alice.sees(alice.id, Some(&[bob.id])).await);
+    assert!(eventually(T, || async { heard().is_some() }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_glance_into_another_room_ends_what_you_listened_to(pool: PgPool) {
+    listens_out_and_in_again(pool, true).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn out_and_in_again_ends_what_you_listened_to(pool: PgPool) {
+    listens_out_and_in_again(pool, false).await;
+}
+
 /// Offline nobody can say whether they still share it, so it's silent meanwhile.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_sound_is_silent_while_youre_offline_and_comes_back(pool: PgPool) {
@@ -487,6 +540,7 @@ async fn no_address_says_whose_sound_you_listen_to(pool: PgPool) {
     room.alice_shares().await;
     bob.app.listen(alice.id);
     assert!(bob.comes_to_play(Some((alice.id, 70))).await);
+    assert!(bob.sees(alice.id, Some(&[bob.id])).await);
     bob.app.stop_listening();
     assert!(bob.comes_to_play(None).await && bob.sees(alice.id, Some(&[])).await);
     alice.app.stop_only_sound();

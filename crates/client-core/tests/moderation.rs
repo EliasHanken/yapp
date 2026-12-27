@@ -11,7 +11,7 @@ use support::{Env, eventually};
 use yapp_client_core::ConnectionState;
 use yapp_protocol::http::AuditAction;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_ban_takes_the_workspace_away_and_is_in_the_log(pool: PgPool) {

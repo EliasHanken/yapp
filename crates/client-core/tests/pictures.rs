@@ -18,7 +18,7 @@ use yapp_client_core::{
 use yapp_domain::ChannelId;
 use yapp_protocol::peace::FilterAction;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 const NOW: Duration = Duration::ZERO;
 /// Longer than any test: a hold only taking back ends.
 const LONG: Duration = Duration::from_secs(3600);

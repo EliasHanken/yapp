@@ -5,15 +5,13 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use std::time::Duration;
-
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 
 async fn online(c: &ClientHandle) {
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             c.connection() == ConnectionState::Online
         })
         .await

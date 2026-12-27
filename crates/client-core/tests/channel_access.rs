@@ -18,7 +18,7 @@ use yapp_domain::{
 use yapp_protocol::channel_access::{LimitedTo, SetChannelAccessRequest};
 use yapp_protocol::roles::CreateRoleRequest;
 
-const SOON: Duration = Duration::from_secs(10);
+const SOON: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     let on = eventually(SOON, || async { c.connection() == ConnectionState::Online });
