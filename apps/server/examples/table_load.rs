@@ -29,7 +29,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use uuid::Uuid;
-use yapp_domain::{AppId, ChannelId, ProgramTableId, UserId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, ProgramTableId, UserId, Username, WorkspaceId};
 use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::game_program::{ProgramHears, ProgramSays};
 use yapp_protocol::game_seats::GameSeatResponse;
@@ -230,9 +230,15 @@ impl Load {
 
     /// The game gets an app, whose program connects and serves for as long as it's let.
     async fn gets_a_program(&mut self, owner: UserId) {
-        let admin = sqlx::query("UPDATE users SET is_instance_admin = true WHERE id = $1");
-        let admin = admin.bind(owner.as_uuid());
-        admin.execute(&self.pool).await.unwrap();
+        let name = sqlx::query_scalar("SELECT username FROM users WHERE id = $1");
+        let name: String = name
+            .bind(owner.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let name = Username::parse(&name).unwrap();
+        let admin = yapp_server::invites::set_instance_admin(&self.pool, &name, true);
+        assert!(admin.await.unwrap());
         let (token, _) = create_session(&self.pool, owner, None).await.unwrap();
         let id = format!(
             "com.example.l{}",
@@ -334,7 +340,12 @@ async fn main() {
     let args = Args::parse();
     let pool = PgPool::connect(&args.database_url).await.unwrap();
     let workspace = insert_workspace(&pool, "Load").await;
-    let owner = insert_user(&pool, &format!("o{}", Uuid::new_v4().simple()), "!").await;
+    let owner = insert_user(
+        &pool,
+        &format!("o{}", &Uuid::new_v4().simple().to_string()[..12]),
+        "!",
+    )
+    .await;
     add_member(&pool, workspace, owner, "owner").await;
     let game = Uuid::now_v7();
     sqlx::query(

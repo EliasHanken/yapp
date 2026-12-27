@@ -345,6 +345,32 @@ async fn a_table_in_a_channel_the_bot_cant_see_isnt_there_for_it(pool: PgPool) {
     .await;
     assert_eq!(program.hears().await, ProgramHears::Gone { table });
     sees_program(&mut alices, false, "it was put out").await;
+
+    // Bob, who wrote it, is kept out of a channel, and so is his program: by the time whoever did
+    // it is told.
+    let (bob, cy) = (e.player("bob").await, e.newcomer("cy").await);
+    e.sql("UPDATE apps SET developer_id = $1", bob.user).await;
+    let (mut cys, c) = e.plays(&cy).await;
+    let (table, _) = program.here().await;
+    sees_program(&mut cys, true, "it may be there").await;
+    let ban = format!("/v1/channels/{}/bans/{}", e.general, bob.user);
+    let ban = e.c.http.put(e.c.url(&ban)).bearer_auth(&alice.token);
+    let ban = ban.header("Yapp-Features", "channel.bans.v1");
+    let ban = ban.json(&json!({ "minutes": null, "reason": "" }));
+    let r = ban.send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    cys.sends(say(PROGRAM, "1")).await;
+    assert_eq!(program.hears().await, ProgramHears::Gone { table });
+    program.hears_nothing("it's kept out").await;
+    assert_eq!(c, 1);
+
+    // Nor where games are off, which nobody told it: it's looked at every second.
+    let r = sqlx::raw_sql("DELETE FROM channel_bans").execute(&e.c.pool);
+    r.await.unwrap();
+    let (table, _) = program.here().await;
+    let off = sqlx::raw_sql("UPDATE workspaces SET games = false").execute(&e.c.pool);
+    off.await.unwrap();
+    assert_eq!(program.hears().await, ProgramHears::Gone { table });
 }
 
 // ---- who may connect, and what ends it --------------------------------------------------
