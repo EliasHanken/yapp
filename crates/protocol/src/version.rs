@@ -396,6 +396,11 @@ pub const VOICE_COMPANY: &str = "voice.company.v1";
 /// the server says that its person shares one, and only to whoever asked to listen. A server
 /// without it has no such routes; an app without it is answered as on an unknown route.
 pub const VOICE_LISTEN: &str = "voice.listen.v1";
+/// Throwing a reaction at a spot on a tile in a call ([`crate::thrown`]): `POST
+/// /v1/voice/reaction`, and the `voice.reaction` frame, which reaches only the devices in the
+/// call that name this. A server without it has no such route, and an app offers it only where
+/// it's named.
+pub const VOICE_REACT: &str = "voice.react.v1";
 
 /// A second window or screen shared beside the first ([`crate::share::ShareSlot`]): `PUT` and
 /// `DELETE /v1/voice/second-share`, `second_share` in a voice state, `second` in a
@@ -533,6 +538,7 @@ pub const FEATURES: &[&str] = &[
     AGENTS,
     AGENTS_WRITE,
     TERMINAL_WATCHING,
+    VOICE_REACT,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

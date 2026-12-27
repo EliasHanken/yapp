@@ -510,6 +510,7 @@ impl Shell {
                             .overflow_hidden()
                             .bg(c.rail)
                             .child(self.render_share_video(tile.id, tile.yours, &title, cx))
+                            .child(self.over_picture(TileId::Share(tile.id), Fit::Whole, cx))
                             .children(on_it.into_iter().flatten()),
                     ),
             )
