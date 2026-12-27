@@ -532,7 +532,7 @@ impl Shell {
         // Where one is drawn, the last draw showed it or didn't.
         let drawn = &self.voice_messages.listener.drawn;
         let in_thread = self.thread.is_some() && drawn.thread.get();
-        let in_channel = !self.channel_covered(cx) && drawn.channel.get();
+        let in_channel = !self.channel_covered() && drawn.channel.get();
         let out_of_view = heard.is_some() && !in_thread && !in_channel;
         let listener = &mut self.voice_messages.listener;
         listener.out_of_view = out_of_view;

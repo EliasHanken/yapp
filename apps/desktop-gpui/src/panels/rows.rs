@@ -368,7 +368,7 @@ impl Shell {
             Some(wide(&button.label, size.small, FontWeight::MEDIUM) + px(AROUND_BUTTON))
         }));
         let even_bars = (rows.iter()).any(|r| r.has_bar() && r.row.button.is_some());
-        let room = self.page_room(window);
+        let room = self.page_room();
         Columns {
             lead,
             numbers,
@@ -376,7 +376,7 @@ impl Shell {
             after: after.map(|after| after.min(px(room * MOST_AFTER))),
             button,
             even_bars,
-            narrow: self.little_room(window),
+            narrow: self.little_room(),
         }
     }
 

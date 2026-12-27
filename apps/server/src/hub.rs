@@ -13,14 +13,16 @@
 //! And it knows who is in which voice channel ([`voice`]), which calls in
 //! conversations ring whom ([`calls`]), and between which two devices a one-to-one
 //! call's signals travel ([`direct`]). And who sits at a game in which channel
-//! ([`game_seats`]).
+//! ([`game_seats`]), and at which table ([`game_tables`]).
 
 mod asides;
 mod blocks;
 mod calls;
+mod company;
 mod direct;
 mod friends;
 mod game_seats;
+mod game_tables;
 mod moves;
 mod rooms;
 mod some;
@@ -52,7 +54,9 @@ pub type EncodedFrame = Utf8Bytes;
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
-pub use game_seats::{GameSeatRefused, HeldGameSeat};
+pub use company::{CompanyRefused, OnlySound};
+pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
@@ -106,12 +110,21 @@ impl KillSwitch {
     }
 }
 
+/// The newest status of each person that a connection was to be told of before its
+/// snapshot was taken. When everyone connects at once, after a restart, each is told of all
+/// the others while its own queue isn't emptied yet: queued, they would fill it, and the
+/// connection would be ended as too slow, which is news for all the others again. At most
+/// one entry for each person it shares something with.
+type Held = HashMap<UserId, PresenceEntry>;
+
 #[derive(Clone)]
 struct Conn {
     tx: mpsc::Sender<EncodedFrame>,
     kill: KillSwitch,
     /// Negotiated `presence.v1`.
     presence: bool,
+    /// Until it has had its `presence.snapshot`: see [`Held`].
+    held: Arc<std::sync::Mutex<Option<Held>>>,
     /// Negotiated `voice.v1`.
     voice: bool,
     /// Negotiated `typing.v1`.
@@ -162,6 +175,8 @@ struct Conn {
     soundboard: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
+    /// Negotiated `voice.company.v1`: says whose share it watches, and is told who does.
+    company: bool,
     /// Negotiated `voice.aside.v1`: plays what is said aside to it, and nothing that isn't.
     asides: bool,
 }
@@ -276,6 +291,7 @@ pub struct Registration {
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
     pub wants_terminals: bool,
+    pub wants_company: bool,
     pub wants_asides: bool,
     pub wants_passkeys: bool,
     pub wants_events: bool,
@@ -328,6 +344,9 @@ struct ConnEntry {
     session: SessionId,
     channels: Vec<ChannelId>,
     kill: KillSwitch,
+    /// It was told who shares what in voice, or never will be: before that its app may still
+    /// receive a share that ended while it was away.
+    knows_voice: bool,
     /// Held so the connection's queue stays open even with no channel subscriptions.
     _tx: mpsc::Sender<EncodedFrame>,
 }
@@ -396,11 +415,6 @@ impl Inner {
                 shown.entry(user, with_text, at)
             }
         };
-        let full = ServerFrame::PresenceUpdated(entry(true));
-        let bare = ServerFrame::PresenceUpdated(entry(false));
-        let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
-            return Default::default();
-        };
         let conns = || {
             self.by_user
                 .get(&to)
@@ -408,9 +422,25 @@ impl Inner {
                 .flatten()
                 .filter(|(_, c)| c.presence)
         };
-        let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
-        let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
+        let with = tell_presence(conns().filter(|(_, c)| c.profile_extras), entry(true));
+        let without = tell_presence(conns().filter(|(_, c)| !c.profile_extras), entry(false));
         merge(with, without)
+    }
+
+    /// [`Hub::statuses`].
+    fn statuses(
+        &self,
+        viewer: UserId,
+        watchers: &Watchers,
+        with_text: bool,
+        now: OffsetDateTime,
+    ) -> Vec<PresenceEntry> {
+        self.friends
+            .correct(viewer, watchers)
+            .iter()
+            .filter(|u| !self.blocks.hidden(viewer, **u))
+            .filter_map(|u| self.shown.get(u).map(|s| s.entry(*u, with_text, now)))
+            .collect()
     }
 
     /// What others should see of `user` at `now`.
@@ -506,8 +536,8 @@ pub struct Hub {
     next_rights_turn: AtomicU64,
     /// See [`Hub::terminal_turn`].
     next_terminal_turn: AtomicU64,
-    /// See [`Hub::aside_turn`].
-    next_aside_turn: AtomicU64,
+    /// See [`Hub::request_turn`].
+    next_turn_of_requests: AtomicU64,
     /// See [`Hub::game_turn`].
     next_game_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
@@ -526,7 +556,7 @@ impl Hub {
             inner: RwLock::new(Inner::default()),
             next_rights_turn: AtomicU64::new(1),
             next_terminal_turn: AtomicU64::new(1),
-            next_aside_turn: AtomicU64::new(1),
+            next_turn_of_requests: AtomicU64::new(1),
             next_game_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
@@ -576,6 +606,7 @@ impl Hub {
             wants_voice_host,
             wants_soundboard,
             wants_terminals,
+            wants_company,
             wants_asides,
             wants_passkeys,
             wants_events,
@@ -588,6 +619,7 @@ impl Hub {
             tx: tx.clone(),
             kill: kill.clone(),
             presence: wants_presence,
+            held: Arc::new(std::sync::Mutex::new(Some(Held::new()))),
             voice: wants_voice,
             typing: wants_typing,
             directory: wants_directory,
@@ -607,6 +639,7 @@ impl Hub {
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
             terminals: wants_terminals,
+            company: wants_company,
             asides: wants_asides,
             passkeys: wants_passkeys,
             events: wants_events,
@@ -643,7 +676,7 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
-        inner.voice_reconnected(user, session, self.aside_turn(), &mut out);
+        inner.voice_reconnected(user, session, self.request_turn(), &mut out);
         if wants_games_together {
             inner.game_device_back(user, session);
         }
@@ -654,12 +687,29 @@ impl Hub {
                 session,
                 channels,
                 kill,
+                knows_voice: !wants_voice,
                 _tx: tx,
             },
         );
         // Someone's device may be back with an app that doesn't know side talk.
         inner.hold_asides(&mut out);
+        // Nor one that says what it watches; and what it shared went with the connection.
+        inner.hold_audiences(&mut out);
         drop(inner);
+        self.finish_voice(out);
+    }
+
+    /// `conn` was sent who is in voice and who shares.
+    pub fn knows_voice(&self, conn: ConnId) {
+        let mut out = voice::Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(entry) = inner.conns.get_mut(&conn) else {
+                return;
+            };
+            entry.knows_voice = true;
+            inner.hold_audiences(&mut out);
+        }
         self.finish_voice(out);
     }
 
@@ -846,14 +896,10 @@ impl Hub {
                 return PublishStats::default();
             }
             let status_changed = now.status != before.status;
-            let full = ServerFrame::PresenceUpdated(now.entry(user, true, at));
-            let bare = ServerFrame::PresenceUpdated(now.entry(user, false, at));
+            let (full, bare) = (now.entry(user, true, at), now.entry(user, false, at));
             match now.status {
                 Status::Offline => inner.shown.remove(&user),
                 _ => inner.shown.insert(user, now),
-            };
-            let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
-                return PublishStats::default();
             };
             let watchers = inner.friends.correct(user, watchers);
             let conns = || {
@@ -864,9 +910,9 @@ impl Hub {
                     .flatten()
                     .filter(|(_, c)| c.presence)
             };
-            let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
+            let with = tell_presence(conns().filter(|(_, c)| c.profile_extras), full);
             let without = if status_changed {
-                deliver(conns().filter(|(_, c)| !c.profile_extras), &bare)
+                tell_presence(conns().filter(|(_, c)| !c.profile_extras), bare)
             } else {
                 Default::default()
             };
@@ -886,14 +932,32 @@ impl Hub {
         with_text: bool,
     ) -> Vec<PresenceEntry> {
         let now = OffsetDateTime::now_utc();
+        self.read().statuses(viewer, watchers, with_text, now)
+    }
+
+    /// [`Hub::statuses`] for `conn`'s `presence.snapshot`. From here on, what changes is
+    /// queued behind it. What `conn` was to be told before is in it: as people show now,
+    /// and as it was last told of anyone who isn't on `watchers`, which may have been read
+    /// before they came to share something.
+    pub fn snapshot(
+        &self,
+        conn: ConnId,
+        viewer: UserId,
+        watchers: &Watchers,
+        with_text: bool,
+    ) -> Vec<PresenceEntry> {
+        let now = OffsetDateTime::now_utc();
+        // Presence changes only under the write lock, so none falls between the two.
         let inner = self.read();
-        inner
-            .friends
-            .correct(viewer, watchers)
-            .iter()
-            .filter(|u| !inner.blocks.hidden(viewer, **u))
-            .filter_map(|u| inner.shown.get(u).map(|s| s.entry(*u, with_text, now)))
-            .collect()
+        let mut statuses = inner.statuses(viewer, watchers, with_text, now);
+        let held = (inner.by_user.get(&viewer))
+            .and_then(|conns| conns.get(&conn))
+            .and_then(|c| c.held.lock().unwrap_or_else(|p| p.into_inner()).take());
+        let listed = inner.friends.correct(viewer, watchers);
+        statuses.extend(held.into_iter().flatten().filter_map(|(user, entry)| {
+            (entry.status != Status::Offline && !listed.contains(&user)).then_some(entry)
+        }));
+        statuses
     }
 
     /// Offer `text`, as it is, to every connection of `user`: how a test plays a newer
@@ -1083,6 +1147,28 @@ fn merge(
         killed_slow: a.killed_slow + b.killed_slow,
     };
     (stats, a_dead)
+}
+
+/// Tell each of `conns` how someone shows now: queued, or held until its snapshot
+/// ([`Held`]).
+fn tell_presence<'a>(
+    conns: impl Iterator<Item = (&'a ConnId, &'a Conn)>,
+    entry: PresenceEntry,
+) -> (PublishStats, Vec<ConnId>) {
+    let Some(text) = encode(&ServerFrame::PresenceUpdated(entry.clone())) else {
+        return Default::default();
+    };
+    let ready = conns.filter(|(_, conn)| {
+        let mut held = conn.held.lock().unwrap_or_else(|p| p.into_inner());
+        match held.as_mut() {
+            Some(held) => {
+                held.insert(entry.user_id, entry.clone());
+                false
+            }
+            None => true,
+        }
+    });
+    deliver(ready, &text)
 }
 
 /// Queue `text` on each of `conns`; a full queue kills its connection (slow consumer).

@@ -6,7 +6,6 @@
 mod support;
 
 use std::path::Path;
-use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
@@ -21,7 +20,7 @@ use yapp_protocol::roles::StandingDto;
 use yapp_protocol::sections::SectionDto;
 
 async fn online(c: &ClientHandle) {
-    let up = eventually(Duration::from_secs(10), || async {
+    let up = eventually(support::PATIENCE, || async {
         c.connection() == ConnectionState::Online
     });
     assert!(up.await);
@@ -66,7 +65,7 @@ async fn sections_are_arranged_here_and_show_up_elsewhere(pool: PgPool) {
         .unwrap();
     let expected = [("Work".to_owned(), vec!["design".into(), "general".into()])];
     assert_eq!(sections(&alice, ws), expected, "at once here");
-    let there = eventually(Duration::from_secs(5), || async {
+    let there = eventually(support::PATIENCE, || async {
         sections(&bob, ws) == expected
     });
     assert!(there.await, "live elsewhere");
@@ -138,7 +137,7 @@ async fn quiet_is_off_until_you_turn_it_on_and_stays_here(pool: PgPool) {
         quiet_open: false,
     };
     alice.set_channel_list_prefs(on).unwrap();
-    let kept = eventually(Duration::from_secs(5), || async {
+    let kept = eventually(support::PATIENCE, || async {
         alice.channel_list_prefs() == on
     });
     assert!(kept.await);

@@ -11,7 +11,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures_util::SinkExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -19,7 +19,7 @@ use support::{Ctx, PATIENCE, PW, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message as Frame;
 use yapp_domain::{InstallationId, MessageId, UserId};
 use yapp_official_bots::probe::PROBE;
-use yapp_official_bots::{GAME_NIGHT, OfficialBot, SHIPPED, WHOS_IN};
+use yapp_official_bots::{CHESS, GAME_NIGHT, OfficialBot, SHIPPED, WHOS_IN};
 use yapp_protocol::apps::{
     AppDto, BotTokenResponse, InstallAppResponse, InstallationDto, ListInstallationsResponse,
     WorkspaceAppDto, WorkspaceAppsResponse,
@@ -33,7 +33,9 @@ use yapp_protocol::version::{FEATURES, FEATURES_HEADER, OFFICIAL_APPS, PANELS};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::authz;
+use yapp_server::games::operator;
 use yapp_server::seed;
+use yapp_server::storage::ObjectStore;
 
 const BOTS: &[OfficialBot] = &[PROBE];
 /// A server that carries the probe and writes its key in `dir`.
@@ -823,6 +825,208 @@ async fn whos_in_gathers_people_through_a_restart_and_pings_only_those_in(pool: 
         (left == 0).then_some(())
     })
     .await;
+    process.abort();
+}
+
+/// Somebody at a chess board, as their page says and hears it.
+struct AtTheBoard {
+    seat: u8,
+    ws: support::Ws,
+    _gateway: support::Ws,
+    /// All moves so far, and the last word about the game.
+    moves: Vec<String>,
+    game: Value,
+}
+
+impl AtTheBoard {
+    async fn sits(c: &Ctx, token: &str, game: yapp_domain::GameId) -> AtTheBoard {
+        let features = ["games.together.v1", "games.table.v1", "games.program.v1"];
+        let gateway = c.gateway_with(token, &features).await;
+        let sits = c.http.put(c.url("/v1/games/seat")).bearer_auth(token);
+        let sits = sits.header(FEATURES_HEADER, features.join(","));
+        let at = json!({ "channel_id": c.s.a_general, "game_id": game });
+        let r = sits.json(&at).send().await.unwrap();
+        let status = r.status();
+        let said: Value = r.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let url = format!("ws://{}/v1/games/table", c.srv.addr);
+        let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+        let hello = json!({ "protocol": 1, "token": token, "table": said["seat"]["table"] });
+        ws.send(Frame::text(hello.to_string())).await.unwrap();
+        let mut sits = AtTheBoard {
+            seat: 0,
+            ws,
+            _gateway: gateway,
+            moves: Vec::new(),
+            game: Value::Null,
+        };
+        sits.asks(json!("hi")).await;
+        sits
+    }
+
+    async fn asks(&mut self, m: Value) {
+        let says = format!(r#"{{"say":{{"to":"program","m":{m}}}}}"#);
+        self.ws.send(Frame::text(says)).await.unwrap();
+    }
+
+    /// Until the game is as `is` says.
+    async fn until(&mut self, what: &str, is: impl Fn(&AtTheBoard) -> bool) {
+        let hears = async {
+            while !is(self) {
+                let next = self.ws.next().await.expect("it ended").unwrap();
+                let text = match next {
+                    Frame::Text(text) => text,
+                    Frame::Close(why) => panic!("{what}: closed with {why:?}"),
+                    _ => continue,
+                };
+                for line in text.lines() {
+                    let line: Value = serde_json::from_str(line).unwrap();
+                    if let Some(me) = line["here"]["me"].as_u64() {
+                        self.seat = u8::try_from(me).unwrap();
+                    }
+                    let game = &line["say"]["m"]["game"];
+                    if game.is_null() {
+                        continue;
+                    }
+                    assert_eq!(line["say"]["from"], "program");
+                    if let Some(all) = game["moves"].as_array() {
+                        let all = all.iter().map(|m| m.as_str().unwrap().to_owned());
+                        self.moves = all.collect();
+                    } else if game["ply"].as_u64() > Some(self.moves.len() as u64) {
+                        self.moves.push(game["said"].as_str().unwrap().to_owned());
+                    }
+                    self.game = game.clone();
+                }
+            }
+        };
+        if tokio::time::timeout(2 * PATIENCE, hears).await.is_err() {
+            panic!("{what}: {:?} {}", self.moves, self.game);
+        }
+    }
+}
+
+/// White or Black plays `typed`, and both see it.
+async fn both_see(two: &mut [AtTheBoard; 2], typed: &str) {
+    let ply = two[0].moves.len();
+    let turn = two[0].game["turn"].clone();
+    let mover = two.iter_mut().find(|one| one.game["you"] == turn).unwrap();
+    mover
+        .asks(json!({ "move": { "typed": typed, "ply": ply } }))
+        .await;
+    for one in two {
+        one.until(typed, |one| one.moves.len() == ply + 1).await;
+        assert_eq!(one.moves[ply], typed);
+    }
+}
+
+/// Chess, whole: the game approved, the bot added, two people who sit down in one community,
+/// and a game that outlives the bot and the server, until it's mate.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_of_chess_goes_on_through_restarts_of_the_bot_and_the_server(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || carrying(CHESS.manifest, Some(dir.path().join("key")));
+    let options = yapp_official_bots::Options {
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(500),
+    };
+    let run = || {
+        let (key_file, options) = (dir.path().join("key"), options.clone());
+        tokio::spawn(async move { yapp_official_bots::run(SHIPPED, &key_file, options).await })
+    };
+    let c = Ctx::with_config(pool, config()).await;
+    let process = run();
+    let objects = tempfile::tempdir().unwrap();
+    let store = ObjectStore::local(objects.path());
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/chess");
+    let added = operator::add(&c.pool, &store, &folder).await.unwrap();
+    assert_eq!(added.program, Some(("yapp.chess".to_owned(), None)));
+    assert!(operator::describe_added(&added).contains("comes with this server"));
+    // Another page can't use the same bot. The same one again is a new version.
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("index.html"), "<!doctype html>").unwrap();
+    let note = "name = \"Chess 2\"\nmaker = \"Somebody\"\nversion = \"1\"\nlicence = \"MIT\"\napp = \"yapp.chess\"\n";
+    std::fs::write(other.path().join(operator::NOTE), note).unwrap();
+    let refused = operator::add(&c.pool, &store, other.path())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already runs Chess"),
+        "{refused:#}"
+    );
+    let again = operator::add(&c.pool, &store, &folder).await.unwrap();
+    assert!(again.instead_of.is_some());
+    let game: uuid::Uuid = sqlx::query_scalar("SELECT id FROM games")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    let game = yapp_domain::GameId::from_uuid(game);
+
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let app = c.official(&alice).await.apps[0].id;
+    let r = c.install(&alice, c.s.ws_a, app, "1.0.0", &["games"]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    for token in [&alice, &bob] {
+        let known = format!("/v1/workspaces/{}/apps/{app}/player", c.s.ws_a);
+        let yes = c.http.put(c.url(&known)).bearer_auth(token);
+        let yes = yes.header(FEATURES_HEADER, "games.program.v1");
+        assert_eq!(yes.send().await.unwrap().status(), StatusCode::OK);
+    }
+    // How many half moves the bot has kept: two letters each.
+    let kept = async |c: &Ctx, plies: usize| {
+        c.until(async || {
+            let sql = "SELECT value::jsonb #>> '{games,0,game,moves}' FROM bot_storage \
+                 WHERE key = 'chess:live'";
+            let moves: Option<Option<String>> = sqlx::query_scalar(sql)
+                .fetch_optional(&c.pool)
+                .await
+                .unwrap();
+            (moves.flatten()?.len() == 2 * plies).then_some(())
+        })
+        .await;
+    };
+
+    let mut two = [
+        AtTheBoard::sits(&c, &alice, game).await,
+        AtTheBoard::sits(&c, &bob, game).await,
+    ];
+    for one in &mut two {
+        one.until("a game", |one| !one.game.is_null()).await;
+    }
+    let names = [json!(["Guest 1", "Guest 2"]), json!(["Guest 2", "Guest 1"])];
+    assert!(names.contains(&two[0].game["names"]), "{}", two[0].game);
+    both_see(&mut two, "f3").await;
+    both_see(&mut two, "e5").await;
+    kept(&c, 2).await;
+
+    // The bot's process dies. Whoever plays stays where they are.
+    process.abort();
+    let _ = process.await;
+    let process = run();
+    for one in &mut two {
+        one.game = Value::Null;
+        one.moves.clear();
+        one.until("after the bot", |one| one.moves == ["f3", "e5"])
+            .await;
+    }
+    both_see(&mut two, "g4").await;
+    kept(&c, 3).await;
+
+    // The server restarts: other tables, the same two.
+    drop(two);
+    let c = c.restarted(config()).await;
+    let mut two = [
+        AtTheBoard::sits(&c, &bob, game).await,
+        AtTheBoard::sits(&c, &alice, game).await,
+    ];
+    for one in &mut two {
+        one.until("after the server", |one| one.moves == ["f3", "e5", "g4"])
+            .await;
+    }
+    both_see(&mut two, "Qh4#").await;
+    for one in &mut two {
+        one.until("mate", |one| one.game["end"]["why"] == "mate")
+            .await;
+    }
     process.abort();
 }
 

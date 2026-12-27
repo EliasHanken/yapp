@@ -124,7 +124,7 @@ impl Shell {
         let Some(channel) = self.catching_up_in() else {
             return;
         };
-        if !self.window_active || self.channel_covered(cx) {
+        if !self.window_active || self.channel_covered() {
             return;
         }
         let Some(list) = self.list.as_ref() else {
@@ -322,7 +322,7 @@ impl Shell {
         let Some(channel) = self.channel.filter(|&ch| self.unread_of(ch) > 0) else {
             return;
         };
-        if self.channel_covered(cx) {
+        if self.channel_covered() {
             return;
         }
         self.kept_unread = None;

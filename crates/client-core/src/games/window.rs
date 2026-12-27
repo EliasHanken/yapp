@@ -52,6 +52,8 @@ pub struct GameWindow {
     pub program: PathBuf,
     /// This app's data folder: its clients'.
     pub data_dir: PathBuf,
+    /// On Windows, the web views the walls round a game have held in ([`super::word`]).
+    pub web_views: Vec<u32>,
 }
 
 impl GameWindow {
@@ -394,8 +396,15 @@ mod tests {
         LONGEST_HEARD, LONGEST_NOW, MAY_WAIT, MESSAGES_A_SECOND, Message, Said, To, Who,
     };
 
-    use super::super::talk::{Ears, Echo, Nobody, Tables as _};
+    use super::super::talk::{Ears, Echo, Tables as _};
     use super::*;
+
+    /// No table: what a page says is counted at the door and goes nowhere.
+    struct Nobody;
+
+    impl Table for Nobody {
+        fn said(&mut self, _said: Said) {}
+    }
 
     /// A window's program that does what `script` says.
     fn program(script: &str) -> (tempfile::TempDir, PathBuf) {
@@ -792,7 +801,7 @@ mod tests {
             echo 'talk  {{"say":{{"to":"all","m":5}}}}'
             echo 'talk "afresh"'"#
         );
-        assert_eq!(told(&script).await, [say("1"), Said::Afresh]);
+        assert_eq!(told(&script).await, [say("1"), Said::Listens, Said::Afresh]);
     }
 
     #[tokio::test]

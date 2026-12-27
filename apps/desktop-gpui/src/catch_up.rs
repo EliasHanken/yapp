@@ -101,7 +101,7 @@ impl Shell {
         let current = deck.current();
         self.catch_up.deck = Some(deck);
         if let Some(channel) = current {
-            self.select_channel(channel, cx);
+            self.go_and_read(channel, cx);
             self.go_to_first_new(false, window, cx);
         }
         window.focus(&self.catch_up.focus, cx);

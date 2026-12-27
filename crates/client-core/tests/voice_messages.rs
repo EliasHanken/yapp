@@ -16,7 +16,7 @@ use yapp_ogg_opus::Writer;
 use yapp_protocol::http::AttachmentDto;
 use yapp_protocol::voice_messages::{FILE_NAME, MAX_BYTES, Waveform};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);

@@ -167,6 +167,16 @@ enum Command {
         /// bound on the disk they fill (each at most 32 KiB, kept 90 days).
         #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_DAY", default_value_t = 500)]
         max_crash_reports_per_day: usize,
+        /// The most that games people play together send in a second, all of them, in KB: so
+        /// that calls keep their share of the line. At least 1025, which is what the longest
+        /// message to a full table takes.
+        #[arg(
+            long,
+            env = "YAPP_MAX_GAMES_KB_PER_SECOND",
+            default_value_t = 4096,
+            value_parser = clap::value_parser!(u32).range(1025..=1_048_576)
+        )]
+        max_games_kb_per_second: u32,
         /// Who may register apps (bots): `everyone` signed in (the default), or
         /// `admins`, instance admins only. Registering grants nothing until a workspace's
         /// admins install the app; other developers' apps are private until shared.
@@ -462,6 +472,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             max_sign_ups_per_workspace_per_hour,
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
+            max_games_kb_per_second,
             app_registration,
             bots_key_file,
             no_official_bots,
@@ -578,6 +589,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 downloads_url,
                 workspace_sign_up,
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
+                game_tables_send: max_games_kb_per_second as usize * 1024,
                 sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
                 crash_reports_per_user: (
                     max_crash_reports_per_hour,

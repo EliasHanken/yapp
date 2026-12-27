@@ -27,7 +27,7 @@
 //! Frames travel as a share's do ([`super::share`]): the newest waits for the UI, and
 //! [`crate::ClientEvent::CameraFrame`] says one is there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
@@ -158,6 +158,8 @@ pub struct SelfView {
 pub struct TileSizes {
     all: TileSize,
     own: HashMap<UserId, TileSize>,
+    /// Whose tiles aren't scrolled out of sight, where some are.
+    in_sight: Option<HashSet<UserId>>,
 }
 
 impl TileSizes {
@@ -166,6 +168,7 @@ impl TileSizes {
         TileSizes {
             all: size,
             own: HashMap::new(),
+            in_sight: None,
         }
     }
 
@@ -174,6 +177,18 @@ impl TileSizes {
     pub fn with(mut self, user: UserId, size: TileSize) -> Self {
         self.own.insert(user, size);
         self
+    }
+
+    /// Of the tiles, only those of `users` are in sight: they come first where there are
+    /// more cameras than can be received.
+    #[must_use]
+    pub fn seeing(mut self, users: impl IntoIterator<Item = UserId>) -> Self {
+        self.in_sight = Some(users.into_iter().collect());
+        self
+    }
+
+    fn sees(&self, user: UserId) -> bool {
+        (self.in_sight.as_ref()).is_none_or(|users| users.contains(&user))
     }
 
     fn of(&self, user: UserId) -> TileSize {
@@ -192,6 +207,8 @@ pub enum CameraView {
     Tiles(TileSizes),
     /// This person's alone, enlarged to this size over the tiles.
     Enlarged(UserId, TileSize),
+    /// This person's enlarged to this size, with the others in tiles beside it.
+    EnlargedBeside(UserId, TileSize, TileSizes),
 }
 
 /// Which of a camera's layers a picture gets.
@@ -264,30 +281,33 @@ pub(crate) fn to_receive(
         .filter(|user| matches!(apart.get(user), Some(Some(_))))
         .take(MAX_CAMERAS)
         .collect();
-    let mut enlarged = None;
-    let tiles = match view {
-        CameraView::Hidden => TileSizes::all(SMALL),
-        CameraView::Enlarged(user, size) => {
-            if on.contains(&user) && !picked.contains(&user) {
+    let (large, tiles) = match view {
+        CameraView::Hidden => (None, None),
+        CameraView::Enlarged(user, size) => (Some((user, size)), None),
+        CameraView::Tiles(tiles) => (None, Some(tiles)),
+        CameraView::EnlargedBeside(user, size, tiles) => (Some((user, size)), Some(tiles)),
+    };
+    let enlarged = large.map(|(user, _)| user);
+    // Before the tiles, whoever speaks: it's what you look at.
+    picked.extend(enlarged.filter(|user| on.contains(user) && !picked.contains(user)));
+    if let Some(tiles) = &tiles {
+        let speakers = recent_speakers.iter().copied().filter(|u| on.contains(u));
+        let in_tiles = |user: &UserId| !apart.contains_key(user);
+        let all = speakers.chain(on.iter().copied()).filter(in_tiles);
+        let (seen, unseen): (Vec<_>, Vec<_>) = all.partition(|user| tiles.sees(*user));
+        for user in seen.into_iter().chain(unseen) {
+            if picked.len() == MAX_CAMERAS {
+                break;
+            }
+            if !picked.contains(&user) {
                 picked.push(user);
             }
-            enlarged = Some(user);
-            TileSizes::all(size)
         }
-        CameraView::Tiles(tiles) => {
-            let speakers = recent_speakers.iter().copied().filter(|u| on.contains(u));
-            let in_tiles = |user: &UserId| !apart.contains_key(user);
-            for user in speakers.chain(on.iter().copied()).filter(in_tiles) {
-                if picked.len() == MAX_CAMERAS {
-                    break;
-                }
-                if !picked.contains(&user) {
-                    picked.push(user);
-                }
-            }
-            tiles
-        }
-    };
+    }
+    let tiles = tiles.unwrap_or_else(|| TileSizes::all(SMALL));
+    let tiles = large
+        .into_iter()
+        .fold(tiles, |tiles, (user, size)| tiles.with(user, size));
     // In a window of its own, its tile isn't drawn: that window's size counts. One that is
     // enlarged too is received once, for the bigger of the two.
     let seen = (apart.iter()).filter_map(|(user, size)| Some((user, (*size)?)));
@@ -439,6 +459,22 @@ mod tests {
     }
 
     #[test]
+    fn the_enlarged_camera_comes_large_and_first_with_the_others_beside_it() {
+        let (me, people, seats) = cameras(MAX_CAMERAS + 2);
+        let last = people[MAX_CAMERAS + 1];
+        let view = CameraView::EnlargedBeside(last, BIG, TileSizes::all(TILE));
+        let speaking = &people[..MAX_CAMERAS];
+        let got = to_receive(&seats, me, view, &none(), speaking, |_| false);
+        assert_eq!(got.len(), MAX_CAMERAS);
+        assert_eq!(got[&last], BIG, "though all the others speak");
+        assert_eq!(got[&people[0]], TILE);
+        assert!(
+            !got.contains_key(&people[MAX_CAMERAS - 1]),
+            "no room for all"
+        );
+    }
+
+    #[test]
     fn a_camera_in_a_window_of_its_own_goes_on_while_the_main_window_draws_none() {
         let (me, ada, bob) = (UserId::new(), UserId::new(), UserId::new());
         let room = ChannelId::new();
@@ -583,6 +619,20 @@ mod tests {
         assert_eq!((got[&people[11]], got[&people[10]]), (TILE, TILE));
         assert!(got.contains_key(&people[6]), "then in the room's order");
         assert!(!got.contains_key(&people[7]), "the rest show their avatar");
+    }
+
+    #[test]
+    fn a_tile_you_see_comes_before_one_scrolled_out_of_sight() {
+        let (me, people, seats) = cameras(12);
+        let seen = [people[9], people[10], people[11]];
+        let tiles = TileSizes::all(TILE).seeing(seen);
+        let view = CameraView::EnlargedBeside(people[8], BIG, tiles);
+        // Someone out of sight speaks.
+        let got = to_receive(&seats, me, view, &none(), &[people[0]], |_| false);
+        assert_eq!(got.len(), MAX_CAMERAS, "the rest are there when you scroll");
+        for user in seen.iter().chain([&people[8], &people[0]]) {
+            assert!(got.contains_key(user));
+        }
     }
 
     #[test]

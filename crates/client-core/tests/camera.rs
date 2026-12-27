@@ -37,7 +37,7 @@ use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass, Present};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// The server forgets a camera when the app's connection to it drops, and takes out whoever
 /// goes on sending one it doesn't know of. So the app says that it's on while trying out a
 /// role, too.
@@ -564,6 +564,7 @@ async fn a_full_room_refuses_one_more_camera_before_anything_is_sent(pool: PgPoo
     join(&alice, room).await;
     join(&bob, room).await;
     alice.start_camera().await.unwrap();
+    assert!(shows_camera(&bob, room, env.s.alice, true).await);
 
     let refused = bob.start_camera().await;
     assert_eq!(refused, Err(CameraError::Full));

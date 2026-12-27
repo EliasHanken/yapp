@@ -96,6 +96,8 @@ pub(crate) struct InCall {
     pub press: MicrophonePress,
     pub screen: bool,
     pub terminal: bool,
+    /// Only that of a program.
+    pub sound: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +133,7 @@ impl InCall {
         let also = [
             (self.screen, "sharing your screen"),
             (self.terminal, "sharing your terminal"),
+            (self.sound, "sharing a sound"),
         ];
         let mut on = vec![microphone];
         on.extend(also.into_iter().filter(|(on, _)| *on).map(|(_, says)| says));
@@ -195,7 +198,8 @@ impl Shows {
     }
 }
 
-/// Said the first time the window goes, with your share if one goes on.
+/// Said the first time the window goes, with your share if one goes on. Sound shared alone ends
+/// with the window ([`PutAway::WindowClosed`]).
 fn still_here(call: Option<InCall>) -> Notice {
     let title = match call.is_some_and(|c| c.screen || c.terminal) {
         true => "YAPP keeps running, and you're still sharing",
@@ -502,13 +506,14 @@ impl Shell {
             (MicrophonePress::Mute, false) => Microphone::Open,
             _ => Microphone::Off,
         };
-        let [_, screen, terminal] = self.sending();
+        let [_, screen, terminal, sound] = self.sending();
         Some(InCall {
             channel,
             microphone,
             press,
             screen,
             terminal,
+            sound,
         })
     }
 

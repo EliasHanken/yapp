@@ -301,7 +301,7 @@ impl Shell {
             return;
         }
         self.read_thread_if_watching(cx);
-        let Some(channel) = self.channel.filter(|_| !self.channel_covered(cx)) else {
+        let Some(channel) = self.channel.filter(|_| !self.channel_covered()) else {
             return;
         };
         if self.kept_unread == Some(channel) {

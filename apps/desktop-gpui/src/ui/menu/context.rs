@@ -46,6 +46,8 @@ pub enum Opener {
 pub enum Edge {
     Left,
     Right,
+    /// The right one, over it instead of under it: for what lies at the window's bottom.
+    RightAbove,
 }
 
 /// The open menu: what it's for, how it was opened, and what had the keys before.
@@ -319,19 +321,23 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         let under = match edge {
             Edge::Left => Anchor::TopLeft,
             Edge::Right => Anchor::TopRight,
+            Edge::RightAbove => Anchor::BottomRight,
         };
         let (anchor, offset, at) = match from {
             Opener::Pointer(at) => (Anchor::TopLeft, point(px(0.0), px(0.0)), Some(at)),
-            Opener::Button | Opener::Keys => (under, point(px(0.0), px(4.0)), None),
+            Opener::Button | Opener::Keys => {
+                let apart = if edge == Edge::RightAbove { -4.0 } else { 4.0 };
+                (under, point(px(0.0), px(apart)), None)
+            }
         };
         let (drawn_at, drawn) = (self.drawn_at.clone(), self.drawn.clone());
         Some(
             match edge {
-                Edge::Left => div().left_0(),
-                Edge::Right => div().right_0(),
+                Edge::Left => div().left_0().top_full(),
+                Edge::Right => div().right_0().top_full(),
+                Edge::RightAbove => div().right_0().bottom_full(),
             }
             .absolute()
-            .top_full()
             .child(canvas(
                 move |bounds, _, _| {
                     drawn_at.set(Some(bounds.origin));

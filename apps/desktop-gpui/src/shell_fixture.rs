@@ -92,6 +92,13 @@ impl Opened<'_> {
         panic!("Tab never reached {label}, only {passed:?}");
     }
 
+    /// The keys go to the tile `id` of the call, as the arrows take them there: Tab goes to
+    /// its buttons from there.
+    pub fn keys_to_tile(&mut self, id: crate::stage::TileId) {
+        self.shell(|s, window, cx| s.keys_to_tile(id, window, cx));
+        self.cx.run_until_parked();
+    }
+
     /// Run the shell's jobs until `done` says so; whether it did.
     pub fn until(&mut self, mut done: impl FnMut(&mut Shell) -> bool) -> bool {
         let shell = self.shell.clone();

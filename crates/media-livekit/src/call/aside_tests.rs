@@ -255,6 +255,7 @@ impl Listener {
             deafened,
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
+            quieter_shares: false,
         });
     }
 
@@ -562,6 +563,7 @@ impl Scene {
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
+            quieter_shares: false,
         });
     }
 
@@ -832,6 +834,7 @@ async fn muted_you_can_talk_aside_and_are_muted_after() {
         deafened: false,
         noise_suppression: NoiseSuppression::Off,
         even_voices: false,
+        quieter_shares: false,
     });
     scene.choose(&["Bo"]).await;
     scene.is(AsideWay::Ready).await;

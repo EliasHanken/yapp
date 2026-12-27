@@ -262,6 +262,29 @@ fn what_held_you_back_holds_until_you_are_back_in_your_seat() {
     assert_eq!(night.voices.held_back(), None, "no restart: as ever");
 }
 
+/// The connection drops again before the server has said anything on it, and then it restarts:
+/// what it said last still holds.
+#[test]
+fn what_held_you_back_outlasts_a_connection_that_said_nothing() {
+    let why = HeldBack {
+        by: yapp_protocol::voice_host::HeldBackBy::Mute,
+        until: None,
+    };
+    let night = Night::before();
+    night.voices.set_held_back(night.room, Some(why));
+    assert_eq!(night.back_to("one"), AfterReady::AsBefore);
+    assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+    assert_eq!(night.voices.held_back(), Some(why));
+
+    // One that brought the seats said all there was: nothing holds you back any more.
+    let night = Night::before();
+    night.voices.set_held_back(night.room, Some(why));
+    night.back_to("one");
+    night.snapshot(true, true);
+    assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+    assert_eq!(night.voices.held_back(), None);
+}
+
 /// The others are waited for in the call they were in, and nowhere else.
 #[test]
 fn the_others_are_waited_for_only_where_they_were() {
@@ -288,6 +311,48 @@ fn the_others_are_waited_for_only_where_they_were() {
     let ticket = night.voices.begin_join(other);
     (night.voices).joined_room(night.me, other, vec![seat(night.me, other)], None, ticket);
     assert!(!coming(&night), "joined another");
+}
+
+/// Whoever watches through a restart says so once they're back. Until they had the time, that
+/// nobody is named says nothing, in whatever call and however you came there.
+#[test]
+fn who_watches_isnt_known_until_everyone_had_time_to_come_back() {
+    let start = Instant::now();
+    let after = |secs| start + Duration::from_secs(secs);
+    let back_in = |n: &Night, secs| n.voices.watchers_back_in(after(secs));
+    let ready = |n: &Night, run, secs| {
+        n.voices.forget();
+        n.voices.connected();
+        n.voices.server_run(Some(run), None, after(secs));
+    };
+    let new = || Night {
+        voices: Voices::default(),
+        me: UserId::new(),
+        room: ChannelId::new(),
+    };
+
+    // An app started just now can't tell how long the server has been up.
+    let night = new();
+    assert_eq!(back_in(&night, 0), None, "nothing was heard yet");
+    ready(&night, "one", 0);
+    assert!(back_in(&night, 0).is_some());
+    let moment = OTHERS_BACK_WITHIN.as_secs();
+    assert!(back_in(&night, moment + 1).is_some(), "time to say it");
+    assert_eq!(back_in(&night, 30), None);
+
+    // A break changes nothing; a restart does, and joining a call then doesn't end it.
+    ready(&night, "one", 40);
+    assert_eq!(back_in(&night, 40), None);
+    ready(&night, "two", 60);
+    night.snapshot(true, true);
+    night.voices.set_here(Some(ChannelId::new()));
+    assert!(back_in(&night, 61).is_some());
+    ready(&night, "two", 70);
+    assert!(
+        back_in(&night, 71).is_some(),
+        "from when it was first heard of"
+    );
+    assert_eq!(back_in(&night, 86), None);
 }
 
 /// A seat that comes after you left (you pressed twice, even) opens nothing.

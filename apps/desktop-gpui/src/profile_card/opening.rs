@@ -20,6 +20,7 @@ use super::model::{self, CardAction, Opener};
 use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
 use crate::avatar::BannerFile;
 use crate::calls::offers_call;
+use crate::double_click::On;
 use crate::popover::{ClosingPress, may_click, pressed_at};
 use crate::room_row::join_word;
 use crate::shell::Shell;
@@ -52,6 +53,11 @@ pub(crate) struct ProfileCards {
 }
 
 impl ProfileCards {
+    #[cfg(test)]
+    pub(crate) fn whose(&self) -> Option<yapp_domain::UserId> {
+        self.open.as_ref().map(|card| card.user.id)
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
     }
@@ -141,6 +147,25 @@ impl Shell {
         if let Some(at) = self.should_open_card(user.id, click, window, cx) {
             self.open_profile_card(user, opener, at, window, cx);
         }
+    }
+
+    /// `user` was clicked in a list of people: their card, and at a double-click your
+    /// messages with them in its place.
+    pub(crate) fn listed_person_clicked(
+        &mut self,
+        user: UserDto,
+        opener: Opener,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first = (self.first_click).doubled_by(click, On::Person(user.id), None);
+        if first.is_none() || user.id == self.client.user_id() {
+            return self.toggle_profile_card(user, opener, click, window, cx);
+        }
+        // The second press closed the card the first click opened: that's done with.
+        (self.profile_card.closed_by).closed_it(pressed_at(click), &user.id);
+        self.open_conversation_with(user.id, cx);
     }
 
     /// Where to open the card of `user` (a person, or an app's bot) that `click` asks

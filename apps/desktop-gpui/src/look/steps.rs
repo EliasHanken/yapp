@@ -16,9 +16,10 @@ pub(super) enum Step {
     Open(String),
     /// `call 9`, `call 4 cameras share weak`: a made-up call in the open voice room or
     /// conversation, of that many people with you; with every other camera on, with a
-    /// share of your own, with some whose connection isn't good, with the last of them
+    /// share of your own and its sound, with your terminal shared, with some whose connection isn't good, with the last of them
     /// talking aside to the one before, with the first one's tile popped out, folded,
-    /// and with you about to talk aside to the first two.
+    /// with you about to talk aside to the first two, with a screen of the first one, and
+    /// with two who watch that or yours, and with a sound alone that the first one or you share.
     Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
@@ -59,11 +60,22 @@ pub(super) struct MadeUpCall {
     pub people: usize,
     pub cameras: bool,
     pub share: bool,
+    /// It has a sound that goes along.
+    pub sound: bool,
+    pub terminal: bool,
     pub weak: bool,
     pub aside: bool,
     pub out: bool,
     pub folded: bool,
     pub chip: bool,
+    /// Two others watch what is shared.
+    pub watched: bool,
+    /// Someone else shares their screen.
+    pub theirs: bool,
+    /// The first one shares only a sound, which the next hears.
+    pub plays: bool,
+    /// And so do you, or alone.
+    pub yours_plays: bool,
 }
 
 /// More than a call holds.
@@ -160,7 +172,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, weak, aside, out, folded, chip: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -170,21 +182,33 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         people: people.ok_or_else(how)?,
         cameras: false,
         share: false,
+        sound: false,
+        terminal: false,
         weak: false,
         aside: false,
         out: false,
         folded: false,
         chip: false,
+        watched: false,
+        theirs: false,
+        plays: false,
+        yours_plays: false,
     };
     for word in words {
         match word {
             "cameras" => call.cameras = true,
             "share" => call.share = true,
+            "sound" => (call.share, call.sound) = (true, true),
+            "terminal" => call.terminal = true,
             "weak" => call.weak = true,
             "aside" => call.aside = true,
             "out" => call.out = true,
             "folded" => call.folded = true,
             "chip" => call.chip = true,
+            "watched" => call.watched = true,
+            "theirs" => call.theirs = true,
+            "plays" => call.plays = true,
+            "yours-plays" => call.yours_plays = true,
             _ => return Err(how()),
         }
     }

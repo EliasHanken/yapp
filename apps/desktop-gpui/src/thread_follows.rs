@@ -133,13 +133,24 @@ impl Shell {
         }
     }
 
+    /// Whether a thread is open where you see it: it has room beside or in place of the chat,
+    /// unless a page, a dialog or a picture alone covers it.
+    pub(crate) fn thread_in_sight(&self) -> bool {
+        let covered = self.page_open() || self.window_covered() || self.chat_unseen();
+        self.thread.is_some() && !covered
+    }
+
     /// Read the open thread up to its newest reply while you're looking at it: the
-    /// window in front and its replies scrolled to the bottom.
+    /// window in front, nothing over it and its replies scrolled to the bottom.
     pub(crate) fn read_thread_if_watching(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.thread.as_ref() else {
             return;
         };
-        if !self.window_active || self.fixture || !panel.list.state.is_following_tail() {
+        if !self.thread_in_sight()
+            || !self.window_active
+            || self.fixture
+            || !panel.list.state.is_following_tail()
+        {
             return;
         }
         let (client, channel, root) = (self.client.clone(), panel.channel, panel.root);

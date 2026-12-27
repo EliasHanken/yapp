@@ -8,11 +8,13 @@
 //! [`KeptInView`].
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, ElementId, FocusHandle, Global, IntoElement, ParentElement as _,
-    Pixels, Point, RenderOnce, ScrollHandle, Styled as _, Window, canvas, div, prelude::*, px,
+    Pixels, Point, RenderOnce, ScrollHandle, Styled as _, Window, canvas, div, point, prelude::*,
+    px,
 };
 
 /// How much is seen past the part.
@@ -116,6 +118,25 @@ pub(crate) fn follow(
     move |_, window, cx| {
         if let Some(part) = window.take_autoscroll() {
             bring_into_view(part, scroll.bounds(), &scroll, window, cx);
+        }
+    }
+}
+
+/// [`follow`], for a row that scrolls sideways.
+pub(crate) fn follow_sideways(
+    scroll: &ScrollHandle,
+) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+    let scroll = scroll.clone();
+    move |_, window, cx| {
+        let Some(part) = window.take_autoscroll() else {
+            return;
+        };
+        let area = scroll.bounds();
+        let (seen, part) = (area.left()..area.right(), part.left()..part.right());
+        if let Some(by) = into_view(part, seen) {
+            let offset = scroll.offset();
+            scroll.set_offset(point(offset.x + by, offset.y));
+            window.defer(cx, |window, _| window.refresh());
         }
     }
 }
@@ -244,18 +265,25 @@ fn bring_into_view(
     window: &Window,
     cx: &mut App,
 ) {
-    let (margin, mut offset) = (px(MARGIN), scroll.offset());
-    let (over, under) = (
-        area.top() + margin - part.top(),
-        part.bottom() + margin - area.bottom(),
-    );
-    if over > px(0.0) {
-        offset.y += over;
-    } else if under > px(0.0) {
-        offset.y -= under.min(-over);
-    } else {
-        return;
+    let (seen, part) = (area.top()..area.bottom(), part.top()..part.bottom());
+    if let Some(by) = into_view(part, seen) {
+        let offset = scroll.offset();
+        scroll.set_offset(point(offset.x, offset.y + by));
+        window.defer(cx, |window, _| window.refresh());
     }
-    scroll.set_offset(offset);
-    window.defer(cx, |window, _| window.refresh());
+}
+
+/// How far to move `part` so that it's `seen` with some room round it, its start first if
+/// it's longer than that; `None` if it is.
+fn into_view(part: Range<Pixels>, seen: Range<Pixels>) -> Option<Pixels> {
+    let margin = px(MARGIN);
+    let before = seen.start + margin - part.start;
+    let past = part.end + margin - seen.end;
+    if before > px(0.0) {
+        Some(before)
+    } else if past > px(0.0) {
+        Some(-past.min(-before))
+    } else {
+        None
+    }
 }

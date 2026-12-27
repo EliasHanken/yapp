@@ -34,7 +34,7 @@ use yapp_terminal::local::{App, Listener, Tell, Told, Why};
 use yapp_terminal::wire::{Look, Row, Run, Update};
 use yapp_terminal::{State, View};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// Longer than anything takes here that would come.
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -420,6 +420,17 @@ impl World {
         .await
     }
 
+    /// Alice's own terminal is on her screen like that.
+    async fn alice_sees(&self, text: &str) -> bool {
+        let me = self.env.s.alice;
+        eventually(T, || async {
+            let first = |view: &View| view.screen().first().map(Row::text);
+            self.alice.with_terminal(me, first).flatten().as_deref() == Some(text)
+                && self.alice.terminal_watch(me) == Some(TerminalWatch::Live)
+        })
+        .await
+    }
+
     /// Alice's app says so of her terminal.
     async fn is(&self, state: YourTerminal) {
         is_for(&self.alice, state).await;
@@ -535,6 +546,43 @@ async fn a_terminal_is_seen_after_a_yes_by_whoever_watches_until_the_stop(pool: 
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_own_terminal_is_shown_to_you_as_it_goes_out_until_the_stop(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let me = w.env.s.alice;
+    let mut helper = Helper::offered_to(&w.alice).await;
+    helper.hears(Tell::Welcome).await;
+    w.is(YourTerminal::Asking).await;
+    assert_eq!(w.alice.terminal_watch(me), None, "before the yes");
+
+    w.alice.share_terminal();
+    helper.hears(Tell::Share).await;
+    helper.shows("$ ls", Told::Update);
+    assert!(w.alice_sees("$ ls").await, "with nobody watching too");
+    assert_eq!(w.room.sent(), [], "and it goes to nobody for that");
+    assert!(w.alice.watched_terminals().is_empty(), "it isn't watched");
+
+    w.watched(&mut helper, "$ ls").await;
+    helper.changes("$ ls -la");
+    assert!(w.bob_sees("$ ls -la").await);
+    assert!(w.alice_sees("$ ls -la").await);
+    let screen = |c: &ClientHandle| c.with_terminal(me, |view| view.screen().to_vec());
+    assert_eq!(screen(&w.alice), screen(&w.bob), "just what he sees");
+
+    // One goes missing between her terminal and her app.
+    helper.n += 1;
+    helper.changes("$ ls -lah");
+    helper.hears(Tell::Fresh).await;
+    helper.shows("$ ls -lah", Told::Fresh);
+    assert!(w.alice_sees("$ ls -lah").await);
+
+    w.alice.stop_terminal();
+    w.is(YourTerminal::Stopped(TerminalStop::You)).await;
+    assert_eq!(w.alice.terminal_watch(me), None);
+    assert!(screen(&w.alice).is_none(), "nothing of it is kept");
+    w.env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_no_and_a_shell_that_ends_before_the_answer_share_nothing(pool: PgPool) {
     let mut w = World::new(pool).await;
     let helper = Helper::offered_to(&w.alice).await;
@@ -574,6 +622,24 @@ async fn a_shell_that_ends_and_leaving_the_call_end_the_share(pool: PgPool) {
     w.is(YourTerminal::Stopped(TerminalStop::Left)).await;
     w.bob_has_nothing().await;
     helper.is_hung_up_on().await;
+    w.env.stop_server().await;
+}
+
+/// Out and in again so fast that nothing saw it: he hasn't opened it in this stay.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_terminal_watched_before_you_left_isnt_open_when_youre_back(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("$ top").await;
+    w.watched(&mut helper, "$ top").await;
+    let seats = w.bob.voice_in(w.lounge);
+    // Nothing else runs between the two.
+    w.bob
+        .pretend_in_voice(yapp_domain::ChannelId::new(), vec![]);
+    w.bob.pretend_in_voice(w.lounge, seats);
+    let nobody = yapp_protocol::company::VoiceCompanyDto::none(w.lounge);
+    w.bob.pretend_company(nobody);
+    w.bob_has_nothing().await;
+    assert!(w.shown_to_bob());
     w.env.stop_server().await;
 }
 
@@ -974,6 +1040,9 @@ async fn nothing_leaves_without_the_server_while_screens_are_cleared(pool: PgPoo
 async fn a_packet_counts_only_for_the_share_on_the_seat(pool: PgPool) {
     let mut w = World::new(pool).await;
     let alice = w.env.s.alice;
+    // Whatever was to follow on his coming in has come.
+    assert!(eventually(T, || async { w.bob.company_known() }).await);
+    tokio::time::sleep(QUIET).await;
     // Bob's app hasn't let go yet of one that is over.
     w.bob.pretend_terminal(alice, screen(1, "one"));
     let from = alice.to_string();

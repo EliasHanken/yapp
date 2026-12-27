@@ -274,24 +274,20 @@ impl ActivityPage {
         cx.notify();
     }
 
-    fn time_passed(&mut self, cx: &mut Context<Self>) {
-        self.board.reword_events();
-        cx.notify();
-    }
-
     /// The way into the voice channel of the event `row` is about, while there is one.
-    fn way_in(&self, row: &InboxRow) -> Option<WayIn> {
+    fn way_in(&self, row: &InboxRow, now: OffsetDateTime) -> Option<WayIn> {
         match &row.about {
             InboxAbout::Event { event, .. } => {
                 let event = self.client.event_shown(event);
-                way_in(&event, OffsetDateTime::now_utc(), &self.client)
+                way_in(&event, now, &self.client)
             }
             _ => None,
         }
     }
 
     fn join(&mut self, key: InboxKey, cx: &mut Context<Self>) {
-        if let Some(way) = self.board.row(key).and_then(|l| self.way_in(&l.row)) {
+        let now = OffsetDateTime::now_utc();
+        if let Some(way) = (self.board.row(key)).and_then(|l| self.way_in(&l.row, now)) {
             cx.emit(ActivityEvent::Join(way.room));
         }
     }
@@ -483,6 +479,10 @@ impl ActivityPage {
             .flex()
             .items_center()
             .gap(Theme::space(3));
+        // One moment for all it says, and for when that changes: were it on by the time that's
+        // asked, "Coming up" would stay until it's over.
+        let clock = OffsetDateTime::now_utc();
+        self.board.drawn(key, clock);
         let Some(listed) = self.board.row(key) else {
             return row
                 .aria_label(GONE)
@@ -523,10 +523,10 @@ impl ActivityPage {
                 }))
         });
         if let InboxAbout::Event { event, .. } = &listed.row.about {
-            let at = (OffsetDateTime::now_utc(), &self.tz);
-            (self.next_look).after(event, at, Self::time_passed, cx);
+            let at = (clock, &self.tz);
+            (self.next_look).after(event, at, |_: &mut Self, cx| cx.notify(), cx);
         }
-        let join = self.way_in(&listed.row).map(|way| {
+        let join = self.way_in(&listed.row, clock).map(|way| {
             let name = format!("{}: {}", way.word, listed.words.title);
             let button = button::secondary_button(("activity-join", ix), way.word, &t)
                 .flex_none()

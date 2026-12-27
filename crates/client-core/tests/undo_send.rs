@@ -17,7 +17,7 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{ChannelDto, UserDto, WorkspaceDto};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 
 async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) {
     let dir = tempfile::tempdir().unwrap();

@@ -50,6 +50,11 @@ static PICKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)
 /// don't fall between the steps of the other.
 pub(crate) static PLAYOUT: Mutex<()> = Mutex::new(());
 
+/// What the device is called that carries the sound of a program you share on macOS
+/// (`crate::capture`'s `mac_programs`). Only this app sees it, but there it's among the
+/// microphones: it's left out of the lists by this name.
+pub(crate) const CARRIES_A_PROGRAM: &str = "YAPP: the sound of a program";
+
 /// How often a call lists the devices to notice one plugged in or out. A listing took
 /// 5.8 ms on the reference Mac (median of 50; 2 microphones and 5 outputs; the ignored
 /// `listing_cost` test below), on a blocking thread and libwebrtc's worker thread: every
@@ -239,13 +244,14 @@ fn pick(device: Option<&ChosenDevice>, listed: &[(String, String)], picked_befor
 }
 
 /// The SDK's list made ours, each with its position in the SDK's list: without the
-/// system-default stand-in, and with the device it stands for marked as the default.
+/// system-default stand-in, the device it stands for marked as the default, and without the one
+/// that [`CARRIES_A_PROGRAM`].
 fn tidy(listed: &[(String, String)]) -> Vec<(usize, AudioDevice)> {
     let default = listed.iter().find_map(|(id, name)| stands_for(id, name));
     listed
         .iter()
         .enumerate()
-        .filter(|(_, (id, name))| stands_for(id, name).is_none())
+        .filter(|(_, (id, name))| stands_for(id, name).is_none() && name != CARRIES_A_PROGRAM)
         .map(|(i, (id, name))| {
             let device = AudioDevice {
                 is_default: default == Some(name.as_str()),
@@ -319,6 +325,20 @@ mod tests {
 
     fn ours(entries: &[(&str, &str)]) -> Vec<AudioDevice> {
         tidy(&raw(entries)).into_iter().map(|(_, d)| d).collect()
+    }
+
+    /// Else it would come up as a microphone while you share a program's sound.
+    #[test]
+    fn the_device_that_carries_a_programs_sound_is_no_microphone() {
+        let listed = [
+            ("default", "default (Desk)"),
+            ("7", CARRIES_A_PROGRAM),
+            ("9", "Desk"),
+        ];
+        let devices = ours(&listed);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Desk");
+        assert_eq!(tidy(&raw(&listed))[0].0, 2, "where the SDK has it");
     }
 
     fn chosen(id: &str, name: &str) -> ChosenDevice {

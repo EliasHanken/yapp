@@ -267,7 +267,7 @@ impl Shell {
             let right = right.map(|end| bold(written(end, short)) + TO_ENDS + 2.0);
             (left.fold(LEFT, f32::max), right.fold(RIGHT, f32::max))
         };
-        let page = self.page_room(window);
+        let page = self.page_room();
         let (left, right) = beside(false);
         let short = left + right > page / 2.0;
         let (left, right) = if short { beside(true) } else { (left, right) };

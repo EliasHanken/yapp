@@ -788,6 +788,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
             crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             crate::call::aside::known(sh, ready.features.iter().any(|f| f == VOICE_ASIDE));
+            crate::call::company::connected(sh, |feature| {
+                ready.features.iter().any(|f| f == feature)
+            });
             // And passkeys: one added meanwhile is told.
             crate::passkeys::connected(sh, ready.features.iter().any(|f| f == PASSKEYS));
             let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
@@ -1296,6 +1299,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, watchers.iter().copied());
             crate::call::terminals::listed(sh, id, watchers, fresh);
         }
+        ServerFrame::VoiceCompany(now) => crate::call::company::received(sh, now),
         ServerFrame::TerminalUnwatched { id, .. } => crate::call::terminals::unwatched(sh, id),
     }
     None

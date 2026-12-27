@@ -5,6 +5,7 @@
 pub fn scope_meaning(scope: &str) -> &str {
     match scope {
         "commands" => "Add slash commands, and answer them and its buttons",
+        "games" => "Run its game's program, and hear what people do in that game",
         "members:read" => "See who's in the workspace",
         "messages:read" => "Read messages in the channels it can see",
         "messages:write" => "Post messages, and edit and delete its own",
@@ -39,6 +40,7 @@ pub fn reads(scopes: &[String]) -> Vec<&'static str> {
             "commands",
             "what's typed into its commands, and who presses its buttons",
         ),
+        ("games", "what people do in its game, without their names"),
     ];
     let reads = reads.into_iter().filter(|(scope, _)| has(scope));
     let presses = presses.then_some("who presses its buttons");
@@ -83,6 +85,10 @@ mod tests {
         let all = scopes(&["commands", "members:read", "messages:read"]);
         assert_eq!(reads(&all).len(), 3);
         assert_eq!(cannot(&all), ["listen in on calls"]);
+        assert_eq!(
+            reads(&scopes(&["games"])),
+            ["what people do in its game, without their names"]
+        );
         assert!(reads(&[]).is_empty());
         assert_eq!(reads(&scopes(&["widgets"])), ["who presses its buttons"]);
     }

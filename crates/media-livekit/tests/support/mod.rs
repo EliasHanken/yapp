@@ -22,7 +22,7 @@ use url::Url;
 use yapp_client_core::call::{CallState, NoiseSuppression};
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
-use yapp_media_livekit::capture::ScreenSource;
+use yapp_media_livekit::capture::{ScreenSource, TestScreens};
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE, Say};
 use yapp_protocol::version::VOICE_ASIDE;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
@@ -369,6 +369,38 @@ impl Stack {
         let client = ClientHandle::login(config, name, PW, None).await.unwrap();
         client.set_noise_suppression(noise);
         assert!(eventually(|| async { client.connection() == ConnectionState::Online }).await);
+        Person {
+            name,
+            id,
+            hz,
+            client,
+            ear,
+        }
+    }
+
+    /// Signs `name` in on a device that says nothing, can share what is drawn
+    /// ([`TestScreens`]), and gives `share_ear` what it plays of others' shares.
+    pub async fn sign_in_listening(
+        &self,
+        name: &'static str,
+        share_ear: yapp_media_livekit::Hear,
+    ) -> Person {
+        let id = self.member(name).await;
+        let ear = Ear::new();
+        let engine = LiveKitEngine::headless(Headless {
+            say: Arc::new(|_, samples| samples.fill(0)),
+            hear: Some(ear.hear()),
+            pace: Pace::Live,
+        })
+        .with_screens(Arc::new(TestScreens::default()))
+        .with_share_ear(share_ear);
+        let config = ClientConfig {
+            call_engine: Some(Arc::new(engine)),
+            ..ClientConfig::new(self.origin.clone(), self.device(name))
+        };
+        let client = ClientHandle::login(config, name, PW, None).await.unwrap();
+        assert!(eventually(|| async { client.connection() == ConnectionState::Online }).await);
+        let hz = 0.0;
         Person {
             name,
             id,
