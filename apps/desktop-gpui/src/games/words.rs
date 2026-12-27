@@ -46,8 +46,12 @@ pub(super) struct Line {
     /// Everyone but you, the first to start first.
     pub others: Vec<Player>,
     pub yours: Option<Yours>,
+    /// Yours can't talk to the others': too many games go on at the server.
+    pub no_room: bool,
     pub joining: Joining,
 }
+
+const NO_ROOM: &str = "Too many games are going on. YAPP tries again soon";
 
 /// What can be pressed for a game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +147,9 @@ impl Line {
     /// The second line.
     pub fn under(&self) -> Option<String> {
         match (self.yours, &self.joining) {
+            (Some(Yours::Open | Yours::PoppedOut | Yours::PutAway), _) if self.no_room => {
+                Some(NO_ROOM.to_owned())
+            }
             (Some(Yours::Open | Yours::PoppedOut), _) => Some("In its own window".to_owned()),
             (Some(Yours::PutAway), _) => Some("Put away".to_owned()),
             (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => None,
@@ -169,6 +176,9 @@ impl Line {
     pub fn in_list(&self) -> String {
         match (self.yours, &self.joining) {
             (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => self.words(),
+            (Some(Yours::Open | Yours::PoppedOut | Yours::PutAway), _) if self.no_room => {
+                format!("{} · {NO_ROOM}", self.who_plays())
+            }
             (_, Joining::Cannot(Some(why))) => format!("{} · {why}", self.who_plays()),
             _ => self.who_plays(),
         }
@@ -261,6 +271,7 @@ mod tests {
             name: name.to_owned(),
             others: others.iter().map(player).collect(),
             yours,
+            no_room: false,
             joining: Joining::Can,
         }
     }
@@ -343,6 +354,18 @@ mod tests {
             &["Play here"],
         );
         assert_eq!(wide(&[there]), said);
+    }
+
+    #[test]
+    fn no_room_at_the_server_is_said_of_the_game_you_play() {
+        let mut yours = line("Lantern", &["Bo"], Some(Yours::Open));
+        yours.no_room = true;
+        let said = "Too many games are going on. YAPP tries again soon";
+        assert_eq!(yours.under().as_deref(), Some(said));
+        let list = format!("You and Bo are playing · {said}");
+        assert_eq!(yours.in_list(), list, "where the row has no room for it");
+        yours.yours = None;
+        assert_eq!(yours.under(), None);
     }
 
     #[test]

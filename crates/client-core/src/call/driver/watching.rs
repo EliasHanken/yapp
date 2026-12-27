@@ -18,10 +18,11 @@ use super::{Announcer, Answer, BoxFuture, Outcome, answer_of, company};
 use crate::call::share::Watching;
 use crate::engine::Shared;
 
-/// What the server is told of the shares in one call.
+/// What the server is told of the shares in one stay in a call ([`crate::voice::Voices::stay`]):
+/// it forgets that with your seat, so in the next it's told anew, also in the same room.
 #[derive(Default)]
 pub(super) struct Telling {
-    room: Option<ChannelId>,
+    stay: u64,
     shares: HashMap<UserId, Told>,
 }
 
@@ -31,23 +32,25 @@ struct Told {
     announcer: Announcer<bool>,
     /// What is on its way: about the share that began then.
     sending: Option<(Option<OffsetDateTime>, BoxFuture<'static, Answer>)>,
-    /// The share it accepted you for, by when that began.
+    /// The share it was last asked to name you for, by when that began.
+    asked: Option<OffsetDateTime>,
+    /// The share it accepted you for, likewise.
     accepted: Option<OffsetDateTime>,
 }
 
 impl Telling {
     /// Say what differs between the shares you `watch` and what the server says you do, in
-    /// `room` with `people` in it.
+    /// `room` with `people` in it, in this `stay`.
     pub(super) fn follow(
         &mut self,
         sh: &Arc<Shared>,
-        room: Option<ChannelId>,
+        (room, stay): (Option<ChannelId>, u64),
         people: &[VoiceStateDto],
         watch: &Watching,
     ) {
         // It ends with your seat, and the server knows.
-        if self.room != room || !sh.calls.company.server_has() {
-            self.room = room;
+        if self.stay != stay || !sh.calls.company.server_has() {
+            self.stay = stay;
             self.shares.clear();
         }
         let Some(room) = room.filter(|_| sh.calls.company.server_has()) else {
@@ -70,6 +73,9 @@ impl Telling {
                 continue;
             }
             let told = self.shares.entry(user).or_default();
+            // Named for what wasn't asked in this stay, you aren't yet for this.
+            let asked = told.asked.is_some() && told.asked == since;
+            let server = server.map(|named| named && (asked || !want));
             if let Some(want) = told.announcer.next(want, server, Instant::now()) {
                 let sh = sh.clone();
                 let req = WatchRequest {
@@ -82,7 +88,8 @@ impl Telling {
                         false => sh.api.unwatch_share(&req).await,
                     })
                 };
-                told.sending = Some((since.filter(|_| want), Box::pin(say)));
+                told.asked = since.filter(|_| want);
+                told.sending = Some((told.asked, Box::pin(say)));
             }
             match want {
                 // It says so itself, though its answer may have been lost.
@@ -95,6 +102,10 @@ impl Telling {
                 self.shares.remove(&user);
             }
         }
+    }
+
+    pub(super) fn stay(&self) -> u64 {
+        self.stay
     }
 
     /// Whether the server knows that you watch the share `user` began at `since`, or can't be

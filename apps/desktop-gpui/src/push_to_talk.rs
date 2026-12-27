@@ -2,10 +2,14 @@
 //! this device, holding the chosen key opens the microphone, and the key doesn't type.
 //! A global key (working while another app is in front) needs OS permissions and comes
 //! later. The key is stored as GPUI's key name, without modifiers.
+//!
+//! Once its release may go unheard, it counts as let go: as ⌘ goes down
+//! ([`Shell::modifiers_changed`]), and as the window is left, put away or closed.
 
-use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke};
+use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers};
 use yapp_client_core::{ClientHandle, VoiceInput};
 
+use crate::aside::keeps_its_name;
 use crate::shell::{ModalKind, Shell};
 
 /// A key's name for people: letters upper case, named keys capitalized.
@@ -46,6 +50,7 @@ impl Shell {
         }
         if talking_applies(&self.client) && is_talk_key(&self.client, &ev.keystroke) {
             self.client.set_talking(true);
+            self.modifiers_heard = ev.keystroke.modifiers;
             cx.stop_propagation();
             cx.notify();
         }
@@ -59,14 +64,35 @@ impl Shell {
         }
     }
 
-    /// The window went to the background: its key-up may never come.
+    /// Whether a key that's held is let go of, now that `now` are down. macOS says nothing of
+    /// a key that comes up while ⌘ is down, and with another modifier some come up under
+    /// another name, "Å" for "å". A key that is still down after all is repeated, and holds
+    /// again.
+    pub(crate) fn modifiers_changed(&mut self, now: Modifiers, cx: &mut Context<Self>) {
+        // GPUI on macOS leaves out a change to what it believes is down already, such as ⌘
+        // after ⌘Tab. The next one then tells of nothing new.
+        let before = std::mem::replace(&mut self.modifiers_heard, now);
+        let unheard = now.platform || cfg!(target_os = "macos") && before == now;
+        let key = self.client.push_to_talk_key();
+        if unheard || !key.is_some_and(|key| keeps_its_name(&key)) {
+            self.let_go_of_talk_key();
+        }
+        if unheard {
+            self.let_go_of_aside_key(cx);
+        }
+    }
+
+    /// Its key-up may never come: the window went to the background, say.
     pub(crate) fn let_go_of_talk_key(&mut self) {
         self.client.set_talking(false);
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod names {
     use super::*;
 
     #[test]

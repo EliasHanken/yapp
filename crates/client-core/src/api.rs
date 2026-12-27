@@ -550,7 +550,16 @@ impl Api {
     }
 
     pub(crate) fn gateway_url(&self) -> Url {
-        let mut u = join(&self.base, "/v1/gateway");
+        self.socket_url("/v1/gateway")
+    }
+
+    /// Where a game's page talks to the others at its table.
+    pub(crate) fn table_url(&self) -> Url {
+        self.socket_url("/v1/games/table")
+    }
+
+    fn socket_url(&self, path: &str) -> Url {
+        let mut u = join(&self.base, path);
         // http → ws and https → wss are permitted special-scheme changes.
         let scheme = if self.base.scheme() == "https" {
             "wss"

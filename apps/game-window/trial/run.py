@@ -878,7 +878,8 @@ class Trial:
             window.tell("hear " + json.dumps({kind: {"from": who, "m": m}}, separators=(",", ":")))
 
         def said(window):
-            return [json.loads(line) for line in window.all("talk")]
+            # That a page listens is told the app too, and is no word of the page's.
+            return [json.loads(line) for line in window.all("talk") if line != '"listens"']
 
         berries = "bl\u00e5b\u00e6r \u2028 \U0001fad0 ' \" \\ </script>"
         with self.window("talk") as window:
@@ -891,7 +892,7 @@ class Trial:
             time.sleep(1)
             early, counts = window.value("state()"), window.ask("talked")
             self.check("what it says at once arrives, as it said it", window.all("talk") == ['{"say":{"to":"program","m":{"hello":"first"}}}'], window.lines)
-            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "now", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
+            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
             self.check("before it listens it hears nothing, and all of it waits", waits, (early, counts))
             time.sleep(max(0, 6 - early["since"] / 1000) if isinstance(early, dict) else 6)
             late, counts = window.value("state()"), window.ask("talked")
@@ -906,7 +907,13 @@ class Trial:
                      {"say": {"to": "lead", "m": None}}, {"now": {"m": {"x": 1.5}}}]
             now = window.value("state()")
             self.check("then it hears at once, and says to whom it likes", said(window)[1:] == right and isinstance(now, dict) and now["heard"][-1][:2] == [None, 9], (window.all("talk"), now))
-            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
+            two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": berries}]
+            window.tell("hear " + json.dumps({"here": {"me": 2, "lead": 1, "people": two}}, separators=(",", ":"), ensure_ascii=False))
+            time.sleep(0.5)
+            here = window.value("JSON.stringify([yapp.me, yapp.lead, yapp.people])")
+            now = window.value("state()")
+            self.check("it knows who is there, by seat and name", here == [two[1], 1, two] and isinstance(now, dict) and now["heard"][-1][:2] == [{"here": {"me": two[1], "lead": 1, "people": two}}, "yapp"], (here, now))
+            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"here":{"me":1,"lead":1,"people":[{"seat":1,"name":"Ada","id":7}]}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
                         'hear "afresh"', "hear", 'hear {"shout":{"from":"program","m":1}}'):
                 window.tell(odd)
             time.sleep(0.5)

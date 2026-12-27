@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use reqwest::Method;
 use time::OffsetDateTime;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
-use yapp_domain::{ChannelId, ChannelUse, GameId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, ChannelUse, GameId, GameTableId, UserId, WorkspaceId};
 use yapp_protocol::game_seats::{
     GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TakeGameSeatRequest,
 };
@@ -97,6 +97,15 @@ enum Seat {
     Unclear,
 }
 
+/// The table this device's seat is at: where the page of `game` may talk ([`super::table`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Seated {
+    pub(super) game: GameId,
+    pub(super) table: GameTableId,
+    /// Which answer of the server's says so: a later one can let in who was turned away before.
+    answer: u64,
+}
+
 /// All that [`ask`] looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Situation {
@@ -131,6 +140,7 @@ fn ask(now: Situation) -> Option<Ask> {
 pub(crate) struct Seats {
     state: Mutex<State>,
     wake: Notify,
+    seated: watch::Sender<Option<Seated>>,
 }
 
 #[derive(Default)]
@@ -161,6 +171,10 @@ struct State {
     overtaken: u32,
     /// A seat of yours was heard of while something was being asked.
     heard_meanwhile: bool,
+    /// What the last answer that gave this device a seat said of its table, and where the seat
+    /// was. How many such answers there were.
+    table: Option<(GamePlace, Seated)>,
+    answers: u64,
 }
 
 impl State {
@@ -172,6 +186,14 @@ impl State {
             connected: self.connected,
             seat: self.seat,
         }
+    }
+
+    /// The table this device sits at, for as long as it's seen playing there. While the
+    /// gateway's line is down too: the server holds the seat for a moment, and ends the table's
+    /// line itself when it doesn't any more.
+    fn seated(&self) -> Option<Seated> {
+        let (place, seated) = self.table?;
+        (self.shown == Some(place) && self.seat != Seat::None).then_some(seated)
     }
 
     /// Where you want to be seen playing from now on.
@@ -278,6 +300,16 @@ impl State {
                 (self.unanswered, self.overtaken) = (0, 0);
                 self.seat = Seat::Here(place);
                 self.taken = Some(seat.since);
+                self.answers += 1;
+                self.table = seat.table.map(|table| {
+                    let (game, answer) = (place.game, self.answers);
+                    let seated = Seated {
+                        game,
+                        table,
+                        answer,
+                    };
+                    (place, seated)
+                });
                 // While this was on its way another device sat down, or it ended again.
                 let newer = (self.all.get(&me)).is_some_and(|s| s.since > seat.since);
                 if newer || self.ended == Some(seat.since) {
@@ -412,7 +444,20 @@ impl Seats {
 
     /// Something [`ask`] looks at changed.
     pub(crate) fn look_again(&self) {
+        {
+            let state = self.lock();
+            let now = state.seated();
+            self.seated.send_if_modified(|seated| {
+                let before = std::mem::replace(seated, now);
+                before != now
+            });
+        }
         self.wake.notify_one();
+    }
+
+    /// Which table this device sits at, from now on.
+    pub(super) fn seated(&self) -> watch::Receiver<Option<Seated>> {
+        self.seated.subscribe()
     }
 
     /// The server said whether it has it, on connecting.
@@ -541,6 +586,7 @@ async fn step(sh: &Shared) {
             let req = TakeGameSeatRequest {
                 channel_id: place.channel,
                 game_id: place.game,
+                table: None,
             };
             let answer = sh.api.ask_json(Method::PUT, SEAT, &req).await;
             let answer = answer.map(|r: GameSeatResponse| r.seat);

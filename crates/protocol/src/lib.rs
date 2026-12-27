@@ -31,6 +31,7 @@ pub mod forum;
 pub mod forward;
 pub mod friends;
 pub mod game_seats;
+pub mod game_tables;
 pub mod games;
 pub mod gateway;
 pub mod http;

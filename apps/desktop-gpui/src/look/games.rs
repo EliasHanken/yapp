@@ -61,6 +61,7 @@ pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<
                     kind: game.kind,
                 },
                 since: OffsetDateTime::now_utc() + time::Duration::seconds(seats.len() as i64),
+                table: None,
             });
         }
     }

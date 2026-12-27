@@ -256,6 +256,11 @@ pub const GAMES: &str = "games.v1";
 /// connections that name this.
 pub const GAMES_TOGETHER: &str = "games.together.v1";
 
+/// Tables of games ([`crate::game_tables`]): `GET /v1/games/table`, and `table` in
+/// [`crate::game_seats`]. An app that doesn't name it, and one at an older server, plays and is
+/// seen playing as before, and its games talk to nobody.
+pub const GAMES_TABLE: &str = "games.table.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -428,6 +433,7 @@ pub const FEATURES: &[&str] = &[
     PANELS_2,
     VOICE_COMPANY,
     VOICE_LISTEN,
+    GAMES_TABLE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

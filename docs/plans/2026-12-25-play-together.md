@@ -24,9 +24,9 @@ have tables (below).
 |---|---|---|
 | `places` | on `SeatGameDto` | Passes over it, as over any new field |
 | `part` (play, watch), `away` | on `GameSeatDto` | Watchers are sent only to apps that name `games.places.v1`, so nobody looks as if they play |
-| `table`, an id: two pairs at Pong in one channel | on `GameSeatDto` | Still one line with all four, which is true |
+| `table`, an id: two pairs at Pong in one channel (**built**, #697, with `table` in the request: `new`, or one's id) | on `GameSeatDto` | Still one line with all four, which is true |
 | `kind = "box"` | `GameKind::Unknown` today | Shows the row, with "Update YAPP to play it" |
-| The way to the table | A new field in the answer to sitting down | Never asked for |
+| The way to the table (**built**, #697) | No field: `GET /v1/games/table`, with the `table` of the seat | Never asked for |
 
 ### The wire: `games.together.v1`
 

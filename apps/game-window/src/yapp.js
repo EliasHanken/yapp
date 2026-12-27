@@ -12,6 +12,8 @@
   // What arrives before the page listens. The window holds nearly all of it back itself; this
   // is for what was already on its way. More than a megabyte is let go, and the page is told.
   let early = [], room = 1 << 20, missed = false;
+  // Who is at the table, as last heard. Nobody, while there's none.
+  let me = null, lead = null, people = [];
 
   const give = (m, from) => {
     for (const ear of ears) {
@@ -24,6 +26,11 @@
       // Something that was meant for this page is gone. It hears so, and comes in afresh.
       give({ missed: true }, "yapp");
       return post("afresh");
+    }
+    if (heard.here) {
+      ({ lead, people } = heard.here);
+      me = people.find((one) => one.seat === heard.here.me) ?? null;
+      return give({ here: { me, lead, people } }, "yapp");
     }
     const { from, m } = heard.say ?? heard.now;
     give(m, from === "program" ? from : from.seat);
@@ -39,12 +46,22 @@
 
   Object.defineProperty(window, "__yapp", { value: (text) => { arrives(String(text)); } });
   Object.defineProperty(window, "yapp", { value: Object.freeze({
-    // Arrives, in order. `to`: "all" at the table, "program", "lead", or a seat's number.
+    // You, as {seat, name}, and `null` while you're at no table: what's said then goes nowhere.
+    // Then everybody there with you among them, and the seat of whoever leads. Each time they
+    // change an ear hears {here: {me, lead, people}} from "yapp".
+    get me() { return me; },
+    get people() { return people; },
+    get lead() { return lead; },
+    // Arrives, in order. `to`: "all" the others, "program", "lead" (you too, if you do), or a
+    // seat's number. A leader can go at any moment, and what was on its way to them is lost: if
+    // `lead` changes before you heard an answer, say it again. So every page should know enough
+    // of the game to lead it.
     say: (m, to = "all") => post({ say: { to: typeof to === "number" ? { seat: to } : to, m } }),
     // Only the newest counts: where I stand now.
     now: (m) => post({ now: { m } }),
     // `ear(message, from)`: from a seat's number, "program", or "yapp" for a word of YAPP's own.
-    // What came before the first `hear` waited, and comes first.
+    // What came before the first `hear` waited, and comes first. {missed: true} from "yapp":
+    // something is lost, so ask whoever leads how things are.
     hear: (ear) => {
       if (typeof ear !== "function") throw new TypeError("yapp.hear takes a function");
       ears.push(ear);

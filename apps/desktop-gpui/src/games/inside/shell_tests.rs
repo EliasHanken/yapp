@@ -73,6 +73,7 @@ impl Table<'_> {
                 kind: self.game.kind,
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
+            table: None,
         };
         self.o
             .shell(move |s, _, _| s.client.pretend_game_joined(seat));

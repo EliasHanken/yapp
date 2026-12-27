@@ -81,7 +81,9 @@ pub async fn sit(
     require(features.games_together)?;
     let Json(req) = body.map_err(json_error)?;
     let (user, device) = (session.user.id, session.session_id);
-    let seat = to_the_end(async move { seats::sit(&state, user, device, turn, req).await }).await?;
+    let tables = features.games_table;
+    let sitting = async move { seats::sit(&state, user, device, turn, req, tables).await };
+    let seat = to_the_end(sitting).await?;
     Ok(Json(GameSeatResponse { seat }))
 }
 
