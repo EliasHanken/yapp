@@ -352,6 +352,19 @@ impl Tables {
         }
     }
 
+    /// Something may go at `until`: have whoever keeps going look then, if they'd sleep for longer.
+    fn look_at(self: &Arc<Self>, until: Instant) {
+        let mut turns = lock(&self.turns);
+        match turns.sleeps_until {
+            Some(sleeps) if sleeps <= until + A_LITTLE => return,
+            Some(_) => self.sooner.notify_one(),
+            None => drop(tokio::spawn(self.clone().keep_going())),
+        }
+        // Only now that they're told, so that nobody else has to: else many a little sooner
+        // would add up, with nobody awake at any of them.
+        turns.sleeps_until = Some(until);
+    }
+
     /// How many tables somebody is connected to, and how many of them have more than one
     /// person (tests and diagnostics).
     pub fn count(&self) -> (usize, usize) {
@@ -525,15 +538,7 @@ impl AtTable {
         let is_now = matches!(said, Said::Now { .. });
         let (done, passed) = oneshot::channel();
         if let Some(until) = self.put(&said, done, Instant::now()) {
-            let mut turns = lock(&self.tables.turns);
-            match turns.sleeps_until {
-                Some(sleeps) if sleeps <= until + A_LITTLE => {}
-                Some(_) => self.tables.sooner.notify_one(),
-                None => drop(tokio::spawn(self.tables.clone().keep_going())),
-            }
-            // Nobody else has to say so again.
-            let sleeps = turns.sleeps_until;
-            turns.sleeps_until = Some(sleeps.map_or(until, |sleeps| sleeps.min(until)));
+            self.tables.look_at(until);
         }
         if !is_now {
             let _ = passed.await;
@@ -749,6 +754,21 @@ mod tests {
         assert_eq!(c.hears(), heard);
         assert_eq!(b.hears(), [say(1, "\"door\""), now(1, "[3]")]);
         assert_eq!(a.hears(), [now(2, "[7]")]);
+    }
+
+    #[test]
+    fn many_a_little_sooner_are_worth_waking_for() {
+        let tables = Tables::new(MOST_TABLES, ALL_SEND);
+        let sleeps = Instant::now() + Duration::from_secs(1);
+        lock(&tables.turns).sleeps_until = Some(sleeps);
+        tables.look_at(sleeps - A_LITTLE / 2);
+        assert!(tables.sooner.notified().now_or_never().is_none());
+        // Whoever sleeps wasn't told, so they still wake up when they would have.
+        assert_eq!(lock(&tables.turns).sleeps_until, Some(sleeps));
+        let sooner = sleeps - A_LITTLE * 3 / 2;
+        tables.look_at(sooner);
+        assert!(tables.sooner.notified().now_or_never().is_some());
+        assert_eq!(lock(&tables.turns).sleeps_until, Some(sooner));
     }
 
     #[test]
