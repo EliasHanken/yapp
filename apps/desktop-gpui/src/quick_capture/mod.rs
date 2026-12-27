@@ -41,6 +41,8 @@ mod shortcut;
 mod status;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 pub(crate) use card::ICON;
 pub(crate) use card::KEY_CONTEXT as CARD_CONTEXT;
