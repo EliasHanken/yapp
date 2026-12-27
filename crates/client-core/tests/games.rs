@@ -1064,7 +1064,9 @@ async fn a_game_that_gets_a_program_starts_with_a_new_store(pool: PgPool) {
     let served = Served::new(&env).await;
     let ([alice, _bob], [mut hers, his], place) = two_play(&env).await;
     let game = place.game;
+    // She's at the table first: whoever comes first leads.
     hers.says(r#""listens""#);
+    hers.hears(&here(1, 1, &[(1, "Alice")])).await;
     his.says(r#""listens""#);
     hers.hears(&here(1, 1, &[(1, "Alice"), (2, "Bob")])).await;
     let stores = hers.window.data_dir.join("game-stores");

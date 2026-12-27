@@ -496,11 +496,11 @@ async fn taking_the_app_or_its_right_away_ends_it_at_once(pool: PgPool) {
                 says(table, json!("all"), "x").to_string().into(),
             ))
             .await;
-        assert_eq!(
-            program.is_closed(step).await,
-            Some(bot_close::REVOKED),
-            "{step}"
-        );
+        // It's closed either way. But where it said something after that, Windows may throw away
+        // the reason before it's read.
+        let code = program.is_closed(step).await;
+        let lost = cfg!(windows) && code.is_none();
+        assert!(lost || code == Some(bot_close::REVOKED), "{step}: {code:?}");
         sees_program(&mut bobs, false, step).await;
         bobs.hears_nothing(step).await;
         match step {
