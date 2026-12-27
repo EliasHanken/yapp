@@ -129,6 +129,19 @@ impl Layer {
     }
 }
 
+impl Shell {
+    /// What's open and may give the message box the keys as it closes.
+    pub(crate) fn open_beside_the_box(&self, cx: &gpui::App) -> Vec<Layer> {
+        let leaves_them = |l: &Layer| {
+            use Layer::*;
+            l.in_composer() || matches!(l, Carried | QuickReactions | Selection | Highlight)
+        };
+        (Layer::TOP_FIRST.into_iter())
+            .filter(|l| !leaves_them(l) && self.is_open(*l, cx))
+            .collect()
+    }
+}
+
 /// The topmost open layer, by `open`.
 pub(crate) fn topmost(open: impl Fn(Layer) -> bool) -> Option<Layer> {
     Layer::TOP_FIRST.into_iter().find(|l| open(*l))

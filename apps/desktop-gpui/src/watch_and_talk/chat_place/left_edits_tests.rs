@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use gpui::TestAppContext;
+use gpui::{EntityInputHandler as _, TestAppContext, point, px, size};
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::call::ChatPlace;
-use yapp_client_core::{Appearance, ClientEvent};
+use yapp_client_core::{Appearance, ClientEvent, KnownSounds};
 use yapp_domain::{AttachmentId, ChannelId, MessageId};
 use yapp_protocol::http::{MessageDto, UserDto};
 
@@ -17,6 +17,7 @@ use crate::a11y_tree::tree;
 use crate::composer::ComposeTarget;
 use crate::edit_gif::tests::gif;
 use crate::emoji_picker::EmojiTarget;
+use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, person, seq};
 use crate::watch_and_talk::tests::{press, watching};
 
@@ -730,4 +731,212 @@ fn a_restart_that_isnt_leaves_it_in_the_message_box(cx: &mut TestAppContext) {
     assert_eq!(note(&mut o), None);
     o.press("enter");
     assert_eq!(written(&mut o, ComposeTarget::Channel), both);
+}
+
+/// `open` is open beside the message box as the words come into it, and gives it the keys as
+/// it's closed: no Enter sends them then either.
+fn no_enter_sends_what_came_beside(
+    cx: &mut TestAppContext,
+    open: impl FnOnce(&mut Opened<'_>),
+    is_open: fn(&Shell) -> bool,
+    close: impl FnOnce(&mut Opened<'_>),
+) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    open(&mut o);
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| is_open(s)));
+    deleted(&mut o, &said);
+    assert!(o.shell(|s, _, _| is_open(s)), "it stays");
+    close(&mut o);
+    o.cx.run_until_parked();
+    assert!(!o.shell(|s, _, _| is_open(s)));
+    no_enter_sends_it(&mut o, "closed");
+}
+
+fn your_card(o: &mut Opened<'_>) {
+    o.shell(|s, window, cx| s.write_status(window, cx));
+}
+
+fn the_sounds(o: &mut Opened<'_>) {
+    let [lounge, _] = rooms(o);
+    o.shell(|s, _, _| {
+        let home = s.workspaces[0].id;
+        s.client.pretend_server_has_soundboard(true);
+        let none = KnownSounds::Known(Vec::new().into());
+        s.client.pretend_call_sounds(home, &[lounge], none);
+    });
+    o.press("cmd-shift-p");
+}
+
+#[gpui::test]
+fn no_enter_sends_what_came_beside_a_profile_card(cx: &mut TestAppContext) {
+    no_enter_sends_what_came_beside(
+        cx,
+        your_card,
+        |s| s.profile_card.is_open(),
+        |o| {
+            // What you say you're up to first, then the card.
+            o.press("escape");
+            o.press("escape");
+        },
+    );
+}
+
+#[gpui::test]
+fn no_enter_sends_what_came_beside_the_sounds(cx: &mut TestAppContext) {
+    no_enter_sends_what_came_beside(cx, the_sounds, Shell::sounds_open, |o| o.press("escape"));
+}
+
+#[gpui::test]
+fn no_enter_sends_what_came_beside_a_menu(cx: &mut TestAppContext) {
+    let open = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            // As a right-click beside the picture does.
+            (s.chat_place_menu).open_at((), point(px(600.0), px(300.0)), window, cx);
+            cx.notify();
+        })
+    };
+    let is_open = |s: &Shell| s.chat_place_menu.target().is_some();
+    no_enter_sends_what_came_beside(cx, open, is_open, |o| o.press("escape"));
+}
+
+/// The keys are in the thread's box, which goes.
+#[gpui::test]
+fn no_enter_sends_what_came_beside_a_thread(cx: &mut TestAppContext) {
+    let open = |o: &mut Opened<'_>| {
+        o.cx.simulate_resize(size(px(1900.0), px(800.0)));
+        o.shell(|s, window, cx| {
+            // The stage has its tiles, and the thread room beside the chat.
+            s.close_large(cx);
+            let ann = anns(s);
+            s.open_thread(&ann, window, cx);
+        });
+        o.cx.run_until_parked();
+        assert!(o.shell(|s, _, _| s.chat_in_sight()));
+    };
+    let close = |o: &mut Opened<'_>| o.shell(|s, window, cx| s.close_thread(window, cx));
+    no_enter_sends_what_came_beside(cx, open, |s| s.thread.is_some(), close);
+}
+
+/// The click that closes what's beside the message box is into its text: that's you going
+/// there. One on anything else isn't.
+#[gpui::test]
+fn a_click_into_the_box_is_your_own(cx: &mut TestAppContext) {
+    type Opens = fn(&mut Opened<'_>);
+    type IsOpen = fn(&Shell) -> bool;
+    let ways: [(&str, Opens, IsOpen); 2] = [
+        ("a card", your_card, |s| s.profile_card.is_open()),
+        ("the sounds", the_sounds, Shell::sounds_open),
+    ];
+    for (what, open, is_open) in ways {
+        for into_the_box in [true, false] {
+            let mut o = watching(cx, 1200.0);
+            let said = an_edit_beside_the_box(&mut o);
+            open(&mut o);
+            o.cx.run_until_parked();
+            deleted(&mut o, &said);
+            assert!(o.shell(|s, _, _| is_open(s)), "{what}");
+            let frame = o.cx.debug_bounds("composer-box").expect("drawn");
+            let at = match into_the_box {
+                true => point(frame.center().x, frame.top() + px(24.0)),
+                // On the messages.
+                false => point(frame.center().x, frame.top() - px(60.0)),
+            };
+            press(&mut o, at, 1);
+            assert!(!o.shell(|s, _, _| is_open(s)), "{what}");
+            if !into_the_box {
+                o.press("enter");
+                let left = written(&mut o, ComposeTarget::Channel);
+                assert_eq!(left, "Firstly", "{what}: sent");
+                assert!(!has_keys(&mut o, ComposeTarget::Channel), "{what}");
+                continue;
+            }
+            assert!(has_keys(&mut o, ComposeTarget::Channel), "{what}");
+            o.cx.simulate_input("!");
+            assert!(
+                written(&mut o, ComposeTarget::Channel).contains('!'),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// Once you went into the box yourself, what closes beside it leaves the keys there.
+#[gpui::test]
+fn what_closes_later_leaves_your_keys_in_the_box(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    deleted(&mut o, &said);
+    assert!(on_the_window(&mut o));
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    o.cx.run_until_parked();
+    assert!(has_keys(&mut o, ComposeTarget::Channel));
+    o.cx.simulate_input(" and more");
+    o.press("escape");
+    assert!(!o.shell(|s, _, _| s.watching_large()));
+    assert!(has_keys(&mut o, ComposeTarget::Channel));
+    o.press("cmd-j");
+    o.press("escape");
+    assert!(has_keys(&mut o, ComposeTarget::Channel));
+}
+
+/// An input method is in the middle of a word as YAPP quits: the box can't be changed then,
+/// but the draft next time has both.
+#[gpui::test]
+fn what_waits_outlives_the_app_while_you_compose(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    let [lounge, _] = rooms(&mut o);
+    o.cx.simulate_input("A draft");
+    deleted(&mut o, &said);
+    composing(&mut o);
+    let client = o.shell(|s, _, _| s.client.clone());
+    TestAppContext::update(o.cx, |cx| cx.shutdown());
+    let kept = || client.draft(Timeline::Channel(lounge)).expect("read");
+    for _ in 0..200 {
+        if kept().contains("Firstly") {
+            break;
+        }
+        o.rt.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
+    }
+    assert_eq!(kept(), "Firstly\nA draftni");
+}
+
+/// It doesn't close after all: what isn't in the message box is still there to copy, and goes
+/// in once the word is written.
+#[gpui::test]
+fn a_restart_that_isnt_keeps_the_notice_while_you_compose(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    let [lounge, _] = rooms(&mut o);
+    o.cx.simulate_input("A draft");
+    deleted(&mut o, &said);
+    composing(&mut o);
+    let both = "Firstly\nA draftni";
+    for _ in 0..2 {
+        o.shell(|s, _, cx| s.keep_drafts_now(cx));
+        o.cx.run_until_parked();
+        assert!(note(&mut o).is_some_and(|n| n.contains("Firstly")));
+        assert_eq!(written(&mut o, ComposeTarget::Channel), "A draftni");
+        let draft = o.shell(|s, _, _| s.drafts.get(&s.client, Timeline::Channel(lounge)));
+        assert_eq!(draft, both, "once");
+    }
+    let input = o.shell(|s, _, _| s.composer.input.clone());
+    (o.cx).update(|window, cx| input.update(cx, |i, cx| i.unmark_text(window, cx)));
+    o.shell(|s, _, cx| s.keep_drafts_now(cx));
+    o.cx.run_until_parked();
+    assert_eq!(note(&mut o), None);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), both);
+}
+
+/// An input method is in the middle of a word, after what's in the message box.
+fn composing(o: &mut Opened<'_>) {
+    let input = o.shell(|s, _, _| s.composer.input.clone());
+    (o.cx).update(|window, cx| {
+        input.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    o.cx.run_until_parked();
 }

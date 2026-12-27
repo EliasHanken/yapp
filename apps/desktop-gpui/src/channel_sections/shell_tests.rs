@@ -350,6 +350,22 @@ fn a_press_that_slips_a_little_opens_the_channel(cx: &mut TestAppContext) {
     assert_eq!(written, "hi");
 }
 
+/// The first the app hears of it, the pointer is far already: that opens nothing.
+#[gpui::test]
+fn a_quick_flick_of_a_channel_is_no_press(cx: &mut TestAppContext) {
+    let home = home(Role::Admin);
+    let mut o = home.open(cx);
+    let (build, design) = (home.channel("build"), home.channel("design"));
+    let open = o.shell(|s, _, _| s.channel);
+    let (from, to) = (row(&mut o, build, 0.5), row(&mut o, design, 0.2));
+    let left = MouseButton::Left;
+    o.cx.simulate_mouse_down(from, left, Modifiers::none());
+    o.cx.simulate_mouse_move(to, left, Modifiers::none());
+    o.cx.run_until_parked();
+    let_go(&mut o, to);
+    assert_eq!(o.shell(|s, _, _| s.channel), open, "opened");
+}
+
 #[gpui::test]
 fn quiet_is_turned_on_from_the_workspaces_menu_and_opening_brings_back(cx: &mut TestAppContext) {
     let home = home(Role::Member);
