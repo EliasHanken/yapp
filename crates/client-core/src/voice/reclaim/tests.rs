@@ -262,6 +262,29 @@ fn what_held_you_back_holds_until_you_are_back_in_your_seat() {
     assert_eq!(night.voices.held_back(), None, "no restart: as ever");
 }
 
+/// The connection drops again before the server has said anything on it, and then it restarts:
+/// what it said last still holds.
+#[test]
+fn what_held_you_back_outlasts_a_connection_that_said_nothing() {
+    let why = HeldBack {
+        by: yapp_protocol::voice_host::HeldBackBy::Mute,
+        until: None,
+    };
+    let night = Night::before();
+    night.voices.set_held_back(night.room, Some(why));
+    assert_eq!(night.back_to("one"), AfterReady::AsBefore);
+    assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+    assert_eq!(night.voices.held_back(), Some(why));
+
+    // One that brought the seats said all there was: nothing holds you back any more.
+    let night = Night::before();
+    night.voices.set_held_back(night.room, Some(why));
+    night.back_to("one");
+    night.snapshot(true, true);
+    assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+    assert_eq!(night.voices.held_back(), None);
+}
+
 /// The others are waited for in the call they were in, and nowhere else.
 #[test]
 fn the_others_are_waited_for_only_where_they_were() {

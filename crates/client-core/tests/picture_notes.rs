@@ -14,7 +14,7 @@ use yapp_picture_notes::samples::{KINDS, PLACE, plain, png_chunk, with_notes};
 use yapp_picture_notes::{Kind, without_notes};
 use yapp_protocol::http::AttachmentDto;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(env: &Env, user: &str) -> ClientHandle {
     let c = env.client(user).await;

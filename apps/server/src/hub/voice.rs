@@ -541,14 +541,7 @@ impl Outbox {
         let Some((_, rights)) = seat.rights else {
             return;
         };
-        let (reason, until) = rights.reason().unzip();
-        let frame = ServerFrame::VoiceRights {
-            channel_id: seat.channel,
-            sources: crate::media::sources(rights),
-            reason,
-            until: until.flatten(),
-        };
-        self.host(inner, user, seat.session, &frame);
+        self.host(inner, user, seat.session, &told(seat.channel, rights));
     }
 
     /// `user`'s seat in `channel` is gone (they're already out of the seats).
@@ -562,6 +555,17 @@ impl Outbox {
         };
         self.tell(inner, channel, &frame);
         self.left_call(inner, user, channel);
+    }
+}
+
+/// `rights` in `channel`, as the one who has them is told.
+fn told(channel: ChannelId, rights: MediaRights) -> ServerFrame {
+    let (reason, until) = rights.reason().unzip();
+    ServerFrame::VoiceRights {
+        channel_id: channel,
+        sources: crate::media::sources(rights),
+        reason,
+        until: until.flatten(),
     }
 }
 
@@ -782,21 +786,13 @@ impl Hub {
         })
     }
 
-    /// `user`'s device `session` just connected: tell it what holds it back in the call
-    /// it's in, if anything does.
-    pub fn tell_rights_again(&self, user: UserId, session: SessionId) {
-        let mut out = Outbox::default();
+    /// What holds `user`'s device `session` back in the call it's in, if anything does, for
+    /// one that just connected.
+    pub fn held_back(&self, user: UserId, session: SessionId) -> Option<ServerFrame> {
         let inner = self.read();
-        let seat = inner.seats.by_user.get(&user);
-        let held_back = |s: &&Seat| s.rights.is_some_and(|(_, r)| r.reason().is_some());
-        if seat
-            .filter(|s| s.session == session)
-            .is_some_and(|s| held_back(&s))
-        {
-            out.rights(&inner, user);
-        }
-        drop(inner);
-        self.finish_voice(out);
+        let seat = (inner.seats.by_user.get(&user)).filter(|s| s.session == session)?;
+        let (_, rights) = seat.rights.filter(|(_, r)| r.reason().is_some())?;
+        Some(told(seat.channel, rights))
     }
 
     /// Move `user`'s seat to another room, on the same device: they stay as muted or

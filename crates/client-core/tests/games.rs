@@ -24,7 +24,7 @@ use yapp_server::app::Config;
 use yapp_server::games::operator;
 use yapp_server::storage::ObjectStore;
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 
 /// Opens, writes down its package, keeps something in its store, and leaves when asked.
 const WINDOW: &str = r#"#!/bin/sh

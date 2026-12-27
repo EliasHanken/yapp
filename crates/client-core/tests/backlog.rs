@@ -15,7 +15,7 @@ use url::Url;
 use yapp_client_core::{ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, Seq};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// The newest of others' messages `c` holds in `ch`, and what it says.
 fn newest(c: &ClientHandle, ch: ChannelId) -> Option<(Seq, String)> {

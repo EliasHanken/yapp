@@ -117,8 +117,8 @@ YAPP_MEDIA_URL=ws://127.0.0.1:17890 YAPP_MEDIA_API_URL=http://127.0.0.1:17890 \
   cargo run -p yapp-server -- serve --migrate
 ```
 
-Joining a voice channel in the desktop app then connects audio with the microphone and
-speakers. macOS asks once for microphone access (for the terminal, or for
+Joining a voice channel in the desktop app (double-click it in the side bar, or press
+**Join**) then connects audio with the microphone and speakers. macOS asks once for microphone access (for the terminal, or for
 `YAPP Dev.app`). To also run the call engine's test against that LiveKit in
 `scripts/check.sh` (it is skipped otherwise), set `YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890
 YAPP_TEST_LIVEKIT_KEY=devkey YAPP_TEST_LIVEKIT_SECRET=secret`. Stop LiveKit with

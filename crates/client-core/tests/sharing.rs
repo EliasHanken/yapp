@@ -40,14 +40,23 @@ use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// A device is online again after an outage.
 const BACK: Duration = Duration::from_secs(35);
 const WINDOW: ShareTarget = ShareTarget::Window(7);
 
 /// Remembers whom it gave a pass and hasn't taken out: they're in their rooms.
 #[derive(Debug, Default)]
-struct FakeMediaServer(Mutex<Vec<Occupant>>);
+struct FakeMediaServer {
+    present: Mutex<Vec<Occupant>>,
+    /// While true, it says that nobody is in any room, as when it has just started too.
+    empty: AtomicBool,
+}
+
+/// The one connection `who` has to the media server.
+fn connection(who: &Occupant) -> yapp_server::media::Connection {
+    yapp_server::media::Connection(who.identity.clone())
+}
 
 impl MediaBackend for FakeMediaServer {
     fn engine(&self) -> MediaEngine {
@@ -55,10 +64,7 @@ impl MediaBackend for FakeMediaServer {
     }
 
     fn admit(&self, pass: &Pass) -> Credential {
-        self.0
-            .lock()
-            .unwrap()
-            .push(Occupant::of(pass.user, pass.channel));
+        (self.present.lock().unwrap()).push(Occupant::of(pass.user, pass.channel));
         Credential {
             url: "wss://media.example.test".into(),
             token: format!("pass-for-{}", pass.user),
@@ -68,9 +74,12 @@ impl MediaBackend for FakeMediaServer {
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
-        let there = self.0.lock().unwrap().clone();
+        let there = match self.empty.load(Ordering::SeqCst) {
+            true => Vec::new(),
+            false => self.present.lock().unwrap().clone(),
+        };
         let there = there.into_iter().map(|who| yapp_server::media::Present {
-            connection: yapp_server::media::Connection(who.identity.clone()),
+            connection: connection(&who),
             who,
             may_send: None,
             sends: Vec::new(),
@@ -81,18 +90,21 @@ impl MediaBackend for FakeMediaServer {
 
     fn restrict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
         _: &'a yapp_server::media::MaySend,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
     {
-        Box::pin(async { Ok(None) })
+        // Told of nobody there, the server takes whoever turns up for someone with an older pass,
+        // and takes them out.
+        let there = self.present.lock().unwrap().contains(who);
+        Box::pin(async move { Ok(there.then(|| connection(who))) })
     }
 
     fn evict<'a>(
         &'a self,
         who: &'a Occupant,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
-        self.0.lock().unwrap().retain(|p| p != who);
+        self.present.lock().unwrap().retain(|p| p != who);
         Box::pin(async { Ok(()) })
     }
 }
@@ -123,6 +135,8 @@ struct Placed {
     hung_up: bool,
     /// The call was last told to send no sound.
     muted: bool,
+    /// Times it was told to send your microphone's sound after it hadn't.
+    opened: u32,
     events: Option<CallEvents>,
 }
 
@@ -141,6 +155,10 @@ struct FakeEngine {
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     /// The next share to be stopped is over once this says so.
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next call is connected once this says so.
+    connecting: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next call to be hung up is over once this says so.
+    hanging_up: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     /// Why the sound of one program can't be shared here, if it can't.
     no_programs: Arc<Mutex<Option<String>>>,
     /// Times it was asked which programs play.
@@ -210,6 +228,7 @@ impl CallEngine for FakeEngine {
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
         Box::pin(async move {
+            said(&self.connecting).await;
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 events: Some(events),
@@ -224,6 +243,7 @@ impl CallEngine for FakeEngine {
                     shares_show_us: self.shares_show_us.clone(),
                     sound_of: self.sound_of.clone(),
                     stopping: self.stopping.clone(),
+                    hanging_up: self.hanging_up.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -240,6 +260,17 @@ struct FakeCall {
     shares_show_us: Arc<AtomicBool>,
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    hanging_up: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+}
+
+/// Returns once `word` says so, if there is one to wait for.
+fn said(word: &Mutex<Option<oneshot::Receiver<()>>>) -> impl Future<Output = ()> + Send + use<> {
+    let word = word.lock().unwrap().take();
+    async move {
+        if let Some(word) = word {
+            let _ = word.await;
+        }
+    }
 }
 
 impl FakeCall {
@@ -250,7 +281,10 @@ impl FakeCall {
 
 impl Call for FakeCall {
     fn apply(&self, controls: CallControls) {
-        self.with(|c| c.muted = !controls.send);
+        self.with(|c| {
+            c.opened += u32::from(c.muted && controls.send);
+            c.muted = !controls.send;
+        });
     }
 
     fn use_device(
@@ -267,7 +301,7 @@ impl Call for FakeCall {
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
         self.with(|c| c.hung_up = true);
-        Box::pin(async {})
+        Box::pin(said(&self.hanging_up))
     }
 
     fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
@@ -295,12 +329,7 @@ impl Call for FakeCall {
 
     fn stop_sharing(&self) -> BoxFuture<'static, ()> {
         self.with(|c| c.stops += 1);
-        let stopping = self.stopping.lock().unwrap().take();
-        Box::pin(async move {
-            if let Some(stopped) = stopping {
-                let _ = stopped.await;
-            }
-        })
+        Box::pin(said(&self.stopping))
     }
 
     fn share_sound(&self, on: bool) {
@@ -349,6 +378,28 @@ impl Call for FakeCall {
 impl FakeEngine {
     fn placed(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+
+    /// The next call takes until the sender says so to connect.
+    fn hold_connecting(&self) -> oneshot::Sender<()> {
+        let (go, held) = oneshot::channel();
+        *self.connecting.lock().unwrap() = Some(held);
+        go
+    }
+
+    async fn comes_to_connect(&self) -> bool {
+        eventually(T, || async { self.connecting.lock().unwrap().is_none() }).await
+    }
+
+    /// The next call to be hung up takes until the sender says so.
+    fn hold_hanging_up(&self) -> oneshot::Sender<()> {
+        let (go, held) = oneshot::channel();
+        *self.hanging_up.lock().unwrap() = Some(held);
+        go
+    }
+
+    async fn comes_to_hang_up(&self) -> bool {
+        eventually(T, || async { self.hanging_up.lock().unwrap().is_none() }).await
     }
 
     fn with<R>(&self, i: usize, f: impl FnOnce(&Placed) -> R) -> R {
@@ -781,13 +832,19 @@ async fn a_mute_for_everyone_holds_the_sound_of_your_share_back(pool: PgPool) {
     let ws = env.s.ws_a;
     alice.mute_in_voice(ws, env.s.bob, 15).await.unwrap();
     told(&[true]).await;
-    proxy.cut_all().await;
-    let away = || async { bob.connection() != ConnectionState::Online };
-    assert!(eventually(T, away).await);
+    cut_off(&proxy, &bob).await;
+    proxy.set_accepting(true);
     let back = || async {
         bob.connection() == ConnectionState::Online && bob.microphone_held_back().is_some()
     };
     assert!(eventually(T, back).await);
+    // More than once: what's let in only for a moment is easily missed.
+    for _ in 0..5 {
+        cut_off(&proxy, &bob).await;
+        proxy.set_accepting(true);
+        assert!(eventually(T, back).await);
+        told(&[true]).await;
+    }
     alice.unmute_in_voice(ws, env.s.bob).await.unwrap();
     let free = || async { bob.microphone_held_back().is_none() };
     assert!(eventually(T, free).await);
@@ -1022,6 +1079,59 @@ async fn a_mute_for_everyone_holds_through_a_restart(pool: PgPool) {
     assert_eq!(engine.placed(), 1, "in the same call");
     alice.unmute_in_voice(ws, b).await.unwrap();
     assert!(eventually(T, || async { held() == [true, false] }).await);
+    env.stop_server().await;
+}
+
+/// The same while his seat is long in coming: the media server has just started too, and his
+/// connection drops as he asks. The server says of everything he may send only once he's back,
+/// and until then nothing is let in: not the microphone, nor the sound of a share.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_for_everyone_holds_while_the_seat_is_long_in_coming(pool: PgPool) {
+    let media: Arc<FakeMediaServer> = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = env.client("alice").await;
+    let his = FaultProxy::start(env.addr).await;
+    let through = Url::parse(&format!("http://{}", his.addr())).unwrap();
+    let bob = device(&env, through, "bob", "bob", &engine).await;
+    let (ws, b) = (env.s.ws_a, env.s.bob);
+    let lounge = voice_channel(&env, &alice).await;
+    join(&bob, lounge).await;
+    alice.mute_in_voice(ws, b, 15).await.unwrap();
+    // Every time either was let in or not, so a moment counts too.
+    let held = || engine.with(0, |c| (c.held_back.clone(), c.muted, c.opened));
+    let shut = || (vec![true], true, 0);
+    let closed = || async { held() == shut() };
+    assert!(eventually(T, closed).await, "{:?}", held());
+
+    env.stop_server().await;
+    media.empty.store(true, Ordering::SeqCst);
+    env.start_server_with(config(&media)).await;
+    let asks = format!("PUT /v1/channels/{lounge}/voice/reclaim");
+    let asked = async |more: usize| {
+        let so_far = his.asked_for(&asks);
+        let again = || async { his.asked_for(&asks) >= so_far + more };
+        assert!(eventually(BACK, again).await, "{}", bob.voice_debug());
+    };
+    asked(3).await;
+    assert_eq!(held(), shut(), "asking");
+    for _ in 0..3 {
+        cut_off(&his, &bob).await;
+        his.set_accepting(true);
+        asked(2).await;
+        assert_eq!(held(), shut(), "asking on another connection");
+    }
+    assert!(!bob.voice_known() && bob.voice_here() == Some(lounge));
+
+    media.empty.store(false, Ordering::SeqCst);
+    assert!(eventually(BACK, || async { bob.voice_known() }).await);
+    let told = || async { bob.microphone_held_back().is_some() };
+    assert!(eventually(T, told).await, "{}", bob.voice_debug());
+    assert_eq!(held(), shut(), "back in his seat");
+    assert_eq!(engine.placed(), 1, "in the same call");
+    alice.unmute_in_voice(ws, b).await.unwrap();
+    let over = || async { held() == (vec![true, false], true, 0) };
+    assert!(eventually(T, over).await, "it takes a press: {:?}", held());
     env.stop_server().await;
 }
 
