@@ -702,6 +702,13 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// Pretend the last connection said whether games there can have a program.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_has_game_programs(&self, has: bool) {
+        let programs = &self.shared.server_game_programs;
+        programs.store(has, Ordering::Relaxed);
+    }
+
     /// Pretend the server offers `games`, as a connection would say.
     #[cfg(feature = "testing")]
     pub fn pretend_games(&self, games: Vec<GameDto>) {

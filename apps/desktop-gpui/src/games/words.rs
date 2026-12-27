@@ -43,6 +43,8 @@ pub(super) struct Line {
     pub yours: Option<Yours>,
     /// Yours can't talk to the others': too many games go on at the server.
     pub no_room: bool,
+    /// Whether its program knows you here, if it has one.
+    pub knows_you: Option<bool>,
     pub joining: Joining,
 }
 
@@ -62,6 +64,10 @@ pub(super) enum Act {
     Leave,
     /// Put away that it stopped.
     Close,
+    /// Say yes to its program after all.
+    LetKnow,
+    /// Take that back.
+    Forget,
 }
 
 impl Act {
@@ -74,6 +80,8 @@ impl Act {
             Act::Stop => "Stop",
             Act::Leave => "Leave",
             Act::Close => "Close",
+            Act::LetKnow => "Let it know me…",
+            Act::Forget => super::knowing::FORGET,
         }
     }
 
@@ -84,6 +92,8 @@ impl Act {
             Act::PlayHere => format!("Play {game} here"),
             Act::PlayAgain => format!("Play {game} again"),
             Act::Show | Act::Stop | Act::Leave | Act::Close => format!("{} {game}", self.label()),
+            Act::LetKnow => format!("Let {game} know me…"),
+            Act::Forget => self.label().to_owned(),
         }
     }
 }
@@ -158,6 +168,15 @@ impl Line {
         }
     }
 
+    /// What's only in the list, while you play it: who you are to its program.
+    pub fn more(&self) -> Option<Act> {
+        match (self.you_play(), self.knows_you?) {
+            (true, true) => Some(Act::Forget),
+            (true, false) => Some(Act::LetKnow),
+            (false, _) => None,
+        }
+    }
+
     /// What its line in the list says under what it does.
     pub fn in_list(&self) -> String {
         match (self.yours, &self.joining) {
@@ -213,8 +232,8 @@ pub(super) fn says(lines: &[Line], narrow: bool) -> Option<Says> {
     let acts = first.acts();
     if narrow {
         let buttons = match (acts, more) {
-            ([], []) => Vec::new(),
-            ([act], []) => vec![do_it(act)],
+            ([], []) if first.more().is_none() => Vec::new(),
+            ([act], []) if first.more().is_none() => vec![do_it(act)],
             // The rest is in the list, and so is this one.
             _ => vec![list("Show".to_owned())],
         };
@@ -225,7 +244,10 @@ pub(super) fn says(lines: &[Line], narrow: bool) -> Option<Says> {
             buttons,
         });
     }
-    let more = (!more.is_empty()).then(|| list(format!("{} more", more.len())));
+    let more = match more {
+        [] => first.more().map(|_| list("More".to_owned())),
+        more => Some(list(format!("{} more", more.len()))),
+    };
     // Of one that isn't open here, the words are about it and not about people.
     let faces: &[Player] = match first.yours {
         Some(Yours::OnItsWay | Yours::Stopped(_)) => &[],
@@ -254,6 +276,7 @@ mod tests {
             others: others.iter().map(player).collect(),
             yours,
             no_room: false,
+            knows_you: None,
             joining: Joining::Can,
         }
     }

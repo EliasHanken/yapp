@@ -15,10 +15,11 @@ use yapp_domain::{ChannelId, GameId};
 use yapp_protocol::games::GameDto;
 
 use crate::shell::{ModalKind, Shell};
-use dialog::{Dismiss, GamesDialog};
+use dialog::{GamesDialog, Pressed};
 use showing::Showing;
 
 mod dialog;
+pub(crate) mod knowing;
 pub(crate) mod row;
 mod showing;
 pub(crate) mod signs;
@@ -321,9 +322,14 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let places = (showing, shown);
         let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
-        let sub = cx.subscribe_in(&dialog, window, |this, _, _: &Dismiss, window, cx| {
-            this.close_modal(window, cx)
-        });
+        let sub = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, pressed, window, cx| match pressed {
+                Pressed::Dismiss => this.close_modal(window, cx),
+                Pressed::PlayIn(place) => this.play_in_channel(*place, window, cx),
+            },
+        );
         self.open_modal(ModalKind::Games, dialog, sub, window, cx);
     }
 

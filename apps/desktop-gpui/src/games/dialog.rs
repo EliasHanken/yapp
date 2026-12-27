@@ -29,7 +29,12 @@ const AROUND: f32 = 244.0;
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
-pub(super) struct Dismiss;
+/// What the shell does for it.
+pub(super) enum Pressed {
+    Dismiss,
+    /// You may have to say first who you are to the game's program.
+    PlayIn(GamePlace),
+}
 
 /// What can be done with the chosen game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +88,7 @@ pub(super) struct GamesDialog {
     _look: Task<()>,
 }
 
-impl EventEmitter<Dismiss> for GamesDialog {}
+impl EventEmitter<Pressed> for GamesDialog {}
 
 impl GamesDialog {
     pub fn new(
@@ -128,7 +133,7 @@ impl GamesDialog {
     /// The window of `game` is there.
     pub fn opened(&mut self, game: GameId, cx: &mut Context<Self>) {
         if self.pressed == Some(game) {
-            cx.emit(Dismiss);
+            cx.emit(Pressed::Dismiss);
         }
     }
 
@@ -160,6 +165,13 @@ impl GamesDialog {
         acts(now, &self.showing, self.is_shown(game))
     }
 
+    /// Play it where others see it.
+    pub fn play_in(&mut self, place: GamePlace, cx: &mut Context<Self>) {
+        self.pressed = Some(place.game);
+        let (client, games) = (self.client.clone(), self.window.clone());
+        self.run(client.play_game_in(place, games), cx);
+    }
+
     fn act(&mut self, act: Act, game: GameId, window: &mut Window, cx: &mut Context<Self>) {
         let (client, games) = (self.client.clone(), self.window.clone());
         match act {
@@ -172,9 +184,7 @@ impl GamesDialog {
                 client.show_game(game);
             }
             Act::PlayIn(channel) => {
-                self.pressed = Some(game);
-                let place = GamePlace { game, channel };
-                self.run(client.play_game_in(place, games), cx);
+                cx.emit(Pressed::PlayIn(GamePlace { game, channel }));
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
@@ -421,7 +431,7 @@ impl Render for GamesDialog {
                         .into(),
                 ),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Pressed::Dismiss))),
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
