@@ -13,7 +13,6 @@ mod support;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use authenticator::SoftPasskey;
 use serde_json::Value;
@@ -146,7 +145,7 @@ fn used_on(env: &Env, name: &str) -> bool {
 }
 
 async fn holds(c: &ClientHandle, count: usize) {
-    let there = eventually(Duration::from_secs(10), || async {
+    let there = eventually(support::PATIENCE, || async {
         c.passkeys().is_some_and(|p| p.len() == count)
     });
     assert!(there.await, "{count} passkeys: {:?}", c.passkeys());
@@ -282,7 +281,7 @@ async fn giving_up_stops_listening(pool: PgPool) {
     let touched = touch(adding.address()).await;
     let at = between(&touched.back_to, "http://", "/").to_owned();
     drop(adding);
-    let closed = eventually(Duration::from_secs(5), || async {
+    let closed = eventually(support::PATIENCE, || async {
         tokio::net::TcpStream::connect(&at).await.is_err()
     });
     assert!(closed.await);
@@ -688,7 +687,7 @@ async fn one_added_while_the_list_cant_be_read_is_told_later(pool: PgPool) {
     server.lists_fail.store(true, Ordering::SeqCst);
     laptop.rename_passkey(made.id, "Desk").await.unwrap();
     // The laptop's after its own change, and each one's on hearing of it.
-    let asked = eventually(Duration::from_secs(10), || async {
+    let asked = eventually(support::PATIENCE, || async {
         let heard = server.heard.lock().unwrap();
         let list = format!("GET {LIST} ");
         heard.iter().filter(|r| r.starts_with(&list)).count() >= 3

@@ -953,6 +953,10 @@ async fn an_app_connecting_again_hears_what_it_may_send(pool: PgPool) {
             until,
             ..
         } => Some((sources, reason, until.is_some())),
+        // Once it has these, it lets in what nothing was said of.
+        ServerFrame::VoiceSnapshot { .. } | ServerFrame::VoiceSeat { .. } => {
+            panic!("the seats come after what holds him back")
+        }
         _ => None,
     })
     .await;

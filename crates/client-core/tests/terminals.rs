@@ -34,7 +34,7 @@ use yapp_terminal::local::{App, Listener, Tell, Told, Why};
 use yapp_terminal::wire::{Look, Row, Run, Update};
 use yapp_terminal::{State, View};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// Longer than anything takes here that would come.
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -625,6 +625,24 @@ async fn a_shell_that_ends_and_leaving_the_call_end_the_share(pool: PgPool) {
     w.env.stop_server().await;
 }
 
+/// Out and in again so fast that nothing saw it: he hasn't opened it in this stay.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_terminal_watched_before_you_left_isnt_open_when_youre_back(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("$ top").await;
+    w.watched(&mut helper, "$ top").await;
+    let seats = w.bob.voice_in(w.lounge);
+    // Nothing else runs between the two.
+    w.bob
+        .pretend_in_voice(yapp_domain::ChannelId::new(), vec![]);
+    w.bob.pretend_in_voice(w.lounge, seats);
+    let nobody = yapp_protocol::company::VoiceCompanyDto::none(w.lounge);
+    w.bob.pretend_company(nobody);
+    w.bob_has_nothing().await;
+    assert!(w.shown_to_bob());
+    w.env.stop_server().await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_lost_packet_is_made_up_for_with_a_fresh_screen(pool: PgPool) {
     let mut w = World::new(pool).await;
@@ -1022,6 +1040,9 @@ async fn nothing_leaves_without_the_server_while_screens_are_cleared(pool: PgPoo
 async fn a_packet_counts_only_for_the_share_on_the_seat(pool: PgPool) {
     let mut w = World::new(pool).await;
     let alice = w.env.s.alice;
+    // Whatever was to follow on his coming in has come.
+    assert!(eventually(T, || async { w.bob.company_known() }).await);
+    tokio::time::sleep(QUIET).await;
     // Bob's app hasn't let go yet of one that is over.
     w.bob.pretend_terminal(alice, screen(1, "one"));
     let from = alice.to_string();

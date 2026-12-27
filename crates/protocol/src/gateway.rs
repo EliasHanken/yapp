@@ -166,7 +166,8 @@ pub enum ServerFrame {
     #[serde(rename = "voice.disconnected")]
     VoiceDisconnected { by: UserId, channel_id: ChannelId },
     /// What you may send in the voice room you're in changed, or is less than usual as
-    /// you come in or connect again (`voice.host.v1`). To the device in the call only.
+    /// you come in or connect again (`voice.host.v1`): then before `voice.snapshot`. To the
+    /// device in the call only.
     /// `sources` is all you may send now; `reason` says why it isn't everything, and
     /// `until` when that ends, if known. The server has already muted you, or ended your
     /// share or camera, where you may not go on; nothing opens again by itself when you

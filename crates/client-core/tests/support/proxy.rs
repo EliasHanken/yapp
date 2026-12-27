@@ -19,6 +19,8 @@ struct State {
     blackhole_downstream: AtomicBool,
     /// While true, server→client bytes wait (nothing is lost): answers come late.
     holding_downstream: tokio::sync::watch::Sender<bool>,
+    /// Likewise, but only what the gateway says.
+    holding_gateway: tokio::sync::watch::Sender<bool>,
     /// While set, answers to requests with this text wait, and nothing else does.
     holding_answers: tokio::sync::watch::Sender<Option<String>>,
     accepting: AtomicBool,
@@ -56,6 +58,7 @@ impl FaultProxy {
         let state = Arc::new(State {
             blackhole_downstream: AtomicBool::new(false),
             holding_downstream: tokio::sync::watch::Sender::new(false),
+            holding_gateway: tokio::sync::watch::Sender::new(false),
             holding_answers: tokio::sync::watch::Sender::new(None),
             accepting: AtomicBool::new(true),
             forgotten: tokio::sync::watch::Sender::new(0),
@@ -159,6 +162,12 @@ impl FaultProxy {
         self.state.holding_downstream.send_replace(on);
     }
 
+    /// Likewise, but only what the gateway says: requests are answered, so an answer comes
+    /// before what the server said over the gateway until then.
+    pub fn hold_gateway(&self, on: bool) {
+        self.state.holding_gateway.send_replace(on);
+    }
+
     /// Hold back the answers to requests with `text` from here on, such as a method and path,
     /// until this is `None`. The gateway and other requests go on.
     pub fn hold_answers(&self, text: Option<&str>) {
@@ -179,6 +188,7 @@ async fn pipe(client: TcpStream, server: TcpStream, conn: Conn, st: Arc<State>) 
     let mut forgotten = st.forgotten.subscribe();
     // The last request on this connection is one whose answer waits.
     let answer_waits = AtomicBool::new(false);
+    let is_gateway = AtomicBool::new(false);
     let up = async {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
@@ -191,6 +201,9 @@ async fn pipe(client: TcpStream, server: TcpStream, conn: Conn, st: Arc<State>) 
             let waits =
                 (st.holding_answers.borrow().as_deref()).is_some_and(|text| has(&buf[..n], text));
             answer_waits.store(waits, Ordering::SeqCst);
+            if has(&buf[..n], "Upgrade: websocket") {
+                is_gateway.store(true, Ordering::SeqCst);
+            }
             if sw.write_all(&buf[..n]).await.is_err() {
                 return;
             }
@@ -210,6 +223,12 @@ async fn pipe(client: TcpStream, server: TcpStream, conn: Conn, st: Arc<State>) 
             let mut held = st.holding_downstream.subscribe();
             if held.wait_for(|on| !*on).await.is_err() {
                 return;
+            }
+            if is_gateway.load(Ordering::SeqCst) {
+                let mut held = st.holding_gateway.subscribe();
+                if held.wait_for(|on| !*on).await.is_err() {
+                    return;
+                }
             }
             if answer_waits.load(Ordering::SeqCst) {
                 let mut held = st.holding_answers.subscribe();
