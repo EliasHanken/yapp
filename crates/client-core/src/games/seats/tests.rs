@@ -565,6 +565,8 @@ impl Here {
             busy: false,
             asks,
             task: None,
+            #[cfg(feature = "testing")]
+            asked: None,
         };
         self.client.shared.games.lock().plays.insert(game, playing);
         super::super::now(&self.client.shared, game, now);

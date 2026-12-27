@@ -182,6 +182,30 @@ async fn a_game_is_played_inside_the_app_and_out_of_it(pool: PgPool) {
     assert_eq!(alice.game_picture(game), None, "nobody asked for a place");
 }
 
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_friend_sees_a_game_that_is_inside_the_app(pool: PgPool) {
+    let here = Here::new(pool, INSIDE).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&alice).await;
+    let channel = here.env.s.a_general;
+    let inside = Place::new(520.0, 300.0, 2.0);
+    let begins = |seen_in| alice.begin_game(game, seen_in, inside, here.window.clone());
+
+    begins(Some(channel)).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    assert!(
+        alice.game_picture(game).is_some(),
+        "its picture comes first"
+    );
+    sees(&bob, channel, &[(game, vec![alice.user_id()])]).await;
+    // Begun again by yourself: it stays where it is, and nobody sees it any more.
+    begins(None).await.unwrap();
+    sees(&bob, channel, &[]).await;
+    assert!(alice.game_picture(game).is_some());
+}
+
 /// Writes down what it's asked, beside itself.
 const LISTENS: &str = r#"#!/bin/sh
 read -r start

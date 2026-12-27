@@ -179,6 +179,15 @@ impl Asked {
         }
     }
 
+    /// What was asked and nobody read yet, as the window would hear it.
+    #[cfg(feature = "testing")]
+    pub(super) fn so_far(&mut self) -> Vec<String> {
+        let next = || self.from.try_recv().ok();
+        std::iter::from_fn(next)
+            .map(|waits| waits.ask.to_string())
+            .collect()
+    }
+
     /// Returns once somebody asks it to leave, while there is no window yet. What else is said
     /// and still counts later is kept for it.
     pub(super) async fn leaves(&mut self) {

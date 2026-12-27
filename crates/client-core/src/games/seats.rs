@@ -22,6 +22,7 @@ use yapp_protocol::game_seats::{
 };
 use yapp_protocol::http::{ErrorCode, ListWorkspacesResponse};
 
+use super::inside::Place;
 use super::{GameNow, GameWindow};
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
@@ -632,17 +633,38 @@ impl ClientHandle {
         place: GamePlace,
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
-        let ready = self.ready_to_show(place.game);
-        if ready.is_ok() {
-            self.shared.game_seats.show(Some(place));
-            changed(&self.shared);
+        self.begin_game(place.game, Some(place.channel), None, window)
+    }
+
+    /// Play `game` where the readers of `seen_in` see it ([`Self::play_game_in`]), or else by
+    /// yourself ([`Self::play_game`]); in `inside` of the app if there's a place for it, as with
+    /// [`Self::play_game_inside`].
+    pub fn begin_game(
+        &self,
+        game: GameId,
+        seen_in: Option<ChannelId>,
+        inside: Option<Place>,
+        window: GameWindow,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let ready = match seen_in {
+            Some(_) => self.ready_to_show(game),
+            None => Ok(()),
+        };
+        match seen_in {
+            Some(channel) if ready.is_ok() => {
+                let place = GamePlace { game, channel };
+                self.shared.game_seats.show(Some(place));
+                changed(&self.shared);
+            }
+            Some(_) => {}
+            None => self.hide_game(game),
         }
         let client = self.clone();
         async move {
             ready?;
-            let playing = client.open_game(place.game, window, None);
-            if playing.is_err() {
-                client.hide_game(place.game);
+            let playing = client.open_game(game, window, inside);
+            if playing.is_err() && seen_in.is_some() {
+                client.hide_game(game);
             }
             playing
         }
