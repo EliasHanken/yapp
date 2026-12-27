@@ -1,6 +1,8 @@
 //! What the tone changes on screen: the message box's buttons, whether a GIF plays, a
 //! poll's end, and choosing one.
 
+use std::time::{Duration, Instant};
+
 use gpui::TestAppContext;
 use image::codecs::gif::GifEncoder;
 use image::{Delay, Frame, Rgba, RgbaImage};
@@ -109,6 +111,53 @@ fn in_focus_a_gif_waits_for_play(cx: &mut TestAppContext) {
 
     set(&mut o, ws, Tone::Play);
     assert!(!shows(&mut o, "Button", "Play cat.gif"));
+}
+
+/// Asked for less motion, YAPP starts nothing by itself, but you can still see the GIF
+/// someone sent: it waits for Play, whatever the tone.
+#[gpui::test]
+fn with_less_motion_a_gif_waits_for_play_in_every_tone(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut cat = image("cat.gif");
+    cat.content_type = "image/gif".into();
+    let said = cat.clone();
+    let (mut o, ws) = in_a_channel(cx, |ch| MessageDto {
+        attachments: vec![said],
+        ..message(ch, 1, &mira, "look")
+    });
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("cat.gif");
+    std::fs::write(&path, a_gif()).expect("written");
+    o.cx.update(|_, cx| cx.set_reduce_motion(true));
+    o.shell(|s, _, cx| {
+        s.local_files.insert(cat.id, LocalFile::Ready(path.clone()));
+        cx.notify();
+    });
+    for tone in [Tone::Mixed, Tone::Play, Tone::Focus] {
+        set(&mut o, ws, tone);
+        for _ in 0..3 {
+            o.shell(|_, _, cx| cx.notify());
+        }
+        assert!(shows(&mut o, "Button", "Play cat.gif"), "{tone:?}");
+    }
+    let second_frame_drawn = |o: &mut Opened<'_>| {
+        let file = gpui::Resource::Path(path.clone().into());
+        o.shell(|_, window, cx| {
+            let read = cx.fetch_asset::<gpui::ImgResourceLoader>(&file);
+            let gif = read.expect("read").expect("a picture");
+            window.has_image_frame_atlas_entry(gif.id, 1)
+        })
+    };
+    assert!(!second_frame_drawn(&mut o), "it's at rest");
+    o.tab_to("Play cat.gif");
+    o.press("enter");
+    assert!(!shows(&mut o, "Button", "Play cat.gif"), "it's playing");
+    // It plays for three seconds, a tenth of a second a frame.
+    let until = Instant::now() + Duration::from_secs(2);
+    while !second_frame_drawn(&mut o) {
+        assert!(Instant::now() < until, "it moves");
+        o.shell(|_, _, cx| cx.notify());
+    }
 }
 
 fn poll(votes: [u32; 3]) -> PollDto {

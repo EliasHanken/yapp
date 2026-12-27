@@ -610,8 +610,8 @@ impl Shell {
     }
 
     /// A message's GIF at its preview's size (at most an inline image's), playing as it's
-    /// done here (`gif_play.rs`), with its favorite star; it holds still while the system
-    /// asks for less motion.
+    /// done here (`gif_play.rs`), with its favorite star; while the system asks for
+    /// less motion it waits for Play.
     pub(crate) fn render_gif(
         &mut self,
         gif: &GifDto,

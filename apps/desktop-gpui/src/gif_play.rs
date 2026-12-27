@@ -1,7 +1,8 @@
-//! Whether a picture that moves does (idea 20): it keeps going, except in Focus, where it
-//! rests until you press Play. At rest it shows its first frame and a Play button, which
-//! plays it once. GPUI plays only what's on the screen, in a window that's in front. While
-//! the system asks for less motion it plays nothing, so there's no button either.
+//! Whether a picture that moves does (idea 20): it keeps going, except in Focus and while
+//! the system asks for less motion, where it rests until you press Play. At rest it shows
+//! its first frame and a Play button, which plays it once. GPUI plays only what's on the
+//! screen, in a window that's in front, and nothing while the system asks for less motion:
+//! what you press Play on then is drawn frame by frame here.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -11,10 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Image, ImageCacheError, ImageSource, ImgResourceLoader,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, RenderImage, Resource, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Context, Corners, Image, ImageCacheError, ImageSource, ImgResourceLoader,
+    InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _, RenderImage,
+    Resource, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas,
+    div, img, prelude::FluentBuilder as _, px, relative,
 };
 use yapp_domain::{AttachmentId, Tone};
 
@@ -42,10 +43,10 @@ pub(crate) enum Source {
     Held(Arc<Image>),
 }
 
-/// Whether pictures wait for you to press Play. Only Focus asks for that: anywhere else a
-/// GIF that stops is a GIF that looks broken.
-fn wait_for_you(tone: Tone) -> bool {
-    tone == Tone::Focus
+/// Whether pictures wait for you to press Play. Only Focus and a system that asks for less
+/// motion do that: anywhere else a GIF that stops is a GIF that looks broken.
+fn wait_for_you(tone: Tone, less_motion: bool) -> bool {
+    tone == Tone::Focus || less_motion
 }
 
 /// How a picture is drawn now.
@@ -137,11 +138,58 @@ impl Source {
     }
 }
 
+fn delays(image: &RenderImage) -> impl Iterator<Item = Duration> + Clone + '_ {
+    (0..image.frame_count()).map(|ix| Duration::from(image.delay(ix)))
+}
+
 fn goes_round_in(image: &RenderImage) -> Duration {
     match image.frame_count() {
         0 | 1 => Duration::ZERO,
-        frames => (0..frames).map(|ix| Duration::from(image.delay(ix))).sum(),
+        _ => delays(image).sum(),
     }
+}
+
+/// Which frame shows this long into playing, going round as often as it takes.
+fn frame_at(delays: impl Iterator<Item = Duration> + Clone, played: Duration) -> usize {
+    let round: Duration = delays.clone().sum();
+    let Some(mut left) = played.as_nanos().checked_rem(round.as_nanos()) else {
+        return 0;
+    };
+    for (ix, delay) in delays.enumerate() {
+        let delay = delay.as_nanos();
+        if left < delay {
+            return ix;
+        }
+        left -= delay;
+    }
+    0
+}
+
+/// The picture, playing since `since`, for when GPUI won't play it: it plays nothing while
+/// the system asks for less motion, not even what you pressed Play on.
+fn played_here(source: Source, since: Instant) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let Some(Ok(image)) = source.load(window, cx) else {
+                return;
+            };
+            if image.frame_count() == 0 {
+                return;
+            }
+            let frame = frame_at(delays(&image), since.elapsed());
+            let fitted = ObjectFit::Contain.get_bounds(bounds, image.size(frame));
+            let square = Corners::default();
+            if let Err(e) = window.paint_image(bounds, fitted, square, image, frame, false) {
+                log::debug!("drawing a picture's frame: {e:#}");
+            }
+            if window.is_window_active() {
+                window.request_animation_frame();
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
 }
 
 /// Whether a file of this type may have more than one frame that GPUI plays.
@@ -168,16 +216,22 @@ impl Shell {
         // GPUI plays a picture with an id (it keeps its frame there), and shows the first
         // frame of one without.
         let id = SharedString::from(format!("picture-{which:?}"));
-        if !wait_for_you(self.tone_here()) || cx.reduce_motion() {
+        let less_motion = cx.reduce_motion();
+        if !wait_for_you(self.tone_here(), less_motion) {
             let picture = img(source.plain()).id(id).size_full();
             return (picture.into_any_element(), None);
         }
         let playing = self.pictures.0.entry(which).or_default();
         let shown = playing.shown(Instant::now());
-        let picture = img(source.timed(playing.round.clone())).size_full();
-        let picture = match shown {
-            Shown::Moving => picture.id(id).into_any_element(),
-            Shown::Resting | Shown::Still => picture.into_any_element(),
+        let picture = match (shown, playing.since) {
+            (Shown::Moving, Some(since)) if less_motion => played_here(source, since),
+            (Shown::Moving, _) => img(source.timed(playing.round.clone()))
+                .size_full()
+                .id(id)
+                .into_any_element(),
+            (Shown::Resting | Shown::Still, _) => img(source.timed(playing.round.clone()))
+                .size_full()
+                .into_any_element(),
         };
         let button = (shown == Shown::Resting).then(|| {
             play_button(format!("play-{which:?}"), name, &self.theme)
@@ -239,11 +293,21 @@ mod tests {
     const SECOND: Duration = Duration::from_secs(1);
 
     #[test]
-    fn a_gif_keeps_playing_unless_you_chose_focus() {
+    fn a_gif_keeps_playing_unless_you_chose_focus_or_less_motion() {
         for tone in [Tone::Mixed, Tone::Play, Tone::Unknown] {
-            assert!(!wait_for_you(tone), "{tone:?}");
+            assert!(!wait_for_you(tone, false), "{tone:?}");
+            assert!(wait_for_you(tone, true), "{tone:?}");
         }
-        assert!(wait_for_you(Tone::Focus));
+        assert!(wait_for_you(Tone::Focus, false));
+    }
+
+    #[test]
+    fn each_frame_shows_for_its_own_time_and_then_it_goes_round() {
+        let ms = Duration::from_millis;
+        let delays = [ms(100), ms(300)];
+        let at = |played| frame_at(delays.into_iter(), ms(played));
+        assert_eq!([0, 99, 100, 399, 400, 500].map(at), [0, 0, 1, 1, 0, 1]);
+        assert_eq!(frame_at([ms(0), ms(0)].into_iter(), ms(50)), 0);
     }
 
     #[test]
