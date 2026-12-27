@@ -25,8 +25,9 @@
 //! it was opened on, or when that one has been away meanwhile ([`Reviver`]). Windows says
 //! when a device goes, so one that was back before the next look counts too. While there is
 //! no such device, nothing is tried. It also starts one again that says it runs while no
-//! sound has gone through it for [`STILL`] looks, whatever the reason. A restart that fails is told to client-core once
-//! ([`CallEvent::DeviceRestarted`]) and tried again, as in [`crate::playout`].
+//! sound has gone through it for [`STILL`] looks, whatever the reason. A restart that fails
+//! is told to client-core once ([`CallEvent::DeviceRestarted`]) and tried again, as in
+//! [`crate::playout`].
 //!
 //! With no pick, the call moves to whatever is Windows' default for calls meanwhile, such
 //! as the computer's own speakers, and back again. With a pick, it waits for that one:
