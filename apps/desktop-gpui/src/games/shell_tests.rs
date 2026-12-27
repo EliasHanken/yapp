@@ -26,6 +26,8 @@ pub(crate) fn game(name: &str) -> GameDto {
         size: 5,
         digest: GameDigest::parse(&"0".repeat(64)).unwrap(),
         program: None,
+        only_in: None,
+        comes_with_server: false,
     }
 }
 
