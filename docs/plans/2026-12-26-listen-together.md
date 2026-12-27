@@ -97,7 +97,7 @@ The sharer: **Stop sharing** on the tile, in the line at the top and in the menu
 | You leave, are moved, or take the call on another device; the connection is lost for good | Ends, and never starts again by itself. A short break, or our server restarting, doesn't end it |
 | You lock, the computer sleeps, another user signs in | Ends, as every share does (question 5) |
 | You close the window | Ends, and you read why when you're back: nothing in sight would say that it goes on. A screen share goes on, as before |
-| You minimize the window, or hide the app (Cmd+H, Hide Others) | Goes on; accepted. The window is one click away, and the line at the top is still there |
+| You minimize the window, or hide the app (Cmd+H, Hide Others) | Goes on; accepted. The line at the top is out of sight until you bring the window back |
 | The server no longer lets you listen, as after a block | "Ada's Spotify can't be listened to now." Not why, and not that it ended |
 | A mute for everyone | Silent until it ends, as a share's sound. Your own mute and deafen don't touch it |
 

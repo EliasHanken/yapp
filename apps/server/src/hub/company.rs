@@ -280,8 +280,9 @@ impl Inner {
 
 impl Hub {
     /// Do `change` to who is with whom, for the seat that `user`'s device `session` holds in
-    /// `channel` and under the hub's lock, and tell the call if it says that it did something: one that
-    /// didn't costs no look at the others. Not there if it holds none, or was moved since it asked.
+    /// `channel` and under the hub's lock, and tell the call if it says that it did something:
+    /// one that didn't costs no look at the others. Not there if it holds none, or was moved
+    /// since it asked.
     fn with_company(
         &self,
         user: UserId,
