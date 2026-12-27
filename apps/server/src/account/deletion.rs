@@ -17,7 +17,7 @@ use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 
 use crate::app::AppState;
-use crate::apps::panels::{self, Whose};
+use crate::apps::panels::Whose;
 use crate::error::AppError;
 use crate::messaging;
 use crate::profiles::user_dto;
@@ -280,7 +280,7 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     // only see a new name, so their connections stay.
     state.access_changed(&[user]).await;
     // Nor is it kept out of a channel any more, and the bots whose token it holds with it.
-    panels::tell_of(state, Whose::Keeper(user, None)).await;
+    crate::apps::changed(state, Whose::Keeper(user, None)).await;
     Ok(())
 }
 
@@ -379,6 +379,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     ] {
         sqlx::query(table).bind(id).execute(&mut *tx).await?;
     }
+    // The programs that knew them are told to forget them, and not who it was.
+    crate::games::players::forget(&mut *tx, user, None).await?;
     let exports = super::export::remove_for(&mut *tx, user).await?;
     let friends = crate::friends::forget(&mut *tx, user).await?;
     Ok(Purged {

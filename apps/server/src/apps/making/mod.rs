@@ -252,8 +252,8 @@ async fn trade(state: &AppState, req: &TradeCodeRequest) -> Result<TradeCodeResp
     tracing::info!(%installation, "computer linked to a made app");
     if let Some(workspace) = given.another_holder {
         state.members_changed(workspace);
-        panels::tell_of(state, Whose::Installation(installation)).await;
     }
+    super::changed(state, Whose::Installation(installation)).await;
     Ok(TradeCodeResponse {
         token: given.token,
         installation_id: installation,

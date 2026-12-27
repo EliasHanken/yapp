@@ -13,7 +13,7 @@
   // is for what was already on its way. More than a megabyte is let go, and the page is told.
   let early = [], room = 1 << 20, missed = false;
   // Who is at the table, as last heard. Nobody, while there's none.
-  let me = null, lead = null, people = [];
+  let me = null, lead = null, people = [], program = false;
 
   const give = (m, from) => {
     for (const ear of ears) {
@@ -28,9 +28,9 @@
       return post("afresh");
     }
     if (heard.here) {
-      ({ lead, people } = heard.here);
+      ({ lead, people, program } = heard.here);
       me = people.find((one) => one.seat === heard.here.me) ?? null;
-      return give({ here: { me, lead, people } }, "yapp");
+      return give({ here: { me, lead, people, program } }, "yapp");
     }
     const { from, m } = heard.say ?? heard.now;
     give(m, from === "program" ? from : from.seat);
@@ -48,10 +48,12 @@
   Object.defineProperty(window, "yapp", { value: Object.freeze({
     // You, as {seat, name}, and `null` while you're at no table: what's said then goes nowhere.
     // Then everybody there with you among them, and the seat of whoever leads. Each time they
-    // change an ear hears {here: {me, lead, people}} from "yapp".
+    // change an ear hears {here: {me, lead, people, program}} from "yapp".
     get me() { return me; },
     get people() { return people; },
     get lead() { return lead; },
+    // Whether the game's own program is there. While it isn't, what's said to it is lost.
+    get program() { return program; },
     // Arrives, in order. `to`: "all" the others, "program", "lead" (you too, if you do), or a
     // seat's number. A leader can go at any moment, and what was on its way to them is lost: if
     // `lead` changes before you heard an answer, say it again. So every page should know enough

@@ -154,6 +154,7 @@ fn golden_game_table() {
         me: 2,
         lead: 1,
         people: vec![person(1, 1, "Ada"), person(2, 6, "Bo \u{85}\n")],
+        program: true,
     };
     let line = here.to_line();
     assert!(!line.contains(char::is_control), "one line: {line:?}");
@@ -162,6 +163,10 @@ fn golden_game_table() {
     let mut newer = golden("table_here");
     newer["here"]["people"][0]["away"] = json!(true);
     assert!(TableHere::read(&newer.to_string()).is_some());
+    // From a server that knows no programs.
+    let mut older = golden("table_here");
+    older["here"].as_object_mut().unwrap().remove("program");
+    assert!(!TableHere::read(&older.to_string()).unwrap().program);
     assert!(TableHere::read(r#"{"say":{"from":{"seat":1},"m":1}}"#).is_none());
 }
 

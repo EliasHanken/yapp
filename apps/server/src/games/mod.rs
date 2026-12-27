@@ -2,10 +2,15 @@
 //! file, a package ([`yapp_web_game::package`]). Everyone signed in lists and fetches them.
 //! Only the server's own command adds and removes them ([`operator`]). People sit down at them
 //! in channels, so that others see it and play too ([`seats`]), and their
-//! games' pages talk to each other at a table ([`tables`], [`table_line`]).
+//! games' pages talk to each other at a table ([`tables`], [`table_line`]). A game's own program,
+//! on its host's computer, may be there too ([`programs`], [`program_line`]), and knows people
+//! by numbers of its own ([`players`]).
 
 pub mod http;
 pub mod operator;
+pub mod players;
+pub mod program_line;
+pub mod programs;
 pub mod seats;
 pub mod table_line;
 pub mod tables;

@@ -6,7 +6,7 @@
 //! heard. A connection waits for its own line, because its own player says too much, or for its
 //! turn when a table or all of them have sent all they may.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -21,7 +21,8 @@ use yapp_protocol::gateway::close;
 use yapp_protocol::version;
 use yapp_web_game::link::talk::{Allowance, LONGEST_SAID, Said};
 
-use super::tables::{AtTable, Over};
+use super::players;
+use super::tables::{AtTable, Comes, Over};
 use crate::app::AppState;
 use crate::auth;
 use crate::client_addr::Client;
@@ -32,7 +33,7 @@ use crate::gateway::{TaskGauge, close_with, expired};
 /// 180 lines a second to each of them, and 30 messages this way.
 const GATHERS: Duration = Duration::from_millis(33);
 /// How much goes out as one message.
-const AT_ONCE: usize = 32 * 1024;
+pub(super) const AT_ONCE: usize = 32 * 1024;
 /// After so many bytes they're asked for a sign of life too, in between. On a slow line a lot is
 /// on its way already, and what's asked last arrives last: this way each part that arrives is
 /// answered, and only a line that takes less than this in [`Config::game_table_silent`] is over.
@@ -114,8 +115,19 @@ async fn come(state: &AppState, hello: &TableHello) -> Result<Here, u16> {
     // there, has none. It ends with whatever ends that, and so does this.
     let seat = (state.hub).seat_at_table(user, session.session_id, hello.table);
     let seat = seat.ok_or(table_close::NOT_YOUR_SEAT)?;
-    let name = session.user.display_name;
-    let at = state.tables.come(hello.table, seat, user, name);
+    let of = players::at_the_table(&state.pool, user, &seat).await;
+    let of = of.map_err(|e| {
+        tracing::error!(error = %e, "reading whose table a game's is failed");
+        close::SERVER_RESTART
+    })?;
+    let (of, player) = of.ok_or(table_close::NOT_YOUR_SEAT)?;
+    let who = Comes {
+        seat,
+        user,
+        name: session.user.display_name,
+        player,
+    };
+    let at = state.tables.come(hello.table, of, who);
     Ok(Here {
         at: at.map_err(|_| table_close::TOO_MANY_GAMES)?,
         signed_in_until: session.expires_at,
@@ -143,10 +155,14 @@ async fn talk(socket: WebSocket, state: &AppState, here: Here) {
     // The others hear it now. Saying goodbye can take as long as a dead line does.
     drop(here.at);
     if let Some(code) = code {
-        let reason = Utf8Bytes::from_static("");
-        let goodbye = Message::Close(Some(CloseFrame { code, reason }));
-        let _ = timeout(state.config.send_timeout, to.send(goodbye)).await;
+        goodbye(&mut to, state, code).await;
     }
+}
+
+pub(super) async fn goodbye(to: &mut SplitSink<WebSocket, Message>, state: &AppState, code: u16) {
+    let reason = Utf8Bytes::from_static("");
+    let goodbye = Message::Close(Some(CloseFrame { code, reason }));
+    let _ = timeout(state.config.send_timeout, to.send(goodbye)).await;
 }
 
 /// Hear what their page says until they're gone, or say something no app of ours does: the
@@ -178,18 +194,18 @@ async fn read(from: &mut SplitStream<WebSocket>, at: &AtTable, seen: &Seen) -> O
 /// haven't passed on yet. What they say after it isn't read, a sign of life neither, so they
 /// aren't silent then.
 #[derive(Default)]
-struct Seen(Mutex<Option<Instant>>);
+pub(super) struct Seen(Mutex<Option<Instant>>);
 
 impl Seen {
     fn set(&self, to: Option<Instant>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = to;
     }
 
-    fn now_we_listen(&self) {
+    pub(super) fn now_we_listen(&self) {
         self.set(Some(Instant::now()));
     }
 
-    fn now_they_wait(&self) {
+    pub(super) fn now_they_wait(&self) {
         self.set(None);
     }
 
@@ -200,11 +216,35 @@ impl Seen {
     }
 }
 
+/// Whoever things wait for: a player, or a game's program.
+pub(super) trait Listens {
+    /// Something waits for them, or did a moment ago.
+    fn something(&self) -> impl Future<Output = ()> + Send;
+    /// The next of it, `most` bytes or a single line that is longer. Empty: nothing does.
+    fn take(&self, most: usize) -> Vec<Arc<str>>;
+    /// Whether anybody waits for them.
+    fn has_company(&self) -> bool;
+}
+
+impl Listens for AtTable {
+    async fn something(&self) {
+        AtTable::something(self).await;
+    }
+
+    fn take(&self, most: usize) -> Vec<Arc<str>> {
+        AtTable::take(self, most)
+    }
+
+    fn has_company(&self) -> bool {
+        AtTable::has_company(self)
+    }
+}
+
 /// Send them what waits for them until their line is gone.
-async fn write(
+pub(super) async fn write(
     to: &mut SplitSink<WebSocket, Message>,
     state: &AppState,
-    at: &AtTable,
+    at: &(impl Listens + Sync),
     seen: &Seen,
 ) {
     let limit = state.config.send_timeout;

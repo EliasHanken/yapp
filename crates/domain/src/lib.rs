@@ -64,10 +64,11 @@ pub use game::{
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
-    DeliveryId, FriendRequestId, GameId, GameTableId, HeldMessageId, IdParseError, InstallationId,
-    InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId,
-    RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
-    StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
+    DeliveryId, FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError,
+    InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId,
+    ProfileImageId, ProgramTableId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId,
+    SectionId, SessionId, SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,
+    WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{

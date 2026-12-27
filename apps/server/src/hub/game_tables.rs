@@ -17,6 +17,8 @@ use super::{GameSeatRefused, Hub};
 pub struct TableSeat {
     /// The number the others know them by.
     pub number: u8,
+    pub channel: ChannelId,
+    pub game: GameId,
     /// Cancelled as the seat ends, or as another device of theirs takes it over.
     pub over: CancellationToken,
 }
@@ -43,9 +45,11 @@ impl Place {
         *self = Place::at(self.table, self.number);
     }
 
-    fn seat(&self) -> TableSeat {
+    fn seat(&self, (channel, game): (ChannelId, GameId)) -> TableSeat {
         TableSeat {
             number: self.number,
+            channel,
+            game,
             over: self.over.token().clone(),
         }
     }
@@ -141,8 +145,8 @@ impl Hub {
         table: GameTableId,
     ) -> Option<TableSeat> {
         let inner = self.read();
-        let place = inner.game_seats.place_of(user, session)?;
-        (place.table == table).then(|| place.seat())
+        let (place, of) = inner.game_seats.place_of(user, session)?;
+        (place.table == table).then(|| place.seat(of))
     }
 }
 
@@ -217,7 +221,7 @@ mod tests {
         }
         let after: Vec<u8> = (2..=255).chain([2]).collect();
         assert_eq!(given, after, "and never the one that's taken");
-        let over = first.seat().over;
+        let over = first.seat(at).over;
         tables.get_up(first);
         assert!(over.is_cancelled() && tables.0.is_empty());
     }

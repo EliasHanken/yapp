@@ -8,23 +8,31 @@
 //!     --server 127.0.0.1:7455 --pid $! --walk 20 --people 10
 //! ```
 //!
+//! With `--program` the game has a program of its own, as an app has: who walks tells it, and
+//! fifteen times a second it says where everybody is.
+//!
 //! Only for a throwaway database: it puts made-up people in it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
 use futures_util::{SinkExt as _, StreamExt as _};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, UserId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, ProgramTableId, UserId, Username, WorkspaceId};
+use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
+use yapp_protocol::game_program::{ProgramHears, ProgramSays};
 use yapp_protocol::game_seats::GameSeatResponse;
 use yapp_protocol::game_tables::TableHello;
 use yapp_server::auth::create_session;
@@ -53,17 +61,24 @@ struct Args {
     /// Tables of sixteen who say 16 KB whenever they may.
     #[arg(long, default_value_t = 0)]
     full: usize,
+    /// The game has a program, which those who walk talk to.
+    #[arg(long)]
+    program: bool,
     #[arg(long, default_value_t = 300)]
     seconds: u64,
 }
 
-const APP: &str = "resume.v1,directory.v1,games.together.v1,games.table.v1";
+const APP: &str = "resume.v1,directory.v1,games.together.v1,games.table.v1,games.program.v1";
+/// How often a program says where everybody is.
+const GATHERS: Duration = Duration::from_millis(66);
 /// Two chat, a line this often: less than the server lets anyone send.
 const CHATS: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 struct Counts {
     said: AtomicU64,
+    /// What the program heard.
+    told: AtomicU64,
     heard: AtomicU64,
     bytes: AtomicU64,
     closed: AtomicU64,
@@ -85,10 +100,18 @@ struct Load {
     workspace: WorkspaceId,
     game: Uuid,
     counts: Arc<Counts>,
+    app: Option<AppId>,
 }
 
 /// Seconds of processor time the server took so far, and its memory in MB.
 fn used(pid: u32) -> (f64, f64) {
+    // A container has no `ps`, but Linux says it itself: in hundredths, and in pages of 4 KB.
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let (_, after_name) = stat.rsplit_once(')').unwrap();
+        let after_name: Vec<_> = after_name.split_whitespace().collect();
+        let number = |n: usize| after_name[n].parse::<f64>().unwrap();
+        return ((number(11) + number(12)) / 100.0, number(21) / 256.0);
+    }
     let ps = Command::new("ps")
         .args(["-o", "time=,rss=", "-p", &pid.to_string()])
         .output()
@@ -147,6 +170,12 @@ impl Load {
         let channel = insert_channel(&self.pool, self.workspace, &name, "public").await;
         for n in 0..people {
             let (token, told) = self.person().await;
+            if let Some(app) = self.app {
+                let path = format!("/v1/workspaces/{}/apps/{app}/player", self.workspace);
+                let yes = self.http.put(self.url("http", &path)).bearer_auth(&token);
+                let yes = yes.header("Yapp-Features", APP).send().await.unwrap();
+                yes.error_for_status().unwrap();
+            }
             let (counts, line) = (self.counts.clone(), line.clone());
             let ws = self.sit(&token, channel).await;
             // Not all in the same moment.
@@ -200,6 +229,94 @@ impl Load {
         ws
     }
 
+    /// The game gets an app, whose program connects and serves for as long as it's let.
+    async fn gets_a_program(&mut self, owner: UserId) {
+        let name = sqlx::query_scalar("SELECT username FROM users WHERE id = $1");
+        let name: String = name
+            .bind(owner.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let name = Username::parse(&name).unwrap();
+        let admin = yapp_server::invites::set_instance_admin(&self.pool, &name, true);
+        assert!(admin.await.unwrap());
+        let (token, _) = create_session(&self.pool, owner, None).await.unwrap();
+        let id = format!(
+            "com.example.l{}",
+            &Uuid::new_v4().simple().to_string()[..12]
+        );
+        let asks = async |path: &str, body: Value| {
+            let asks = self.http.post(self.url("http", path)).bearer_auth(&token);
+            let r = asks.json(&body).send().await.unwrap();
+            r.error_for_status().unwrap()
+        };
+        let manifest = format!(
+            "manifest = 1\nid = \"{id}\"\nname = \"Load\"\nversion = \"1.0.0\"\n\
+             host_api = \"^1\"\nscopes = [\"games\"]\n"
+        );
+        let app = asks("/v1/apps", json!({ "manifest": manifest })).await;
+        let app = app.json::<RegisterAppResponse>().await.unwrap().app.id;
+        let path = format!("/v1/workspaces/{}/apps", self.workspace);
+        let adds = json!({ "app_id": app, "version": "1.0.0", "scopes": ["games"] });
+        let added = asks(&path, adds).await;
+        let added: InstallAppResponse = added.json().await.unwrap();
+        sqlx::query("UPDATE games SET app_id = $2 WHERE id = $1")
+            .bind(self.game)
+            .bind(app.as_uuid())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        self.app = Some(app);
+        let mut comes = self
+            .url("ws", "/v1/bot/games")
+            .into_client_request()
+            .unwrap();
+        let bearer = format!("Bearer {}", added.token).parse().unwrap();
+        comes.headers_mut().insert("authorization", bearer);
+        let (ws, _) = tokio_tungstenite::connect_async(comes).await.unwrap();
+        let counts = self.counts.clone();
+        tokio::spawn(async move {
+            let (mut to, mut from) = ws.split();
+            // Where everybody was last. It goes on hearing while it waits to be heard, or it
+            // would be cut off once it says more than it may.
+            let news: Mutex<HashMap<ProgramTableId, BTreeMap<u8, Value>>> = Mutex::default();
+            let hears = async {
+                while let Some(Ok(frame)) = from.next().await {
+                    let Message::Text(text) = frame else { continue };
+                    for line in text.split('\n') {
+                        if let Ok(ProgramHears::Say { table, from, m }) = serde_json::from_str(line)
+                        {
+                            let mut news = news.lock().unwrap();
+                            news.entry(table).or_default().insert(from, m);
+                            counts.add(&counts.told, 1);
+                        }
+                    }
+                }
+            };
+            let says = async {
+                let mut every = tokio::time::interval(GATHERS);
+                every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                loop {
+                    every.tick().await;
+                    let tables: Vec<_> = news.lock().unwrap().keys().copied().collect();
+                    for table in tables {
+                        let m = news.lock().unwrap().remove(&table);
+                        let now = ProgramSays::Now { table, m };
+                        let now = serde_json::to_string(&now).unwrap();
+                        if to.send(Message::text(now)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                () = hears => {}
+                () = says => {}
+            }
+            counts.closed.fetch_add(1, Relaxed);
+        });
+    }
+
     /// Chat for as long as asked: how long each line took from being sent to being there.
     async fn chat(&self) -> Vec<Duration> {
         let channel = insert_channel(&self.pool, self.workspace, "chat", "public").await;
@@ -237,7 +354,12 @@ async fn main() {
     let args = Args::parse();
     let pool = PgPool::connect(&args.database_url).await.unwrap();
     let workspace = insert_workspace(&pool, "Load").await;
-    let owner = insert_user(&pool, &format!("o{}", Uuid::new_v4().simple()), "!").await;
+    let owner = insert_user(
+        &pool,
+        &format!("o{}", &Uuid::new_v4().simple().to_string()[..12]),
+        "!",
+    )
+    .await;
     add_member(&pool, workspace, owner, "owner").await;
     let game = Uuid::now_v7();
     sqlx::query(
@@ -256,7 +378,7 @@ async fn main() {
     let tls = tls.with_safe_default_protocol_versions().unwrap();
     let tls = tls.with_root_certificates(rustls::RootCertStore::empty());
     let tls = tls.with_no_client_auth();
-    let load = Load {
+    let mut load = Load {
         http: reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
             .build()
@@ -264,12 +386,19 @@ async fn main() {
         counts: Arc::default(),
         workspace,
         game,
+        app: None,
         pool,
         args,
     };
     let step = r#"{"x":103.25,"y":21.5,"z":-48.75,"r":1.57,"a":"walk""#;
     let fill = "x".repeat(load.args.size.saturating_sub(step.len() + 7));
-    let walks = format!(r#"{{"now":{{"m":{step},"f":"{fill}"}}}}}}"#);
+    let walks = match load.args.program {
+        true => format!(r#"{{"say":{{"to":"program","m":{step},"f":"{fill}"}}}}}}"#),
+        false => format!(r#"{{"now":{{"m":{step},"f":"{fill}"}}}}}}"#),
+    };
+    if load.args.program {
+        load.gets_a_program(owner).await;
+    }
     for _ in 0..load.args.walk {
         load.table(
             load.args.people,
@@ -296,7 +425,7 @@ async fn main() {
     let at = |part: f64| took[((took.len() - 1) as f64 * part) as usize].as_secs_f64() * 1000.0;
     println!(
         "{} tables of {} who say {} bytes every {} ms, {} full ones, {seconds:.0} s: {:.1} % of one core, {:.0} MB; \
-         said {:.0}, heard {:.0} lines and {:.0} KB a second, {} connections closed; \
+         said {:.0}, their program heard {:.0}, heard {:.0} lines and {:.0} KB a second, {} connections closed; \
          {} chat lines: half within {:.1} ms, 95 % within {:.1}, the slowest {:.1}",
         load.args.walk,
         load.args.people,
@@ -306,6 +435,7 @@ async fn main() {
         (after.0 - before.0) / seconds * 100.0,
         after.1,
         a_second(&counts.said),
+        a_second(&counts.told),
         a_second(&counts.heard),
         a_second(&counts.bytes) / 1024.0,
         counts.closed.load(Relaxed),

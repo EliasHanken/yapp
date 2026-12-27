@@ -1,6 +1,7 @@
 # ADR-0021: Web games run in a program of their own
 
 - Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
+  points 8 and 9 added 2026-12-27, from the plan for networked games the founder approved on 2026-12-25;
   "When a system gets games" proposed 2026-12-26, not yet decided
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
@@ -50,6 +51,12 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.
+8. **A game talks only over our server's table** (`games.table.v1`): to the people at it, and to its own program
+   (`games.program.v1`). Whoever added the game's app runs that on a computer of theirs, and it connects to us as a bot
+   does, with the right `games`. We never call a program, and never run one. The game still has no internet.
+9. **A program learns who plays only after that person's yes,** by a random number that is different for each person, app
+   and community, and never by a name or an account. The person can take it back; then the number is gone, and the program
+   is told to forget it.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
 

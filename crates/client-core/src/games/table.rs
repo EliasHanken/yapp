@@ -142,6 +142,7 @@ impl Line {
                 me: None,
                 lead: None,
                 people: Vec::new(),
+                program: false,
             },
         });
     }
@@ -339,6 +340,7 @@ fn without_accounts(here: &TableHere) -> Heard {
         me: Some(here.me),
         lead: Some(here.lead),
         people: people.collect(),
+        program: here.program,
     }
 }
 
@@ -361,9 +363,10 @@ mod tests {
                 user_id,
                 name: name.into(),
             })),
+            program: true,
         };
         let line = without_accounts(&here).to_line();
-        let right = r#"{"here":{"me":1,"lead":3,"people":[{"seat":3,"name":"Player 3"},{"seat":1,"name":"Bo"},{"seat":7,"name":"Cy"}]}}"#;
+        let right = r#"{"here":{"me":1,"lead":3,"people":[{"seat":3,"name":"Player 3"},{"seat":1,"name":"Bo"},{"seat":7,"name":"Cy"}],"program":true}}"#;
         assert_eq!(line, right);
         // The window reads it as strictly as anything else.
         assert!(Heard::read(&line).is_some());
