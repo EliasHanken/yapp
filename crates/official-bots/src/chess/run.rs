@@ -1,8 +1,8 @@
 //! Plays: what happens at the tables goes to the [`Desk`], what it says goes back, and the
 //! games are kept every two seconds while one goes on.
 //!
-//! The line to the tables is the caller's: the server has no place for a program there yet
-//! (#698), so for now only a trial is at the other end (`examples/chess_table.rs`).
+//! The line to the tables is the caller's: [`super::line`]'s, or a trial's
+//! (`examples/chess_table.rs`).
 //! **After every [`Event::There`] it has to say who sits at each table**, also where nobody
 //! moved: the desk has forgotten, and waits for them.
 
@@ -56,14 +56,19 @@ const SOONER: Rate = Rate {
 const OLDER_AGAIN: Duration = Duration::from_secs(30);
 /// For so long it tries to keep the rest as it ends.
 const AT_THE_END: Duration = Duration::from_secs(10);
+/// Between two forgettings, each a few writes: who comes meanwhile goes with the next. So
+/// nobody uses up the writes of all by saying yes and taking it back again and again.
+const FORGETS_AT_MOST: Duration = Duration::from_secs(10);
 /// Between two writes of settings: two a minute.
 const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
-/// Plays until `events` ends, or nobody hears the words any more.
+/// Plays until `events` ends, or nobody hears the words any more. `lets_go` hears who was
+/// forgotten ([`Event::Forgotten`]), once nothing that's kept names them.
 pub async fn play(
     keeps: &impl Keeps,
     mut events: mpsc::Receiver<Event>,
     words: mpsc::Sender<Word>,
+    lets_go: mpsc::UnboundedSender<PlayerId>,
 ) {
     let Some(mut desk) = read(keeps).await else {
         return;
@@ -78,7 +83,7 @@ pub async fn play(
     for player in Vec::deserialize(forgets).unwrap_or_default() {
         desk.handle(Event::Forgotten { player }, keeps.now());
     }
-    let mut writes = Writes::new();
+    let mut writes = Writes::new(lets_go);
     let mut writing = None;
     loop {
         if writing.is_none() {
@@ -239,9 +244,34 @@ async fn write(keeps: &impl Keeps, what: What) -> (What, Result<()>) {
 }
 
 /// As it's kept now, not as this bot knows it: so it's right also for what can't be read, and
-/// while another bot is at the tables.
+/// while another bot is at the tables. Whom it forgets is noted only if there's more to write
+/// than the games: one write can't stop in the middle.
 async fn forget(keeps: &impl Keeps, players: &[PlayerId], live: Option<&Live>) -> Result<()> {
-    keeps.store(FORGETS, &players).await?;
+    let nobody = Value::Array(Vec::new());
+    let noted = keeps.stored::<Value>(FORGETS).await?;
+    let noted = noted.filter(|noted| *noted != nobody);
+    let rests = rests(keeps, players).await;
+    let only_games = rests.as_ref().is_ok_and(Vec::is_empty);
+    let whom = serde_json::json!(players);
+    let note = !only_games && noted.as_ref() != Some(&whom);
+    if note {
+        keeps.store(FORGETS, &whom).await?;
+    }
+    for (key, rest) in rests? {
+        keeps.store(&key, &rest).await?;
+    }
+    if let Some(live) = live {
+        keeps.store(LIVE, live).await?;
+    }
+    if note || noted.is_some() {
+        keeps.store(FORGETS, &nobody).await?;
+    }
+    Ok(())
+}
+
+/// What names them, but for the games, and how it is without them.
+async fn rests(keeps: &impl Keeps, players: &[PlayerId]) -> Result<Vec<(String, Value)>> {
+    let mut rests = Vec::new();
     let broken = [BROKEN, BROKEN_AGAIN].map(str::to_owned);
     for key in (0..KEYS).map(settings_key).chain(broken) {
         let Some(value) = keeps.stored::<Value>(&key).await? else {
@@ -251,14 +281,9 @@ async fn forget(keeps: &impl Keeps, players: &[PlayerId], live: Option<&Live>) -
         for player in players {
             rest = without(rest.as_ref().unwrap_or(&value), player).or(rest);
         }
-        if let Some(rest) = rest {
-            keeps.store(&key, &rest).await?;
-        }
+        rests.extend(rest.map(|rest| (key, rest)));
     }
-    if let Some(live) = live {
-        keeps.store(LIVE, live).await?;
-    }
-    keeps.store(FORGETS, &Vec::<PlayerId>::new()).await
+    Ok(rests)
 }
 
 /// When what is written.
@@ -273,10 +298,11 @@ struct Writes {
     sooner: Used,
     /// The games were written for the last time.
     ended: bool,
+    lets_go: mpsc::UnboundedSender<PlayerId>,
 }
 
 impl Writes {
-    fn new() -> Writes {
+    fn new(lets_go: mpsc::UnboundedSender<PlayerId>) -> Writes {
         let now = Instant::now();
         Writes {
             live: now,
@@ -286,6 +312,7 @@ impl Writes {
             last: None,
             sooner: Used::default(),
             ended: false,
+            lets_go,
         }
     }
 
@@ -320,6 +347,7 @@ impl Writes {
     fn next(&mut self, desk: &mut Desk, now: OffsetDateTime) -> Option<What> {
         if !desk.forgets.is_empty() && self.forgets <= Instant::now() {
             self.last = Some(Instant::now());
+            self.forgets = Instant::now() + FORGETS_AT_MOST;
             return Some(Writes::forget(desk, now));
         }
         if self.due(desk) {
@@ -389,7 +417,14 @@ impl Writes {
             (What::Settings(..), None) => {}
             (What::Forget(done, live), None) => {
                 desk.forgets.retain(|one| !done.contains(one));
-                return live.map_or_else(Vec::new, |(_, ends)| desk.kept(&ends, now));
+                let Some((_, ends)) = live else {
+                    return Vec::new();
+                };
+                // One who plays on is asked for again.
+                for player in done.into_iter().filter(|one| !desk.has(one)) {
+                    let _ = self.lets_go.send(player);
+                }
+                return desk.kept(&ends, now);
             }
             (What::Forget(..), Some(wait)) => {
                 desk.changed = true;

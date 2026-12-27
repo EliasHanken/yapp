@@ -514,7 +514,16 @@ impl Client {
 
     /// The bot gateway's address: this server's, over `ws` or `wss`.
     pub(crate) fn gateway_url(&self) -> Url {
-        let mut url = self.url(&["gateway"]);
+        self.ws_url("gateway")
+    }
+
+    /// Where a game's program connects ([`crate::games`]).
+    pub(crate) fn games_url(&self) -> Url {
+        self.ws_url("games")
+    }
+
+    fn ws_url(&self, of: &str) -> Url {
+        let mut url = self.url(&[of]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
         url.set_scheme(scheme)
             .unwrap_or_else(|()| unreachable!("http(s) becomes ws(s)"));
