@@ -596,6 +596,9 @@ impl Shell {
             cx.subscribe_in(&composer, window, |this, _, _: &Submit, window, cx| {
                 this.submit(window, cx)
             }),
+            cx.observe_global::<crate::text_input::YouWrote>(|this, _| {
+                this.game_inside.you_did_something()
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);

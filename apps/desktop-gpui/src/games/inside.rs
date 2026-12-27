@@ -145,7 +145,7 @@ impl Shell {
         if real::offered(&self.client, cx).is_none() {
             return;
         }
-        self.game_inside.real.begins();
+        self.game_inside.real.begins(place.game);
         // Begun where others see it, say: it was open in a window of its own.
         let open = self.client.game_now(place.game) == GameNow::Open;
         if open && self.game_inside.game() != Some(place.game) && !self.game_inside.out {
@@ -184,6 +184,12 @@ impl Shell {
                     self.game_inside.coming = None;
                 }
                 return;
+            }
+            // What stood here fell out while this one was on its way, and so did this one.
+            None if self.fell_out(place.game, cx) => {
+                self.game_inside.coming = None;
+                self.stand_game(place, Stand::Fell, cx);
+                return self.it_has_its_own_window(place.game, cx);
             }
             // Nobody has said yet whether it may.
             None if now == GameNow::Closed && !self.is_your_game(place.game) => return,

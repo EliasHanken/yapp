@@ -91,8 +91,9 @@ impl Picture {
     }
 }
 
-/// The key GPUI is telling us of: it says what a key means, and a game asks which it is.
-pub(super) fn struck(press: Press) -> Option<Struck> {
+/// The key GPUI is telling us of, which goes down (or is held) or comes `up`: it says what a
+/// key means, and a game asks which it is.
+pub(super) fn struck(up: bool) -> Option<Struck> {
     MainThreadMarker::new()?;
     // Safety: plain getters on the main thread.
     let event: Option<Retained<NSEvent>> = unsafe {
@@ -100,13 +101,13 @@ pub(super) fn struck(press: Press) -> Option<Struck> {
         msg_send![&app, currentEvent]
     };
     let event = event?;
-    let is = match event.r#type() {
+    let press = match event.r#type() {
         NSEventType::KeyDown if event.isARepeat() => Press::Again,
         NSEventType::KeyDown => Press::Down,
         NSEventType::KeyUp => Press::Up,
         _ => return None,
     };
-    if is != press {
+    if (press == Press::Up) != up {
         return None;
     }
     let text = |text: Option<_>| text.map(|text: Retained<_>| ToString::to_string(&*text));

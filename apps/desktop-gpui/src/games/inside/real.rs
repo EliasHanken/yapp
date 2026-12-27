@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, HitboxBehavior, InteractiveElement as _,
-    IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    IntoElement as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, ScrollEvent, Styled as _, Task, Window, canvas, div,
 };
 use yapp_client_core::game_inside::{Place, Press, ToPage};
@@ -49,10 +49,11 @@ pub(super) struct Real {
     window: Option<Place>,
     /// The app was put away, or the screen locked.
     out_of_sight: bool,
-    /// You pressed Play and did nothing since: its own window may come to the front.
-    just_played: bool,
-    /// It was open already and was asked in: until when its picture is waited for.
-    going_in: Option<(GameId, Task<()>)>,
+    /// You pressed Play for this one and did nothing since: its own window may come to the
+    /// front.
+    just_played: Option<GameId>,
+    /// They were open already and were asked in: until when the picture of each is waited for.
+    going_in: Vec<(GameId, Task<()>)>,
     /// Its page doesn't answer, and you said you'd wait.
     waits: Option<GameId>,
 }
@@ -86,11 +87,16 @@ pub(super) fn is_stand_in(cx: &App) -> bool {
 impl Real {
     /// You did something else since you pressed Play.
     pub(super) fn you_went_on(&mut self) {
-        self.just_played = false;
+        self.just_played = None;
     }
 
-    pub(super) fn begins(&mut self) {
-        self.just_played = true;
+    pub(super) fn begins(&mut self, game: GameId) {
+        self.just_played = Some(game);
+    }
+
+    /// The picture of `game` came, or its time is over.
+    fn waits_no_more(&mut self, game: GameId) {
+        self.going_in.retain(|(going, _)| *going != game);
     }
 
     fn place(&self) -> Option<Place> {
@@ -112,7 +118,7 @@ impl Shell {
             && !self.game_inside.out
             && self.client.game_now(game) == GameNow::Open
             && self.client.game_picture(game).is_none()
-            && going_in.as_ref().is_none_or(|(going, _)| *going != game)
+            && going_in.iter().all(|(going, _)| *going != game)
     }
 
     /// Whether `game`, which is open, takes the place now: its picture is there, or it gets a
@@ -129,7 +135,8 @@ impl Shell {
         {
             it.stand = Stand::Fell;
         }
-        if std::mem::take(&mut self.game_inside.real.just_played) {
+        let waited = &mut self.game_inside.real.just_played;
+        if waited.take_if(|played| *played == game).is_some() {
             self.client.show_game(game);
         }
         self.tell_games_dialog(cx);
@@ -157,21 +164,28 @@ impl Shell {
         let waits = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TO_COME).await;
             let _ = this.update(cx, |this, cx| {
-                this.game_inside.real.going_in = None;
+                this.game_inside.real.waits_no_more(game);
                 if this.fell_out(game, cx) {
                     this.client.take_game_out(game);
                     this.game_inside_changed(game, cx);
                 }
             });
         });
-        // What it knew was of the last time.
-        self.game_inside.real.told = None;
-        self.game_inside.real.going_in = Some((game, waits));
+        let real = &mut self.game_inside.real;
+        // What it knew was of the last time. Another one that stands here stays until this one
+        // comes, and still has to hear that it lost the keys.
+        if let Some(told) = real.told.take_if(|told| told.game == game)
+            && told.keys
+        {
+            self.client.tell_game(game, ToPage::Keys(false));
+        }
+        real.waits_no_more(game);
+        real.going_in.push((game, waits));
     }
 
     pub(super) fn its_picture_came(&mut self, game: GameId) {
         if self.client.game_picture(game).is_some() {
-            (self.game_inside.real.going_in).take_if(|(going, _)| *going == game);
+            self.game_inside.real.waits_no_more(game);
         }
     }
 
@@ -386,35 +400,33 @@ impl Shell {
     fn pointer_moved(&mut self, moved: &MouseMoveEvent, over: bool, window: &Window) {
         let held = hands::held(moved.modifiers, window.capslock());
         self.tell_of_the_pointer(|hands, corner| {
-            hands.moved(over, hands::at(moved.position, corner), held)
+            let drags = moved.pressed_button.is_some();
+            hands.moved(over, drags, hands::at(moved.position, corner), held)
         });
     }
 
     /// Tell the game that is seen what `of` makes of its place's corner.
-    fn tell_of_the_pointer(
+    fn tell_of_the_pointer<Said: IntoIterator<Item = ToPage>>(
         &mut self,
-        of: impl FnOnce(&mut Hands, gpui::Point<Pixels>) -> Option<ToPage>,
+        of: impl FnOnce(&mut Hands, gpui::Point<Pixels>) -> Said,
     ) {
         let real = &mut self.game_inside.real;
         let seen = (real.told.as_ref()).filter(|told| told.shown == Some(true));
-        if let (Some(told), Some((bounds, _))) = (seen, real.drawn)
-            && let Some(said) = of(&mut real.hands, bounds.origin)
-        {
-            self.client.tell_game(told.game, said);
+        if let (Some(told), Some((bounds, _))) = (seen, real.drawn) {
+            for said in of(&mut real.hands, bounds.origin) {
+                self.client.tell_game(told.game, said);
+            }
         }
     }
 
-    /// A key that is the game's went down, or is held.
-    pub(super) fn game_hears_key(&mut self, press: &KeyDownEvent) {
-        let struck = picture::struck(match press.is_held {
-            true => Press::Again,
-            false => Press::Down,
-        });
-        self.game_hears(struck);
+    /// A key that is the game's went down, or is held. Which of the two only the system says:
+    /// GPUI doesn't for a key that types nothing, such as an arrow.
+    pub(super) fn game_hears_key(&mut self) {
+        self.game_hears(picture::struck(false));
     }
 
     pub(super) fn game_hears_key_up(&mut self) {
-        self.game_hears(picture::struck(Press::Up));
+        self.game_hears(picture::struck(true));
     }
 
     pub(super) fn game_hears_modifiers(&mut self, held: gpui::Modifiers) {

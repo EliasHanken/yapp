@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
-use gpui::{Modifiers, MouseDownEvent, WindowVisibility};
+use gpui::{EntityInputHandler as _, Modifiers, MouseDownEvent, ScrollEvent, WindowVisibility};
 use serde_json::{Value, json};
 use yapp_client_core::VoiceInput;
 use yapp_client_core::game_inside::PictureId;
 
 use super::*;
-use crate::games::inside::real::picture::strikes;
+use crate::games::inside::real::picture::{repeats, strikes};
 use crate::lifecycle::PutAway;
 
 /// The key E, as the system numbers it.
@@ -209,6 +209,25 @@ fn it_hears_its_keys_and_none_of_yours(cx: &mut TestAppContext) {
     assert_eq!(t.heard_of("key"), Vec::<Value>::new(), "you write again");
 }
 
+/// For a key that types nothing GPUI never says that it's held: only the system does.
+#[gpui::test]
+fn an_arrow_thats_held_is_repeated(cx: &mut TestAppContext) {
+    const LEFT: u16 = 123;
+    let mut t = real(cx);
+    t.plays();
+    t.clicks_it();
+    t.heard();
+    t.strikes("left", LEFT, "");
+    for _ in 0..2 {
+        repeats(LEFT);
+        t.o.cx.simulate_keystrokes("left");
+    }
+    t.o.comes_up("left");
+    let keys = t.heard_of("key");
+    let acts: Vec<_> = keys.iter().map(|key| key["press"].clone()).collect();
+    assert_eq!(acts, ["down", "again", "again", "up"]);
+}
+
 /// macOS doesn't say that a key came up while ⌘ is down.
 #[gpui::test]
 fn command_ends_what_the_game_holds(cx: &mut TestAppContext) {
@@ -261,6 +280,28 @@ fn it_hears_the_pointer_over_its_place_alone(cx: &mut TestAppContext) {
         .map(|m| m["act"].clone())
         .collect();
     assert_eq!(acts, [json!("move"), json!({"up": ["left", 1]})]);
+    t.o.cx.simulate_mouse_move(bar, None, none);
+    assert_eq!(t.heard_of("mouse"), Vec::<Value>::new());
+}
+
+/// GPUI makes a Ctrl-click the right button's press, and says that the left one came up if Ctrl
+/// did first.
+#[gpui::test]
+fn a_button_whose_end_goes_unsaid_ends_with_the_next_move(cx: &mut TestAppContext) {
+    let mut t = real(cx);
+    t.plays();
+    t.clicks_it();
+    t.heard();
+    let (middle, bar) = (t.at("game-cover").center(), t.at("game-foot").center());
+    let none = Modifiers::none();
+    t.o.cx.simulate_mouse_down(middle, MouseButton::Right, none);
+    t.o.cx.simulate_mouse_up(middle, MouseButton::Left, none);
+    t.heard();
+    t.o.cx.simulate_mouse_move(bar, None, none);
+    let acts: Vec<_> = (t.heard_of("mouse").iter())
+        .map(|mouse| mouse["act"].clone())
+        .collect();
+    assert_eq!(acts, [json!({"up": ["right", 1]}), json!("move")]);
     t.o.cx.simulate_mouse_move(bar, None, none);
     assert_eq!(t.heard_of("mouse"), Vec::<Value>::new());
 }
@@ -351,6 +392,44 @@ fn without_a_picture_it_has_its_own_window(cx: &mut TestAppContext) {
     }
 }
 
+/// An input method writes without a key YAPP hears of, and nothing you scroll is one either.
+#[gpui::test]
+fn its_own_window_stays_behind_once_you_go_on(cx: &mut TestAppContext) {
+    type GoesOn = fn(&mut Table<'_>);
+    let ways: [(&str, GoesOn); 2] = [
+        ("writing", |t| {
+            t.o.shell(|s, window, cx| {
+                let input = s.composer.input.clone();
+                input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, "に", None, window, cx)
+                });
+            });
+        }),
+        ("scrolling", |t| {
+            let position = t.at("large-game").center();
+            t.o.cx.simulate_event(ScrollEvent {
+                position,
+                ..Default::default()
+            });
+        }),
+    ];
+    for (how, goes_on) in ways {
+        let mut t = real(cx);
+        let place = t.place();
+        t.o.shell(move |s, _, cx| {
+            s.client.pretend_game_now(place.game, GameNow::Opening);
+            s.game_begins(place, cx);
+        });
+        t.o.cx.run_until_parked();
+        goes_on(&mut t);
+        t.o.cx.run_until_parked();
+        t.heard();
+        t.goes(GameNow::Open);
+        assert!(!t.large());
+        assert!(!t.heard().contains(&json!("show")), "{how}");
+    }
+}
+
 #[gpui::test]
 fn put_back_it_has_two_seconds_to_come(cx: &mut TestAppContext) {
     for comes in [true, false] {
@@ -428,6 +507,53 @@ fn the_second_game_may_come_from_a_window_of_its_own(cx: &mut TestAppContext) {
         assert_eq!(t.heard().contains(&json!("out")), comes);
         assert_eq!(t.shown(), picture(if comes { 9 } else { 7 }));
     }
+}
+
+/// The first has the keys until they go elsewhere, and hears that, though the second is on its
+/// way.
+#[gpui::test]
+fn the_first_game_hears_that_it_lost_the_keys(cx: &mut TestAppContext) {
+    let mut t = real(cx);
+    t.plays();
+    t.clicks_it();
+    assert_eq!(t.heard_of("keys").last(), Some(&json!(true)));
+    let place = t.lantern();
+    t.o.shell(move |s, window, cx| {
+        s.client.pretend_game_now(place.game, GameNow::Open);
+        s.game_begins(place, cx);
+        s.focus_composer(window, cx);
+    });
+    t.o.cx.run_until_parked();
+    assert_eq!(t.heard_of("keys"), [json!(false)]);
+}
+
+/// Each has its own two seconds, and only the one you pressed Play for comes to the front.
+#[gpui::test]
+fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {
+    let mut t = real(cx);
+    t.you_sit();
+    t.plays();
+    t.o.tab_to("Pop out");
+    t.o.press("enter");
+    t.o.tab_to("Put Chess back");
+    t.o.press("enter");
+    assert!(t.large());
+    t.waits(Duration::from_millis(1000));
+    let place = t.lantern();
+    t.o.shell(move |s, _, cx| {
+        s.client.pretend_game_now(place.game, GameNow::Open);
+        s.game_begins(place, cx);
+    });
+    t.heard();
+    t.waits(Duration::from_millis(1100));
+    let heard = t.heard();
+    assert!(heard.contains(&json!("out")), "{heard:?}");
+    assert!(!heard.contains(&json!("show")), "{heard:?}");
+    t.waits(Duration::from_millis(1000));
+    assert!(!t.large(), "nothing stays on its way");
+    let asked =
+        t.o.shell(move |s, _, _| s.client.pretend_game_was_asked(place.game));
+    assert!(asked.iter().any(|line| line == "show"), "{asked:?}");
 }
 
 #[gpui::test]

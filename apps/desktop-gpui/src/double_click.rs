@@ -3,7 +3,8 @@
 //! `docs/design/README.md` lists them all.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement as _, MouseDownEvent, Styled as _, canvas,
+    AnyElement, ClickEvent, Context, IntoElement as _, MouseDownEvent, ScrollEvent, Styled as _,
+    canvas,
 };
 use yapp_domain::{ChannelId, UserId};
 
@@ -103,6 +104,13 @@ impl Shell {
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
+                let scrolls = shell.clone();
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ =
+                            scrolls.update(cx, |shell, _| shell.game_inside.you_did_something());
+                    }
+                });
                 window.on_mouse_event(move |press: &MouseDownEvent, phase, _, cx| {
                     if phase.capture() {
                         let _ = shell.update(cx, |shell, _| {

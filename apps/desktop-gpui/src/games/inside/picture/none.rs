@@ -2,7 +2,9 @@
 //! test makes believe that it can, and names the keys itself.
 
 use gpui::{AnyElement, App, Hsla, IntoElement as _, Window, div};
-use yapp_client_core::game_inside::{PictureId, Press};
+use yapp_client_core::game_inside::PictureId;
+#[cfg(test)]
+use yapp_client_core::game_inside::Press;
 
 use super::super::hands::Struck;
 
@@ -36,7 +38,7 @@ impl Picture {
 }
 
 #[cfg(not(test))]
-pub(super) fn struck(_: Press) -> Option<Struck> {
+pub(super) fn struck(_up: bool) -> Option<Struck> {
     None
 }
 
@@ -46,7 +48,7 @@ pub(super) fn struck_modifier(_: gpui::Modifiers) -> Option<Struck> {
 }
 
 #[cfg(test)]
-pub(in crate::games::inside) use pretended::strikes;
+pub(in crate::games::inside) use pretended::{repeats, strikes};
 #[cfg(test)]
 pub(super) use pretended::{struck, struck_modifier};
 
@@ -74,8 +76,15 @@ mod pretended {
         }));
     }
 
-    pub(in crate::games::inside) fn struck(press: Press) -> Option<Struck> {
+    /// The system's own word is that it's held.
+    pub(in crate::games::inside) fn repeats(code: u16) {
+        strikes(code, "", false);
+        NEXT.with_borrow_mut(|next| next.as_mut().expect("a key").press = Press::Again);
+    }
+
+    pub(in crate::games::inside) fn struck(up: bool) -> Option<Struck> {
         let struck = NEXT.with_borrow(Clone::clone)?;
+        let press = if up { Press::Up } else { struck.press };
         Some(Struck { press, ..struck })
     }
 

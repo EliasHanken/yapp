@@ -290,10 +290,10 @@ impl Shell {
                 let keys = press.keystroke.modifiers;
                 match this.game_inside.hears {
                     // Those YAPP keeps ([`crate::keys::GAME_HAS_THEM`]).
-                    true if keys.secondary(cx) => this.game_hears_key(press),
+                    true if keys.secondary(cx) => this.game_hears_key(),
                     true => {
                         cx.stop_propagation();
-                        this.game_hears_key(press);
+                        this.game_hears_key();
                     }
                     false if press.keystroke.key == "enter" && !keys.modified() => {
                         cx.stop_propagation();
@@ -318,7 +318,14 @@ impl Shell {
             })
             .child(match real {
                 Some(real) => real,
-                None => self.picture_of_the_game().into_any_element(),
+                None if super::real::is_stand_in(cx) => {
+                    self.picture_of_the_game().into_any_element()
+                }
+                None => {
+                    let says = "Its picture can't be shown here. Pop it out to see it.";
+                    let said = alert(says).text_color(c.muted).child(says);
+                    said.into_any_element()
+                }
             })
             .child(self.measure_its_place(cx))
     }
