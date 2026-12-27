@@ -1077,12 +1077,14 @@ impl Voices {
         if snapshot && std::mem::take(&mut state.joined_before_snapshot) {
             return;
         }
+        let gone_was_due = state.gone_due_on == Some(state.connections);
         if here.is_none() {
             state.gone_due_on = None;
         }
-        // Of before the join, be it another room or none: that seat's own word comes first.
+        // Of before the join: that seat's own word comes first. That you have none is of before
+        // only if you left one and that was still to be said; else it was taken from you.
         let due = state.seat_due_on == Some(state.connections);
-        if due && here != state.here {
+        if due && here != state.here && (here.is_some() || gone_was_due) {
             return;
         }
         state.seat_due_on = None;
@@ -2926,6 +2928,33 @@ mod tests {
         assert_eq!(voices.stay_spoken_of(), Some(stay));
         voices.set_here(None);
         assert_eq!(voices.here(), None, "that one counts");
+    }
+
+    /// The words on both seats came before they could be told apart, and the leave between them
+    /// never reached the server: that you have none any more still counts.
+    #[test]
+    fn a_seat_taken_from_you_counts_after_a_leave_that_failed() {
+        let (me, a, b) = (UserId::new(), ChannelId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.connected();
+        voices.replace(me, vec![]);
+        voices.set_here(None);
+        let join = |room| {
+            let ticket = voices.begin_join(room);
+            let seats = vec![seat(me, room, false, false)];
+            (room, seats, ticket)
+        };
+        let answered = |(room, seats, ticket)| voices.joined_room(me, room, seats, None, ticket);
+        answered(join(a));
+        voices.leave_here(me);
+        voices.set_here(Some(a));
+        voices.leave_failed();
+        let joining = join(b);
+        voices.set_here(Some(b));
+        answered(joining);
+        assert_eq!(voices.here(), Some(b));
+        voices.set_here(None);
+        assert_eq!(voices.here(), None, "removed");
     }
 
     /// The leave never reached the server. The word on the seat comes before the join's answer:
