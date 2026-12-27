@@ -754,11 +754,26 @@ fn no_enter_sends_what_came_beside(
     no_enter_sends_it(&mut o, "closed");
 }
 
+fn your_card(o: &mut Opened<'_>) {
+    o.shell(|s, window, cx| s.write_status(window, cx));
+}
+
+fn the_sounds(o: &mut Opened<'_>) {
+    let [lounge, _] = rooms(o);
+    o.shell(|s, _, _| {
+        let home = s.workspaces[0].id;
+        s.client.pretend_server_has_soundboard(true);
+        let none = KnownSounds::Known(Vec::new().into());
+        s.client.pretend_call_sounds(home, &[lounge], none);
+    });
+    o.press("cmd-shift-p");
+}
+
 #[gpui::test]
 fn no_enter_sends_what_came_beside_a_profile_card(cx: &mut TestAppContext) {
     no_enter_sends_what_came_beside(
         cx,
-        |o| o.shell(|s, window, cx| s.write_status(window, cx)),
+        your_card,
         |s| s.profile_card.is_open(),
         |o| {
             // What you say you're up to first, then the card.
@@ -770,17 +785,7 @@ fn no_enter_sends_what_came_beside_a_profile_card(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn no_enter_sends_what_came_beside_the_sounds(cx: &mut TestAppContext) {
-    let open = |o: &mut Opened<'_>| {
-        let [lounge, _] = rooms(o);
-        o.shell(|s, _, _| {
-            let home = s.workspaces[0].id;
-            s.client.pretend_server_has_soundboard(true);
-            let none = KnownSounds::Known(Vec::new().into());
-            s.client.pretend_call_sounds(home, &[lounge], none);
-        });
-        o.press("cmd-shift-p");
-    };
-    no_enter_sends_what_came_beside(cx, open, Shell::sounds_open, |o| o.press("escape"));
+    no_enter_sends_what_came_beside(cx, the_sounds, Shell::sounds_open, |o| o.press("escape"));
 }
 
 #[gpui::test]
@@ -812,6 +817,49 @@ fn no_enter_sends_what_came_beside_a_thread(cx: &mut TestAppContext) {
     };
     let close = |o: &mut Opened<'_>| o.shell(|s, window, cx| s.close_thread(window, cx));
     no_enter_sends_what_came_beside(cx, open, |s| s.thread.is_some(), close);
+}
+
+/// The click that closes what's beside the message box is into its text: that's you going
+/// there. One on anything else isn't.
+#[gpui::test]
+fn a_click_into_the_box_is_your_own(cx: &mut TestAppContext) {
+    type Opens = fn(&mut Opened<'_>);
+    type IsOpen = fn(&Shell) -> bool;
+    let ways: [(&str, Opens, IsOpen); 2] = [
+        ("a card", your_card, |s| s.profile_card.is_open()),
+        ("the sounds", the_sounds, Shell::sounds_open),
+    ];
+    for (what, open, is_open) in ways {
+        for into_the_box in [true, false] {
+            let mut o = watching(cx, 1200.0);
+            let said = an_edit_beside_the_box(&mut o);
+            open(&mut o);
+            o.cx.run_until_parked();
+            deleted(&mut o, &said);
+            assert!(o.shell(|s, _, _| is_open(s)), "{what}");
+            let frame = o.cx.debug_bounds("composer-box").expect("drawn");
+            let at = match into_the_box {
+                true => point(frame.center().x, frame.top() + px(24.0)),
+                // On the messages.
+                false => point(frame.center().x, frame.top() - px(60.0)),
+            };
+            press(&mut o, at, 1);
+            assert!(!o.shell(|s, _, _| is_open(s)), "{what}");
+            if !into_the_box {
+                o.press("enter");
+                let left = written(&mut o, ComposeTarget::Channel);
+                assert_eq!(left, "Firstly", "{what}: sent");
+                assert!(!has_keys(&mut o, ComposeTarget::Channel), "{what}");
+                continue;
+            }
+            assert!(has_keys(&mut o, ComposeTarget::Channel), "{what}");
+            o.cx.simulate_input("!");
+            assert!(
+                written(&mut o, ComposeTarget::Channel).contains('!'),
+                "{what}"
+            );
+        }
+    }
 }
 
 /// Once you went into the box yourself, what closes beside it leaves the keys there.

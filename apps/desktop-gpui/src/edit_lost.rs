@@ -174,6 +174,13 @@ impl Shell {
         }
     }
 
+    /// You clicked into the text of `target`'s message box: you're there yourself, whatever
+    /// that click closed beside it.
+    pub(crate) fn clicked_into(&mut self, target: ComposeTarget) {
+        let place = self.timeline_of(target);
+        (self.keys_of_lost.filled).retain(|filled| Some(filled.place) != place);
+    }
+
     /// The message box that shows `place`, if you see it.
     fn box_in_sight(&self, place: Timeline, window: &Window) -> Option<ComposeTarget> {
         self.composer_showing(place)

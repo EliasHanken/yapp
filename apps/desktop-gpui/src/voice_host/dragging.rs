@@ -171,8 +171,8 @@ impl Shell {
             .debug_selector(|| format!("voice-room-{room}"))
             .relative()
             .rounded(px(t.radius.sm))
-            .on_drop(cx.listener(move |this, who: &PersonDrag, window, cx| {
-                this.dropped_on(who, room, window.mouse_position(), cx);
+            .on_drop(cx.listener(move |this, who: &PersonDrag, _, cx| {
+                this.dropped_on(who, room, cx);
             }));
         match landing {
             None => place,
@@ -206,16 +206,10 @@ impl Shell {
         )
     }
 
-    /// `who` was let go on the voice room `room`, with the pointer at `at`.
-    pub(crate) fn dropped_on(
-        &mut self,
-        who: &PersonDrag,
-        room: ChannelId,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        let drag = self.person_dragging.take();
-        let went_far = drag.is_some_and(|drag| drag.far || far(drag.start, at));
+    /// `who` was let go on the voice room `room`. Only once the rooms showed who takes them:
+    /// a press that slipped far at once moves nobody, as there's no undoing it.
+    pub(crate) fn dropped_on(&mut self, who: &PersonDrag, room: ChannelId, cx: &mut Context<Self>) {
+        let went_far = self.person_dragging.take().is_some_and(|drag| drag.far);
         cx.notify();
         if !went_far {
             return;

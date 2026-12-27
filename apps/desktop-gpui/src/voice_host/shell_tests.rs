@@ -254,15 +254,30 @@ fn a_click_that_slips_a_little_moves_nobody(cx: &mut TestAppContext) {
     assert_eq!(r.toast(), None);
 }
 
-/// The first the app hears of it, the pointer is far already: it's measured from the press.
+/// They're let go before any room said it takes them: that may be a press that went wrong,
+/// and it can't be undone.
 #[gpui::test]
-fn a_quick_flick_takes_them_along(cx: &mut TestAppContext) {
+fn a_quick_flick_moves_nobody(cx: &mut TestAppContext) {
     let mut r = open(cx, Role::Moderator);
     let (from, studio) = (r.kim_at(), r.room_at(r.studio));
     r.press(from);
     r.move_to(studio);
+    assert_eq!(r.landing(r.studio), None, "no room says so yet");
     r.let_go(studio);
-    assert!(r.tried_to_move());
+    assert!(r.didnt_try_to_move());
+    assert_eq!(r.toast(), None);
+}
+
+/// It's far from where they were pressed, though not from where the app first heard of it.
+#[gpui::test]
+fn its_far_from_the_press_that_counts(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Moderator);
+    let from = r.kim_at();
+    r.press(from);
+    for right in [6.0, 12.0] {
+        r.move_to(from + gpui::point(px(right), px(0.0)));
+    }
+    assert_eq!(r.landing(r.studio), Some(Landing::Takes));
 }
 
 #[gpui::test]
