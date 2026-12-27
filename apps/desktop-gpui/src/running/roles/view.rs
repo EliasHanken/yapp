@@ -31,6 +31,7 @@ use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::problem;
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::switch::switch_row;
 use crate::ui::waiting::waiting;
@@ -46,12 +47,15 @@ impl Render for RolesPage {
         self.hand_keys(window, cx);
         let worked = self.worked(cx);
         let t = self.theme;
+        let coming = SharedString::from(format!("roles-coming-{}", self.workspace));
+        let old = (self.not_refreshed.as_ref())
+            .map(|why| problem(format!("These roles may be old. {why}"), &t));
         let content = match (&self.here, self.open) {
             (Remote::Loading, None) if self.seen.is_some() => {
                 self.render_list(&worked, cx).into_any_element()
             }
             (Remote::Loading, _) => {
-                waiting("roles-coming", "Loading roles…", ROLES_PLACE, &t).into_any_element()
+                waiting(coming, "Loading roles…", ROLES_PLACE, &t).into_any_element()
             }
             (Remote::Failed(why), _) => {
                 let retry = retry_button("roles-retry", &t)
@@ -86,6 +90,7 @@ impl Render for RolesPage {
             .flex_col()
             .gap(Theme::space(4))
             .text_size(px(t.size.small))
+            .children(old)
             .child(content)
     }
 }

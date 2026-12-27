@@ -1,6 +1,7 @@
 //! The People and the Roles page as they were last seen, until the server says who and what
 //! is here now (#835): to look at, and nothing to do to anyone from it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +21,8 @@ struct Served {
     client: ClientHandle,
     workspace: WorkspaceId,
     held: Held,
+    /// The server answers nothing more.
+    broken: Arc<AtomicBool>,
     _dir: tempfile::TempDir,
 }
 
@@ -34,9 +37,12 @@ fn seen() -> Served {
     roles.push(helper);
     let held: Held = Arc::new(Mutex::new((people, roles)));
     let at = held.clone();
+    let broken = Arc::new(AtomicBool::new(false));
+    let down = broken.clone();
     let (rt, client, _dir) = client_served(move |asked| {
         let held = at.lock().unwrap();
         let answer = match asked.path.split('?').next().unwrap().rsplit('/').next() {
+            _ if down.load(Ordering::Relaxed) => (500, "{}".to_owned()),
             Some("members") => (200, serde_json::json!({ "members": held.0 }).to_string()),
             Some("roles") => (200, serde_json::json!({ "roles": held.1 }).to_string()),
             _ => (500, "{}".to_owned()),
@@ -60,6 +66,7 @@ fn seen() -> Served {
         client,
         workspace,
         held,
+        broken,
         _dir,
     }
 }
@@ -98,7 +105,7 @@ fn people_seen_before_are_listed_at_once_with_nothing_to_do_to_them(cx: &mut Tes
     from.held.lock().unwrap().0.remove(1);
     let (_view, cx) = open(cx, &from, RunPage::People);
     assert!(said(cx).contains("Helper"), "{}", said(cx));
-    assert!(!said(cx).contains("Actions for"), "{}", said(cx));
+    assert!(!said(cx).contains("Actions"), "{}", said(cx));
     assert!(run_jobs_until(&from.rt, cx, |cx| said(cx).contains("Actions for Kim")));
     assert!(!said(cx).contains("Tom"), "he left");
 }
@@ -121,4 +128,43 @@ fn roles_seen_before_are_listed_at_once_and_open_once_theyre_here(cx: &mut TestA
         let tree = a11y_tree::tree(cx);
         tree.has("Button", "New role") && tree.labelled("New role").accepts("Click")
     }));
+}
+
+/// Someone was removed and asking for the list again failed: it's an old one, and says so.
+#[gpui::test]
+fn people_who_couldnt_be_asked_for_again_are_said_to_be_from_before(cx: &mut TestAppContext) {
+    let from = seen();
+    let (view, cx) = open(cx, &from, RunPage::People);
+    assert!(run_jobs_until(&from.rt, cx, |cx| said(cx).contains("Actions for Kim")));
+    from.broken.store(true, Ordering::Relaxed);
+    view.update(cx, |page, cx| page.load(cx));
+    assert!(run_jobs_until(&from.rt, cx, |cx| {
+        said(cx).contains("This list may be old. ")
+    }));
+    assert!(said(cx).contains("Actions for Tom"), "{}", said(cx));
+    from.broken.store(false, Ordering::Relaxed);
+    from.held.lock().unwrap().0.remove(1);
+    view.update(cx, |page, cx| page.load(cx));
+    assert!(run_jobs_until(&from.rt, cx, |cx| !said(cx).contains("Tom")));
+    assert!(!said(cx).contains("may be old"), "{}", said(cx));
+}
+
+#[gpui::test]
+fn roles_that_couldnt_be_asked_for_again_are_said_to_be_from_before(cx: &mut TestAppContext) {
+    let from = seen();
+    let (view, cx) = open(cx, &from, RunPage::Roles);
+    let new = |cx: &mut VisualTestContext| {
+        let tree = a11y_tree::tree(cx);
+        tree.has("Button", "New role") && tree.labelled("New role").accepts("Click")
+    };
+    assert!(run_jobs_until(&from.rt, cx, new));
+    from.broken.store(true, Ordering::Relaxed);
+    let roles = view.read_with(cx, |page, _| page.setup.roles.clone());
+    roles
+        .expect("the owner's")
+        .update(cx, |roles, cx| roles.reload(cx));
+    assert!(run_jobs_until(&from.rt, cx, |cx| {
+        said(cx).contains("These roles may be old. ")
+    }));
+    assert!(said(cx).contains("Helper, 1 person"), "{}", said(cx));
 }

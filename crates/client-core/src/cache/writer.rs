@@ -1,11 +1,41 @@
 //! The single writer thread that owns the write connection (ADR-0005).
 
+use std::cell::Cell;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use rusqlite::Connection;
 
 use crate::error::{ClientError, Result};
+
+thread_local! {
+    /// A job on this writer's thread deleted what mustn't stay on the disk.
+    static WIPE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From a job: what it deleted mustn't stay in the write-ahead log either, where SQLite
+/// keeps pages as they were. Once the queue is empty the log is emptied into the file,
+/// which overwrites what's deleted (`secure_delete`).
+pub(super) fn wipe() {
+    WIPE.set(true);
+}
+
+/// Do what [`wipe`] asked for. While someone reads, it's left for after the next job, or
+/// for closing.
+fn wiped(conn: &Connection) {
+    // Writes wait behind this, so it doesn't wait long for whoever reads.
+    let emptied = conn
+        .busy_timeout(Duration::from_millis(50))
+        .and_then(|()| conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)));
+    if let Err(e) = conn.busy_timeout(super::PATIENCE) {
+        tracing::warn!(error = %e, "setting how long the cache waits failed");
+    }
+    match emptied {
+        Ok(busy) => WIPE.set(busy),
+        Err(e) => tracing::warn!(error = %e, "emptying the cache's log failed"),
+    }
+}
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -25,7 +55,8 @@ impl Writer {
             .name("yapp-cache-writer".into())
             .spawn(move || {
                 let mut conn = conn;
-                for msg in rx {
+                let mut next = None;
+                while let Some(msg) = next.take().or_else(|| rx.recv().ok()) {
                     match msg {
                         Msg::Job(job) => job(&mut conn),
                         Msg::Close(done) => {
@@ -34,6 +65,12 @@ impl Writer {
                             }
                             let _ = done.send(());
                             return;
+                        }
+                    }
+                    if WIPE.get() {
+                        next = rx.try_recv().ok();
+                        if next.is_none() {
+                            wiped(&conn);
                         }
                     }
                 }

@@ -86,15 +86,25 @@ impl<T> Known<T> {
         }
     }
 
-    /// The server's `answer`. No answer leaves what's there, unless it's that there's
-    /// nothing for you to see any more.
+    /// It may have changed since: what's here is from before.
+    pub fn may_be_old(&mut self) {
+        *self = match std::mem::replace(self, Known::Unknown) {
+            Known::Here(value) => Known::Seen(value),
+            other => other,
+        };
+    }
+
+    /// The server's `answer`. No answer leaves what's there, as seen before, unless it's
+    /// that there's nothing for you to see any more. Whoever draws it says that it couldn't
+    /// be refreshed.
     pub fn answered(&mut self, answer: Result<T, ClientError>) {
         match answer {
             Ok(value) => *self = Known::Here(value),
             Err(e) if self.value().is_some() && !matches!(e, ClientError::NotFound) => {
                 log::warn!("asking again for what's shown: {e}");
+                self.may_be_old();
             }
-            Err(e) => *self = Known::Failed(e.to_string()),
+            Err(e) => *self = Known::Failed(errors::user_message(&e, "the server")),
         }
     }
 }

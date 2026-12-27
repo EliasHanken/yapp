@@ -43,7 +43,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
-use crate::ui::problem::outcome;
+use crate::ui::problem::{outcome, problem};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::waiting::waiting;
 
@@ -1031,6 +1031,18 @@ impl Render for ProfileEditor {
         let card = self.render_card(&profile, window, cx);
         let extras = self.render_extras(&profile, window, cx);
         let removals = self.render_removals(&profile, cx);
+        let old = (self.asking == Some(Asking::Failed)).then(|| {
+            let retry = retry_button("profile-again", &t)
+                .on_click(cx.listener(|this, _, _, cx| this.retry_if_failed(cx)));
+            let says = "Your profile may have changed since. It couldn't be refreshed.";
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(Theme::space(3))
+                .child(problem(says, &t))
+                .child(retry)
+        });
         let result = self.result.clone().map(|r| outcome(r, &t));
         let bar = match self.save_bar_pinned {
             true => None,
@@ -1045,6 +1057,7 @@ impl Render for ProfileEditor {
                     .text_color(c.muted)
                     .child("Click anything on your card to change it. This is how others see you."),
             )
+            .children(old)
             .child(
                 div()
                     .flex()
@@ -1614,5 +1627,26 @@ mod tests {
         newer.user.display_name = "Ada L.".into();
         cx.update(|_, cx| view.update(cx, |e, cx| e.loaded(Remote::Loaded(newer), cx)));
         assert_eq!(typed(cx, &view), ("Ada L.".into(), "Mine".into()));
+    }
+
+    #[gpui::test]
+    fn a_profile_that_couldnt_be_refreshed_says_so_and_can_be_asked_for_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, rt, _dir) = seen_before(cx, saved(), saved());
+        view.update(cx, |e, cx| {
+            e.newest_answered(Remote::Failed("Nope.".into()), cx)
+        });
+        let old = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+            labels.any(|l| l.starts_with("Your profile may have changed since. "))
+        };
+        assert!(old(cx));
+        assert_eq!(typed(cx, &view).1, "Hi", "still there to edit");
+        let again = a11y_tree::tree(cx).labelled("Try again").clone();
+        assert!(again.accepts("Click"));
+        view.update(cx, |e, cx| e.retry_if_failed(cx));
+        assert!(form::testing::run_jobs_until(&rt, cx, |cx| !old(cx)));
     }
 }

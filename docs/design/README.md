@@ -248,7 +248,8 @@ mockup's colour keeps its other jobs:
 - Loading (#835):
   - What was seen before is in the first frame, also right after a start and offline. The
     newest is fetched behind it, and only what changed changes. An answer that fails leaves
-    what's there. `Known` (`remote.rs`) holds such a value, and the client keeps them
+    what's there. Say so when what's shown couldn't be refreshed, and never call what's
+    from before today's: who can read a private channel least of all. `Known` (`remote.rs`) holds such a value, and the client keeps them
     (`remembered_…`).
   - Not known yet never looks like none: no initials for someone with a picture, no "no
     roles", no default colour. Its place is kept, empty, at the size of what comes

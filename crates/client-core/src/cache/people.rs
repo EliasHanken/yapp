@@ -31,6 +31,11 @@ impl ChangedAt {
 }
 
 impl Cache {
+    /// Whether `who` changed after `asked`.
+    pub(crate) fn changed_since(&self, who: UserId, asked: Instant) -> bool {
+        self.inner.people_changed.since(who, asked)
+    }
+
     /// A cached user, if known.
     pub fn user(&self, id: UserId) -> Result<Option<UserDto>> {
         self.inner.reads.with(|conn| user(conn, id))

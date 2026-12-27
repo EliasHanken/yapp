@@ -30,6 +30,8 @@ struct Held {
     /// Everyone in every workspace.
     members: Vec<MemberDto>,
     asked: Vec<String>,
+    /// It answers nobody.
+    broken: bool,
 }
 
 impl Server {
@@ -48,6 +50,9 @@ impl Server {
     fn answer(&self, asked: &Asked) -> (Duration, u16, Vec<u8>) {
         let mut held = self.0.lock().unwrap();
         held.asked.push(asked.path.clone());
+        if held.broken {
+            return (SLOW, 500, b"{}".to_vec());
+        }
         let parts: Vec<&str> = asked.path.trim_start_matches('/').split('/').collect();
         match parts[..] {
             ["v1", "users", who, "profile"] => {
@@ -62,6 +67,10 @@ impl Server {
                         (takes, 404, gone.to_string().into_bytes())
                     }
                 }
+            }
+            ["v1", "account", "profile"] => {
+                let yours = held.profiles.values().next().expect("yours");
+                (Duration::ZERO, 200, serde_json::to_vec(yours).unwrap())
             }
             ["v1", "profile-images", _] => {
                 let blue = image::Rgba([20, 40, 200, 255]);
@@ -314,6 +323,8 @@ fn roles_seen_before_are_there_at_once_and_allow_nothing(cx: &mut TestAppContext
     let known = o.shell(|s, _, _| s.member_roles.member(place, who).is_some());
     let settable = o.shell(|s, _, _| s.settable_on_card(who).is_some());
     assert!(!known && !settable, "nothing goes by what was seen");
+    let tree = a11y_tree::tree(o.cx);
+    assert!(!tree.has("Button", "Roles…"), "nor is a button there");
     assert!(o.until(here));
     assert!(
         roles_said(&mut o).is_empty(),
@@ -334,4 +345,84 @@ fn pressing_on_someone_asks_before_their_card_opens(cx: &mut TestAppContext) {
     assert_eq!(server.asks_for(ida.user.id), 1);
     show(&mut o, &ida.user);
     assert!(drawn(&mut o, "banner-filled") && says(&mut o, "Paints boats."));
+    o.run_jobs();
+    assert_eq!(server.asks_for(ida.user.id), 1, "the answer had just come");
+
+    // What changed between the press and the card is asked for.
+    close(&mut o);
+    o.shell(|s, _, cx| s.card_ahead(&ida.user, cx));
+    o.run_jobs();
+    let changed = yapp_client_core::ClientEvent::UserChanged {
+        user_id: ida.user.id,
+    };
+    o.shell(|s, _, cx| s.on_event(Some(changed), cx));
+    show(&mut o, &ida.user);
+    o.run_jobs();
+    assert_eq!(server.asks_for(ida.user.id), 3);
+}
+
+/// The client asks for your profile as it connects, and says when it's here.
+#[gpui::test]
+fn your_profile_isnt_asked_for_again_after_the_client_did(cx: &mut TestAppContext) {
+    use yapp_client_core::{ClientEvent, ConnectionState};
+    let server = Server::default();
+    let mut o = window(cx, &server, home());
+    let (me, client) = o.shell(|s, _, _| (s.client.user_id(), s.client.clone()));
+    let yours = ProfileDto::default_for(UserDto {
+        id: me,
+        ..person("Me")
+    });
+    server.has(&yours);
+    o.shell(|s, _, cx| s.connection_is(ConnectionState::Online, cx));
+    o.run_jobs();
+    assert_eq!(server.asks_for(me), 0, "the client does that");
+
+    client.pretend_server_has_profile_extras(true);
+    o.rt.block_on(client.set_colour(None)).expect("answered");
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::UserChanged { user_id: me }), cx));
+    o.run_jobs();
+    assert_eq!(server.asks_for(me), 0, "it's here already");
+}
+
+/// How long something was awaited is counted for each person.
+#[gpui::test]
+fn the_next_persons_card_waits_before_it_says_its_loading(cx: &mut TestAppContext) {
+    let (server, ida, tom) = (Server::default(), ida(), person("Tom"));
+    let long = Duration::from_secs(60);
+    server.0.lock().unwrap().takes = [(ida.user.id, long), (tom.id, long)].into();
+    let mut o = window(cx, &server, home());
+    let loading = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let said = tree.with_role("Status").into_iter();
+        said.filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Loading")))
+            .count()
+    };
+    show(&mut o, &ida.user);
+    assert_eq!(loading(&mut o), 0);
+    o.cx.executor().advance_clock(Duration::from_millis(200));
+    o.cx.run_until_parked();
+    assert!(loading(&mut o) > 0);
+    show(&mut o, &tom);
+    assert_eq!(loading(&mut o), 0, "Tom's was only just asked for");
+}
+
+/// Offline, what's on a card is from last time, and it says so.
+#[gpui::test]
+fn a_card_that_couldnt_be_refreshed_says_so(cx: &mut TestAppContext) {
+    let (server, ida) = (Server::default(), ida());
+    server.has(&ida);
+    let mut o = window(cx, &server, home());
+    show(&mut o, &ida.user);
+    comes(&mut o, "banner-filled");
+    close(&mut o);
+    server.0.lock().unwrap().broken = true;
+    show(&mut o, &ida.user);
+    assert!(!drawn(&mut o, "card-from-before"), "not known yet");
+    comes(&mut o, "card-from-before");
+    assert!(says(&mut o, "Paints boats."));
+    close(&mut o);
+    server.0.lock().unwrap().broken = false;
+    show(&mut o, &ida.user);
+    o.run_jobs();
+    assert!(!drawn(&mut o, "card-from-before"));
 }

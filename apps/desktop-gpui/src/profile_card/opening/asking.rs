@@ -4,6 +4,7 @@
 //! it, and someone else's is begun as you press on them.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use gpui::Context;
 use yapp_client_core::ClientError;
@@ -13,12 +14,17 @@ use yapp_protocol::http::{ProfileDto, UserDto};
 use super::PICTURE;
 use crate::shell::Shell;
 
+/// A press held longer than this isn't what an answer was for.
+const JUST_NOW: Duration = Duration::from_secs(5);
+
 /// The questions under way.
 #[derive(Default)]
 pub(super) struct Asks {
     /// Whose profile is asked for, and whether it changed since: then it's asked again.
     profiles: HashMap<UserId, bool>,
     in_common: HashSet<UserId>,
+    /// Whom you pressed on last, and once the answer about them is here, since when.
+    pressed: Option<(UserId, Option<Instant>)>,
     /// The display your own card's pictures were made for, by its scale.
     ready_at: f32,
 }
@@ -49,11 +55,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let again = self.profile_card.asks.profiles.remove(&who);
+        if let Some((pressed, here)) = &mut self.profile_card.asks.pressed
+            && *pressed == who
+        {
+            *here = answer.is_ok().then(|| cx.background_executor().now());
+        }
         if let Ok(profile) = &answer {
             self.make_card_pictures(profile, cx);
         }
         if let Some(card) = self.card_of(who) {
+            let failed = answer.is_err();
             card.profile.answered(answer);
+            card.not_refreshed = failed && card.profile.value().is_some();
             cx.notify();
         }
         if again == Some(true) {
@@ -92,7 +105,23 @@ impl Shell {
         let seen = self.client.remembered_profile(user.id);
         let seen = seen.unwrap_or_else(|| ProfileDto::default_for(user.clone()));
         self.make_card_pictures(&seen, cx);
+        self.profile_card.asks.pressed = Some((user.id, None));
         self.ask_profile(user.id, false, cx);
+    }
+
+    /// Whether the answer to the press that opens `who`'s card is here already.
+    pub(super) fn came_with_the_press(&mut self, who: UserId, cx: &Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        let pressed = self.profile_card.asks.pressed.take();
+        pressed.is_some_and(|(pressed, here)| {
+            pressed == who && here.is_some_and(|at| now.duration_since(at) < JUST_NOW)
+        })
+    }
+
+    /// Someone changed (`None`: anyone may have): what the press brought may be from before.
+    pub(super) fn press_may_be_old(&mut self, whose: Option<UserId>) {
+        let pressed = &mut self.profile_card.asks.pressed;
+        pressed.take_if(|(who, _)| whose.is_none_or(|whose| whose == *who));
     }
 
     /// Your own card is opened most: its pictures are there before, made for a display of
@@ -110,8 +139,14 @@ impl Shell {
 
     /// Something of yours changed, perhaps on another device.
     pub(crate) fn you_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.fixture {
-            self.ask_profile(self.client.user_id(), true, cx);
+        if self.fixture {
+            return;
+        }
+        let me = self.client.user_id();
+        // The client asks for it as it connects.
+        match self.client.remembered_profile(me) {
+            Some(yours) if self.client.your_profile_is_new() => self.make_card_pictures(&yours, cx),
+            _ => self.ask_profile(me, true, cx),
         }
     }
 

@@ -48,7 +48,7 @@ use crate::person_roles::PersonRoles;
 use crate::remote::Known;
 use crate::role_look::{self, RoleLook};
 use crate::theme::Theme;
-use crate::ui::button::{ghost_button, ink_button, secondary_button};
+use crate::ui::button::{ghost_button, ghost_place, ink_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::UnderButton;
@@ -114,6 +114,8 @@ pub struct CardContent {
     pub sets_roles: bool,
     /// The server has yet to say whether you may: its button's place is kept.
     pub may_set_roles: bool,
+    /// It couldn't be refreshed: what shows is from before.
+    pub from_before: bool,
     pub setting_roles: Option<Entity<PersonRoles>>,
 }
 
@@ -180,13 +182,19 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                     (content.room.clone())
                         .map(|room| room::room_row(room, content.join.clone(), on.clone(), t)),
                 )
-                .children(bio(&content.bio, t))
+                .children(bio(&content, t))
                 .children(roles(&content, on.clone(), t))
                 .children(facts::facts(&content, on.clone(), t))
                 .children(facts::friend_request(&content, on.clone(), t))
+                .children(from_before(&content, t))
                 .children(content.own.is_some().then(|| div().h(px(1.0)).bg(c.line)))
                 .child(buttons(&content, on, t)),
         )
+}
+
+/// `id` on this person's card alone: how long something is awaited is counted by its id.
+fn for_person(id: &str, content: &CardContent) -> SharedString {
+    format!("{id}-{}", content.user.id).into()
 }
 
 /// Who it is; on your own card, how you're shown.
@@ -206,11 +214,29 @@ fn who(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     head(name, under, picture, t)
 }
 
+/// That what shows couldn't be refreshed. Your own card says so of the connection itself.
+fn from_before(content: &CardContent, t: &Theme) -> Option<Stateful<Div>> {
+    const SAYS: &str = "Couldn't refresh this. It may have changed.";
+    let told = content.own.as_ref().is_some_and(|own| !own.connected);
+    (content.from_before && !told).then(|| {
+        head::label("card-from-before", SAYS)
+            .debug_selector(|| "card-from-before".to_owned())
+            .text_size(px(t.size.small))
+            .text_color(t.colors.muted)
+            .child(SAYS)
+    })
+}
+
 /// Their roles, each a button that says what it lets them do; then Roles… for whoever may
 /// give or take them, with the switches under it.
 fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
     let Some(looks) = &content.roles else {
-        let place = waiting("card-roles-coming", "Loading their roles…", ROLE_PLACE, t);
+        let place = waiting(
+            for_person("card-roles-coming", content),
+            "Loading their roles…",
+            ROLE_PLACE,
+            t,
+        );
         return Some(div().child(place));
     };
     let set_soon = content.may_set_roles && !content.sets_roles;
@@ -248,7 +274,7 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
             .on_click(move |click, window, cx| on(CardAction::SetRoles, click, window, cx))
     });
     // As tall as the button, so nothing under it moves when that comes.
-    let set_soon = set_soon.then(|| ghost_button("card-set-roles-soon", "Roles…", t).invisible());
+    let set_soon = set_soon.then(|| ghost_place("Roles…", t));
     let line = div()
         .id("card-roles")
         .role(Role::Group)
@@ -326,9 +352,9 @@ fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
 }
 
 /// The bio, if they wrote one; its place until that's known; why it isn't, if it failed.
-fn bio(bio: &Known<String>, t: &Theme) -> Option<Stateful<Div>> {
+fn bio(content: &CardContent, t: &Theme) -> Option<Stateful<Div>> {
     let c = t.colors;
-    match bio {
+    match &content.bio {
         Known::Seen(text) | Known::Here(text) if text.is_empty() => None,
         Known::Seen(text) | Known::Here(text) => Some(
             div()
@@ -340,7 +366,7 @@ fn bio(bio: &Known<String>, t: &Theme) -> Option<Stateful<Div>> {
                 .child(text.clone()),
         ),
         Known::Unknown => Some(div().id("card-bio").child(waiting(
-            "card-bio-coming",
+            for_person("card-bio-coming", content),
             "Loading their profile…",
             BIO_PLACE,
             t,
@@ -566,6 +592,7 @@ mod tests {
                 official: false,
                 roles: Some(shown.roles),
                 may_set_roles: false,
+                from_before: false,
                 explained: shown.explained,
                 sets_roles: shown.sets_roles,
                 setting_roles: None,

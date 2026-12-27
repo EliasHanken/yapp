@@ -18,6 +18,7 @@ use yapp_protocol::roles::RoleDto;
 use super::Cache;
 use super::codec::{blob, uuid_at};
 use super::people::user;
+use super::writer::wipe;
 use crate::error::{ClientError, Result};
 
 /// The table and what empties it, for a cache from before it too.
@@ -119,9 +120,11 @@ impl Cache {
             status_text: None,
             ..profile.clone()
         })?;
-        let changed = self.inner.people_changed.clone();
+        let (changed, order) = (self.inner.people_changed.clone(), self.inner.order.clone());
         self.remember(move |tx| {
-            if changed.since(who, asked) {
+            let forgotten = matches!(kind, Kind::Profile) && order.went_since(asked);
+            let row = (kind.name(), NONE, id.clone());
+            if forgotten || changed.since(who, asked) || !order.takes(row, asked) {
                 return Ok(());
             }
             write(tx, kind, NONE, id, &said)
@@ -148,10 +151,18 @@ impl Cache {
         &self,
         who: UserId,
         workspaces: &[WorkspaceId],
+        asked: Instant,
     ) -> Result<()> {
         let said = text(workspaces)?;
-        self.remember(move |tx| write(tx, Kind::InCommon, NONE, blob(who.as_uuid()), &said))
-            .await
+        let order = self.inner.order.clone();
+        self.remember(move |tx| {
+            let row = (Kind::InCommon.name(), NONE, blob(who.as_uuid()));
+            match !order.went_since(asked) && order.takes(row, asked) {
+                true => write(tx, Kind::InCommon, NONE, blob(who.as_uuid()), &said),
+                false => Ok(()),
+            }
+        })
+        .await
     }
 
     /// `who` in `workspace` as last seen, and its roles.
@@ -198,50 +209,76 @@ impl Cache {
         &self,
         workspace: WorkspaceId,
         members: &[MemberDto],
+        asked: Instant,
     ) -> Result<()> {
         let place = blob(workspace.as_uuid());
         let few = members.len() <= LARGEST_WORKSPACE;
         let order: Vec<UserId> = members.iter().map(|m| m.user.id).collect();
         let (said, order_said) = (held(members)?, text(&order)?);
+        let answers = self.inner.order.clone();
         self.remember(move |tx| {
+            let row = |id: &[u8]| (Kind::Member.name(), place.clone(), id.to_vec());
+            if !answers.takes(row(&NONE), asked) {
+                return Ok(());
+            }
+            // Of whoever was asked about since, that answer says.
+            let since = |id: &[u8]| answers.has_newer(&row(id), asked);
             for gone in members_of(tx, &place)?
                 .iter()
                 .filter(|u| !order.contains(u))
             {
-                forget_person(tx, *gone)?;
+                if !since(&blob(gone.as_uuid())) {
+                    leaves(tx, &place, *gone)?;
+                }
             }
             tx.execute(
-                "DELETE FROM remembered WHERE place = ?1 AND kind IN ('member', 'everyone')",
+                "DELETE FROM remembered WHERE place = ?1 AND kind = 'everyone'",
                 [&place],
             )?;
+            if !few {
+                tx.execute(
+                    "DELETE FROM remembered WHERE place = ?1 AND kind = 'member'",
+                    [&place],
+                )?;
+            }
             if !few || !workspace_exists(tx, &place)? {
                 return Ok(());
             }
             write(tx, Kind::Everyone, place.clone(), NONE, &order_said)?;
+            let said = said.into_iter().filter(|(id, _)| !since(id)).collect();
             write_members(tx, &place, said)
         })
         .await
     }
 
-    /// Of `asked` in `workspace`, `found` are there and the others aren't.
+    /// Of `people` in `workspace`, asked about at `asked`, `found` are there and the others
+    /// aren't.
     pub(crate) async fn remember_members(
         &self,
         workspace: WorkspaceId,
-        asked: &[UserId],
+        people: &[UserId],
         found: &[MemberDto],
+        asked: Instant,
     ) -> Result<()> {
         let place = blob(workspace.as_uuid());
-        let gone: Vec<UserId> = (asked.iter().copied())
+        let gone: Vec<UserId> = (people.iter().copied())
             .filter(|u| found.iter().all(|m| m.user.id != *u))
             .collect();
         let said = held(found)?;
+        let answers = self.inner.order.clone();
         self.remember(move |tx| {
+            let row = |id: Vec<u8>| (Kind::Member.name(), place.clone(), id);
+            let newer = answers.has_newer(&row(NONE), asked);
+            let takes = |id: Vec<u8>| !newer && answers.takes(row(id), asked);
             for who in gone {
-                tx.execute(
-                    "DELETE FROM remembered WHERE kind = 'member' AND place = ?1 AND id = ?2",
-                    params![place, blob(who.as_uuid())],
-                )?;
+                if takes(blob(who.as_uuid())) {
+                    leaves(tx, &place, who)?;
+                }
             }
+            let said = said
+                .into_iter()
+                .filter(|(id, _)| takes(id.clone()))
+                .collect();
             match workspace_exists(tx, &place)? {
                 true => write_members(tx, &place, said),
                 false => Ok(()),
@@ -255,6 +292,7 @@ impl Cache {
         &self,
         workspace: WorkspaceId,
         roles: &[RoleDto],
+        asked: Instant,
     ) -> Result<()> {
         let looks: Vec<RoleDto> = (roles.iter().cloned())
             .map(|role| RoleDto {
@@ -264,9 +302,13 @@ impl Cache {
             })
             .collect();
         let (place, said) = (blob(workspace.as_uuid()), text(&looks)?);
-        self.remember(move |tx| match workspace_exists(tx, &place)? {
-            true => write(tx, Kind::Roles, place, NONE, &said),
-            false => Ok(()),
+        let order = self.inner.order.clone();
+        self.remember(move |tx| {
+            let newest = order.takes((Kind::Roles.name(), place.clone(), NONE), asked);
+            match newest && workspace_exists(tx, &place)? {
+                true => write(tx, Kind::Roles, place, NONE, &said),
+                false => Ok(()),
+            }
         })
         .await
     }
@@ -291,17 +333,28 @@ impl Cache {
         &self,
         channel: ChannelId,
         people: &[UserDto],
+        asked: Instant,
     ) -> Result<()> {
         let place = blob(channel.as_uuid());
         let ids: Vec<UserId> = people.iter().map(|u| u.id).collect();
         let said = text(&ids)?;
         let few = people.len() <= LARGEST_WORKSPACE;
+        let order = self.inner.order.clone();
         self.remember(move |tx| {
-            // Lost while the answer was on its way.
+            // Lost while the answer was on its way, or a newer one is here.
             let there = super::channel_exists(tx, channel)?;
-            match few && there {
+            if !there || !order.takes((Kind::Readers.name(), place.clone(), NONE), asked) {
+                return Ok(());
+            }
+            match few {
                 true => write(tx, Kind::Readers, place, NONE, &said),
-                false => Ok(()),
+                false => {
+                    tx.execute(
+                        "DELETE FROM remembered WHERE kind = 'readers' AND place = ?1",
+                        [place],
+                    )?;
+                    Ok(())
+                }
             }
         })
         .await
@@ -372,11 +425,35 @@ fn members_of(tx: &Transaction<'_>, place: &[u8]) -> Result<Vec<UserId>> {
 }
 
 fn forget_person(conn: &Connection, who: UserId) -> Result<()> {
-    conn.execute(
+    let gone = conn.execute(
         "DELETE FROM remembered WHERE id = ?1 AND kind IN ('profile', 'in_common')",
         [blob(who.as_uuid())],
     )?;
+    if gone > 0 {
+        wipe();
+    }
     Ok(())
+}
+
+/// `who` isn't in the workspace `place`. If they were, you may not see them any more; if
+/// they never were, that says nothing of them.
+fn leaves(tx: &Transaction<'_>, place: &[u8], who: UserId) -> Result<()> {
+    let was = tx.execute(
+        "DELETE FROM remembered WHERE kind = 'member' AND place = ?1 AND id = ?2",
+        params![place, blob(who.as_uuid())],
+    )?;
+    match was {
+        0 => Ok(()),
+        _ => {
+            wipe();
+            forget_person(tx, who)
+        }
+    }
+}
+
+/// How much is remembered.
+pub(super) fn count(tx: &Transaction<'_>) -> Result<i64> {
+    Ok(tx.query_row("SELECT count(*) FROM remembered", [], |r| r.get(0))?)
 }
 
 fn text<T: Serialize + ?Sized>(value: &T) -> Result<String> {
@@ -413,16 +490,46 @@ fn put(tx: &Transaction<'_>, kind: Kind, place: &[u8], id: &[u8], said: &str) ->
     Ok(())
 }
 
-/// The ones seen longest ago go when there are too many. A workspace that loses some isn't
-/// everyone any more.
+/// The ones seen longest ago go when there are too many: members a workspace at a time, as
+/// one that loses some isn't everyone any more.
 fn trim(tx: &Transaction<'_>, kind: Kind) -> Result<()> {
-    let gone = tx.execute(
+    if let Kind::Member = kind {
+        return trim_members(tx);
+    }
+    tx.execute(
         "DELETE FROM remembered WHERE kind = ?1 AND turn <=
              (SELECT turn FROM remembered WHERE kind = ?1 ORDER BY turn DESC LIMIT 1 OFFSET ?2)",
         params![kind.name(), kind.most()],
     )?;
-    if gone > 0 && matches!(kind, Kind::Member) {
-        tx.execute("DELETE FROM remembered WHERE kind = 'everyone'", [])?;
+    Ok(())
+}
+
+fn trim_members(tx: &Transaction<'_>) -> Result<()> {
+    let mut places = tx.prepare_cached(
+        "SELECT place, count(*) FROM remembered WHERE kind = 'member'
+         GROUP BY place ORDER BY max(turn) DESC",
+    )?;
+    let places: Vec<(Vec<u8>, i64)> = places
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let most = Kind::Member.most();
+    let mut kept = 0;
+    for (place, people) in places {
+        kept += people;
+        // Of the first, so many can only have been asked about a few at a time.
+        let stay = if kept == people { most } else { 0 };
+        if kept > most {
+            tx.execute(
+                "DELETE FROM remembered WHERE kind = 'everyone' AND place = ?1",
+                [&place],
+            )?;
+            tx.execute(
+                "DELETE FROM remembered WHERE kind = 'member' AND place = ?1 AND turn NOT IN
+                     (SELECT turn FROM remembered WHERE kind = 'member' AND place = ?1
+                      ORDER BY turn DESC LIMIT ?2)",
+                params![place, stay],
+            )?;
+        }
     }
     Ok(())
 }
@@ -525,7 +632,7 @@ mod tests {
             (self.cache.remember_profile(&profile, self.me, asked).await).unwrap();
             (self
                 .cache
-                .remember_in_common(who.id, &[self.workspace])
+                .remember_in_common(who.id, &[self.workspace], Instant::now())
                 .await)
                 .unwrap();
         }
@@ -593,7 +700,7 @@ mod tests {
         }
         (here
             .cache
-            .remember_everyone(here.workspace, &everyone)
+            .remember_everyone(here.workspace, &everyone, Instant::now())
             .await)
             .unwrap();
 
@@ -602,7 +709,7 @@ mod tests {
         // Any write comes after it.
         (here
             .cache
-            .remember_everyone(here.workspace, &everyone)
+            .remember_everyone(here.workspace, &everyone, Instant::now())
             .await)
             .unwrap();
         assert_eq!((here.knows(bo.id), here.knows(ida.id)), (NOTHING, ALL));
@@ -611,7 +718,7 @@ mod tests {
         here.saw(&bo).await;
         (here
             .cache
-            .remember_everyone(here.workspace, &everyone[1..])
+            .remember_everyone(here.workspace, &everyone[1..], Instant::now())
             .await)
             .unwrap();
         assert_eq!((here.knows(bo.id), here.knows(ida.id)), (ALL, NOTHING));
@@ -643,15 +750,19 @@ mod tests {
             .unwrap();
         (here
             .cache
-            .remember_everyone(here.workspace, &everyone)
+            .remember_everyone(here.workspace, &everyone, Instant::now())
             .await)
             .unwrap();
         (here
             .cache
-            .remember_roles(here.workspace, std::slice::from_ref(&host))
+            .remember_roles(here.workspace, std::slice::from_ref(&host), Instant::now())
             .await)
             .unwrap();
-        (here.cache.remember_readers(here.channel, &all).await).unwrap();
+        (here
+            .cache
+            .remember_readers(here.channel, &all, Instant::now())
+            .await)
+            .unwrap();
 
         let people = here
             .cache
@@ -678,7 +789,7 @@ mod tests {
         let found = [a_member(&ida, &[])];
         (here
             .cache
-            .remember_members(here.workspace, &asked, &found)
+            .remember_members(here.workspace, &asked, &found, Instant::now())
             .await)
             .unwrap();
         let member = |who| here.cache.remembered_member(here.workspace, who).unwrap();
@@ -702,7 +813,7 @@ mod tests {
         let found = [a_member(&ida, &[])];
         (here
             .cache
-            .remember_members(here.workspace, &[ida.id], &found)
+            .remember_members(here.workspace, &[ida.id], &found, Instant::now())
             .await)
             .unwrap();
         assert!(
@@ -742,10 +853,227 @@ mod tests {
         let (ida, left) = (person("Ida"), WorkspaceId::new());
         here.saw(&ida).await;
         let members = [a_member(&ida, &[])];
-        here.cache.remember_everyone(left, &members).await.unwrap();
-        (here.cache.remember_members(left, &[ida.id], &members).await).unwrap();
-        here.cache.remember_roles(left, &[a_role()]).await.unwrap();
+        here.cache
+            .remember_everyone(left, &members, Instant::now())
+            .await
+            .unwrap();
+        (here
+            .cache
+            .remember_members(left, &[ida.id], &members, Instant::now())
+            .await)
+            .unwrap();
+        here.cache
+            .remember_roles(left, &[a_role()], Instant::now())
+            .await
+            .unwrap();
         assert_eq!(here.cache.remembered_people(left).unwrap(), None);
         assert_eq!(here.cache.remembered_member(left, ida.id).unwrap(), None);
+    }
+
+    /// How often `what` is in the store's files, its log included.
+    fn on_disk(dir: &std::path::Path, what: &str) -> usize {
+        let files = std::fs::read_dir(dir).unwrap();
+        let count = |path: std::path::PathBuf| {
+            let bytes = std::fs::read(path).unwrap();
+            let found = bytes.windows(what.len());
+            found.filter(|w| *w == what.as_bytes()).count()
+        };
+        files.map(|f| count(f.unwrap().path())).sum()
+    }
+
+    /// Wait for the store to have caught up with what it has to do.
+    async fn gone_from_disk(dir: &std::path::Path, what: &str) -> bool {
+        for _ in 0..200 {
+            if on_disk(dir, what) == 0 {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn whats_forgotten_of_someone_is_off_the_disk_while_the_app_runs() {
+        let here = Here::new().await;
+        let ida = person("Ida");
+        here.saw(&ida).await;
+        let bio = "Paints blue boats. ".repeat(12);
+        let profile = ProfileDto {
+            bio: bio.trim().into(),
+            ..ProfileDto::default_for(ida.clone())
+        };
+        (here
+            .cache
+            .remember_profile(&profile, here.me, Instant::now())
+            .await)
+            .unwrap();
+        assert!(on_disk(here.dir.path(), "blue boats") > 0);
+        here.cache.queue_forget_people(vec![ida.id]).unwrap();
+        assert!(gone_from_disk(here.dir.path(), "blue boats").await);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_message_is_off_the_disk_while_the_app_runs() {
+        let here = Here::new().await;
+        let said = |body: &str, rev: u64, deleted: bool| {
+            let said = serde_json::json!({
+                "id": MESSAGE, "channel_id": here.channel, "seq": 1,
+                "author": person("Ida"), "client_message_id": MESSAGE, "body": body,
+                "created_at": "2026-01-01T00:00:00Z", "rev": rev, "deleted": deleted,
+            });
+            serde_json::from_value(said).unwrap()
+        };
+        const MESSAGE: &str = "01a2b87b-74eb-71a2-b99d-cf8e34a95f1f";
+        let secret = "the zebra crossing at noon";
+        (here
+            .cache
+            .apply_messages(vec![said(secret, 1, false)])
+            .await)
+            .unwrap();
+        assert!(on_disk(here.dir.path(), "zebra") > 0);
+        (here.cache.apply_messages(vec![said("", 2, true)]).await).unwrap();
+        assert!(gone_from_disk(here.dir.path(), "zebra").await);
+    }
+
+    /// Removed or banned: the app may only hear of it by asking about them.
+    #[tokio::test]
+    async fn someone_no_longer_found_in_a_workspace_is_forgotten() {
+        let here = Here::new().await;
+        let (ida, bo) = (person("Ida"), person("Bo"));
+        here.saw(&ida).await;
+        here.saw(&bo).await;
+        let found = [a_member(&ida, &[])];
+        (here
+            .cache
+            .remember_members(here.workspace, &[ida.id], &found, Instant::now())
+            .await)
+            .unwrap();
+        let asked = [ida.id, bo.id];
+        (here
+            .cache
+            .remember_members(here.workspace, &asked, &[], Instant::now())
+            .await)
+            .unwrap();
+        assert_eq!(here.knows(ida.id), NOTHING);
+        // Bo never was in it, which says nothing of whether you see him elsewhere.
+        assert_eq!(here.knows(bo.id), ALL);
+    }
+
+    #[tokio::test]
+    async fn a_profile_asked_for_before_you_left_isnt_kept() {
+        let here = Here::new().await;
+        let (ida, asked) = (person("Ida"), Instant::now());
+        here.saw(&ida).await;
+        here.list(false).await;
+        let profile = ProfileDto::default_for(ida.clone());
+        (here.cache.remember_profile(&profile, here.me, asked).await).unwrap();
+        (here
+            .cache
+            .remember_in_common(ida.id, &[here.workspace], asked)
+            .await)
+            .unwrap();
+        assert_eq!(here.knows(ida.id), NOTHING);
+    }
+
+    #[tokio::test]
+    async fn with_too_many_people_in_all_the_latest_workspaces_stay_whole() {
+        let here = Here::new().await;
+        let everywhere: Vec<WorkspaceId> = (0..6).map(|_| WorkspaceId::new()).collect();
+        let listed = |id: &WorkspaceId| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "W", "role": "member", "channels": [],
+            }))
+            .unwrap()
+        };
+        let listed = everywhere.iter().map(listed).collect();
+        (here.cache.upsert_directory(listed, Vec::new()).await).unwrap();
+        for workspace in &everywhere {
+            let people: Vec<UserDto> = (0..LARGEST_WORKSPACE).map(|_| person("P")).collect();
+            let members: Vec<_> = people.iter().map(|p| a_member(p, &[])).collect();
+            (here.cache.learn_users(people, Instant::now()).await).unwrap();
+            (here
+                .cache
+                .remember_everyone(*workspace, &members, Instant::now())
+                .await)
+                .unwrap();
+        }
+        let here_whole = |w: &WorkspaceId| {
+            let people = here.cache.remembered_people(*w).unwrap();
+            people.is_some_and(|p| p.members.len() == LARGEST_WORKSPACE)
+        };
+        let whole: Vec<bool> = everywhere.iter().map(here_whole).collect();
+        assert_eq!(whole, [false, true, true, true, true, true]);
+    }
+
+    /// A role taken away doesn't come back with an answer that was slower on its way.
+    #[tokio::test]
+    async fn a_late_answer_doesnt_undo_a_newer_one() {
+        let here = Here::new().await;
+        let (ida, host, before) = (person("Ida"), a_role(), Instant::now());
+        here.saw(&ida).await;
+        let (had, has) = ([a_member(&ida, &[host.id])], [a_member(&ida, &[])]);
+        let now = Instant::now();
+        let place = here.workspace;
+        let holds = || {
+            let one = here.cache.remembered_member(place, ida.id).unwrap();
+            let all = here.cache.remembered_people(place).unwrap();
+            let all = all.map(|all| all.members[0].roles.len());
+            (one.map(|one| one.0.roles.len()), all)
+        };
+        (here.cache.remember_everyone(place, &has, now).await).unwrap();
+        (here.cache.remember_everyone(place, &had, before).await).unwrap();
+        (here
+            .cache
+            .remember_members(place, &[ida.id], &had, before)
+            .await)
+            .unwrap();
+        assert_eq!(holds(), (Some(0), Some(0)));
+        let later = Instant::now();
+        (here
+            .cache
+            .remember_members(place, &[ida.id], &has, later)
+            .await)
+            .unwrap();
+        (here.cache.remember_everyone(place, &had, now).await).unwrap();
+        assert_eq!(holds(), (Some(0), Some(0)), "the later one knew about her");
+
+        (here.cache.remember_roles(place, &[], later).await).unwrap();
+        (here.cache.remember_roles(place, &[host], before).await).unwrap();
+        let roles = here.cache.remembered_people(place).unwrap().unwrap().roles;
+        assert!(roles.is_empty());
+        let read = |at| here.cache.remember_readers(here.channel, &[], at);
+        read(later).await.unwrap();
+        let ida = [ida];
+        (here
+            .cache
+            .remember_readers(here.channel, &ida, before)
+            .await)
+            .unwrap();
+        let readers = here.cache.remembered_readers(here.channel).unwrap();
+        assert_eq!(readers, Some(Vec::new()));
+    }
+
+    /// A channel with many messages goes all at once, and just as well.
+    #[tokio::test]
+    async fn a_channel_that_went_is_off_the_disk_with_all_its_messages() {
+        let here = Here::new().await;
+        let said = (1..=600).map(|n| {
+            let id = uuid::Uuid::now_v7();
+            let said = serde_json::json!({
+                "id": id, "channel_id": here.channel, "seq": n, "author": person("Ida"),
+                "client_message_id": id, "body": format!("zebra {n}"),
+                "created_at": "2026-01-01T00:00:00Z", "rev": n, "deleted": false,
+            });
+            serde_json::from_value(said).unwrap()
+        });
+        (here.cache.apply_messages(said.collect()).await).unwrap();
+        assert!(on_disk(here.dir.path(), "zebra") > 0);
+        here.cache.remove_channel(here.channel).await.unwrap();
+        assert!(gone_from_disk(here.dir.path(), "zebra").await);
+        let words = |c: &Connection| {
+            let index = "SELECT count(*) FROM messages_fts_docsize";
+            Ok(c.query_row(index, [], |r| r.get::<_, i64>(0))?)
+        };
+        assert_eq!(here.cache.inner.reads.with(words).unwrap(), 0);
     }
 }

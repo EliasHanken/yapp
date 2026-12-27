@@ -151,6 +151,8 @@ pub(crate) struct RolesPage {
     doing: Vec<Doing>,
     /// Counts fetches, so an older answer never replaces a newer one.
     reloads: u64,
+    /// Why they couldn't be asked for again, while those from before show.
+    pub(super) not_refreshed: Option<String>,
     /// Counts the changes to `here`, for [`Worked`].
     changes: u64,
     worked: Option<Rc<Worked>>,
@@ -227,6 +229,7 @@ impl RolesPage {
             keys_to: None,
             doing: Vec::new(),
             reloads: 0,
+            not_refreshed: None,
             changes: 0,
             worked: None,
             _subs: subs,
@@ -290,6 +293,7 @@ impl RolesPage {
                     // What's here stays.
                     Ok(Err(e)) if this.here.loaded().is_some() => {
                         log::warn!("asking again for the roles: {e}");
+                        this.not_refreshed = Some(errors::user_message(&e, "the server"));
                     }
                     Ok(Err(e)) => {
                         this.here = Remote::Failed(errors::user_message(&e, "the server"))
@@ -310,7 +314,7 @@ impl RolesPage {
         let gone = |id: RoleId| roles.iter().all(|r| r.id != id);
         let open_is_gone = self.on_page().is_some_and(gone);
         let channels = self.channels_with_access();
-        self.seen = None;
+        (self.seen, self.not_refreshed) = (None, None);
         self.here = Remote::Loaded(Here {
             roles,
             people,

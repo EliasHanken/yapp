@@ -163,6 +163,8 @@ pub struct RunPanel {
     /// Who was here when this was last open, to show until `members` are: nothing is done to
     /// anyone from it.
     seen: Option<SeenPeople>,
+    /// Why the list couldn't be asked for again, while the one from before shows.
+    not_refreshed: Option<String>,
     channel_members: Option<Remote<Vec<UserDto>>>,
     channel_asks: u64,
     people_asks: u64,
@@ -348,6 +350,7 @@ impl RunPanel {
             loads: 0,
             members: Remote::Loading,
             seen,
+            not_refreshed: None,
             roles: Vec::new(),
             looks: HashMap::new(),
             finding,
@@ -478,8 +481,7 @@ impl RunPanel {
         roles: Vec<RoleDto>,
         cx: &mut Context<Self>,
     ) {
-        let better = members.loaded().is_some() || self.members.loaded().is_none();
-        if ask == self.people_asks && better {
+        if ask == self.people_asks {
             self.people_arrived(members, roles, cx);
             cx.notify();
         }
@@ -609,6 +611,9 @@ impl RunPanel {
                         standing::fill(&mut this.invites, invites);
                         standing::fill(&mut this.emoji, emoji);
                     }
+                    Err(e) if this.members.loaded().is_some() => {
+                        this.not_refreshed = Some(e.to_string())
+                    }
                     Err(e) => this.members.fail_if_loading(&e.to_string()),
                 }
                 cx.notify();
@@ -626,9 +631,12 @@ impl RunPanel {
         cx: &mut Context<Self>,
     ) {
         if members.loaded().is_some() {
-            self.seen = None;
+            (self.seen, self.not_refreshed) = (None, None);
         } else if self.members.loaded().is_some() {
-            // Those from before stay.
+            // Those from before stay, and it says so.
+            if let Remote::Failed(why) = members {
+                self.not_refreshed = Some(why);
+            }
             return;
         }
         let people = members.loaded().into_iter().flatten();
@@ -948,12 +956,13 @@ impl RunPanel {
         let shown = shown.or(seen.map(|seen| (&seen.members, &seen.looks)));
         let why = match &self.members {
             Remote::Failed(e) => Some(problem(e.clone(), &t)),
-            _ => None,
+            _ => (self.not_refreshed.as_ref())
+                .map(|why| problem(format!("This list may be old. {why}"), &t)),
         };
         let body = match shown {
             None if why.is_some() => div(),
             None => div().child(waiting(
-                "people-coming",
+                SharedString::from(format!("people-coming-{}", self.target.workspace)),
                 "Loading people…",
                 PEOPLE_PLACE,
                 &t,
@@ -1026,9 +1035,8 @@ impl RunPanel {
         let shown = (!m.user.bot).then(|| self.client.status_of(id));
         let colour = avatar::chosen_colour(&self.client, id);
         let official = self.apps.official(id);
-        let button = IconButton::new(("member-more-soon", i), Icon::More, "Actions").build(&t);
         person_row(&m.user, colour, roles, shown, &self.images, official, &t)
-            .child(div().flex_none().invisible().child(button))
+            .child(div().flex_none().size(px(t.layout.icon_button)))
             .into_any_element()
     }
 

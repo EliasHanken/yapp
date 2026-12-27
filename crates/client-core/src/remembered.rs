@@ -1,6 +1,6 @@
 //! What was last seen of people and who's where (#835), for a screen to draw while it asks
 //! for the newest: kept by every answer to asking, and read here without a connection.
-//! While you try out a role nothing is kept: the server answers as for someone else.
+//! While you try out a role nothing is kept: what you see then is worked out for that role.
 
 use std::time::Instant;
 
@@ -55,32 +55,52 @@ impl Shared {
         }
     }
 
-    pub(crate) async fn keep_everyone(&self, workspace: WorkspaceId, members: &[MemberDto]) {
+    pub(crate) async fn keep_everyone(
+        &self,
+        workspace: WorkspaceId,
+        members: &[MemberDto],
+        asked: Instant,
+    ) {
         if self.remembers() {
-            or_later(self.cache.remember_everyone(workspace, members).await);
+            or_later(
+                self.cache
+                    .remember_everyone(workspace, members, asked)
+                    .await,
+            );
         }
     }
 
     pub(crate) async fn keep_members(
         &self,
         workspace: WorkspaceId,
-        asked: &[UserId],
+        people: &[UserId],
         found: &[MemberDto],
+        asked: Instant,
     ) {
         if self.remembers() {
-            or_later((self.cache.remember_members(workspace, asked, found)).await);
+            or_later((self.cache.remember_members(workspace, people, found, asked)).await);
         }
     }
 
-    pub(crate) async fn keep_roles(&self, workspace: WorkspaceId, roles: &[RoleDto]) {
+    pub(crate) async fn keep_roles(
+        &self,
+        workspace: WorkspaceId,
+        roles: &[RoleDto],
+        asked: Instant,
+    ) {
         if self.remembers() {
-            or_later(self.cache.remember_roles(workspace, roles).await);
+            or_later(self.cache.remember_roles(workspace, roles, asked).await);
         }
     }
 
-    pub(crate) async fn keep_readers(&self, channel: ChannelId, people: &[UserDto]) {
+    pub(crate) async fn keep_readers(
+        &self,
+        channel: ChannelId,
+        people: &[UserDto],
+        asked: Instant,
+    ) {
         if self.remembers() {
-            or_later(self.cache.remember_readers(channel, people).await);
+            or_later(self.cache.remember_readers(channel, people, asked).await);
         }
     }
 }
@@ -104,7 +124,7 @@ impl ClientHandle {
         user: UserId,
         workspaces: Vec<WorkspaceId>,
     ) -> Result<Vec<WorkspaceId>> {
-        let mut shared = Vec::new();
+        let (asked, mut shared) = (Instant::now(), Vec::new());
         for workspace in workspaces {
             match self.members_among(workspace, &[user]).await {
                 Ok(found) if found.is_empty() => {}
@@ -115,7 +135,12 @@ impl ClientHandle {
             }
         }
         if self.shared.remembers() && !self.is_blocked(user) {
-            or_later(self.shared.cache.remember_in_common(user, &shared).await);
+            or_later(
+                self.shared
+                    .cache
+                    .remember_in_common(user, &shared, asked)
+                    .await,
+            );
             if self.is_blocked(user) {
                 self.shared.forget_people([user]);
             }

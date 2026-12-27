@@ -42,6 +42,8 @@ struct MineState {
     shared_offset: Option<UtcOffsetMinutes>,
     /// Your colour, as the server last said.
     colour: Option<ProfileColour>,
+    /// When your profile kept here was asked for, unless you changed since.
+    asked: Option<Instant>,
     /// An offset tests pretend this device has.
     pretend: Option<UtcOffsetMinutes>,
 }
@@ -63,6 +65,11 @@ impl Mine {
 
     fn shared_offset(&self) -> Option<UtcOffsetMinutes> {
         self.lock().shared_offset
+    }
+
+    /// You changed, perhaps on another device: your profile kept here is from before.
+    pub(crate) fn changed(&self) {
+        self.lock().asked = None;
     }
 
     /// This device's offset from UTC now.
@@ -96,6 +103,12 @@ impl ClientHandle {
     /// (`profile_extras.v1`), as of the last connection: offer them only then.
     pub fn server_has_profile_extras(&self) -> bool {
         self.shared.server_profile_extras.load(Ordering::Relaxed)
+    }
+
+    /// Whether your profile as remembered is what the server said last, with nothing heard
+    /// since that it changed: asking again would bring the same.
+    pub fn your_profile_is_new(&self) -> bool {
+        self.shared.extras.lock().asked.is_some()
     }
 
     /// Pretend the last connection said whether the server has them, for an app's tests
@@ -239,15 +252,18 @@ impl ClientHandle {
 /// (another device may have changed them), your sentence, and whether (and with what offset)
 /// you share your local time.
 async fn remember_mine(sh: &Shared, profile: &ProfileDto, asked: Instant) {
-    sh.learn_people([&profile.user], asked).await;
     sh.keep_profile(profile, asked).await;
+    let changed = sh.cache.changed_since(profile.user.id, asked);
     {
         let mut mine = sh.extras.lock();
+        mine.asked = (!changed).then_some(asked);
         mine.shared_offset = profile
             .utc_offset_minutes
             .and_then(|m| UtcOffsetMinutes::new(m).ok());
         mine.colour = profile.colour;
     }
+    // After it's kept: this tells the app.
+    sh.learn_people([&profile.user], asked).await;
     if sh.presence.set_my_sentence(profile.status_text.clone()) {
         let _ = sh.events.send(ClientEvent::PresenceChanged);
     }
@@ -263,6 +279,8 @@ async fn remember_mine(sh: &Shared, profile: &ProfileDto, asked: Instant) {
 pub(crate) fn connected(sh: &std::sync::Arc<Shared>, has_feature: bool) {
     sh.server_profile_extras
         .store(has_feature, Ordering::Relaxed);
+    // You may have changed while this device was away.
+    sh.extras.changed();
     if !has_feature {
         sh.extras.forget();
         if sh.presence.set_my_sentence(None) {

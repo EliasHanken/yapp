@@ -76,3 +76,34 @@ impl RenderOnce for Waiting {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{ParentElement as _, Render, TestAppContext};
+
+    use super::*;
+    use crate::a11y_tree;
+
+    struct Page;
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(true);
+            div().child(waiting("coming", "Loading it…", (80.0, 20.0), &t))
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_says_its_loading_until_it_took_a_while(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        let says = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            a11y_tree::tree(cx).has("Status", "Loading it…")
+        };
+        assert!(!says(cx));
+        cx.executor().advance_clock(Duration::from_millis(149));
+        assert!(!says(cx), "too soon");
+        cx.executor().advance_clock(Duration::from_millis(2));
+        assert!(says(cx));
+    }
+}

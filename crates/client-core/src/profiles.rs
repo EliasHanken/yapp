@@ -148,6 +148,7 @@ impl ClientHandle {
         let user_id = profile.user.id;
         self.shared.cache.store_user(profile.user.clone()).await?;
         self.shared.keep_profile(profile, Instant::now()).await;
+        self.shared.extras.changed();
         let _ = self
             .shared
             .events

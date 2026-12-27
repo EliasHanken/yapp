@@ -97,6 +97,8 @@ pub(crate) struct OpenCard {
     opener: Opener,
     at: Point<Pixels>,
     profile: Known<ProfileDto>,
+    /// It couldn't be had anew: what shows is from before.
+    not_refreshed: bool,
     /// The room Join leads to, and since when it shows.
     join: (Option<ChannelId>, Steady),
     /// The workspaces you share; none on your own card.
@@ -117,6 +119,11 @@ pub(crate) struct OpenCard {
 }
 
 impl OpenCard {
+    /// Whether what the server just said is on it.
+    fn is_here(&self) -> bool {
+        matches!(self.profile, Known::Here(_))
+    }
+
     /// The look of a Join that leads to `room`; one to another room has just turned up.
     fn join_to(&mut self, room: Option<ChannelId>) -> Steady {
         if self.join.0 != room {
@@ -237,10 +244,15 @@ impl Shell {
         let (focus, return_focus) = self.take_keys_for_card(window, cx);
         let (shown, yours) = (user.id, user.id == self.client.user_id());
         let status = yours.then(|| self.status_for_card(window, cx));
+        let just_came = self.came_with_the_press(shown, cx);
         self.profile_card.open = Some(OpenCard {
             opener,
             at,
-            profile: Known::from_seen(self.client.remembered_profile(shown)),
+            profile: match (just_came, self.client.remembered_profile(shown)) {
+                (true, Some(profile)) => Known::Here(profile),
+                (_, seen) => Known::from_seen(seen),
+            },
+            not_refreshed: false,
             join: Default::default(),
             in_common: (!yours).then(|| Known::from_seen(self.client.remembered_in_common(shown))),
             in_common_open: false,
@@ -254,7 +266,10 @@ impl Shell {
         });
         let now = cx.background_executor().now();
         self.profile_images.retry_banners(now);
-        self.ask_profile(shown, false, cx);
+        let here = (self.profile_card.open.as_ref()).is_some_and(|c| c.is_here());
+        if !here {
+            self.ask_profile(shown, false, cx);
+        }
         if !yours {
             self.ask_in_common(shown, cx);
         }
@@ -368,6 +383,7 @@ impl Shell {
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
     /// anyone's (`None`). Ask for it again if it's theirs, showing what's there meanwhile.
     pub(crate) fn card_may_have_changed(&mut self, whose: Option<UserId>, cx: &mut Context<Self>) {
+        self.press_may_be_old(whose);
         let Some(card) = self.profile_card.open.as_ref() else {
             return;
         };
@@ -497,6 +513,7 @@ impl Shell {
             (None, true) => None,
             (looks, _) => Some(looks.unwrap_or_default().to_vec()),
         };
+        let from_before = (self.profile_card.open.as_ref()).is_some_and(|c| c.not_refreshed);
         let sets_roles = self.settable_on_card(latest.id).is_some();
         let may_set_roles =
             coming && place.is_some_and(|w| w.standing.may(Power::ManageRoles)) && latest.id != me;
@@ -530,6 +547,7 @@ impl Shell {
             sets_roles,
             may_set_roles,
             setting_roles,
+            from_before,
         };
         let shell = cx.entity().downgrade();
         let on = Rc::new(

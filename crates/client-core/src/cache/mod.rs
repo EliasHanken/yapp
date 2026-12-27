@@ -12,6 +12,7 @@ mod friends;
 mod images;
 mod inbox;
 mod link_cards;
+mod order;
 mod people;
 mod played;
 mod polls;
@@ -117,6 +118,7 @@ pub(crate) struct Inner {
     /// What wasn't sent in channels that went.
     left: unsent::Left,
     people_changed: people::ChangedAt,
+    order: order::Order,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -331,11 +333,13 @@ pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifD
 
 /// Drop what the server can send again of `channel`: its sent messages, thread summaries
 /// and cursors. What you wrote and haven't sent stays.
-fn forget_history(conn: &Connection, channel: &[u8]) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
-        [channel],
-    )?;
+fn forget_history(conn: &Connection, channel: &[u8]) -> Result<()> {
+    deleting_messages_of(conn, channel, || {
+        Ok(conn.execute(
+            "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
+            [channel],
+        )?)
+    })?;
     conn.execute("DELETE FROM threads WHERE channel_id = ?1", [channel])?;
     conn.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [channel])?;
     conn.execute(
@@ -1029,6 +1033,50 @@ fn drop_all(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// What's deleted is overwritten in the file: SQLite alone only marks its place as free.
+/// The words messages are searched by have a setting of their own for it.
+fn overwrite_deleted(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    overwrite_words(conn, true)
+}
+
+/// Whether each message's words are overwritten in the search index as it's deleted.
+fn overwrite_words(conn: &Connection, each: bool) -> Result<()> {
+    conn.execute(
+        "INSERT INTO messages_fts (messages_fts, rank) VALUES ('secure-delete', ?1)",
+        [each],
+    )?;
+    Ok(())
+}
+
+/// More messages than this are deleted faster by writing the search index anew.
+const MANY: i64 = 500;
+
+/// Do `delete`, which deletes `channel`'s messages. Overwriting the words of each takes about
+/// a millisecond; for many, the index is written anew once, without them.
+fn deleting_messages_of<T>(
+    tx: &Connection,
+    channel: &[u8],
+    delete: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let many: i64 = tx.query_row(
+        "SELECT count(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 LIMIT ?2)",
+        params![channel, MANY + 1],
+        |r| r.get(0),
+    )?;
+    if many <= MANY {
+        return delete();
+    }
+    overwrite_words(tx, false)?;
+    let done = delete()?;
+    tx.execute(
+        "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
+        [],
+    )?;
+    overwrite_words(tx, true)?;
+    Ok(done)
+}
+
 impl Cache {
     /// Open (creating if needed, with user-only permissions) the cache at `path`.
     pub fn open(path: &Path) -> Result<Cache> {
@@ -1041,7 +1089,9 @@ impl Cache {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn)?;
+        overwrite_deleted(&conn)?;
         conn.busy_timeout(PATIENCE)?;
         Ok(Cache {
             inner: Arc::new(Inner {
@@ -1049,6 +1099,7 @@ impl Cache {
                 reads: read::ReadPool::new(path.to_path_buf()),
                 left: unsent::Left::default(),
                 people_changed: people::ChangedAt::default(),
+                order: order::Order::default(),
             }),
         })
     }
@@ -1068,12 +1119,17 @@ impl Cache {
         workspaces: Vec<WorkspaceDto>,
         directs: Vec<DirectDto>,
     ) -> Result<Vec<(ChannelId, Seq)>> {
+        let order = self.inner.order.clone();
         let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
+                let seen = remembered::count(&tx)?;
                 let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs, &left)?;
+                if remembered::count(&tx)? < seen {
+                    order.went();
+                }
                 tx.commit()?;
                 Ok(ahead)
             })
@@ -1384,6 +1440,7 @@ impl Cache {
                 };
                 // The outbox row goes with it (ON DELETE CASCADE).
                 tx.execute("DELETE FROM messages WHERE local_id = ?1", [local_id])?;
+                writer::wipe();
                 tx.commit()?;
                 Ok(Some(taken))
             })
@@ -1632,12 +1689,17 @@ impl Cache {
     /// Forget a channel the user can no longer read, with its cached messages; what
     /// wasn't sent there is kept for [`Cache::take_unsent`].
     pub async fn remove_channel(&self, channel: ChannelId) -> Result<()> {
+        let order = self.inner.order.clone();
         let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
+                let seen = remembered::count(&tx)?;
                 left.delete(&tx, &[channel])?;
+                if remembered::count(&tx)? < seen {
+                    order.went();
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -1670,10 +1732,16 @@ impl Cache {
     /// in one transaction: for when its file can't be deleted.
     pub fn empty(path: &Path) -> Result<()> {
         let mut conn = Connection::open(path)?;
+        overwrite_deleted(&conn)?;
         let tx = conn.transaction()?;
+        overwrite_words(&tx, false)?;
         for table in DEVICE_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
+        tx.execute(
+            "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
+            [],
+        )?;
         Ok(tx.commit()?)
     }
 
@@ -2323,6 +2391,7 @@ fn delete_missing(tx: &Transaction<'_>, table: &str, keep: &BTreeSet<Vec<u8>>) -
             .collect::<rusqlite::Result<_>>()?
     };
     for id in ids.into_iter().filter(|id| !keep.contains(id)) {
+        writer::wipe();
         tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
     }
     Ok(())
@@ -2465,6 +2534,7 @@ fn insert_user_if_new(conn: &Connection, u: &UserDto) -> Result<()> {
 }
 
 fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
+    let before = conn.total_changes();
     conn.execute(
         "INSERT INTO users (id, username, display_name, avatar_id, bot)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -2479,6 +2549,10 @@ fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
             u.bot
         ],
     )?;
+    // Their account was deleted: what was remembered of them went too.
+    if conn.total_changes() > before + 1 {
+        writer::wipe();
+    }
     Ok(())
 }
 
@@ -2567,6 +2641,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     components_json(&m.components)
                 ],
             )?;
+            if changed == 1 && m.deleted {
+                writer::wipe();
+            }
             // Reactions have their own version: a copy that says what they are is the
             // truth as of its revision, whatever the text's version.
             let reacted = match reactions_json(m.reactions.as_ref()) {

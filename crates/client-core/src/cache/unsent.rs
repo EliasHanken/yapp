@@ -47,10 +47,11 @@ impl Left {
     pub(super) fn delete(&self, tx: &Transaction<'_>, channels: &[ChannelId]) -> Result<()> {
         for channel in channels {
             let unsent = gather(tx, *channel)?;
-            tx.execute(
-                "DELETE FROM channels WHERE id = ?1",
-                [blob(channel.as_uuid())],
-            )?;
+            let id = blob(channel.as_uuid());
+            super::deleting_messages_of(tx, &id, || {
+                Ok(tx.execute("DELETE FROM channels WHERE id = ?1", [&id])?)
+            })?;
+            super::writer::wipe();
             let mut left = self.lock();
             left.retain(|u| u.channel != *channel);
             left.extend(unsent);

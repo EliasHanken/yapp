@@ -28,7 +28,7 @@ const FACT_PLACE: (f32, f32) = (HALF, 21.5);
 pub fn facts(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
     let friends = (content.friend == Some(FriendState::Friends)).then(|| friends(content, t));
     let asked = content.in_common.as_ref();
-    let count = asked.map(|names| in_common(names, content.in_common_open, on, t));
+    let count = asked.map(|names| in_common(names, content, on, t));
     if friends.is_none() && count.is_none() {
         return None;
     }
@@ -91,11 +91,23 @@ fn friends(content: &CardContent, t: &Theme) -> AnyElement {
 
 /// How many workspaces you share: once they're known, a button that names them all under
 /// it. Its tooltip names the first few and its accessible name every one.
-fn in_common(shared: &Known<Vec<String>>, open: bool, on: OnAction, t: &Theme) -> AnyElement {
+fn in_common(
+    shared: &Known<Vec<String>>,
+    content: &CardContent,
+    on: OnAction,
+    t: &Theme,
+) -> AnyElement {
+    let open = content.in_common_open;
     let c = t.colors;
     let count = model::in_common_count(shared);
     if *shared == Known::Unknown {
-        return waiting("card-in-common-coming", count, FACT_PLACE, t).into_any_element();
+        return waiting(
+            super::for_person("card-in-common-coming", content),
+            count,
+            FACT_PLACE,
+            t,
+        )
+        .into_any_element();
     }
     let fact = fact(Icon::Members, count.clone(), t).id("card-in-common");
     let names = match shared.value() {

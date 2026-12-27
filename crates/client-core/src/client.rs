@@ -2041,7 +2041,7 @@ impl ClientHandle {
         let members = self.shared.api.members(workspace).await?;
         let people = members.iter().map(|m| &m.user);
         self.shared.learn_people(people, asked).await;
-        self.shared.keep_everyone(workspace, &members).await;
+        self.shared.keep_everyone(workspace, &members, asked).await;
         Ok(members)
     }
 
@@ -2051,7 +2051,7 @@ impl ClientHandle {
         workspace: WorkspaceId,
         people: &[UserId],
     ) -> Result<Vec<MemberDto>> {
-        let mut found = Vec::new();
+        let (first_asked, mut found) = (Instant::now(), Vec::new());
         for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
             let asked = Instant::now();
             let members = self.shared.api.members_among(workspace, some).await?;
@@ -2059,7 +2059,10 @@ impl ClientHandle {
             self.shared.learn_people(people, asked).await;
             found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
         }
-        self.shared.keep_members(workspace, people, &found).await;
+        (self
+            .shared
+            .keep_members(workspace, people, &found, first_asked))
+        .await;
         Ok(found)
     }
 
@@ -2089,7 +2092,7 @@ impl ClientHandle {
         let asked = Instant::now();
         let people = self.shared.api.channel_members(channel).await?;
         self.shared.learn_people(&people, asked).await;
-        self.shared.keep_readers(channel, &people).await;
+        self.shared.keep_readers(channel, &people, asked).await;
         Ok(people)
     }
 
