@@ -49,6 +49,11 @@ webrtc-sys (C++ glue and its cxx bridges):
   turns off. Two counters of the process, changed and read atomically: nothing to set up
   or free, whatever call or factory comes and goes, also as the app quits. Our calls hold
   it from the first one on (`crates/media-livekit/src/arriving.rs`).
+- `capture_frames_processed` (`capture_processing`) and `playout_frames_mixed`
+  (`playout_processing`): how many 10 ms frames were captured and mixed so far in the
+  process. On Windows the threads that do so can end while the device module says they
+  run; then these stand still, and a call starts the device again
+  (`crates/media-livekit/src/lost.rs`).
 - `playout_source.{h,cpp,rs}` (new): a `PlayoutSourceSlot` on the factory for one sound of
   the app's own (a `PlayoutSource` in Rust, mono at 48 kHz), one more source in
   `PlayoutMixer`. So it plays on the call's device and is in the echo canceller's
@@ -113,6 +118,8 @@ libwebrtc (safe Rust API):
   `set_recording_device_to_default()`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
+- `native::capture_processing::frames_captured()` and
+  `native::playout_processing::frames_mixed()`.
 - `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,
   `clear`; from `PeerConnectionFactoryExt::playout_source()`) and `PlayoutMix`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.

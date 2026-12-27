@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use livekit::prelude::PlatformAudio;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
+use livekit::webrtc::native::{capture_processing, playout_processing};
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
@@ -197,6 +198,13 @@ impl Endpoint for OnWindows<'_> {
         devices::runs(self.kind)
     }
 
+    fn through(&mut self) -> u64 {
+        match self.kind {
+            DeviceKind::Input => capture_processing::frames_captured(),
+            DeviceKind::Output => playout_processing::frames_mixed(),
+        }
+    }
+
     fn switched(&mut self) -> Option<Switched> {
         devices::switched(self.kind)
     }
@@ -210,7 +218,7 @@ impl Endpoint for OnWindows<'_> {
         let step = |done: bool, step: &str| {
             done.then_some(()).ok_or_else(|| {
                 CallError::Devices(format!(
-                    "the {what} went away or changed, and didn't start again ({step} failed)"
+                    "the {what} went away, changed or stopped, and didn't start again ({step} failed)"
                 ))
             })
         };

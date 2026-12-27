@@ -29,6 +29,7 @@ pub mod ffi {
         fn hold_unclaimed_playout();
         fn release_unclaimed_playout();
         fn unclaimed_playout_silenced() -> u64;
+        fn playout_frames_mixed() -> u64;
     }
 
     extern "Rust" {
@@ -66,6 +67,12 @@ impl Drop for OnlyProcessed {
     fn drop(&mut self) {
         ffi::release_unclaimed_playout();
     }
+}
+
+/// The 10 ms frames mixed for playing since the process began, silent ones too. It stands
+/// still once the thread that plays has ended, whatever the device module says.
+pub fn frames_mixed() -> u64 {
+    ffi::playout_frames_mixed()
 }
 
 /// Processes a remote track's audio about to be played. Runs on the playout thread,

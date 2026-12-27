@@ -13,12 +13,19 @@
 //! - It opens the default device as it is then, and doesn't follow it to another.
 //! - Once it failed to open a device it holds none, and refuses to start until one is
 //!   set again. So each restart sets it, also when it's the default.
+//! - Both threads also end when the device says nothing for half a second
+//!   (`WAIT_TIMEOUT`), or closes the stream, though it never went away. A Bluetooth headset
+//!   likely does that as it changes between its mode for music and the one for calls, which
+//!   it does as its microphone opens and closes: muting closes it, and unmuting opens it.
+//!   (The end is in the source; that a headset causes it is concluded from a report: muted
+//!   for a while with AirPods, and no voices after unmuting.)
 //!
 //! So while a call is up, a thread of ours looks every [`POLL`] at the device each kind
 //! should be on ([`Endpoint::wanted`]) and starts it again there when that is another than
 //! it was opened on, or when that one has been away meanwhile ([`Reviver`]). Windows says
 //! when a device goes, so one that was back before the next look counts too. While there is
-//! no such device, nothing is tried. A restart that fails is told to client-core once
+//! no such device, nothing is tried. It also starts one again that says it runs while no
+//! sound has gone through it for [`STILL`] looks, whatever the reason. A restart that fails is told to client-core once
 //! ([`CallEvent::DeviceRestarted`]) and tried again, as in [`crate::playout`].
 //!
 //! With no pick, the call moves to whatever is Windows' default for calls meanwhile, such
@@ -39,6 +46,11 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{Watching, watch};
 
+/// How many looks in a row nothing may go through a device that runs before it's started
+/// again: over a second. libwebrtc's threads give up after half a second without a word
+/// from the device, and a start can take a while with a Bluetooth headset.
+const STILL: u32 = 3;
+
 /// The call's microphone or speakers: Windows and libwebrtc's device module in the app,
 /// a pretend one in tests.
 pub(crate) trait Endpoint {
@@ -49,6 +61,8 @@ pub(crate) trait Endpoint {
     fn times_gone(&mut self, id: &str) -> u64;
     /// Whether libwebrtc has it set up. It says so of one that stopped by itself, too.
     fn runs(&mut self) -> bool;
+    /// How much sound has gone through it, silence included: it grows while its thread lives.
+    fn through(&mut self) -> u64;
     /// How a switch by the person went, if there was one since this was last asked.
     fn switched(&mut self) -> Option<Switched>;
     /// Stops it, and starts it on the device the call should be on. Blocks meanwhile.
@@ -71,6 +85,10 @@ pub(crate) struct Reviver<E> {
     /// It must start again: its device went, or the last try failed.
     owed: bool,
     backoff: Backoff,
+    /// How much sound had gone through it at the last look.
+    through: u64,
+    /// Looks in a row at which it ran and no more had.
+    still: u32,
     /// What there was at the last look: something new is a new chance.
     seen: Option<On>,
     /// Why the last restart failed, as client-core was told.
@@ -89,6 +107,8 @@ impl<E: Endpoint> Reviver<E> {
             on,
             owed: false,
             backoff: Backoff::default(),
+            through: 0,
+            still: 0,
             told: None,
         }
     }
@@ -102,10 +122,21 @@ impl<E: Endpoint> Reviver<E> {
             self.seen.clone_from(&now);
             self.backoff.reset();
         }
+        let through = self.endpoint.through();
+        if through != self.through {
+            self.through = through;
+            self.still = 0;
+            if !self.owed {
+                self.backoff.reset();
+            }
+        } else {
+            self.still += 1;
+        }
         match self.endpoint.switched() {
             Some(Switched::Reopened) => {
                 self.on = now;
                 self.owed = false;
+                self.still = 0;
                 return self.tell(Ok(()));
             }
             Some(Switched::Failed) => self.owed = true,
@@ -115,27 +146,30 @@ impl<E: Endpoint> Reviver<E> {
             if !self.endpoint.runs() {
                 // It opens what is there when it starts.
                 self.on = now;
+                self.still = 0;
                 return None;
             }
-            if now == self.on {
+            if now == self.on && self.still < STILL {
                 return None;
             }
-            self.owed = true;
+            // One that only stands still is looked at anew each time: muted meanwhile, it's
+            // left alone.
+            self.owed = now != self.on;
         }
         // Nothing to start it on: wait for that.
         let now = now?;
         if !self.backoff.due() {
             return None;
         }
-        tracing::info!(kind = ?self.kind, "a call's device went away or changed; restarting");
+        tracing::info!(kind = ?self.kind, "a call's device went away, changed or stopped; restarting");
         let restarted = self.endpoint.restart();
         self.owed = restarted.is_err();
-        match restarted {
-            Ok(()) => {
-                self.on = Some(now);
-                self.backoff.reset();
-            }
-            Err(_) => self.backoff.failed(),
+        // Whether it worked shows once sound goes through it: until then the next try, if
+        // it takes one, is further off.
+        self.backoff.failed();
+        if restarted.is_ok() {
+            self.on = Some(now);
+            self.still = 0;
         }
         self.tell(restarted)
     }

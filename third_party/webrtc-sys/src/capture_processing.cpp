@@ -16,9 +16,21 @@
 
 #include "livekit/capture_processing.h"
 
+#include <atomic>
+
 #include "modules/audio_processing/audio_buffer.h"
 
 namespace livekit_ffi {
+namespace {
+
+// See capture_frames_processed.
+std::atomic<uint64_t> frames_processed{0};
+
+}  // namespace
+
+uint64_t capture_frames_processed() {
+  return frames_processed.load(std::memory_order_relaxed);
+}
 
 void CaptureProcessorSlot::set(
     rust::Box<CaptureProcessorWrapper> processor) const {
@@ -71,6 +83,7 @@ void CaptureProcessorSlot::initialize(int sample_rate_hz,
 }
 
 void CaptureProcessorSlot::process(webrtc::AudioBuffer* audio) const {
+  frames_processed.fetch_add(1, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(mutex_);
   if (!processor_) {
     return;

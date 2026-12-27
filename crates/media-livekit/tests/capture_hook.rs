@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use livekit::webrtc::native::apm::AudioProcessingModule;
-use livekit::webrtc::native::capture_processing::CaptureProcessor;
+use livekit::webrtc::native::capture_processing::{CaptureProcessor, frames_captured};
 
 const RATE: i32 = 48_000;
 const FRAME: usize = 480;
@@ -63,7 +63,9 @@ fn a_processor_set_in_the_slot_changes_what_comes_out_until_it_is_cleared() {
         frame
     };
 
+    let captured = frames_captured();
     assert!(peak(&run(&mut apm, 0)) > 7_000, "empty, the audio passes");
+    assert!(frames_captured() > captured, "and is counted");
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     slot.set(Box::new(Scale {

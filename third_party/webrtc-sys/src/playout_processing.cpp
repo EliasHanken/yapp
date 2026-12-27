@@ -49,6 +49,9 @@ thread_local std::shared_ptr<TrackProcessor> noted;
 std::atomic<int> unclaimed_holds{0};
 std::atomic<uint64_t> unclaimed_silenced{0};
 
+// See playout_frames_mixed.
+std::atomic<uint64_t> frames_mixed{0};
+
 // The sink that notes its track's processor.
 class ProcessorNote : public webrtc::AudioTrackSinkInterface {
  public:
@@ -89,6 +92,10 @@ void release_unclaimed_playout() {
 
 uint64_t unclaimed_playout_silenced() {
   return unclaimed_silenced.load();
+}
+
+uint64_t playout_frames_mixed() {
+  return frames_mixed.load(std::memory_order_relaxed);
 }
 
 class PlayoutMixer::ProcessedSource : public webrtc::AudioMixer::Source {
@@ -186,6 +193,7 @@ std::unique_ptr<PlayoutMixer::Source> PlayoutMixer::TakeOwnSource() {
 void PlayoutMixer::Mix(size_t number_of_channels,
                        webrtc::AudioFrame* audio_frame_for_mixing) {
   mixer_->Mix(number_of_channels, audio_frame_for_mixing);
+  frames_mixed.fetch_add(1, std::memory_order_relaxed);
 }
 
 }  // namespace livekit_ffi

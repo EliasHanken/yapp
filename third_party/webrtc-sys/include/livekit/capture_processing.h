@@ -58,6 +58,10 @@ class CaptureProcessorSlot {
   mutable int format_version_ = 0;
 };
 
+// The 10 ms frames captured so far in this process, with or without a processor in
+// the slot. It stands still once the thread that captures has ended.
+uint64_t capture_frames_processed();
+
 // The webrtc::CustomProcessing an APM owns; it hands every call on to a slot
 // that outlives the APM's own copy.
 class CaptureProcessorForwarder : public webrtc::CustomProcessing {

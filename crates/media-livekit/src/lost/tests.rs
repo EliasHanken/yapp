@@ -17,6 +17,10 @@ struct Pretend {
     set_up: bool,
     /// The device sound really goes through.
     sounds_on: Option<&'static str>,
+    /// Pieces of sound that went through, as many as in half a second between two looks.
+    through: u64,
+    /// Its thread ends right after each start.
+    ends_at_once: bool,
     switched: Option<Switched>,
     refuses: bool,
     restarts: u32,
@@ -57,6 +61,12 @@ impl Computer {
         self.is().present.insert(0, device);
     }
 
+    /// A Bluetooth headset between its modes, for music and for calls: no sound can go
+    /// through for a moment, and libwebrtc's thread ends. For Windows it was there all along.
+    fn changes_mode(&self) {
+        self.is().sounds_on = None;
+    }
+
     fn sounds_on(&self) -> Option<&'static str> {
         self.is().sounds_on
     }
@@ -88,6 +98,14 @@ impl Endpoint for Computer {
         self.is().set_up
     }
 
+    fn through(&mut self) -> u64 {
+        let mut is = self.is();
+        if is.sounds_on.is_some() {
+            is.through += 50;
+        }
+        is.through
+    }
+
     fn switched(&mut self) -> Option<Switched> {
         self.is().switched.take()
     }
@@ -97,7 +115,11 @@ impl Endpoint for Computer {
         is.restarts += 1;
         is.set_up = !is.refuses;
         is.sounds_on = if is.refuses { None } else { is.wanted() };
-        match is.sounds_on {
+        let started = is.sounds_on;
+        if is.ends_at_once {
+            is.sounds_on = None;
+        }
+        match started {
             Some(_) => Ok(()),
             None => Err(CallError::Devices("it didn't start".into())),
         }
@@ -251,4 +273,84 @@ fn a_switch_that_left_it_silent_is_made_good() {
     }
     reviver.look();
     assert_eq!(computer.sounds_on(), Some(AIRPODS));
+}
+
+/// What was reported: muted for a while with AirPods, and nobody to be heard after unmuting.
+#[test]
+fn a_headset_that_changes_mode_is_heard_again() {
+    let computer = Computer::with(&[AIRPODS, LAPTOP]);
+    let mut reviver = call_on(&computer);
+    computer.changes_mode();
+    for _ in 0..STILL {
+        assert_eq!(computer.sounds_on(), None, "it doesn't come back by itself");
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.sounds_on(), Some(AIRPODS));
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.restarts(), 1);
+}
+
+/// Unmuting opens the microphone, and a Bluetooth headset's takes a moment.
+#[test]
+fn what_just_started_gets_time_to_begin() {
+    let computer = Computer::with(&[AIRPODS]);
+    let mut reviver = Reviver::new(DeviceKind::Input, computer.clone());
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None, "muted");
+    }
+    computer.is().set_up = true;
+    for _ in 1..STILL {
+        assert_eq!(reviver.look(), None);
+    }
+    computer.starts();
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.restarts(), 0);
+}
+
+#[test]
+fn one_that_stops_after_each_start_is_tried_less_and_less_often() {
+    let computer = Computer::with(&[AIRPODS]);
+    let mut reviver = call_on(&computer);
+    computer.is().ends_at_once = true;
+    computer.changes_mode();
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    let tries = computer.restarts();
+    assert!((5..15).contains(&tries), "{tries}");
+    computer.is().ends_at_once = false;
+    for _ in 0..20 {
+        reviver.look();
+    }
+    assert_eq!(computer.sounds_on(), Some(AIRPODS));
+    // Once sound goes through again, the next time is as the first.
+    computer.changes_mode();
+    for _ in 0..STILL {
+        reviver.look();
+    }
+    assert_eq!(computer.sounds_on(), Some(AIRPODS));
+}
+
+/// Nothing opens a microphone that you muted while it was to be started again.
+#[test]
+fn one_muted_before_the_next_try_is_left_alone() {
+    let computer = Computer::with(&[AIRPODS]);
+    let mut reviver = call_on(&computer);
+    computer.is().ends_at_once = true;
+    computer.changes_mode();
+    while computer.restarts() < 3 {
+        reviver.look();
+    }
+    for _ in 0..STILL {
+        reviver.look();
+    }
+    computer.is().set_up = false;
+    for _ in 0..100 {
+        assert_eq!(reviver.look(), None);
+    }
+    assert_eq!(computer.restarts(), 3);
 }
