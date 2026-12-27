@@ -13,7 +13,7 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{
-    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, VoiceCompanyDto,
+    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, VoiceCompanyDto, WatchRequest,
     WatchedShareDto,
 };
 use yapp_protocol::gateway::ServerFrame;
@@ -73,6 +73,7 @@ fn company_types() {
         &OnlySoundRequest { from: from.clone() },
     );
     check("only_sound_request_unnamed", &OnlySoundRequest::default());
+    check("watch_request", &WatchRequest { user_id: user(1) });
     check("listen_request", &ListenRequest { user_id: user(6) });
     let since = datetime!(2026-12-26 20:00:00 UTC);
     let going_on = ReclaimVoiceRequest {

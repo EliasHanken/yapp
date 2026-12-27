@@ -349,7 +349,7 @@ pub const PANELS_2: &str = "panels.v2";
 pub const APPS_MAKE: &str = "apps.make.v1";
 
 /// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
-/// /v1/voice/share/{user_id}/watch`, and the `voice.company` frame, which reaches only the
+/// /v1/voice/watching`, and the `voice.company` frame, which reaches only the
 /// devices in the call that name this. An app that names it says so before it receives
 /// someone's share, and tells its person first that the others see it. A server without it
 /// has no such routes; an app without it is answered as on an unknown route, and the others

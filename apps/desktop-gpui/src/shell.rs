@@ -354,6 +354,10 @@ pub struct Shell {
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
+    /// Where the keys may be as an edit goes with its message.
+    pub(crate) keys_of_lost: crate::edit_lost::KeysOfLost,
+    /// What such edits had that found no room in the message box, to copy.
+    pub(crate) lost_edits: Option<crate::edit_lost::LostEdits>,
     /// Edits with changes, left with the chat or thread they're in.
     pub(crate) edits_left: Vec<Editing>,
     /// The selection bar was drawn: text was selected in a message input.
@@ -770,6 +774,8 @@ impl Shell {
             followed,
             pinned: None,
             editing: None,
+            keys_of_lost: Default::default(),
+            lost_edits: None,
             edits_left: Vec::new(),
             selection_bar: false,
             trusted_hosts: Default::default(),
@@ -881,6 +887,19 @@ impl Shell {
         cx.on_release(|shell, cx| {
             shell.let_go_of_aside();
             shell.look_banners.let_go(cx)
+        })
+        .detach();
+        // However it quits: a notice's words are nowhere else.
+        cx.on_app_quit(|shell, cx| {
+            let saved = (shell.lost_edits.is_some() && !shell.signing_out).then(|| {
+                shell.keep_drafts_now(cx);
+                shell.drafts.flush()
+            });
+            async move {
+                if let Some(saved) = saved {
+                    let _ = saved.await;
+                }
+            }
         })
         .detach();
         if !fixture {
@@ -1046,6 +1065,14 @@ impl Shell {
         self.follow_connecting(cx);
         if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
             self.follow_aside_call(cx);
+        }
+        match &ev {
+            None => self.mind_edit_of_deleted(None, cx),
+            Some(
+                ClientEvent::MessagesChanged { channel_id }
+                | ClientEvent::ThreadChanged { channel_id, .. },
+            ) => self.mind_edit_of_deleted(Some(*channel_id), cx),
+            Some(_) => {}
         }
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
@@ -3562,9 +3589,7 @@ impl Render for Shell {
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
-        if let Some(edit) = &self.editing {
-            edit.seen.set(false);
-        }
+        self.settle_edit(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -3581,13 +3606,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| {
-                if this.open_panel().is_some() {
-                    this.go_to_chat(window, cx);
-                }
-                this.bring_writing_back(window, cx);
-                this.pick_files(this.writing_in(), cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &AttachFiles, window, cx| this.attach_by_key(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )
@@ -3948,6 +3969,7 @@ impl Render for Shell {
             .children(self.render_profile_card(cx))
             .children(self.render_person_menu(MenuPlace::Window, cx))
             .children(self.render_toast(cx))
+            .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
         // Above the app, under a dialog opened over it (Settings, a question).
