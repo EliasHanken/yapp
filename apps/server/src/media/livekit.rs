@@ -11,15 +11,18 @@ use std::fmt;
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{KeyInit, Mac};
 use removals::{Removals, UnderWay};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 
-use super::{BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present};
+use super::{
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, NotItsWord, Occupant, Pass, Present,
+};
 
 /// How long the server's own token for one call to LiveKit lasts.
 const ADMIN_TTL: Duration = Duration::from_secs(60);
@@ -30,6 +33,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// on 1.14). Someone who pressed Leave and Join again would be the one. It stops when we hang
 /// up, and asked anew it knows that they left.
 const FIRST_GO: Duration = Duration::from_millis(300);
+/// For how long LiveKit signs a message (`url_notifier.go`, 1.14); it tries one again for less.
+const MESSAGE_TTL: i64 = 5 * 60;
+/// How far its clock may be from ours: as far as it lets ours be from its own.
+const CLOCKS_APART: i64 = 60;
 /// How long a new pass waits for its person to be taken out: longer than both goes take.
 const OUT_WITHIN: Duration = Duration::from_secs(1);
 
@@ -312,6 +319,36 @@ impl MediaBackend for LiveKit {
             Ok(())
         })
     }
+
+    fn who_came(&self, signed: &str, body: &[u8]) -> Result<Option<Occupant>, NotItsWord> {
+        let config = &self.config;
+        let said = verified(&config.api_secret, signed).ok_or(NotItsWord)?;
+        let now = this_second();
+        let from = said["nbf"].as_i64().ok_or(NotItsWord)?;
+        let until = said["exp"].as_i64().ok_or(NotItsWord)?;
+        let of_now = from <= now + CLOCKS_APART
+            && now < until + CLOCKS_APART
+            && now < from + MESSAGE_TTL + CLOCKS_APART;
+        // The secret signs passes too, which people hold: those say nothing of a body.
+        let of_this = said["sha256"].as_str() == Some(&STANDARD.encode(Sha256::digest(body)));
+        if said["iss"].as_str() != Some(&config.api_key) || !of_now || !of_this {
+            return Err(NotItsWord);
+        }
+        Ok(serde_json::from_slice(body)
+            .ok()
+            .and_then(|event| came(&event)))
+    }
+}
+
+/// Whose arrival LiveKit's webhook `event` tells of, if it does.
+fn came(event: &Value) -> Option<Occupant> {
+    if event["event"] != "participant_joined" {
+        return None;
+    }
+    Some(Occupant {
+        room: event["room"]["name"].as_str()?.to_owned(),
+        identity: event["participant"]["identity"].as_str()?.to_owned(),
+    })
 }
 
 /// `person` of a `ListParticipants` reply about `room`; `None` without a name.
@@ -411,6 +448,22 @@ fn names(reply: Option<&Value>, list: &str, field: &str) -> Vec<String> {
         .flatten()
         .filter_map(|item| item[field].as_str().map(str::to_owned))
         .collect()
+}
+
+/// The claims of `token` if it's an HS256 JWT signed with `secret`. When it holds, and what
+/// for, is the caller's to check.
+fn verified(secret: &ApiSecret, token: &str) -> Option<Value> {
+    let (signed, signature) = token.rsplit_once('.')?;
+    let (header, claims) = signed.split_once('.')?;
+    let signature = URL_SAFE_NO_PAD.decode(signature).ok()?;
+    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(secret.0.as_bytes()).ok()?;
+    mac.update(signed.as_bytes());
+    // Compares in constant time.
+    mac.verify_slice(&signature).ok()?;
+    let read = |part: &str| -> Option<Value> {
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).ok()?).ok()
+    };
+    (read(header)?["alg"] == "HS256").then(|| read(claims))?
 }
 
 /// `claims` as an HS256 JWT signed with `secret`.
@@ -624,6 +677,105 @@ mod tests {
         assert_eq!(sent(&camera_sound), MediaSource::Unknown);
         let newer = json!({ "type": "VIDEO", "source": "HOLOGRAM" });
         assert_eq!(sent(&newer), MediaSource::Unknown);
+    }
+
+    fn livekit() -> LiveKit {
+        let config = LiveKitConfig {
+            public_url: "ws://unused".into(),
+            api_url: "http://unused".into(),
+            api_key: "key".into(),
+            api_secret: ApiSecret::new("secret".into()),
+        };
+        LiveKit::new(config).unwrap()
+    }
+
+    /// As LiveKit 1.14 signs `body`, `ago` seconds ago.
+    fn signed_for(body: &[u8], ago: i64) -> Value {
+        let from = this_second() - ago;
+        json!({
+            "iss": "key",
+            "nbf": from,
+            "exp": from + MESSAGE_TTL,
+            "sha256": STANDARD.encode(Sha256::digest(body)),
+        })
+    }
+
+    const JOINED: &[u8] = br#"{"event":"participant_joined","room":{"sid":"RM_1","name":"room"},"participant":{"sid":"PA_1","identity":"someone","state":"ACTIVE"},"id":"EV_1","createdAt":"1800000000"}"#;
+
+    #[test]
+    fn a_message_of_livekits_says_who_came() {
+        let secret = ApiSecret::new("secret".into());
+        let heard =
+            |body: &[u8], ago| livekit().who_came(&sign(&secret, &signed_for(body, ago)), body);
+        assert_eq!(heard(JOINED, 0), Ok(Some(someone())));
+        assert_eq!(heard(JOINED, 200), Ok(Some(someone())), "tried again");
+        for other in [
+            &br#"{"event":"participant_left","room":{"name":"room"},"participant":{"identity":"someone"}}"#[..],
+            br#"{"event":"participant_joined"}"#,
+            b"not json",
+            b"",
+        ] {
+            assert_eq!(heard(other, 0), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_message_isnt_believed_unless_livekit_signed_that_one_just_now() {
+        let secret = ApiSecret::new("secret".into());
+        let good = signed_for(JOINED, 0);
+        let changed = |what: &str, to: Value| {
+            let mut claims = good.clone();
+            claims[what] = to;
+            sign(&secret, &claims)
+        };
+        let good = sign(&secret, &good);
+        let (body, signature) = good.rsplit_once('.').unwrap();
+        let (_, claims) = body.split_once('.').unwrap();
+        let unsigned = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let now = this_second();
+        // A pass that someone in a call holds is signed with the same secret.
+        let pass = livekit().admit(&Pass {
+            user: yapp_domain::UserId::new(),
+            channel: yapp_domain::ChannelId::new(),
+            not_before: OffsetDateTime::now_utc(),
+            expires_at: OffsetDateTime::now_utc() + Duration::from_secs(60),
+            sources: Vec::new(),
+        });
+        for (token, why) in [
+            (String::new(), "nothing"),
+            ("a.b.c".into(), "no token"),
+            (pass.token, "a pass"),
+            (
+                sign(&ApiSecret::new("other".into()), &signed_for(JOINED, 0)),
+                "another's",
+            ),
+            (format!("{unsigned}.{claims}."), "unsigned"),
+            (
+                format!("{unsigned}.{claims}.{signature}"),
+                "says it's unsigned",
+            ),
+            (sign(&secret, &signed_for(b"another", 0)), "of another body"),
+            (sign(&secret, &signed_for(JOINED, 3600)), "old"),
+            (sign(&secret, &signed_for(JOINED, -3600)), "not yet"),
+            (changed("exp", json!(now + 86_400 * 365)), ""),
+            (changed("nbf", Value::Null), "from when?"),
+            (changed("exp", Value::Null), "for ever"),
+            (changed("iss", json!("other")), "of another key"),
+            (changed("sha256", Value::Null), "of no body"),
+        ] {
+            let heard = livekit().who_came(&token, JOINED);
+            // One that's to last longer is still from just now.
+            let expected = if why.is_empty() {
+                Ok(Some(someone()))
+            } else {
+                Err(NotItsWord)
+            };
+            assert_eq!(heard, expected, "{why}");
+        }
+        let mut lasting = signed_for(JOINED, 3600);
+        lasting["exp"] = json!(now + 86_400 * 365);
+        let heard = livekit().who_came(&sign(&secret, &lasting), JOINED);
+        assert_eq!(heard, Err(NotItsWord), "kept, and meant to last");
     }
 
     #[test]
