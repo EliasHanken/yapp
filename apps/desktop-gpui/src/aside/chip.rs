@@ -137,6 +137,7 @@ impl Shell {
             key: key.as_deref(),
             locked: self.aside.holds.is_locked(),
             deafened: self.client.voice_choice().self_deaf,
+            room_hears: self.client.mic_open() && self.client.microphone_held_back().is_none(),
         };
         let says = words::chip(yours, &names, &hearing, holding);
         let line = match self.aside.setting_key {

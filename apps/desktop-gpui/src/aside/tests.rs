@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
+use yapp_client_core::VoiceInput;
 use yapp_client_core::call::{AsideError, AsideWay, PretendCall, TalkingAside};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::aside::AsideDto;
@@ -498,7 +499,10 @@ fn a_menu_offers_it_where_there_is_someone_to_keep_it_from(cx: &mut TestAppConte
 fn the_chip_says_who_hears_you_and_goes_with_its_button(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     c.with_key("f8");
-    assert!(c.says().contains(&"Hold F8 to talk to them".to_owned()));
+    assert!(
+        c.says()
+            .contains(&"Everyone hears you until you hold F8".to_owned())
+    );
     c.o.cx.simulate_keystrokes("f8");
     c.follows();
     assert!(c.says().contains(&"Only Bo hears you".to_owned()));
@@ -511,12 +515,38 @@ fn the_chip_says_who_hears_you_and_goes_with_its_button(cx: &mut TestAppContext)
     assert!(c.o.cx.debug_bounds("aside-hold").is_none());
 }
 
+/// Choosing someone sends them nothing alone: until you hold it the room hears you, and
+/// that's said. Not while your microphone is shut anyway.
+#[gpui::test]
+fn whoever_only_chose_someone_reads_that_everyone_hears_them(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    let heard = "Everyone hears you until you hold this".to_owned();
+    assert!(c.says().contains(&heard), "{:?}", c.says());
+    c.presses_the_chip();
+    c.follows();
+    assert!(!c.says().iter().any(|line| line.contains("Everyone")));
+    c.lets_go_of_the_chip();
+    c.follows();
+    assert!(c.says().contains(&heard), "again, once it's let go of");
+    // With push-to-talk and its key up nobody hears you, as when you're muted.
+    let client = c.o.shell(|s, _, _| s.client.clone());
+    (c.o.rt
+        .block_on(client.set_voice_input(VoiceInput::PushToTalk)))
+    .expect("kept");
+    c.o.shell(|_, _, cx| cx.notify());
+    c.follows();
+    assert!(!c.o.shell(|s, _, _| s.client.mic_open()));
+    let quiet = "Hold this to talk to them".to_owned();
+    assert!(c.says().contains(&quiet), "{:?}", c.says());
+}
+
 #[gpui::test]
 fn all_of_the_chip_is_there_by_keyboard_and_in_its_menu(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     c.picks("Bo", "Talk aside to Bo");
     c.picks("Eve", "Talk aside to Eve too");
-    let chip = "Aside: Bo, Eve. Hold this to talk to them";
+    let chip = "Aside: Bo, Eve. Everyone hears you until you hold this";
     c.o.tab_to(chip);
     c.o.press("space");
     assert!(c.is_held(), "Space locks as Enter does");
@@ -582,17 +612,23 @@ fn a_key_is_set_by_pressing_it(cx: &mut TestAppContext) {
         assert!(said.contains("needs that key"), "{needed}: {said}");
     }
     c.o.cx.simulate_keystrokes("escape");
-    assert!(c.says().contains(&"Hold this to talk to them".to_owned()));
+    assert!(
+        c.says()
+            .contains(&"Everyone hears you until you hold this".to_owned())
+    );
     asks(&mut c, "Set a key");
     c.o.cx.simulate_keystrokes("a");
     assert!(c.o.until(|s| s.client.aside_key().as_deref() == Some("a")));
     c.o.comes_up("a");
     c.follows();
-    assert!(c.says().contains(&"Hold A to talk to them".to_owned()));
+    assert!(
+        c.says()
+            .contains(&"Everyone hears you until you hold A".to_owned())
+    );
     asks(&mut c, "Change key");
     c.o.cx.simulate_keystrokes("escape");
     assert_eq!(key(&mut c).as_deref(), Some("a"), "as it was");
-    c.o.tab_to("Aside: Bo. Hold A to talk to them");
+    c.o.tab_to("Aside: Bo. Everyone hears you until you hold A");
     c.o.cx.simulate_keystrokes("shift-f10");
     choose(&mut c.o, "Clear the key");
     assert!(c.o.until(|s| s.client.aside_key().is_none()));

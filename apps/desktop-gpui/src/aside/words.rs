@@ -104,6 +104,9 @@ pub(crate) struct Holding<'a> {
     pub(crate) locked: bool,
     /// You're deafened: it can't be used.
     pub(crate) deafened: bool,
+    /// Everyone in the call hears you while you don't hold it: you aren't muted, and with
+    /// push-to-talk its key is down.
+    pub(crate) room_hears: bool,
 }
 
 /// What your chip says, short enough that with a name or two it's one line in your bar: with those you chose called `names`; `hearing` are those of them who
@@ -119,6 +122,7 @@ pub(crate) fn chip(
         false => format!("Aside: {}", names.join(", ")),
     };
     let nobody = "nobody hears you";
+    let everyone = "everyone hears you";
     let (line, tone) = match (aside.held, aside.way) {
         (false, _) if holding.deafened => ("Undeafen to talk aside".to_owned(), Tone::Quiet),
         // Why was said as it was refused (`Shell::aside_changed`).
@@ -131,11 +135,23 @@ pub(crate) fn chip(
         (true, AsideWay::Open) => (format!("Only {}", hear_you(hearing)), Tone::Good),
         (true, AsideWay::Failed) => (format!("Not ready: {nobody}"), Tone::Warn),
         (true, _) => (format!("Getting ready: {nobody}"), Tone::Warn),
+        // You only chose them so far: whoever takes that for the whole of it tells the room.
+        (false, AsideWay::Failed) if holding.room_hears => {
+            (format!("Trying again: {everyone}"), Tone::Warn)
+        }
         (false, AsideWay::Failed) => ("Trying again…".to_owned(), Tone::Warn),
+        (false, AsideWay::Ready | AsideWay::Open) if holding.room_hears => {
+            let hold = holding.key.unwrap_or("this");
+            let line = format!("Everyone hears you until you hold {hold}");
+            (line, Tone::Quiet)
+        }
         (false, AsideWay::Ready | AsideWay::Open) => match holding.key {
             Some(key) => (format!("Hold {key} to talk to them"), Tone::Quiet),
             None => ("Hold this to talk to them".to_owned(), Tone::Quiet),
         },
+        (false, AsideWay::GettingReady | AsideWay::Off) if holding.room_hears => {
+            (format!("Getting ready: {everyone}"), Tone::Quiet)
+        }
         (false, AsideWay::GettingReady | AsideWay::Off) => {
             ("Getting ready…".to_owned(), Tone::Quiet)
         }
@@ -148,30 +164,39 @@ pub(crate) fn chip(
 }
 
 /// All that your chip says from the choice of `names` until you let go again, and whether
-/// you hold it then.
+/// you hold it then. While you don't, both with the room hearing you and without: you may
+/// mute yourself, or let go of push-to-talk, meanwhile.
 pub(crate) fn through_a_hold(
     names: &[String],
     hearing: &[String],
     holding: Holding<'_>,
-) -> [(String, bool); 7] {
-    let says = |held, way, locked| {
+) -> [(String, bool); 10] {
+    let says = |held, way, locked, room_hears| {
         let aside = TalkingAside {
             to: Vec::new(),
             held,
             way,
             refused: None,
         };
-        let line = chip(&aside, names, hearing, Holding { locked, ..holding }).line;
+        let holding = Holding {
+            locked,
+            room_hears,
+            ..holding
+        };
+        let line = chip(&aside, names, hearing, holding).line;
         (line, held)
     };
     [
-        says(false, AsideWay::GettingReady, false),
-        says(false, AsideWay::Ready, false),
-        says(true, AsideWay::GettingReady, false),
-        says(true, AsideWay::Open, false),
-        says(true, AsideWay::Open, true),
-        says(true, AsideWay::Failed, false),
-        says(false, AsideWay::Failed, false),
+        says(false, AsideWay::GettingReady, false, false),
+        says(false, AsideWay::GettingReady, false, true),
+        says(false, AsideWay::Ready, false, false),
+        says(false, AsideWay::Ready, false, true),
+        says(true, AsideWay::GettingReady, false, false),
+        says(true, AsideWay::Open, false, false),
+        says(true, AsideWay::Open, true, false),
+        says(true, AsideWay::Failed, false, false),
+        says(false, AsideWay::Failed, false, false),
+        says(false, AsideWay::Failed, false, true),
     ]
 }
 
@@ -307,6 +332,33 @@ mod tests {
             chip(&ready, &them, &them, deaf).line,
             "Undeafen to talk aside"
         );
+    }
+
+    #[test]
+    fn until_you_hold_it_the_chip_says_that_everyone_hears_you_if_they_do() {
+        let them = names(&["Bo"]);
+        let says = |way, key, room_hears| {
+            let holding = Holding {
+                key,
+                room_hears,
+                ..Holding::default()
+            };
+            chip(&aside(false, way), &them, &them, holding).line
+        };
+        let until = "Everyone hears you until you hold";
+        assert_eq!(says(AsideWay::Ready, None, true), format!("{until} this"));
+        assert_eq!(
+            says(AsideWay::Ready, Some("F8"), true),
+            format!("{until} F8")
+        );
+        for way in [AsideWay::GettingReady, AsideWay::Failed] {
+            let line = says(way, None, true);
+            assert!(line.contains("everyone hears you"), "{way:?}: {line}");
+        }
+        for way in [AsideWay::GettingReady, AsideWay::Ready, AsideWay::Failed] {
+            let line = says(way, None, false).to_lowercase();
+            assert!(!line.contains("everyone"), "muted, {way:?}: {line}");
+        }
     }
 
     #[test]
