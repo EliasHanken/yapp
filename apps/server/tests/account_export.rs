@@ -3,6 +3,8 @@
 //! a secret, downloads only with your own session, and is gone after 7 days.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -115,7 +117,7 @@ impl Ctx {
         r.json().await.unwrap()
     }
 
-    async fn upload(&self, token: &str, ch: ChannelId, name: &str, bytes: &[u8]) -> AttachmentDto {
+    async fn attach(&self, token: &str, ch: ChannelId, name: &str, bytes: &[u8]) -> AttachmentDto {
         let r = self
             .http
             .post(self.url(&format!("/v1/channels/{ch}/attachments")))
@@ -221,13 +223,23 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
     let c = Ctx::with_config(pool, config(dir.path())).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let file = c
-        .upload(&bob, c.s.a_general, "notes.txt", b"bob's notes")
+        .attach(&bob, c.s.a_general, "notes.txt", b"bob's notes")
         .await;
     let said = c
         .say_with(&bob, c.s.a_general, "hello everyone", &[file.id])
         .await;
     c.say_in(&alice, c.s.a_general, "alice in general").await;
     c.say_in(&alice, c.s.a_general, "@bob your turn").await;
+    // A game's program knows both by a number.
+    let app = c.bot_app(&alice, "com.example.game", &["games"], "").await;
+    let mut numbers: Vec<uuid::Uuid> = Vec::new();
+    for user in [c.s.bob, c.s.alice] {
+        let known = "INSERT INTO game_players (installation_id, user_id) VALUES ($1, $2) \
+                     RETURNING id";
+        let known = sqlx::query_scalar(known).bind(app.installation.id.as_uuid());
+        let known = known.bind(user.as_uuid()).fetch_one(&c.pool).await;
+        numbers.push(known.unwrap());
+    }
     let dm = c.dm(&bob, &[c.s.alice]).await;
     c.say_in(&bob, dm, "hi alice").await;
     c.say_in(&alice, dm, "hi bob, from alice").await;
@@ -376,6 +388,13 @@ async fn an_export_holds_your_data(pool: sqlx::PgPool) {
         !all_text(&zip).contains("your turn"),
         "which message needs him, not its words"
     );
+    let players = json_of(&zip, "game_players.json");
+    let players = players.as_array().or(players["game_players"].as_array());
+    let [player] = &players.unwrap()[..] else {
+        panic!("one, and it's his")
+    };
+    assert_eq!(player["number"], numbers[0].to_string());
+    assert_eq!(player["app"], "Poll");
     for name in [
         "scheduled.json",
         "reminders.json",
@@ -614,7 +633,7 @@ async fn names_in_the_zip_stay_inside_it(pool: sqlx::PgPool) {
         .execute(&c.pool)
         .await
         .unwrap();
-    let file = c.upload(&bob, c.s.a_general, "x.txt", b"inside").await;
+    let file = c.attach(&bob, c.s.a_general, "x.txt", b"inside").await;
     sqlx::query("UPDATE attachments SET name = '/../../.ssh/authorized_keys' WHERE id = $1")
         .bind(file.id.as_uuid())
         .execute(&c.pool)
@@ -642,9 +661,9 @@ async fn files_past_the_cap_are_listed_not_included(pool: sqlx::PgPool) {
     config.exports.files_cap = 10;
     let c = Ctx::with_config(pool, config).await;
     let bob = c.login("bob").await;
-    let small = c.upload(&bob, c.s.a_general, "small.txt", b"12345").await;
+    let small = c.attach(&bob, c.s.a_general, "small.txt", b"12345").await;
     let big = c
-        .upload(&bob, c.s.a_general, "big.txt", b"0123456789ab")
+        .attach(&bob, c.s.a_general, "big.txt", b"0123456789ab")
         .await;
     c.say_with(&bob, c.s.a_general, "files", &[small.id, big.id])
         .await;

@@ -30,6 +30,7 @@ pub mod events;
 pub mod forum;
 pub mod forward;
 pub mod friends;
+pub mod game_program;
 pub mod game_seats;
 pub mod game_tables;
 pub mod games;

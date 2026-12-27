@@ -137,6 +137,22 @@ const tests = {
     state.hear({ no: { why: "which", which: ["b1d2", "f3d2"] } });
     assert.equal(state.beside("w").text, "Which one? b1d2 or f3d2");
   },
+  "once YAPP says that the bot is gone nothing is played, until it's back"() {
+    const { state, said } = page();
+    state.put("e2", "e4");
+    assert.equal(state.program(true), false);
+    assert.equal(state.program(false), true);
+    assert.equal(state.program(false), false, "it's said once");
+    // What was on its way may be lost: the move goes back to the hand.
+    assert.deepEqual([state.away, state.sent, state.myTurn], [true, null, false]);
+    said.length = 0;
+    assert.equal(state.program(true), false);
+    assert.deepEqual(said, ["there"]);
+    state.hear("there");
+    assert.deepEqual([state.away, said.at(-1)], [false, "hi"]);
+    state.here(null);
+    assert.equal(state.program(false), false, "nobody is there");
+  },
   "the clock of whoever moves goes by itself, and stands while the bot is silent"() {
     const it = page();
     it.now += 2_500;
