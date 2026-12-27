@@ -798,17 +798,16 @@ async fn a_mute_for_everyone_holds_the_sound_of_your_share_back(pool: PgPool) {
     let ws = env.s.ws_a;
     alice.mute_in_voice(ws, env.s.bob, 15).await.unwrap();
     told(&[true]).await;
-    proxy.cut_all().await;
-    let away = || async { bob.connection() != ConnectionState::Online };
-    assert!(eventually(T, away).await);
+    cut_off(&proxy, &bob).await;
+    proxy.set_accepting(true);
     let back = || async {
         bob.connection() == ConnectionState::Online && bob.microphone_held_back().is_some()
     };
     assert!(eventually(T, back).await);
     // More than once: what's let in only for a moment is easily missed.
     for _ in 0..5 {
-        proxy.cut_all().await;
-        assert!(eventually(T, away).await);
+        cut_off(&proxy, &bob).await;
+        proxy.set_accepting(true);
         assert!(eventually(T, back).await);
         told(&[true]).await;
     }
@@ -1083,8 +1082,8 @@ async fn a_mute_for_everyone_holds_while_the_seat_is_long_in_coming(pool: PgPool
     asked(3).await;
     assert_eq!(held(), shut(), "asking");
     for _ in 0..3 {
-        his.cut_all().await;
-        gone_offline(&[&bob]).await;
+        cut_off(&his, &bob).await;
+        his.set_accepting(true);
         asked(2).await;
         assert_eq!(held(), shut(), "asking on another connection");
     }
