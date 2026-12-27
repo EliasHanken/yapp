@@ -49,16 +49,15 @@ pub async fn upgrade(
     let bot = bot::authenticate(&state.pool, &token).await?;
     count(&state, &bot, Use::Read)?;
     require(&bot, Scope::Games)?;
-    if !programs::has_a_game(&state.pool, bot.app).await? {
-        return Err(AppError::Forbidden);
-    }
+    let whose = programs::whose(&state.pool, &bot).await?;
+    let whose = whose.ok_or(AppError::Forbidden)?;
     let served = Served {
         app: bot.app,
         workspace: bot.workspace,
     };
     let place = state
         .tables
-        .place_for(served)
+        .place_for(served, whose)
         .ok_or(AppError::RateLimited {
             retry_after_s: COMES_AGAIN_IN,
             limit: None,
