@@ -44,6 +44,9 @@ class AudioDeviceController {
   bool set_recording_device(uint16_t index) const;
   bool set_playout_device_by_guid(rust::String guid) const;
   bool set_recording_device_by_guid(rust::String guid) const;
+  // YAPP patch: Windows only; false elsewhere.
+  bool set_playout_device_to_default() const;
+  bool set_recording_device_to_default() const;
 
   // Recording control
   bool stop_recording() const;

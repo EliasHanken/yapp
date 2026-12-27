@@ -23,32 +23,76 @@
 //!   device is picked, libwebrtc uses the default communications device; once one is
 //!   picked, the SDK has no way back to "whatever the default is". Asking for the
 //!   default then fails with `CallError::RestartNeeded` instead of pretending, and
-//!   client-core shows it (`DeviceChoice::switch_failed`). Not built or tried on Windows.
+//!   client-core shows it (`DeviceChoice::switch_failed`). A device that goes away under a
+//!   call stops for good there: [`crate::lost`] starts it again.
 //! - libwebrtc does tell about device changes (`AudioDeviceObserver::OnDevicesUpdated`,
 //!   on macOS and Windows), but the SDK doesn't pass that on. So a call lists again every
 //!   [`POLL`] and reports what changed.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use livekit::prelude::{AudioError, PlatformAudio};
+use livekit::rtc_engine::lk_runtime::LkRuntime;
+use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, CallError, CallEvent, CallEvents, ChosenDevice,
     DeviceConnection, DeviceKind, find_device,
 };
 
-/// Whether a particular microphone, and speakers, were selected in this run of the app.
+/// The particular microphone, and speakers, selected in this run of the app, by id.
 /// Process-wide, like libwebrtc's device module, which outlives calls and keeps its
 /// selection. Where the SDK lists no default stand-in (Windows), there's then no way
 /// back to the system default until the app restarts.
-static PICKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static PICKED: [Mutex<Option<String>>; 2] = [Mutex::new(None), Mutex::new(None)];
+
+/// How the last switch under a running device went, until [`switched`] takes it.
+static SWITCHED: [Mutex<Option<Switched>>; 2] = [Mutex::new(None), Mutex::new(None)];
 
 /// Held while playout is stopped and started again, by a switch of speakers ([`select`])
-/// and by a restart on the same ones ([`crate::playout`]), so that the steps of one
+/// and by a restart ([`crate::playout`], [`crate::lost`]), so that the steps of one
 /// don't fall between the steps of the other.
 pub(crate) static PLAYOUT: Mutex<()> = Mutex::new(());
+
+/// As [`PLAYOUT`], for the microphone.
+pub(crate) static CAPTURE: Mutex<()> = Mutex::new(());
+
+/// How a switch of a device that ran went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Switched {
+    /// It runs, opened anew.
+    Reopened,
+    /// It was stopped, and may not run any more.
+    Failed,
+}
+
+fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The device selected in this run of the app, by id; `None` while it's the default.
+#[cfg(target_os = "windows")]
+pub(crate) fn picked(kind: DeviceKind) -> Option<String> {
+    locked(&PICKED[kind as usize]).clone()
+}
+
+/// How the last switch of `kind` went, if there was one since this was last asked.
+#[cfg(target_os = "windows")]
+pub(crate) fn switched(kind: DeviceKind) -> Option<Switched> {
+    locked(&SWITCHED[kind as usize]).take()
+}
+
+/// Whether `kind` is set up: on a device, or meant to be.
+pub(crate) fn runs(kind: DeviceKind) -> bool {
+    let runtime = LkRuntime::instance();
+    let factory = runtime.pc_factory();
+    match kind {
+        // Muted, silence is sent and the microphone's device is closed.
+        DeviceKind::Input => factory.recording_is_initialized() && !factory.adm_recording_silent(),
+        DeviceKind::Output => factory.playout_is_initialized(),
+    }
+}
 
 /// What the device is called that carries the sound of a program you share on macOS
 /// (`crate::capture`'s `mac_programs`). Only this app sees it, but there it's among the
@@ -129,7 +173,7 @@ pub(crate) fn select(
     if_gone: IfGone,
 ) -> Result<(), CallError> {
     let listed = sdk_list(platform, kind);
-    let picked_before = PICKED[kind as usize].load(Ordering::SeqCst);
+    let picked_before = locked(&PICKED[kind as usize]).is_some();
     let position = match pick(device, &listed, picked_before) {
         Pick::Device(i) => i,
         Pick::Leave => return Ok(()),
@@ -145,27 +189,36 @@ pub(crate) fn select(
             return Err(CallError::Devices(gone));
         }
     };
-    let id = &listed[position].0;
+    let (id, name) = &listed[position];
+    let _alone = locked(match kind {
+        DeviceKind::Input => &CAPTURE,
+        DeviceKind::Output => &PLAYOUT,
+    });
+    let ran = runs(kind);
     let switched = match kind {
         DeviceKind::Input => platform
             .recording_devices()
             .find(|d| d.id.as_str() == id)
             .map(|d| platform.switch_recording_device(&d.id)),
-        DeviceKind::Output => {
-            let _alone = PLAYOUT.lock().unwrap_or_else(|p| p.into_inner());
-            platform
-                .playout_devices()
-                .find(|d| d.id.as_str() == id)
-                .map(|d| platform.switch_playout_device(&d.id))
-        }
+        DeviceKind::Output => platform
+            .playout_devices()
+            .find(|d| d.id.as_str() == id)
+            .map(|d| platform.switch_playout_device(&d.id)),
     };
-    match switched {
-        Some(result) => result.map_err(devices_error)?,
-        None => return Err(CallError::Devices(format!("{} went away", what(kind)))),
+    let Some(switched) = switched else {
+        return Err(CallError::Devices(format!("{} went away", what(kind))));
+    };
+    if ran {
+        *locked(&SWITCHED[kind as usize]) = Some(match &switched {
+            Ok(()) => Switched::Reopened,
+            Err(_) => Switched::Failed,
+        });
     }
-    let (id, name) = &listed[position];
-    PICKED[kind as usize].store(stands_for(id, name).is_none(), Ordering::SeqCst);
-    Ok(())
+    // Named to the device module, though it may not have started on it.
+    if !matches!(switched, Err(AudioError::DeviceNotFound)) {
+        *locked(&PICKED[kind as usize]) = stands_for(id, name).is_none().then(|| id.clone());
+    }
+    switched.map_err(devices_error)
 }
 
 fn what(kind: DeviceKind) -> &'static str {

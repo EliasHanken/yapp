@@ -38,6 +38,9 @@ pub mod ffi {
         fn set_recording_device(self: &AudioDeviceController, index: u16) -> bool;
         fn set_playout_device_by_guid(self: &AudioDeviceController, guid: String) -> bool;
         fn set_recording_device_by_guid(self: &AudioDeviceController, guid: String) -> bool;
+        // YAPP patch
+        fn set_playout_device_to_default(self: &AudioDeviceController) -> bool;
+        fn set_recording_device_to_default(self: &AudioDeviceController) -> bool;
 
         fn stop_recording(self: &AudioDeviceController) -> bool;
         fn init_recording(self: &AudioDeviceController) -> bool;

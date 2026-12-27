@@ -57,7 +57,7 @@ mod win_build;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod win_camera;
 #[cfg(target_os = "windows")]
-mod win_com;
+pub(crate) mod win_com;
 // So is whose sound it may be.
 #[cfg(any(target_os = "windows", test))]
 mod win_sound;

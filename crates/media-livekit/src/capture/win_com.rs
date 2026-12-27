@@ -6,14 +6,14 @@ use std::marker::PhantomData;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 /// COM on this thread until dropped.
-pub(super) struct Com {
+pub(crate) struct Com {
     entered: bool,
     /// COM is left on the thread that entered it.
     _this_thread: PhantomData<*const ()>,
 }
 
 impl Com {
-    pub(super) fn enter() -> Com {
+    pub(crate) fn enter() -> Com {
         // SAFETY: the documented call; matched by `CoUninitialize` where it succeeded.
         let entered = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         Com {

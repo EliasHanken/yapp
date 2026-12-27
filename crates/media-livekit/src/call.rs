@@ -124,6 +124,9 @@ pub(crate) struct LiveKitCall {
     unheard: unheard::Looking,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
+    /// Starts a microphone or speakers again that went away.
+    #[cfg(target_os = "windows")]
+    lost: Option<crate::lost::Watching>,
 }
 
 /// Whether each device asked for at connect is the one in use.
@@ -309,6 +312,10 @@ impl LiveKitCall {
             .as_mut()
             .and_then(|opened| opened.playout.take())
             .map(|follower| playout::watch(follower, events.clone()));
+        #[cfg(target_os = "windows")]
+        let lost = devices
+            .as_ref()
+            .and_then(|opened| crate::lost::watch(opened.platform.clone(), events.clone()));
         let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = yapp_client_core::spawning::spawn(
@@ -393,6 +400,8 @@ impl LiveKitCall {
             aside,
             for_you,
             unheard,
+            #[cfg(target_os = "windows")]
+            lost,
             room,
             microphone,
             follower,
@@ -431,6 +440,10 @@ impl LiveKitCall {
         self.noise_watch.abort();
         for task in [&self.watcher, &self.playout].into_iter().flatten() {
             task.abort();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(lost) = &self.lost {
+            lost.stop();
         }
         self.ears.stop_all();
     }

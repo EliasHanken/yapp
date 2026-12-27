@@ -186,6 +186,27 @@ bool AudioDeviceController::set_recording_device_by_guid(rust::String guid) cons
   return false;
 }
 
+// YAPP patch: back to whatever Windows has as its default for calls, looked up now and
+// at each start. Only its device module knows these types, so the others say no here.
+bool AudioDeviceController::set_playout_device_to_default() const {
+#if defined(WEBRTC_WIN)
+  return adm_proxy_->SetPlayoutDevice(
+             webrtc::AudioDeviceModule::kDefaultCommunicationDevice) == 0;
+#else
+  return false;
+#endif
+}
+
+// YAPP patch
+bool AudioDeviceController::set_recording_device_to_default() const {
+#if defined(WEBRTC_WIN)
+  return adm_proxy_->SetRecordingDevice(
+             webrtc::AudioDeviceModule::kDefaultCommunicationDevice) == 0;
+#else
+  return false;
+#endif
+}
+
 bool AudioDeviceController::stop_recording() const {
   return adm_proxy_->StopRecording() == 0;
 }

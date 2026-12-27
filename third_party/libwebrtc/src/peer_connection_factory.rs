@@ -257,6 +257,10 @@ pub mod native {
         /// Device selection by GUID (preferred - stable across device changes)
         fn set_playout_device_by_guid(&self, guid: &str) -> bool;
         fn set_recording_device_by_guid(&self, guid: &str) -> bool;
+        /// YAPP patch: play on the system's default device for calls (Windows only).
+        fn set_playout_device_to_default(&self) -> bool;
+        /// YAPP patch: record from the system's default device for calls (Windows only).
+        fn set_recording_device_to_default(&self) -> bool;
 
         // Recording control (for device switching while active)
         fn stop_recording(&self) -> bool;
@@ -369,6 +373,14 @@ pub mod native {
 
         fn set_recording_device_by_guid(&self, guid: &str) -> bool {
             self.handle.set_recording_device_by_guid(guid)
+        }
+
+        fn set_playout_device_to_default(&self) -> bool {
+            self.handle.set_playout_device_to_default()
+        }
+
+        fn set_recording_device_to_default(&self) -> bool {
+            self.handle.set_recording_device_to_default()
         }
 
         fn stop_recording(&self) -> bool {

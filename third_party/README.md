@@ -66,6 +66,11 @@ webrtc-sys (C++ glue and its cxx bridges):
   for something else it sends, a share's sound or side talk's track on trial, and then
   from no microphone and without the system's recording light. Off unless set, in a
   new factory too. `adm_recording_silent` says whether it's on.
+- `audio_device_controller.{h,cpp,rs}`: `set_playout_device_to_default` and
+  `set_recording_device_to_default`. Windows' device module has no entry for the default
+  in its list, and once it failed to open a device it holds none and refuses to start
+  until one is set again. For a device that went away under a call
+  (`crates/media-livekit/src/lost.rs`). They say no on other systems.
 - `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
   after its lock. Upstream does so under it, and if it's then the last to hold one, it
   waits for the signaling thread, which may be waiting for that lock: the call stood still
@@ -104,6 +109,8 @@ libwebrtc (safe Rust API):
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
 - `PeerConnectionFactoryExt::set_adm_recording_silent(bool)` and `adm_recording_silent()`.
+- `PeerConnectionFactoryExt::set_playout_device_to_default()` and
+  `set_recording_device_to_default()`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
 - `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,

@@ -241,6 +241,19 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().set_recording_device_by_guid(guid.to_string())
     }
 
+    /// YAPP patch: play on the system's default device for calls, whichever that is at each
+    /// start. Windows only: elsewhere the default is in the list, and this says no. Like
+    /// the other setters, only while playout isn't initialized.
+    pub fn set_playout_device_to_default(&self) -> bool {
+        self.sys_handle.audio_device().set_playout_device_to_default()
+    }
+
+    /// YAPP patch: record from the system's default device for calls, as
+    /// [`Self::set_playout_device_to_default`] plays on it.
+    pub fn set_recording_device_to_default(&self) -> bool {
+        self.sys_handle.audio_device().set_recording_device_to_default()
+    }
+
     /// Stop recording (clears initialized state, allowing device switch)
     pub fn stop_recording(&self) -> bool {
         self.sys_handle.audio_device().stop_recording()

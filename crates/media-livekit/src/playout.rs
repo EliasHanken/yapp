@@ -60,8 +60,8 @@
 //!   again: the SDK lets the device module go with the last thing that holds it, and the
 //!   next one starts afresh (`LkRuntime::instance`; the same log shows it).
 //! - macOS only. Elsewhere nothing is read and no watcher runs: the fault is in the
-//!   macOS device module. Windows and Linux weren't looked into; nothing like it is
-//!   reported there.
+//!   macOS device module. A device that goes away on Windows is [`crate::lost`]'s. Linux
+//!   wasn't looked into; nothing like it is reported there.
 //!
 //! Heard on a real headset in a real call (macOS, 2026-12-23): the microphone moved to it
 //! and back, playout restarted at each of the three changes of shape, stereo at 44.1 kHz
@@ -153,7 +153,7 @@ impl Shapes {
 /// sets up the sound card: one that keeps failing shouldn't do so twice a second for
 /// the rest of the call.
 #[derive(Debug, Default)]
-struct Backoff {
+pub(crate) struct Backoff {
     /// Looks from the last try to the next; none (0) until a try failed.
     apart: u32,
     /// Looks still to sit out before the next try.
@@ -162,14 +162,14 @@ struct Backoff {
 
 impl Backoff {
     /// Whether this look is one to try at.
-    fn due(&mut self) -> bool {
+    pub(crate) fn due(&mut self) -> bool {
         let due = self.left == 0;
         self.left = self.left.saturating_sub(1);
         due
     }
 
     /// A try failed: the next one is twice as far off as this one was.
-    fn failed(&mut self) {
+    pub(crate) fn failed(&mut self) {
         let slowest = (SLOWEST_RETRY.as_millis() / POLL.as_millis()).max(1);
         let slowest = u32::try_from(slowest).unwrap_or(u32::MAX);
         self.apart = self.apart.saturating_mul(2).clamp(1, slowest);
@@ -177,7 +177,7 @@ impl Backoff {
     }
 
     /// Something changed, or it worked: the next try, if any, is at once.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         *self = Backoff::default();
     }
 }
