@@ -1253,3 +1253,52 @@ fn the_desk_looks_at_the_clock_only_while_a_game_goes_on() {
     assert_eq!(room.desk.next(room.now), Some(room.now + BEAT));
     assert!(room.desk.plays());
 }
+
+/// After a restart of the server they may sit on each other's numbers.
+#[test]
+fn players_are_called_as_they_are_now() {
+    let mut room = Room::two();
+    let [white, black] = room.sides();
+    let called = |who: (u8, &str), name: &str| Someone {
+        seat: who.0,
+        player: id(who.1),
+        name: name.to_owned(),
+    };
+    room.happens(Event::Here {
+        table: room.table,
+        channel: room.channel,
+        people: vec![called(white, "Guest 7"), called(black, "Guest 3")],
+    });
+    assert_eq!(room.game(white)["names"], json!(["Guest 7", "Guest 3"]));
+    assert_eq!(room.game(black)["names"], json!(["Guest 7", "Guest 3"]));
+}
+
+#[test]
+fn what_a_guest_chose_lasts_as_long_as_they_sit_there() {
+    let mut room = Room::new();
+    let guest = PlayerId::guest(room.table, 200);
+    assert!(PlayerId::try_from(guest.as_str().to_owned()).is_ok());
+    let someone = Someone {
+        seat: 200,
+        player: guest,
+        name: "Guest 200".to_owned(),
+    };
+    let (table, channel) = (room.table, room.channel);
+    let here = |people| Event::Here {
+        table,
+        channel,
+        people,
+    };
+    room.happens(here(vec![someone.clone()]));
+    room.says((200, ""), json!({"settings": {"board": "strong"}}));
+    room.says((200, ""), json!("hi"));
+    assert_eq!(room.settings.last().unwrap().1["board"], "strong");
+    assert!(!room.desk.has_settings(), "it would be kept");
+    room.happens(Event::Away);
+    room.happens(Event::There);
+    room.happens(here(vec![someone.clone()]));
+    assert_eq!(room.settings.last().unwrap().1["board"], "strong");
+    room.happens(here(vec![]));
+    room.happens(here(vec![someone]));
+    assert_eq!(room.settings.last().unwrap().1, Value::Null);
+}

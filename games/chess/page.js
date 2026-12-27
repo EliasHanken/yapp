@@ -437,9 +437,20 @@ document.documentElement.addEventListener("mouseleave", () => state.tellSettings
 // Another width: the list of moves may fit now, or no longer.
 addEventListener("resize", draw);
 
+function tellItsSilent() {
+  // What became of a premove is said once the bot is back.
+  premove = state.premove;
+  tell("Chess isn't answering. The clocks stand still.");
+}
+
+function here(me, program) {
+  state.here(me);
+  if (state.program(program) && state.game) tellItsSilent();
+}
+
 yapp.hear((m, from) => {
   if (from === "yapp") {
-    if (m.here) state.here(m.here.me);
+    if (m.here) here(m.here.me, m.here.program);
     if (m.missed && state.there) state.afresh();
   } else if (from === "program") tellWhatHappened(state.hear(m));
   // Nobody else has a say here: another player's page is a stranger's.
@@ -448,7 +459,7 @@ yapp.hear((m, from) => {
 });
 
 byId("middle").append(board.svg);
-state.here(yapp.me);
+here(yapp.me, yapp.program);
 draw();
 board.svg.focus({ preventScroll: true });
 
@@ -456,11 +467,7 @@ setInterval(tick, 250);
 let seconds = 0;
 setInterval(() => {
   seconds += 1;
-  if (state.passes()) {
-    // What became of a premove is said once the bot is back.
-    premove = state.premove;
-    tell("Chess isn't answering. The clocks stand still.");
-  }
+  if (state.passes()) tellItsSilent();
   if (seconds % 5 === 0) state.asksAgain();
   // "First move within", and whatever else changes by itself.
   draw();

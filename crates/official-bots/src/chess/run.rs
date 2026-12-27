@@ -1,8 +1,8 @@
 //! Plays: what happens at the tables goes to the [`Desk`], what it says goes back, and the
 //! games are kept every two seconds while one goes on.
 //!
-//! The line to the tables is the caller's: the server has no place for a program there yet
-//! (#698), so for now only a trial is at the other end (`examples/chess_table.rs`).
+//! The line to the tables is the caller's: [`super::line`]'s, or a trial's
+//! (`examples/chess_table.rs`).
 //! **After every [`Event::There`] it has to say who sits at each table**, also where nobody
 //! moved: the desk has forgotten, and waits for them.
 
@@ -59,11 +59,13 @@ const AT_THE_END: Duration = Duration::from_secs(10);
 /// Between two writes of settings: two a minute.
 const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
-/// Plays until `events` ends, or nobody hears the words any more.
+/// Plays until `events` ends, or nobody hears the words any more. `lets_go` hears who was
+/// forgotten ([`Event::Forgotten`]), once nothing that's kept names them.
 pub async fn play(
     keeps: &impl Keeps,
     mut events: mpsc::Receiver<Event>,
     words: mpsc::Sender<Word>,
+    lets_go: mpsc::UnboundedSender<PlayerId>,
 ) {
     let Some(mut desk) = read(keeps).await else {
         return;
@@ -78,7 +80,7 @@ pub async fn play(
     for player in Vec::deserialize(forgets).unwrap_or_default() {
         desk.handle(Event::Forgotten { player }, keeps.now());
     }
-    let mut writes = Writes::new();
+    let mut writes = Writes::new(lets_go);
     let mut writing = None;
     loop {
         if writing.is_none() {
@@ -273,10 +275,11 @@ struct Writes {
     sooner: Used,
     /// The games were written for the last time.
     ended: bool,
+    lets_go: mpsc::UnboundedSender<PlayerId>,
 }
 
 impl Writes {
-    fn new() -> Writes {
+    fn new(lets_go: mpsc::UnboundedSender<PlayerId>) -> Writes {
         let now = Instant::now();
         Writes {
             live: now,
@@ -286,6 +289,7 @@ impl Writes {
             last: None,
             sooner: Used::default(),
             ended: false,
+            lets_go,
         }
     }
 
@@ -389,7 +393,14 @@ impl Writes {
             (What::Settings(..), None) => {}
             (What::Forget(done, live), None) => {
                 desk.forgets.retain(|one| !done.contains(one));
-                return live.map_or_else(Vec::new, |(_, ends)| desk.kept(&ends, now));
+                let Some((_, ends)) = live else {
+                    return Vec::new();
+                };
+                // One who plays on is asked for again.
+                for player in done.into_iter().filter(|one| !desk.has(one)) {
+                    let _ = self.lets_go.send(player);
+                }
+                return desk.kept(&ends, now);
             }
             (What::Forget(..), Some(wait)) => {
                 desk.changed = true;

@@ -16,6 +16,7 @@ struct Runs {
     keeps: Fake,
     events: mpsc::Sender<Event>,
     words: mpsc::Receiver<Word>,
+    forgotten: mpsc::UnboundedReceiver<PlayerId>,
     task: JoinHandle<()>,
     channel: ChannelId,
 }
@@ -24,13 +25,15 @@ impl Runs {
     async fn new(keeps: Fake, channel: ChannelId) -> Runs {
         let (events, happens) = mpsc::channel(64);
         let (says, words) = mpsc::channel(1024);
+        let (lets_go, forgotten) = mpsc::unbounded_channel();
         let on = keeps.clone();
-        let task = tokio::spawn(async move { play(&on, happens, says).await });
+        let task = tokio::spawn(async move { play(&on, happens, says, lets_go).await });
         events.send(Event::There).await.unwrap();
         Runs {
             keeps,
             events,
             words,
+            forgotten,
             task,
             channel,
         }
@@ -439,4 +442,50 @@ async fn it_waits_for_its_storage_and_writes_over_nothing_it_couldnt_read() {
     assert_eq!(runs.hears(60 * SECOND).await, [""; 0]);
     runs.keeps.state().down = false;
     assert!(some(&runs.hears(60 * SECOND).await, "\"game\""));
+}
+
+/// They're let go when nothing names them any more, a game that just ended neither.
+#[tokio::test(start_paused = true)]
+async fn whoever_is_forgotten_is_let_go_once_nothing_names_them() {
+    let mut runs = Runs::new(Fake::new(), ChannelId::new()).await;
+    let table = GameTableId::new();
+    runs.sit(table, ["ada", "bo"]).await;
+    let chosen = json!({"settings": {"goals": false}}).to_string();
+    let chosen = Event::Said {
+        table,
+        seat: 1,
+        m: chosen,
+    };
+    runs.events.send(chosen).await.unwrap();
+    runs.move_at(table, "e4", 0).await;
+    runs.hears(40 * SECOND).await;
+    let names = |keeps: &Fake| {
+        let kept = &keeps.state().kept;
+        kept.values()
+            .any(|v| v.to_string().contains(r#""id":"ada""#))
+            || kept.values().any(|v| v.get("ada").is_some())
+    };
+    assert!(names(&runs.keeps));
+
+    runs.keeps.state().broken = Some("chess:live");
+    let player = PlayerId::try_from("ada".to_owned()).unwrap();
+    let left = Event::Left {
+        channel: runs.channel,
+        player: player.clone(),
+        own_choice: true,
+    };
+    runs.events.send(left).await.unwrap();
+    let forgotten = Event::Forgotten {
+        player: player.clone(),
+    };
+    runs.events.send(forgotten).await.unwrap();
+    runs.hears(20 * SECOND).await;
+    assert!(
+        runs.forgotten.try_recv().is_err(),
+        "the game still has them"
+    );
+    runs.keeps.state().broken = None;
+    runs.hears(20 * SECOND).await;
+    assert_eq!(runs.forgotten.try_recv(), Ok(player));
+    assert!(!names(&runs.keeps), "{:?}", runs.keeps.state().kept);
 }
