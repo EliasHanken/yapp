@@ -431,8 +431,10 @@ addEventListener("blur", () => {
   if (state.takesBack()) draw();
 });
 
-// What was chosen last goes along, also when the window closes.
-addEventListener("pagehide", () => state.tellSettings());
+// Whoever leaves the table goes out of the page first, with the pointer or the keys: what was
+// chosen last is told by then.
+for (const leaves of ["pagehide", "blur"]) addEventListener(leaves, () => state.tellSettings());
+document.documentElement.addEventListener("mouseleave", () => state.tellSettings());
 
 // Another width: the list of moves may fit now, or no longer.
 addEventListener("resize", draw);

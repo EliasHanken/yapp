@@ -83,7 +83,7 @@ export async function trial({ port = 0, keep, program, log = () => {} } = {}) {
     const line = new EventSource("/hears?seat=${seat}&name=${encodeURIComponent(name)}");
     let posts = Promise.resolve();
     window.webkit = { messageHandlers: { yapp: { postMessage: (text) => {
-      posts = posts.then(() => fetch("/posts?seat=${seat}", { method: "POST", body: text }));
+      posts = posts.then(() => fetch("/posts?seat=${seat}", { method: "POST", body: text, keepalive: true }));
     } } } };
     line.onmessage = ({ data }) => window.__yapp(data);
   </script><script src="yapp.js"></script>`;
