@@ -669,7 +669,7 @@ impl There {
         if self.program_hears(&here, next.from, said.to)
             && let Some(at) = &self.program
         {
-            return at.program.hears_line(said.line);
+            return at.program.hears_later(said.line);
         }
         let from = match next.from {
             Speaker::Person(i) => Who::Seat(self.people[i].seat.number),

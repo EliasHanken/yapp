@@ -545,6 +545,50 @@ async fn a_game_that_has_another_program_now_leaves_the_first(pool: PgPool) {
     assert_eq!(b, 1);
 }
 
+/// Its line was gone, and nobody moved meanwhile: it's told who sits at every table all the same,
+/// before anything else. It can tell by itself that its line is dead, also with nobody there.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_program_that_comes_back_hears_who_is_at_every_table(pool: PgPool) {
+    let config = Config {
+        game_table_ping: Duration::from_millis(100),
+        ..Config::default()
+    };
+    let e = Evening::with(pool, config).await;
+    let (alice, bob) = (e.player("alice").await, e.player("bob").await);
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let mut program = e.program(&app.token).await;
+    assert_eq!(program.comes().await, []);
+    // Asked for a sign of life again and again, though it serves nobody yet.
+    for _ in 0..3 {
+        let next = tokio::time::timeout(T, program.ws.next()).await;
+        let next = next.expect("asked in time").unwrap().unwrap();
+        assert!(matches!(next, Message::Ping(_)), "{next:?}");
+    }
+    let (mut bobs, b) = e.plays(&bob).await;
+    let first = program.here().await;
+    let elsewhere = insert_channel(&e.c.pool, e.c.s.ws_a, "elsewhere", "public").await;
+    let (mut alices, a) = e.plays_in(&alice, elsewhere).await;
+    let second = program.here().await;
+    for _ in 0..3 {
+        drop(program);
+        for (page, table) in [(&mut bobs, 1), (&mut alices, 2)] {
+            sees_program(page, false, &format!("it's gone from {table}")).await;
+            // Said while it's away or on its way: never before who is there.
+            page.sends(say(PROGRAM, "1")).await;
+        }
+        program = e.program(&app.token).await;
+        bobs.sends(say(PROGRAM, "2")).await;
+        let mut there = program.comes().await;
+        there.sort();
+        let mut right = [(first.0, vec![(b, None)]), (second.0, vec![(a, None)])];
+        right.sort();
+        assert_eq!(there, right);
+        for page in [&mut bobs, &mut alices] {
+            sees_program(page, true, "it's back").await;
+        }
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_later_connection_takes_the_place_of_the_first(pool: PgPool) {
     let e = Evening::new(pool).await;

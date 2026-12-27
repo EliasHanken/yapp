@@ -118,7 +118,9 @@ message, both ways:
 {"forget":{"player":"…"}}
 ```
 
-`here` comes each time somebody comes or goes, `tables` once, when it has heard of all there are. It says
+`here` comes each time somebody comes or goes. **Each time the program connects** it's told all of it anew: a `here` for every
+table, also where nobody moved, then `tables` once with all there are, and only then what pages say. A ping comes every 5 s,
+also without a table, so after 12 s of nothing at all a program knows that its line is dead and connects again. It says
 `{"say":{"table":"…","to":"all","m":…}}` or `"to":{"seat":3}`, `{"now":{"table":"…","m":…}}`, and `{"forgot":{"player":"…"}}`
 once it has. A game is linked to its app by whoever runs the server, in the game's note
 ([self-hosting](../self-hosting.md)). The words are in `crates/protocol/src/game_program.rs`.

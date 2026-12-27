@@ -162,7 +162,9 @@ impl Listens for Program {
         Program::take(self, most)
     }
 
+    /// Always: a program has to notice quickly that its own line is dead. Somebody's clock may
+    /// run meanwhile.
     fn has_company(&self) -> bool {
-        self.serves_any()
+        true
     }
 }

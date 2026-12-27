@@ -68,6 +68,8 @@ pub struct Program {
     /// The tables it's at.
     at: Mutex<HashMap<ProgramTableId, Arc<Table>>>,
     waits: Mutex<Waits<()>>,
+    /// What was said before it had heard who is at every table, and its bytes. `None`: it has.
+    at_first: Mutex<Option<(Vec<Arc<str>>, usize)>>,
     something: Notify,
     /// Whether it may be where it is has to be looked at again.
     look: Notify,
@@ -138,6 +140,7 @@ impl Tables {
             tables: self.clone(),
             at: Mutex::default(),
             waits: Mutex::new(Waits::new(PROGRAM_WAITS)),
+            at_first: Mutex::new(Some(Default::default())),
             something: Notify::new(),
             look: Notify::new(),
             looking: tokio::sync::Mutex::default(),
@@ -244,20 +247,24 @@ impl Program {
         }
     }
 
-    /// Tell it that it has heard of every table now.
+    /// Tell it that it has heard of every table now, and then what was said meanwhile.
     pub fn tell_all_tables(&self) {
         // Nobody comes or goes meanwhile.
         let _held = lock(&self.tables.held);
         let mut all: Vec<_> = lock(&self.at).keys().copied().collect();
         all.sort();
+        let mut at_first = lock(&self.at_first);
         self.hears(&ProgramHears::Tables(all));
+        for line in at_first.take().unwrap_or_default().0 {
+            self.hears_line(line);
+        }
     }
 
     /// Tell it to forget `players`, those it wasn't told of yet.
     pub fn is_to_forget(&self, players: impl IntoIterator<Item = GamePlayerId>) {
         for player in players {
             if lock(&self.forgets).insert(player) {
-                self.hears(&ProgramHears::Forget { player });
+                self.hears_later(line(&ProgramHears::Forget { player }));
             }
         }
     }
@@ -285,8 +292,21 @@ impl Program {
         self.hears_line(line(word));
     }
 
+    /// It hears `line` once it has heard who is at every table.
+    pub(super) fn hears_later(&self, line: Arc<str>) {
+        let mut at_first = lock(&self.at_first);
+        let Some((later, bytes)) = &mut *at_first else {
+            return self.hears_line(line);
+        };
+        *bytes += line.len();
+        later.push(line);
+        if *bytes >= PROGRAM_WAITS {
+            self.end(ProgramOver::TooSlow);
+        }
+    }
+
     /// Too much that waits ends its connection, at every table: it's one line.
-    pub(super) fn hears_line(&self, line: Arc<str>) {
+    fn hears_line(&self, line: Arc<str>) {
         let kept: Result<(), TooMuch> = lock(&self.waits).say(line);
         if kept.is_err() {
             self.end(ProgramOver::TooSlow);
@@ -305,11 +325,6 @@ impl Program {
             true => lock(&self.waits).take(most),
             false => Vec::new(),
         }
-    }
-
-    /// Whether anybody waits for it.
-    pub fn serves_any(&self) -> bool {
-        !lock(&self.at).is_empty()
     }
 
     /// Pass on what it says, once it may. What's for a table or a seat that isn't there is gone,
@@ -702,19 +717,48 @@ mod tests {
         assert_eq!(bo.at.take(usize::MAX).len(), 1);
     }
 
+    /// A program forgets who sat where while its line was gone. So it's told of every table first,
+    /// whatever somebody says at one meanwhile.
+    #[tokio::test]
+    async fn it_hears_who_is_at_every_table_before_anything_else() {
+        let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let [one, other] = [(); 2].map(|()| GameTableId::new());
+        let ada = night.comes(one, 1);
+        night.serves_all();
+        let (to, m) = (To::Program, message(10));
+        ada.at.pass(Said::Say { to, m }).await;
+        night.program.is_to_forget([GamePlayerId::random()]);
+        let _bo = night.comes(other, 1);
+        night.serves_all();
+        night.program.tell_all_tables();
+        let heard = night.program.take(usize::MAX);
+        let words = heard.iter().map(|line| line.split('"').nth(1).unwrap());
+        let words: Vec<_> = words.collect();
+        assert_eq!(words, ["here", "here", "tables", "say", "forget"]);
+        // From then on as it comes, and what may wait before that has the same limit.
+        let (to, m) = (To::Program, message(10));
+        ada.at.pass(Said::Say { to, m }).await;
+        assert_eq!(night.program.take(usize::MAX).len(), 1);
+        let new = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let line: Arc<str> = "x".repeat(PROGRAM_WAITS / 2).into();
+        new.program.hears_later(line.clone());
+        assert!(new.program.is_here());
+        new.program.hears_later(line);
+        assert!(!new.program.is_here());
+    }
+
     /// Somebody whose seat has just ended may have taken their number back.
     #[test]
     fn whoever_just_got_up_isnt_named_any_more() {
         let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
         let table = GameTableId::new();
+        let _bo = night.comes(table, 2);
         night.serves_all();
         let mut ada = who(1, UserId::new());
         ada.player = Some(GamePlayerId::random());
         let number = ada.player.unwrap().to_string();
         ada.seat.over.cancel();
         let _ada = comes_to(&night.tables, table, night.of.clone(), ada);
-        let _bo = night.comes(table, 2);
-        night.serves_all();
         let heard = night.program.take(usize::MAX).join("\n");
         assert!(heard.contains("\"seat\":2"), "{heard}");
         assert!(!heard.contains(&number), "{heard}");

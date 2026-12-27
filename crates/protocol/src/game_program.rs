@@ -8,8 +8,11 @@
 //! ([`ProgramHears`]) is a word on each line, and what gathered for a moment comes as one
 //! message of several lines. The program says one word a message ([`ProgramSays`]).
 //!
-//! 1. It hears who is at each table of its game ([`ProgramHears::Here`]), then which tables
-//!    those were ([`ProgramHears::Tables`]): any other it knew from before is gone.
+//! 1. **Each time it connects,** it hears who is at every table of its game, one
+//!    [`ProgramHears::Here`] each, also where nobody moved while it was away, and then which
+//!    tables those were ([`ProgramHears::Tables`]): any other it knew from before is gone.
+//!    Nothing else comes before `Tables`, but [`ProgramHears::Gone`] for a table that ends in
+//!    that moment.
 //! 2. After that, who is there each time that changes, and [`ProgramHears::Gone`].
 //! 3. What a page says to `"program"` arrives in order, from its seat. What pages say to each
 //!    other it doesn't hear.
@@ -21,6 +24,11 @@
 //! has a number of their own ([`GamePlayerId`]) only once they said yes to that. The number is
 //! random for each person, app and community. When they take it back, the program hears
 //! [`ProgramHears::Forget`], until it has said [`ProgramSays::Forgot`].
+//!
+//! **A dead line:** a WebSocket ping comes every 5 seconds, also when there's no table. A program
+//! that got nothing for 12 seconds, no word and no ping, should connect again: its new
+//! connection takes the old one's place at once. One that doesn't answer pings is taken for gone
+//! after 15 seconds, and the players are told.
 //!
 //! One connection for each community's app: a later one replaces it. It ends as soon as the app
 //! may not do this any more, with [`crate::bot_gateway::close`]'s codes and
@@ -40,7 +48,8 @@ pub enum ProgramHears<M> {
         game: GameLabel,
         people: Vec<ProgramPersonDto>,
     },
-    /// Once, after the program came: these are all the tables there are.
+    /// Once each time the program connects, after a `Here` for each: these are all the tables
+    /// there are. What pages said meanwhile comes after it.
     Tables(Vec<ProgramTableId>),
     /// Everybody left it, or the program may not serve it any more.
     Gone { table: ProgramTableId },
