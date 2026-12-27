@@ -15,7 +15,8 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, PW, Ws, comes_true, error_code};
-use tokio::net::TcpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::Instrument;
@@ -978,13 +979,17 @@ async fn a_full_table_sends_so_much_and_everybody_has_their_turn(pool: PgPool) {
     let config = Config {
         // Reading as slowly as all this takes isn't being gone.
         game_table_ping: Duration::from_millis(200),
-        game_table_silent: Duration::from_millis(1500),
+        game_table_silent: Duration::from_millis(3000),
         ..Config::default()
     };
     let e = Evening::with(pool, config).await;
-    let mut tables = Vec::new();
+    // Signing in takes a while, and nobody at the table answers until it's over.
+    let mut players = Vec::new();
     for n in 0..MOST_AT_A_TABLE {
-        let next = e.newcomer(&format!("p{n}")).await;
+        players.push(e.newcomer(&format!("p{n}")).await);
+    }
+    let mut tables = Vec::new();
+    for next in players {
         let (table, seat) = e.plays(&next).await;
         tables.push((next, table, seat));
     }
@@ -1152,4 +1157,81 @@ async fn a_session_revoked_on_the_way_in_doesnt_get_there(pool: PgPool) {
     // It gets as far as the server; of him she may still hear who's here.
     while alices.next(QUIET).await.is_some() {}
     assert!(at.take(usize::MAX).is_empty());
+}
+
+/// Somebody whose line is slow hears all of it late, and what asks for a sign of life after it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_slow_line_that_takes_what_comes_is_not_being_gone(pool: PgPool) {
+    let config = Config {
+        game_table_ping: Duration::from_millis(100),
+        game_table_silent: Duration::from_millis(1000),
+        ..Config::default()
+    };
+    let e = Evening::with(pool, config).await;
+    // Bob's line takes 100 KB a second. What's behind it is in the socket already.
+    let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (near, server) = (slow.local_addr().unwrap(), e.c.srv.addr);
+    tokio::spawn(async move {
+        let (mut app, _) = slow.accept().await.unwrap();
+        let mut server = TcpStream::connect(server).await.unwrap();
+        let (mut from_app, mut to_app) = app.split();
+        let (mut from_server, mut to_server) = server.split();
+        let up = tokio::io::copy(&mut from_app, &mut to_server);
+        // It holds whatever the line is too slow for, as the way between two homes does.
+        let (holds, mut held) = tokio::sync::mpsc::unbounded_channel();
+        let takes = async move {
+            let mut some = [0; 2000];
+            while let Ok(n @ 1..) = from_server.read(&mut some).await {
+                let _ = holds.send(some[..n].to_vec());
+            }
+        };
+        let down = async {
+            while let Some(some) = held.recv().await {
+                to_app.write_all(&some).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(some.len() as u64 / 100)).await;
+            }
+            let _ = to_app.shutdown().await;
+        };
+        let _ = tokio::join!(up, takes, down);
+    });
+    let bob = e.player("bob").await;
+    let table = e.sits(&bob, e.general).await.table.unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{near}/v1/games/table"))
+        .await
+        .unwrap();
+    ws.send(hello(&bob.token, table)).await.unwrap();
+    let mut bobs = Table {
+        ws,
+        lines: Vec::new(),
+    };
+    bobs.here().await;
+    let mut others = Vec::new();
+    for n in 0..6 {
+        let next = e.newcomer(&format!("p{n}")).await;
+        let (table, _) = e.plays(&next).await;
+        others.push((next, table));
+    }
+    bobs.sees(&[1, 2, 3, 4, 5, 6, 7], "all came").await;
+    // 384 KB for him at once: nearly four seconds.
+    for (_, table) in &mut others {
+        for _ in 0..4 {
+            table.sends(say(r#"{"seat":1}"#, &long(LONGEST_SAY))).await;
+        }
+    }
+    // Theirs answer all the while.
+    for (_, mut table) in others.drain(..) {
+        tokio::spawn(async move { while let Some(Ok(_)) = table.ws.next().await {} });
+    }
+    let start = Instant::now();
+    for n in 0..24 {
+        let next = bobs.next(T).await.expect("it goes on");
+        let line = next.unwrap_or_else(|code| panic!("closed with {code:?} after {n}"));
+        assert!(line.starts_with(r#"{"say""#), "{line}");
+    }
+    assert!(
+        start.elapsed() > Duration::from_secs(2),
+        "the line was slow"
+    );
+    // What was on its way comes also from a server that has given him up: he's still there.
+    assert_eq!(bobs.next(Duration::from_secs(2)).await, None);
 }

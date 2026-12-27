@@ -12,7 +12,6 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
-use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use time::OffsetDateTime;
@@ -22,7 +21,7 @@ use yapp_protocol::gateway::close;
 use yapp_protocol::version;
 use yapp_web_game::link::talk::{Allowance, LONGEST_SAID, Said};
 
-use super::tables::{AtTable, Over, Slot};
+use super::tables::{AtTable, Over};
 use crate::app::AppState;
 use crate::auth;
 use crate::client_addr::Client;
@@ -34,6 +33,12 @@ use crate::gateway::{TaskGauge, close_with, expired};
 const GATHERS: Duration = Duration::from_millis(33);
 /// How much goes out as one message.
 const AT_ONCE: usize = 32 * 1024;
+/// After so many bytes they're asked for a sign of life too, in between. On a slow line a lot is
+/// on its way already, and what's asked last arrives last: this way each part that arrives is
+/// answered, and only a line that takes less than this in [`Config::game_table_silent`] is over.
+///
+/// [`Config::game_table_silent`]: crate::app::Config::game_table_silent
+const ASKS_AFTER: usize = AT_ONCE;
 /// How much of what a player may say in a second gathers while their line is slow: as in the
 /// app ([`yapp_web_game::link::talk::Door::of_the_app`]). Who says more is read more slowly, so
 /// it's lost to nobody.
@@ -148,12 +153,9 @@ async fn talk(socket: WebSocket, state: &AppState, here: Here) {
 /// code to close with then.
 async fn read(from: &mut SplitStream<WebSocket>, at: &AtTable, seen: &Seen) -> Option<u16> {
     let mut may_say = Allowance::new(ROOM);
-    // Where they stand, until it's their turn at the table: only the newest is kept.
-    let stands = Slot::default();
-    let mut passing: Passing<'_> = None;
     loop {
         seen.now_we_listen();
-        let next = beside(&mut passing, from.next()).await;
+        let next = from.next().await;
         seen.now_they_wait();
         let text = match next {
             Some(Ok(Message::Text(text))) => text,
@@ -163,41 +165,11 @@ async fn read(from: &mut SplitStream<WebSocket>, at: &AtTable, seen: &Seen) -> O
         };
         // Whoever says too much waits here, before it's even read: nobody else does.
         while let Some(wait) = may_say.wait_for(text.len(), Instant::now().into_std()) {
-            beside(&mut passing, sleep(wait)).await;
+            sleep(wait).await;
         }
         match Said::read(&text) {
-            Ok(said @ Said::Now { .. }) => {
-                *stands.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
-                if passing.is_none() {
-                    passing = Some(Box::pin(at.pass(&stands)));
-                }
-            }
-            Ok(said @ Said::Say { .. }) => {
-                // Where they stood when they said it goes first.
-                if let Some(before) = passing.take() {
-                    before.await;
-                }
-                at.pass(&Slot::new(Some(said))).await;
-            }
+            Ok(said @ (Said::Now { .. } | Said::Say { .. })) => at.pass(said).await,
             Ok(_) | Err(_) => return Some(close::BAD_FRAME),
-        }
-    }
-}
-
-/// Something of theirs on its way to the others. It may have its turn already, and then those
-/// after it wait: it's never left lying, but goes on [`beside`] whatever else is done.
-type Passing<'a> = Option<BoxFuture<'a, ()>>;
-
-async fn beside<T>(passing: &mut Passing<'_>, other: impl Future<Output = T>) -> T {
-    let mut other = std::pin::pin!(other);
-    loop {
-        let Some(goes) = passing else {
-            return other.await;
-        };
-        tokio::select! {
-            biased;
-            () = goes => *passing = None,
-            done = &mut other => return done,
         }
     }
 }
@@ -242,6 +214,7 @@ async fn write(
     // The last time they were asked for a sign of life, and whether it's still to come.
     let (mut asked, mut waits) = (Instant::now(), false);
     let mut gathers_until = Instant::now();
+    let mut since_asked = 0;
     loop {
         tokio::select! {
             () = at.something() => {
@@ -251,9 +224,21 @@ async fn write(
                     if lines.is_empty() {
                         break;
                     }
-                    let text = Message::Text(lines.join("\n").into());
-                    if !matches!(timeout(limit, to.send(text)).await, Ok(Ok(()))) {
+                    let text = lines.join("\n");
+                    since_asked += text.len();
+                    let asks = since_asked >= ASKS_AFTER;
+                    let sends = async {
+                        to.feed(Message::Text(text.into())).await?;
+                        if asks {
+                            to.feed(Message::Ping(Default::default())).await?;
+                        }
+                        to.flush().await
+                    };
+                    if !matches!(timeout(limit, sends).await, Ok(Ok(()))) {
                         return;
+                    }
+                    if asks {
+                        since_asked = 0;
                     }
                 }
                 gathers_until = Instant::now() + GATHERS;
