@@ -27,8 +27,9 @@ assert info["NSMicrophoneUsageDescription"].strip(), "the microphone's usage str
 assert info["CFBundleShortVersionString"] == "@@VERSION@@" == info["CFBundleVersion"]
 assert info["NSCameraUsageDescription"].strip(), "the camera's usage string"
 assert info["NSLocalNetworkUsageDescription"].strip(), "why a call reaches for the local network"
+assert info.get("NSAudioCaptureUsageDescription", "").strip(), "why a program's sound is recorded: without it macOS gives silence"
 dev_app = open("scripts/dev-app.sh").read()
-for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
+for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSAudioCaptureUsageDescription"):
     assert f"<key>{key}</key><string>{info[key]}</string>" in dev_app, f"the dev build says the same {key}"
 
 ent = plistlib.load(open("packaging/macos/YAPP.entitlements", "rb"))

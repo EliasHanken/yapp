@@ -106,7 +106,7 @@ impl Shell {
             | MenuPlace::Author(..)
             | MenuPlace::ThreadAuthor
             | MenuPlace::Stage(_) => self.channel,
-            MenuPlace::VoiceList(_) => self.client.voice_channel_of(user),
+            MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => self.client.voice_channel_of(user),
             MenuPlace::Conversation(_) => None,
         }?;
         let name = self.channel_in_words(channel)?;

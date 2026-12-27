@@ -15,7 +15,6 @@ use gpui::{
 
 use super::your_microphone;
 use crate::keys;
-use crate::share_sound::sound_switch;
 use crate::shell::Shell;
 use crate::stage::{TileAction, TileId, named};
 use crate::theme::Theme;
@@ -201,7 +200,7 @@ impl Shell {
             Some(tile) if tile.volume.is_some() => Some(tile.id.whose()),
             _ => None,
         };
-        let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
+        let sound = self.your_sound_switch();
         let stop = self.your_sign().and_then(|sign| sign.stop).map(|words| {
             danger_button("full-screen-stop", words, &t)
                 .debug_selector(|| "full-screen-stop".into())

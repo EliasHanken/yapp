@@ -574,6 +574,18 @@ impl Call for LiveKitCall {
         self.sharer.share_sound(self.room.clone(), on);
     }
 
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        self.share_sounds.listen(&self.room, to);
+    }
+
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(self.sharer.share_program(self.room.clone(), id))
+    }
+
+    fn stop_only_sound(&self) {
+        self.sharer.sent.sound.stop_program(self.room.clone());
+    }
+
     fn hold_back(&self, held: bool) {
         self.sharer.sent.sound.hold_back(self.room.clone(), held);
     }
@@ -1003,7 +1015,7 @@ async fn follow(
                 if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
                     // The share is over, and its sound with it: not once more until that's
                     // been dealt with.
-                    share_sound.fall_silent();
+                    share_sound.offer(None);
                 }
                 for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");

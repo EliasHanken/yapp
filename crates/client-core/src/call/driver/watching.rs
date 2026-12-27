@@ -11,6 +11,7 @@ use std::task::Poll;
 use time::OffsetDateTime;
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::company::WatchRequest;
 use yapp_protocol::http::VoiceStateDto;
 
 use super::{Announcer, Answer, BoxFuture, Outcome, answer_of, company};
@@ -49,9 +50,9 @@ impl Telling {
             self.room = room;
             self.shares.clear();
         }
-        if room.is_none() || !sh.calls.company.server_has() {
+        let Some(room) = room.filter(|_| sh.calls.company.server_has()) else {
             return;
-        }
+        };
         let shared = |user: UserId| {
             let seat = people.iter().find(|seat| seat.user_id == user)?;
             Some(seat.sharing?.since)
@@ -71,10 +72,14 @@ impl Telling {
             let told = self.shares.entry(user).or_default();
             if let Some(want) = told.announcer.next(want, server, Instant::now()) {
                 let sh = sh.clone();
+                let req = WatchRequest {
+                    channel_id: room,
+                    user_id: user,
+                };
                 let say = async move {
                     answer_of(match want {
-                        true => sh.api.watch_share(user).await,
-                        false => sh.api.unwatch_share(user).await,
+                        true => sh.api.watch_share(&req).await,
+                        false => sh.api.unwatch_share(&req).await,
                     })
                 };
                 told.sending = Some((since.filter(|_| want), Box::pin(say)));

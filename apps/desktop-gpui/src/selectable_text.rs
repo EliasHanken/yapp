@@ -406,19 +406,22 @@ impl Element for SelectableText {
             height: prepaint.layout.height,
         });
         let len = self.text.len();
-        let offset_at = {
+        // The place in the text at a point, as `within` finds it in the layout.
+        let place_at = {
             let layout = layout.clone();
-            move |p: Point<Pixels>| -> usize {
+            move |p: Point<Pixels>, within: fn(&Layout, Point<Pixels>) -> usize| -> usize {
                 let local = point(p.x - bounds.left(), p.y - bounds.top());
                 if local.y < px(0.) {
                     0
                 } else if local.y >= layout.height {
                     len
                 } else {
-                    layout.index_for(local)
+                    within(&layout, local)
                 }
             }
         };
+        let at = place_at.clone();
+        let offset_at = move |p: Point<Pixels>| at(p, Layout::index_for);
 
         let hitbox = prepaint.hitbox.clone();
         let text = self.text.clone();
@@ -436,7 +439,10 @@ impl Element for SelectableText {
             let offset = at(e.position);
             let event = match e.click_count {
                 1 => SelectEvent::Start(offset),
-                2 => SelectEvent::Select(word_range(&text, offset)),
+                2 => {
+                    let character = place_at(e.position, Layout::character_at);
+                    SelectEvent::Select(word_range(&text, character))
+                }
                 _ => SelectEvent::Select(0..text.len()),
             };
             on_down(event, window, cx);

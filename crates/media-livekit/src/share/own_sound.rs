@@ -3,6 +3,9 @@
 //! Captured apart from the picture ([`crate::capture::sound`]), which goes on whatever
 //! happens to it.
 //!
+//! Or the sound of a program without a picture ([`OwnSound::share_program`]), which no screen
+//! share begins or ends. One person has one sound: either takes the other's place.
+//!
 //! It goes out only while you may speak in the room, which both our server
 //! ([`OwnSound::hold_back`]) and the media server have to allow. A mute for everyone takes it out, by the
 //! server's doing, and the SDK (0.13) still counts it as published; so it's taken out here
@@ -17,21 +20,29 @@ use livekit::webrtc::audio_source::RtcAudioSource;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::native::stereo::InStereo;
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use yapp_client_core::call::{CallEvent, CallEvents, CaptureEnd, ShareSoundState};
+use yapp_client_core::call::{
+    CallError, CallEvent, CallEvents, CaptureEnd, OnlySoundNews, ShareSoundState, Unheard,
+};
 
 use crate::announcing::Announcing;
 use crate::capture::Capture;
 use crate::capture::sound::{SoundOut, SoundSource};
 use crate::rights::allowed;
 use crate::sent::Sent;
+use crate::share::Awake;
+use crate::share::sound::Kind;
 use crate::taking_out::UNTIL_GONE;
 
 /// Opus's ceiling for it, in bits per second: music in stereo, as LiveKit's own
 /// `MUSIC_HIGH_QUALITY_STEREO` has it.
 const BITRATE: u64 = 128_000;
 
-/// The sound of your share in one call. Cheap to clone.
+/// Hears whether the capture of a program's sound started.
+type Started = oneshot::Sender<Result<(), CallError>>;
+
+/// The sound you share in one call. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct OwnSound {
     sent: Sent,
@@ -46,6 +57,8 @@ pub(crate) struct OwnSound {
 struct Now {
     /// The sound the share that is on can have.
     offered: Option<Arc<dyn SoundSource>>,
+    /// Which sound is captured, or is to be.
+    kind: Kind,
     /// Counts turning it on and off, so that a capture which starts late, or ends late,
     /// counts only for the time it was started for.
     turn: u64,
@@ -63,6 +76,11 @@ impl Now {
         self.playing = None;
         self.in_stereo = None;
     }
+
+    /// The sound of the share is captured now.
+    fn is_shares_on(&self) -> bool {
+        self.kind == Kind::Screen && self.playing.is_some()
+    }
 }
 
 /// The sound captured now.
@@ -71,6 +89,8 @@ struct Playing {
     _feeding: Feeding,
     /// Dropping it stops capturing.
     _capture: Capture,
+    /// For a program's sound; a share has its own.
+    _awake: Option<Awake>,
 }
 
 struct Feeding(JoinHandle<()>);
@@ -82,7 +102,7 @@ impl Drop for Feeding {
 }
 
 impl OwnSound {
-    /// How it goes is said to `events` ([`CallEvent::ShareSound`]).
+    /// How it goes is said to `events` ([`CallEvent::ShareSound`], [`CallEvent::OnlySound`]).
     pub(crate) fn new(events: CallEvents) -> Self {
         OwnSound {
             sent: Sent::new(TrackSource::ScreenshareAudio),
@@ -96,30 +116,78 @@ impl OwnSound {
         &self.sent
     }
 
-    /// A share is on whose sound is `sound`, if it can have any. It's off until
-    /// [`turn_on`](Self::turn_on).
+    /// A share is on whose sound is `sound`, if it can have any, or none is on any more. It's
+    /// off until [`turn_on`](Self::turn_on). A program's sound goes on.
     pub(crate) fn offer(&self, sound: Option<Arc<dyn SoundSource>>) {
         let mut now = self.lock();
-        now.fall_silent();
+        self.silence(&mut now, Kind::Screen);
         now.offered = sound;
-        self.sent.forget();
         if now.offered.is_some() {
             // Whatever was last said was of the share before.
-            self.say(&now, ShareSoundState::Off);
+            self.say_of_share(&now, ShareSoundState::Off);
         }
     }
 
-    /// Capture the sound of the share there is now, and send it into `room`. Nothing waits for
-    /// that: the share can be stopped meanwhile.
+    /// Capture the sound of the share there is now, and send it into `room`, in place of a
+    /// program's. Nothing waits for that: the share can be stopped meanwhile.
     pub(crate) fn turn_on(&self, room: Arc<Room>) {
         let (source, turn) = {
             let mut now = self.lock();
-            let Some(source) = now.offered.clone().filter(|_| now.playing.is_none()) else {
+            let Some(source) = now.offered.clone().filter(|_| !now.is_shares_on()) else {
                 return;
             };
-            now.turn += 1;
-            (source, now.turn)
+            (source, self.begin(&mut now, Kind::Screen))
         };
+        self.capture(room, source, turn, None);
+    }
+
+    /// Capture `source`, the sound of a program, and send it into `room` without a picture, in
+    /// place of any other sound of yours. Done once it's captured.
+    pub(crate) fn share_program(
+        &self,
+        room: Arc<Room>,
+        source: Arc<dyn SoundSource>,
+    ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
+        let turn = self.begin(&mut self.lock(), Kind::Program);
+        let (started, starts) = oneshot::channel();
+        self.capture(room, source, turn, Some(started));
+        // Stopped before it started, nobody says.
+        async move { starts.await.unwrap_or(Err(CallError::ShareCancelled)) }
+    }
+
+    /// Stop capturing a program's sound, and take it out of `room`.
+    pub(crate) fn stop_program(&self, room: Arc<Room>) {
+        self.silence(&mut self.lock(), Kind::Program);
+        self.tidy(room);
+    }
+
+    /// Whatever was captured is over. Returns the turn of the sound of that `kind`, which
+    /// comes now.
+    fn begin(&self, now: &mut Now, kind: Kind) -> u64 {
+        let before = now.kind;
+        self.silence(now, before);
+        now.kind = kind;
+        now.turn
+    }
+
+    /// Nothing is captured any more, if that was a sound of that `kind`.
+    fn silence(&self, now: &mut Now, kind: Kind) {
+        if now.kind == kind {
+            now.fall_silent();
+            self.sent.forget();
+        }
+    }
+
+    /// Start capturing `source` for that `turn`. A program's `started` hears whether it did.
+    fn capture(
+        &self,
+        room: Arc<Room>,
+        source: Arc<dyn SoundSource>,
+        turn: u64,
+        started: Option<Started>,
+    ) {
+        // One it takes the place of may be in the room still.
+        self.tidy(room.clone());
         let this = self.clone();
         yapp_client_core::spawning::spawn(async move {
             let (ended_in, ended_for) = (room.clone(), this.clone());
@@ -129,9 +197,11 @@ impl OwnSound {
                 runtime.spawn(async move { this.ended(&room, turn, why).await });
             });
             let feeding = Feeding(feeding);
+            let unheard_for = this.clone();
+            let out = out.with_unheard(move |why| unheard_for.unheard(turn, why));
             // The system may take its time: not on an async worker.
-            let started = tokio::task::spawn_blocking(move || source.start(out)).await;
-            let why = match started {
+            let capture = tokio::task::spawn_blocking(move || source.start(out)).await;
+            let why = match capture {
                 Ok(Ok(capture)) => {
                     let mut now = this.lock();
                     // Turned off meanwhile: what was started ends here.
@@ -142,38 +212,65 @@ impl OwnSound {
                         source: audio,
                         _feeding: feeding,
                         _capture: capture,
+                        _awake: (started.is_some())
+                            .then(|| Awake::new("sharing a program's sound in a call")),
                     });
                     drop(now);
-                    return this.follow_rights(&room);
+                    this.follow_rights(&room);
+                    if let Some(started) = started {
+                        let _ = started.send(Ok(()));
+                    }
+                    return;
                 }
                 Ok(Err(e)) => e.to_string(),
                 Err(e) => format!("starting it stopped: {e}"),
             };
-            this.ended(&room, turn, CaptureEnd::Failed(why)).await;
+            match started {
+                // Whoever waits for it hears why, and nobody else: there was nothing to end.
+                Some(started) => {
+                    let _ = started.send(Err(CallError::Share(why)));
+                }
+                None => this.ended(&room, turn, CaptureEnd::Failed(why)).await,
+            }
         });
     }
 
-    /// Stop capturing it, and take it out of `room`. The share goes on.
+    /// Stop capturing the share's, and take it out of `room`. The share goes on.
     pub(crate) fn turn_off(&self, room: Arc<Room>) {
         {
             let mut now = self.lock();
-            now.fall_silent();
-            self.sent.forget();
-            self.say(&now, ShareSoundState::Off);
+            self.silence(&mut now, Kind::Screen);
+            self.say_of_share(&now, ShareSoundState::Off);
         }
-        let sent = self.sent.clone();
-        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
+        self.tidy(room);
     }
 
     /// The share is over, and its sound with it.
     pub(super) async fn stop(&self, room: &Room) {
-        self.fall_silent();
+        self.offer(None);
         self.sent.tidy(room).await;
     }
 
-    /// As [`stop`](Self::stop), without telling the room.
+    /// The call is over: nothing is captured any more, a program's sound neither. The room
+    /// isn't told.
     pub(crate) fn fall_silent(&self) {
         self.offer(None);
+        self.silence(&mut self.lock(), Kind::Program);
+    }
+
+    /// Take out of `room` what isn't to be in it.
+    fn tidy(&self, room: Arc<Room>) {
+        let sent = self.sent.clone();
+        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
+    }
+
+    /// Why there is nothing to hear of a program's sound changed, in that `turn`.
+    fn unheard(&self, turn: u64, why: Option<Unheard>) {
+        let now = self.lock();
+        if now.turn == turn && now.kind == Kind::Program {
+            let news = CallEvent::OnlySound(OnlySoundNews::Unheard(why));
+            self.events.send(news);
+        }
     }
 
     /// Capture stopped by itself, or never started, in that `turn`.
@@ -183,14 +280,21 @@ impl OwnSound {
             if now.turn != turn {
                 return;
             }
-            tracing::info!(?why, "the sound of the share ended by itself");
+            tracing::info!(?why, kind = ?now.kind, "the sound you share ended by itself");
             now.fall_silent();
             self.sent.forget();
-            let state = match why {
-                CaptureEnd::Failed(why) => ShareSoundState::Failed(why),
-                CaptureEnd::Stopped | CaptureEnd::SourceClosed => ShareSoundState::Off,
-            };
-            self.say(&now, state);
+            match (now.kind, why) {
+                (Kind::Program, why) => {
+                    let ended = CallEvent::OnlySound(OnlySoundNews::Ended(why));
+                    self.events.send(ended);
+                }
+                (Kind::Screen, CaptureEnd::Failed(why)) => {
+                    self.say_of_share(&now, ShareSoundState::Failed(why));
+                }
+                (Kind::Screen, CaptureEnd::Stopped | CaptureEnd::SourceClosed) => {
+                    self.say_of_share(&now, ShareSoundState::Off);
+                }
+            }
         }
         self.sent.tidy(room).await;
     }
@@ -212,8 +316,7 @@ impl OwnSound {
     pub(crate) fn hold_back(&self, room: Arc<Room>, held: bool) {
         self.lock().held_back = held;
         self.follow_rights(&room);
-        let sent = self.sent.clone();
-        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
+        self.tidy(room);
     }
 
     /// A reconnect is over: put it back if it was left out of `room`, and take it out if it
@@ -246,7 +349,7 @@ impl OwnSound {
         let now = self.lock();
         self.sent.forget();
         if now.playing.is_some() {
-            self.say(&now, ShareSoundState::NotAllowed);
+            self.say_sent(&now, false);
         }
     }
 
@@ -269,7 +372,7 @@ impl OwnSound {
             };
             // A new one each time: the server takes one it dropped no more.
             let source = RtcAudioSource::Native(playing.source.clone());
-            let track = LocalAudioTrack::create_audio_track("screen_audio", source);
+            let track = LocalAudioTrack::create_audio_track(now.kind.track(), source);
             now.in_stereo = Some(track.rtc_track().send_in_stereo());
             let track = LocalTrack::Audio(track);
             self.sent.expect(&track);
@@ -287,7 +390,7 @@ impl OwnSound {
             let Err(e) = published else {
                 let now = this.lock();
                 if now.turn == turn && this.sent.is_in() {
-                    this.say(&now, ShareSoundState::On);
+                    this.say_sent(&now, true);
                 }
                 return;
             };
@@ -307,8 +410,20 @@ impl OwnSound {
         self.lock().held_back
     }
 
+    /// What's captured is `sent` now, or it isn't as you may not speak.
+    fn say_sent(&self, now: &MutexGuard<'_, Now>, sent: bool) {
+        match (now.kind, sent) {
+            (Kind::Program, sent) => {
+                let news = CallEvent::OnlySound(OnlySoundNews::Silenced(!sent));
+                self.events.send(news);
+            }
+            (Kind::Screen, true) => self.say_of_share(now, ShareSoundState::On),
+            (Kind::Screen, false) => self.say_of_share(now, ShareSoundState::NotAllowed),
+        }
+    }
+
     /// `now`: how it stands doesn't change while it's said.
-    fn say(&self, _now: &MutexGuard<'_, Now>, state: ShareSoundState) {
+    fn say_of_share(&self, _now: &MutexGuard<'_, Now>, state: ShareSoundState) {
         self.events.send(CallEvent::ShareSound(state));
     }
 

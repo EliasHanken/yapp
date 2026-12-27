@@ -71,8 +71,11 @@ livekit = { version = "=0.13.0", default-features = false, features = ["glib-mai
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSValue"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSURL", "NSUUID", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
+# Which app a process that plays belongs to (src/capture/mac_programs/). The app has it for its
+# windows.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGColorSpace"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMTimeRange", "CMBase", "CMFormatDescription", "objc2-core-audio-types", "objc2-core-video"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
@@ -82,9 +85,9 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = ["
 # The names of a video's sound settings (src/videos/mac.rs); already in the app through the
 # line above.
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSettings"] }
-# The outputs' formats, read from CoreAudio (src/playout/mac.rs). Already in the app
-# through cpal, with these features: nothing new is built or linked.
-objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+# The outputs' formats, read from CoreAudio (src/core_audio.rs), and the sound of one program
+# (src/capture/mac_programs/). Already in the app through cpal; nothing new is linked.
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "SCError", "SCContentSharingPicker", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 
@@ -135,6 +138,11 @@ tokio = { version = "1", features = ["full", "test-util"] }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSColor", "NSGraphics", "NSView", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSRunLoop", "NSString"] }
+
+# By hand, on a real Mac (scripts/program-sound-trial.sh).
+[[example]]
+name = "program_sound"
+required-features = ["testing"]
 
 # AppKit wants the main thread: this test has its own main.
 [[test]]

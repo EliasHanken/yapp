@@ -8,11 +8,11 @@
 //! back yet: then that comes first, before the names there are.
 
 use gpui::{
-    Anchor, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored,
-    deferred, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::UserId;
+use yapp_domain::{UserId, only_whats_drawn};
 use yapp_protocol::http::UserDto;
 
 use crate::calls::person_name;
@@ -28,7 +28,7 @@ pub(crate) const YOUR_NAME_SHOWS: &str = "Everyone in the call sees that you wat
 pub(crate) const SHOWS_SHORT: &str = "Others see that you watch";
 
 /// How you're named among those who watch.
-const YOU: &str = "You";
+pub(crate) const YOU: &str = "You";
 /// Said where nobody watches.
 const NOBODY: &str = "Nobody";
 /// Said beside a tile's name where that isn't known.
@@ -36,9 +36,10 @@ const NOT_YET: &str = "Not known yet";
 const NOT_FOR_ALL: &str = "Not known for all";
 /// What nobody goes by here ([`name_of`]): what is said in place of a name, and what reads
 /// the same.
-const OURS: [&str; 12] = [
+const OURS: [&str; 13] = [
     NOBODY,
     "Nobody's watching",
+    "Nobody's listening",
     "No one",
     "None",
     YOU,
@@ -58,7 +59,25 @@ const WIDEST: f32 = 300.0;
 /// How far from the window's edges they stay.
 const MARGIN: Pixels = px(8.0);
 
-/// Those who watch one thing, by name.
+/// What they do with what's shared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Doing {
+    #[default]
+    Watch,
+    /// To only a sound (`listen_together.rs`).
+    Listen,
+}
+
+impl Doing {
+    fn word(self) -> &'static str {
+        match self {
+            Doing::Watch => "watch",
+            Doing::Listen => "listen",
+        }
+    }
+}
+
+/// Those who watch one thing, or listen to it, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Watchers {
     /// You first, if you do.
@@ -67,6 +86,7 @@ pub(crate) struct Watchers {
     pub cant_say: Vec<String>,
     /// The server restarted a moment ago, and someone who watches may not be back to say so.
     pub coming_back: bool,
+    pub doing: Doing,
 }
 
 impl Watchers {
@@ -78,40 +98,94 @@ impl Watchers {
         }
     }
 
-    /// Everyone by name, however many: you should know who sees it. Where you share more than
-    /// one thing, `what` says which.
-    pub(crate) fn words(&self, what: Option<&str>) -> String {
-        let what = what.map_or_else(String::new, |what| format!(" {what}"));
+    /// Those who are named, and that more may be on their way back. `what` as in
+    /// [`Self::words`], with a space before it.
+    fn who(&self, what: &str) -> [Option<String>; 2] {
+        let word = self.doing.word();
         let known = (!self.names.is_empty()).then(|| {
             let are = match &self.names[..] {
                 [one] if one != YOU => "is",
                 _ => "are",
             };
             format!(
-                "{} {are} watching{what}.",
+                "{} {are} {word}ing{what}.",
                 self.at_least(listed(&self.names))
             )
         });
         let not_yet = self.coming_back.then(|| match known {
             Some(_) => "Not known yet who else is.".to_owned(),
-            None => format!("Not known yet who's watching{what}."),
+            None => format!("Not known yet who's {word}ing{what}."),
         });
-        let too_old = |the: &str| match &self.cant_say[..] {
-            [one] => format!("{one}'s app is too old"),
-            several => format!("{the} apps of {} are too old", listed(several)),
+        [known, not_yet]
+    }
+
+    /// Who may hear it without having pressed Listen, in few words: for a line with little
+    /// room, before [`Self::briefly`].
+    pub(crate) fn may_hear_it(&self) -> Option<String> {
+        if self.doing != Doing::Listen {
+            return None;
+        }
+        let who = match &self.cant_say[..] {
+            [] => return None,
+            [one, two, _, ..] => format!("{one}, {two} and {} more", self.cant_say.len() - 2),
+            few => listed(few),
         };
+        Some(format!("{who} may hear it too"))
+    }
+
+    /// Who listens, for beside [`Self::may_hear_it`], which says the rest.
+    pub(crate) fn briefly(&self) -> Option<String> {
+        if self.cant_say.is_empty() {
+            return Some(self.words(None));
+        }
+        let who: Vec<String> = self.who("").into_iter().flatten().collect();
+        (!who.is_empty()).then(|| who.join(" "))
+    }
+
+    /// Everyone by name, however many: you should know who sees it. Where you share more than
+    /// one thing, `what` says which.
+    pub(crate) fn words(&self, what: Option<&str>) -> String {
+        let word = self.doing.word();
+        // There is one thing to listen to.
+        let what = what.filter(|_| self.doing == Doing::Watch);
+        let what = what.map_or_else(String::new, |what| format!(" {what}"));
+        let [known, not_yet] = self.who(&what);
         let too_old = match (&self.cant_say[..], &known, self.coming_back) {
             ([], ..) => None,
             (_, None, false) => Some(format!(
-                "Not known for all: {} to say if they watch{what}.",
-                too_old("the")
+                "Not known for all: {} to say if they {word}{what}.{}",
+                self.too_old("the"),
+                self.they_may()
             )),
-            _ => Some(format!("{} to say if they watch.", too_old("The"))),
+            _ => self.who_cant_say(),
         };
         let all: Vec<String> = [known, not_yet, too_old].into_iter().flatten().collect();
         match all.is_empty() {
-            true => format!("{NOBODY}'s watching{what} yet."),
+            true => format!("{NOBODY}'s {word}ing{what} yet."),
             false => all.join(" "),
+        }
+    }
+
+    /// Those whose apps are too old to say so, if there are any.
+    pub(crate) fn who_cant_say(&self) -> Option<String> {
+        let word = self.doing.word();
+        let too_old = self.too_old("The");
+        (!self.cant_say.is_empty())
+            .then(|| format!("{too_old} to say if they {word}.{}", self.they_may()))
+    }
+
+    fn too_old(&self, the: &str) -> String {
+        match &self.cant_say[..] {
+            [one] => format!("{one}'s app is too old"),
+            several => format!("{the} apps of {} are too old", listed(several)),
+        }
+    }
+
+    /// Such an app may play a sound shared alone without anyone having pressed Listen.
+    fn they_may(&self) -> &'static str {
+        match self.doing {
+            Doing::Watch => "",
+            Doing::Listen => " They may hear it.",
         }
     }
 
@@ -144,7 +218,7 @@ impl Watchers {
             (Detail::Label, names) => names.len().to_string(),
             (Detail::All, []) if self.coming_back => NOT_YET.to_owned(),
             (Detail::All, []) if self.may_be_more() => NOT_FOR_ALL.to_owned(),
-            (Detail::All, []) => format!("{NOBODY}'s watching"),
+            (Detail::All, []) => format!("{NOBODY}'s {}ing", self.doing.word()),
             (Detail::All, [one, two, more @ ..]) if !more.is_empty() => {
                 self.at_least(format!("{one}, {two} and {} more", more.len()))
             }
@@ -154,7 +228,7 @@ impl Watchers {
 }
 
 /// "Ada, Bo and Mira".
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -164,11 +238,12 @@ fn listed(names: &[String]) -> String {
 
 /// What `user` is called among those who watch: by their username if their name is one of
 /// [`OURS`], which would make a false sentence of it.
-fn name_of(user: Option<&UserDto>) -> String {
+pub(crate) fn name_of(user: Option<&UserDto>) -> String {
     let name = person_name(user);
-    // However it's written: "NO-ONE" reads as "no one".
+    // However it's written: "NO-ONE" reads as "no one", and what isn't drawn doesn't count.
     let read = |words: &str| -> String {
-        let letters = words.chars().filter(|c| c.is_alphanumeric());
+        let drawn = only_whats_drawn(words);
+        let letters = drawn.chars().filter(|c| c.is_alphanumeric());
         letters.flat_map(char::to_lowercase).collect()
     };
     let name_reads = read(&name);
@@ -188,15 +263,20 @@ impl Shell {
 
     /// Who watches `user`'s screen; `None` where that isn't known.
     pub(crate) fn share_watched_by(&self, user: UserId) -> Option<Watchers> {
+        let watchers = self.client.share_watchers(user)?;
+        Some(self.taking(user, watchers, Doing::Watch))
+    }
+
+    /// These `watchers` of what `user` shares, or those who listen to it, by name.
+    pub(crate) fn taking(&self, user: UserId, mut watchers: Vec<UserId>, doing: Doing) -> Watchers {
         let me = self.client.user_id();
-        let mut watchers = self.client.share_watchers(user)?;
         watchers.sort_by_key(|watcher| *watcher != me);
         let name = |watcher: &UserId| match *watcher == me {
             true => YOU.to_owned(),
             false => self.name_of_watcher(*watcher),
         };
         let cant_say = self.client.cant_say_they_watch().into_iter();
-        Some(Watchers {
+        Watchers {
             names: watchers.iter().map(name).collect(),
             // They don't watch their own.
             cant_say: cant_say
@@ -204,7 +284,8 @@ impl Shell {
                 .map(|other| self.name_of_watcher(other))
                 .collect(),
             coming_back: self.client.watchers_coming_back(),
-        })
+            doing,
+        }
     }
 }
 
@@ -243,10 +324,15 @@ pub(crate) fn render_beside(
     Some(sign.into_any_element())
 }
 
-/// `words` by the tile of `size` that this is put into, while the keys are on that: over its
+/// `words` by the tile of `size` that this is put into, while the keys are on that (`tile`): over its
 /// label, or above it where it has none. They lie over what's around the tile, so they're
 /// whole however small it is.
-pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme) -> AnyElement {
+pub(crate) fn render_while_it_has_keys(
+    words: String,
+    tile: Option<FocusHandle>,
+    size: TileSize,
+    t: &Theme,
+) -> AnyElement {
     let up = match size.detail() {
         Detail::Sign => size.height + 4.0,
         Detail::Label | Detail::All => OVER_THE_LABEL,
@@ -257,6 +343,7 @@ pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme)
         .bottom(px(up))
         .child(WordsByKeys {
             words: words.into(),
+            tile,
             theme: *t,
         })
         .into_any_element()
@@ -266,13 +353,16 @@ pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme)
 #[derive(IntoElement)]
 struct WordsByKeys {
     words: SharedString,
+    /// What has the keys while they're on the tile.
+    tile: Option<FocusHandle>,
     theme: Theme,
 }
 
 impl RenderOnce for WordsByKeys {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         // A press leaves the keys on the tile, and these would stay in the way.
-        if !window.last_input_was_keyboard() {
+        let on_it = self.tile.is_some_and(|tile| tile.is_focused(window));
+        if !on_it || !window.last_input_was_keyboard() {
             return div().into_any_element();
         }
         let t = self.theme;
@@ -285,15 +375,7 @@ impl RenderOnce for WordsByKeys {
             .text_size(px(t.size.caption))
             .text_color(t.colors.toast_text)
             .child(self.words);
-        let shown = div()
-            .id("words-by-keys")
-            // Only so that it knows of the keys on the tile around it.
-            .focusable()
-            .tab_stop(false)
-            .max_w(px(WIDEST))
-            .invisible()
-            .in_focus(|s| s.visible())
-            .child(words);
+        let shown = div().max_w(px(WIDEST)).child(words);
         let by_the_tile = anchored()
             .anchor(Anchor::BottomLeft)
             .snap_to_window_with_margin(MARGIN)
@@ -311,6 +393,31 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn whoever_may_hear_a_sound_unasked_is_said_to() {
+        let words = |list: &[&str], cant_say: &[&str]| {
+            Watchers {
+                names: names(list),
+                cant_say: names(cant_say),
+                coming_back: false,
+                doing: Doing::Listen,
+            }
+            .words(Some("a sound"))
+        };
+        assert_eq!(words(&[], &[]), "Nobody's listening yet.");
+        assert_eq!(words(&["You", "Bo"], &[]), "You and Bo are listening.");
+        assert_eq!(
+            words(&["Bo"], &["Ida"]),
+            "At least Bo is listening. Ida's app is too old to say if they listen. They may \
+             hear it."
+        );
+        assert_eq!(
+            words(&[], &["Ida", "Ola"]),
+            "Not known for all: the apps of Ida and Ola are too old to say if they listen. \
+             They may hear it."
+        );
     }
 
     #[test]

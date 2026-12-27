@@ -100,19 +100,14 @@ impl Shell {
             && (user == self.client.user_id() || self.guest(user).is_some_and(|g| g.powers.move_to))
     }
 
-    /// `who` is picked up, with the pointer at `at`; what's drawn under it.
-    pub(crate) fn pick_up(
-        &mut self,
-        who: PersonDrag,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Entity<Carried> {
+    /// `who`, pressed a moment ago, is picked up; what's drawn under the pointer.
+    pub(crate) fn pick_up(&mut self, who: PersonDrag, cx: &mut Context<Self>) -> Entity<Carried> {
         self.prepare_rooms(who.from, cx);
         let carried = Carried::named(shown_name(&who.user).to_owned(), self.theme);
         let carried = cx.new(|_| carried);
         self.person_dragging = Some(PersonDragging {
             who,
-            start: at,
+            start: self.pressed_in_list(),
             far: false,
             carried: carried.downgrade(),
         });
@@ -211,7 +206,8 @@ impl Shell {
         )
     }
 
-    /// `who` was let go on the voice room `room`.
+    /// `who` was let go on the voice room `room`. Only once the rooms showed who takes them:
+    /// a press that slipped far at once moves nobody, as there's no undoing it.
     pub(crate) fn dropped_on(&mut self, who: &PersonDrag, room: ChannelId, cx: &mut Context<Self>) {
         let went_far = self.person_dragging.take().is_some_and(|drag| drag.far);
         cx.notify();

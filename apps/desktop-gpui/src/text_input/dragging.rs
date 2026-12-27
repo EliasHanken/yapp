@@ -9,6 +9,7 @@ use std::time::Duration;
 use gpui::{Context, DispatchPhase, Entity, MouseMoveEvent, Pixels, Point, Task, Window};
 
 use super::TextInput;
+use crate::text_model::word_range;
 
 /// How often a drag held past an edge goes on. The further out, the more letters each time.
 const GOES_ON: Duration = Duration::from_millis(50);
@@ -44,10 +45,29 @@ impl TextInput {
 
     pub(super) fn drag_ends(&mut self) {
         self.is_selecting = false;
+        self.held_word = None;
         self.dragging_on = None;
     }
 
-    fn drag_to(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) {
+    /// The pointer is at `at` with the button down: what's between there and where it went
+    /// down is selected. After a double-click that's whole words, the first one always.
+    pub(super) fn drag_to(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) {
+        if let Some(word) = self.held_word.clone() {
+            let (from, to) = match at {
+                at if at < word.start => (word.end, word_range(&self.content, at).start),
+                at if at > word.end => {
+                    let last = self.previous_boundary(at);
+                    let end = word_range(&self.content, last).end;
+                    (word.start, end.max(at))
+                }
+                _ => (word.start, word.end),
+            };
+            if self.selected_range != (from.min(to)..from.max(to)) {
+                self.move_to(from, window, cx);
+                self.select_to(to, window, cx);
+            }
+            return;
+        }
         if at != self.cursor_offset() {
             self.select_to(at, window, cx);
         }
