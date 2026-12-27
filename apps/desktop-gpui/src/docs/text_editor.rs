@@ -234,11 +234,41 @@ impl TextEditor {
         true
     }
 
-    /// Put `text` in place of what's selected, as one step to undo: a picture's line, say.
-    #[allow(dead_code)] // For a picture that's added (slice 9).
+    /// What's selected, as byte offsets into [`Self::text`]; empty at the caret.
+    #[allow(dead_code)] // For a picture that's added (slice 9), as the three after it.
+    pub(crate) fn selection(&self) -> Range<usize> {
+        let count = |place| self.text.count(Count::Bytes, place);
+        let range = self.selection.range();
+        count(range.start)..count(range.end)
+    }
+
+    /// Put `text` in place of what's selected, as [`Self::replace`] does.
+    #[allow(dead_code)]
     pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selection(), text, cx);
+    }
+
+    /// Put `text` in place of `range` (byte offsets), the caret after it, as one step to
+    /// undo. Not while an input method composes, as in every field.
+    #[allow(dead_code)]
+    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         if self.marked.is_none() {
-            self.write(self.selection.range(), text, None, How::AtOnce, cx);
+            let place = |at| self.text.place(Count::Bytes, at);
+            let range = place(range.start)..place(range.end.max(range.start));
+            self.write(range, text, None, How::AtOnce, cx);
+        }
+    }
+
+    /// Put `open` before and `close` after what's selected, the caret then between them,
+    /// after what was selected. Not while an input method composes.
+    #[allow(dead_code)]
+    pub(crate) fn insert_pair(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        if self.marked.is_none() {
+            let range = self.selection.range();
+            let inner = self.text.slice(range.clone());
+            let caret = self.selection().start + open.len() + inner.len();
+            let text = format!("{open}{inner}{close}");
+            self.write(range, &text, Some(caret..caret), How::AtOnce, cx);
         }
     }
 

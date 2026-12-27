@@ -193,16 +193,16 @@ fn writing_deleting_and_undoing_with_the_keys(cx: &mut TestAppContext) {
     o.press("ctrl-backspace");
     if !cfg!(target_os = "macos") {
         assert_eq!(o.text(), "Räume und\n- one ");
-        o.press("ctrl-z");
+        o.press("secondary-z");
     }
     assert_eq!(o.text(), "Räume und\n- one two");
-    o.press("ctrl-z");
+    o.press("secondary-z");
     assert_eq!(o.text(), "Räume und\n- one ");
-    o.press("ctrl-shift-z backspace backspace backspace backspace");
+    o.press("secondary-shift-z backspace backspace backspace backspace");
     assert_eq!(o.text(), "Räume und\n- one");
-    o.press("ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z");
+    o.press("secondary-z secondary-z secondary-z secondary-z secondary-z secondary-z");
     assert_eq!(o.text(), "", "all of it");
-    o.press("ctrl-shift-z");
+    o.press("secondary-shift-z");
     assert_eq!(o.text(), "Räume ");
 }
 
@@ -212,9 +212,9 @@ fn every_change_comes_out_as_an_edit_of_the_text_before(cx: &mut TestAppContext)
     let mut o = open(cx, before);
     o.press("down down end backspace");
     o.types("x");
-    o.press("enter shift-up ctrl-b delete ctrl-z ctrl-z ctrl-a");
+    o.press("enter shift-up secondary-b delete secondary-z secondary-z secondary-a");
     o.types("new");
-    o.press("ctrl-z ctrl-shift-z enter");
+    o.press("secondary-z secondary-shift-z enter");
     let mut text = before.to_owned();
     for edit in o.edits.borrow().iter() {
         text = edit.apply(&text).unwrap();
@@ -226,15 +226,15 @@ fn every_change_comes_out_as_an_edit_of_the_text_before(cx: &mut TestAppContext)
 #[gpui::test]
 fn copying_cutting_and_pasting_several_lines(cx: &mut TestAppContext) {
     let mut o = open(cx, "one\ntwo\nthree");
-    o.press("shift-down ctrl-x");
+    o.press("shift-down secondary-x");
     assert_eq!(o.text(), "two\nthree");
     let copied = o.cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("one\n"));
     o.cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb".into()));
-    o.press("ctrl-v");
+    o.press("secondary-v");
     assert_eq!(o.text(), "a\nbtwo\nthree");
     assert_eq!(o.caret(), (1, 1));
-    o.press("ctrl-z ctrl-z");
+    o.press("secondary-z secondary-z");
     assert_eq!(o.text(), "one\ntwo\nthree");
     assert_eq!(o.selected(), "one\n");
 }
@@ -364,10 +364,10 @@ fn a_selection_stays_on_its_words_and_undo_takes_back_only_ones_own(cx: &mut Tes
     o.types("2");
     assert!(o.theirs(&DocEdit::replacing(0, 0, "And ")));
     assert_eq!(o.text(), "And 1\n👍🏽 2 three");
-    o.press("ctrl-z");
+    o.press("secondary-z");
     assert_eq!(o.text(), "And 1\n👍🏽 two three");
     assert_eq!(o.selected(), "two");
-    o.press("ctrl-z");
+    o.press("secondary-z");
     assert_eq!(o.text(), "And 1\n👍🏽 two three", "theirs stays");
     assert!(
         !o.theirs(&DocEdit::replacing(9_999, 0, "x")),
@@ -453,7 +453,7 @@ fn an_input_method_composes_in_its_place_while_others_write(cx: &mut TestAppCont
         );
     });
     assert!(o.theirs(&DocEdit::replacing(0, 0, "👍 ")));
-    o.press("ctrl-z enter");
+    o.press("secondary-z enter");
     assert_eq!(o.text(), "👍 a\nb か", "it isn't done");
     o.editor.update_in(o.cx, |e, window, cx| {
         assert_eq!(e.marked_text_range(window, cx), Some(7..8));
@@ -464,7 +464,7 @@ fn an_input_method_composes_in_its_place_while_others_write(cx: &mut TestAppCont
         assert_eq!(text.as_deref(), Some("👍"));
     });
     assert_eq!(o.text(), "👍 a\nb 漢字");
-    o.press("ctrl-z");
+    o.press("secondary-z");
     assert_eq!(o.text(), "👍 a\nb ");
 }
 
@@ -472,10 +472,10 @@ fn an_input_method_composes_in_its_place_while_others_write(cx: &mut TestAppCont
 fn formatting_wraps_whats_selected(cx: &mut TestAppContext) {
     let mut o = open(cx, "Räume\nmake it big");
     o.put_caret(1, 11);
-    o.press("shift-left shift-left shift-left ctrl-b");
+    o.press("shift-left shift-left shift-left secondary-b");
     assert_eq!(o.text(), "Räume\nmake it **big**");
     assert_eq!(o.selected(), "big");
-    o.press("ctrl-b");
+    o.press("secondary-b");
     assert_eq!(o.text(), "Räume\nmake it big");
 }
 
@@ -529,7 +529,13 @@ fn the_text_is_always_what_the_edits_make_of_it(cx: &mut TestAppContext) {
             }
         });
         if any(4) == 0 {
-            let keys = ["ctrl-z", "ctrl-shift-z", "backspace", "left", "shift-right"];
+            let keys = [
+                "secondary-z",
+                "secondary-shift-z",
+                "backspace",
+                "left",
+                "shift-right",
+            ];
             o.cx.simulate_keystrokes(keys[any(keys.len())]);
         }
         for edit in o.edits.borrow_mut().drain(..) {
@@ -542,4 +548,26 @@ fn the_text_is_always_what_the_edits_make_of_it(cx: &mut TestAppContext) {
             assert_eq!(part(&e.text), part(&fresh), "round {round}");
         });
     }
+}
+
+#[gpui::test]
+fn a_picture_goes_in_with_the_caret_in_its_brackets(cx: &mut TestAppContext) {
+    let mut page = open(cx, "år one\ntwo");
+    page.put_caret(0, 3);
+    page.press("shift-end");
+    let (at, before) = page
+        .editor
+        .read_with(page.cx, |e, _| (e.selection(), e.text()));
+    assert_eq!(&before[at.clone()], " one");
+    page.editor.update(page.cx, |e, cx| {
+        e.replace(at, "\n![the way", cx);
+        e.insert_pair(" in", "](yapp:1)", cx);
+    });
+    page.settle();
+    assert_eq!(page.text(), "år\n![the way in](yapp:1)\ntwo");
+    assert_eq!(page.caret(), (1, "![the way in".len()));
+    page.editor.update(page.cx, |e, cx| e.insert("!", cx));
+    assert_eq!(page.text(), "år\n![the way in!](yapp:1)\ntwo");
+    page.press("secondary-z secondary-z secondary-z");
+    assert_eq!(page.text(), before);
 }
