@@ -13,7 +13,7 @@ use url::Url;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// (body, edited) of every visible row; empty until the channel is known.
 /// The server ids of `c`'s rows in `ch`, once every row has one (sent and answered).

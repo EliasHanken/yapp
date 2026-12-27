@@ -21,6 +21,7 @@ use crate::people::conversation_name;
 use crate::shell::Shell;
 use crate::stage::RING_FOR;
 use crate::theme::Theme;
+use crate::toasting::UNDER_HEADER;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::steady::Steady;
@@ -334,6 +335,7 @@ impl Shell {
                 .map(|d| in_call_line(&in_call).unwrap_or_else(|| conversation_name(&d.others)));
             div()
                 .id(SharedString::from(format!("ring-{channel}")))
+                .debug_selector(|| "ring-card".into())
                 .role(Role::Dialog)
                 .aria_label(SharedString::from(line.clone()))
                 .w(px(300.0))
@@ -383,15 +385,15 @@ impl Shell {
                         .child(watched(&card.decline, decline)),
                 )
         });
+        // The buttons of something large are in a row of their own under the header.
+        let under_header = match self.watching_large() && !self.picture_alone() {
+            true => UNDER_HEADER,
+            false => 12.0,
+        };
+        let cards = div().flex().flex_col().gap(Theme::space(2)).children(cards);
         Some(
-            div()
-                .absolute()
-                .top(px(t.layout.header_height + 12.0))
+            self.floats_under_bars(t.layout.header_height + under_header, cards)
                 .right(Theme::space(4))
-                .flex()
-                .flex_col()
-                .gap(Theme::space(2))
-                .children(cards)
                 .into_any_element(),
         )
     }

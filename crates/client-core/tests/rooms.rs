@@ -19,7 +19,7 @@ use yapp_protocol::rooms::RoomSettingsDto;
 
 async fn online(c: &ClientHandle) {
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             c.connection() == ConnectionState::Online
         })
         .await
@@ -33,7 +33,7 @@ fn name_of(c: &ClientHandle, channel: ChannelId) -> Option<String> {
 }
 
 async fn sees(c: &ClientHandle, channel: ChannelId, there: bool) {
-    let ok = eventually(Duration::from_secs(5), || async {
+    let ok = eventually(support::PATIENCE, || async {
         name_of(c, channel).is_some() == there
     });
     assert!(ok.await, "{}", if there { "listed" } else { "gone" });
@@ -58,13 +58,17 @@ async fn a_room_comes_and_goes_in_everyones_list(pool: PgPool) {
 
     sees(&alice, room, true).await;
     assert_eq!(alice.my_room(ws), None, "bob's, not alice's");
-    let there = eventually(Duration::from_secs(5), || async {
+    let there = eventually(support::PATIENCE, || async {
         alice.voice_in(room).len() == 1
     });
     assert!(there.await, "who's in it");
 
     bob.rename_room(room, "movie-night").await.unwrap();
     assert_eq!(name_of(&bob, room).as_deref(), Some("movie-night"));
+    let renamed = eventually(support::PATIENCE, || async {
+        name_of(&alice, room).as_deref() == Some("movie-night")
+    });
+    assert!(renamed.await, "for alice too");
     let draft = Timeline::Channel(room);
     alice.save_draft(draft, "coming").await.unwrap();
     let held = yapp_client_core::SendOptions {
@@ -77,7 +81,10 @@ async fn a_room_comes_and_goes_in_everyones_list(pool: PgPool) {
     bob.end_room(room).await.unwrap();
     assert_eq!(bob.my_room(ws), None);
     assert_eq!(name_of(&bob, room), None);
-    assert_eq!(bob.my_voice_channel(), None, "out of it");
+    let out = eventually(support::PATIENCE, || async {
+        bob.my_voice_channel().is_none()
+    });
+    assert!(out.await, "out of it");
     sees(&alice, room, false).await;
     assert!(alice.room(room).is_none());
     assert!(alice.was_room(room), "still known for what it was");
@@ -105,8 +112,20 @@ async fn an_empty_one_leaves_the_list_by_itself(pool: PgPool) {
     let (alice, bob) = (env.client("alice").await, env.client("bob").await);
     online(&alice).await;
     online(&bob).await;
+    // It can't end before the test lets go of this lock.
+    for sql in [
+        "CREATE FUNCTION linger() RETURNS trigger LANGUAGE plpgsql \
+         AS 'BEGIN PERFORM pg_advisory_xact_lock(1); RETURN OLD; END'",
+        "CREATE TRIGGER linger BEFORE DELETE ON channels FOR EACH ROW EXECUTE FUNCTION linger()",
+    ] {
+        sqlx::query(sql).execute(&env.pool).await.unwrap();
+    }
+    let mut held = env.pool.begin().await.unwrap();
+    let lock = sqlx::query("SELECT pg_advisory_xact_lock(1)");
+    lock.execute(&mut *held).await.unwrap();
     let room = bob.start_room(env.s.ws_a, false).await.unwrap();
     sees(&alice, room, true).await;
+    held.commit().await.unwrap();
     sees(&alice, room, false).await;
     sees(&bob, room, false).await;
 }
@@ -127,9 +146,7 @@ async fn admins_set_who_makes_them_and_the_app_follows(pool: PgPool) {
     settings.who = RoomMakers::Moderators;
     let kept: RoomSettingsDto = alice.set_room_settings(ws, settings).await.unwrap();
     assert_eq!(kept, settings);
-    let off = eventually(Duration::from_secs(5), || async {
-        !bob.may_start_rooms(ws)
-    });
+    let off = eventually(support::PATIENCE, || async { !bob.may_start_rooms(ws) });
     assert!(off.await, "the button goes");
     assert!(matches!(
         bob.start_room(ws, false).await,

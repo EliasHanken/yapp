@@ -21,7 +21,9 @@ use crate::person_volume::volume_actions;
 use crate::pop_out::Target;
 use crate::profile_card::Opener;
 use crate::sections::Part;
+use crate::share_volume;
 use crate::shell::Shell;
+use crate::stage::{TileAction, TileId};
 use crate::ui::menu::{Edge, MenuEvent};
 use crate::voice_host::{VoiceAction, voice_actions};
 
@@ -40,8 +42,8 @@ pub(crate) enum MenuPlace {
     ThreadAuthor,
     /// Their tile or face on a call's stage.
     Stage(UserId),
-    /// Their share, while you watch it: its tile on the stage, or its own button enlarged.
-    Share(UserId),
+    /// The line in the side bar that they share a sound (`listen_together.rs`).
+    Listening(UserId),
 }
 
 impl MenuPlace {
@@ -49,10 +51,12 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
+            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
+                Some(Part::Sidebar)
+            }
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
-            MenuPlace::Stage(_) | MenuPlace::Share(_) => Some(Part::Shell),
+            MenuPlace::Stage(_) => Some(Part::Shell),
         }
     }
 }
@@ -230,6 +234,10 @@ impl Shell {
             }
             return;
         }
+        // Where their tile can go opened beside it.
+        if let MenuEvent::Chose(PersonAction::Tile(TileAction::Moves(_))) = event {
+            return;
+        }
         // Set in place: the menu stays, to go on until it sounds right.
         if let MenuEvent::Chose(PersonAction::Volume(volume)) = event
             && let Some(target) = self.person_menu.target()
@@ -262,6 +270,7 @@ impl Shell {
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Call => self.call_person(&user, cx),
+            PersonAction::Tile(tile) => self.tile_does(TileId::Person(user.id), tile, window, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
             PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
@@ -296,6 +305,10 @@ impl Shell {
                 let volume = self.client.person_volume(user.id).muted(mute);
                 self.client.set_person_volume(user.id, volume);
             }
+            PersonAction::Listen(on) => self.hear_sound_of(user.id, on, cx),
+            PersonAction::AnotherSound => self.open_sound_picker(window, cx),
+            PersonAction::StopSound => self.stop_only_sound(cx),
+            PersonAction::QuieterShares(on) => self.client.set_quieter_shares(on),
             // Handled above.
             PersonAction::Volume(_) | PersonAction::ShareVolume(_) => {}
             PersonAction::SetRole(_)
@@ -387,7 +400,9 @@ impl Shell {
                 root.is_none_or(|root| root.deleted)
             }
             Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
-            Some(MenuPlace::Share(user)) => !self.client.watched_shares().contains(&user),
+            Some(MenuPlace::Listening(user)) => {
+                !self.sharers().iter().any(|sharer| sharer.user == user)
+            }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -506,12 +521,36 @@ impl Shell {
         if let Some(aside) = self.aside_action(user.id) {
             actions = with_aside(actions, aside);
         }
-        if self.client.watched_shares().contains(&user.id) {
-            let volume = self.client.share_volume(user.id);
-            actions.push(PersonAction::ShareVolume(volume));
+        let volume = self.client.share_volume(user.id);
+        let quieter = self.client.quieter_shares();
+        let watched = self.client.watched_shares().contains(&user.id);
+        let sharer = self.sharers().into_iter().find(|s| s.user == user.id);
+        match sharer {
+            Some(sharer) => {
+                let hears = sharer.heard || watched;
+                actions.push(PersonAction::Listen(!sharer.heard));
+                if hears {
+                    actions.extend(share_volume::actions(volume, quieter));
+                }
+            }
+            None if watched => actions.extend(share_volume::actions(volume, quieter)),
+            None => {}
+        }
+        if user.id == me && self.shares_only_sound() {
+            actions.extend([PersonAction::AnotherSound, PersonAction::StopSound]);
         }
         actions.extend(self.sounds_action(user.id));
-        actions.extend(self.pop_out_actions(user.id));
+        let pop_out = self.pop_out_actions(user.id).iter().copied();
+        match place {
+            // Opened from the tile itself, what can be done with that comes first.
+            MenuPlace::Stage(_) => {
+                let tile = self.brings(TileId::Person(user.id));
+                let rows = tile.into_iter().flat_map(|tile| tile.rows()).flatten();
+                let tile = rows.map(PersonAction::Tile).chain(pop_out);
+                actions.splice(0..0, tile);
+            }
+            _ => actions.extend(pop_out),
+        }
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);
@@ -530,6 +569,9 @@ impl Shell {
             rooms: rooms.unwrap_or_default(),
         };
         let mut menu = person_menu(user, &actions, &places);
+        if let Some(line) = self.heard_by(user.id).map(|by| by.words(None)) {
+            menu = menu.separator().note(line, self.theme.colors.muted);
+        }
         // The number behind the sign on their tile.
         if let Some(line) = self.connection_line(target) {
             menu = menu.separator().note(line, self.theme.colors.muted);

@@ -76,21 +76,18 @@ impl ThreadReturn {
 
     /// Where focus goes as the thread closes, given where the channel draws the
     /// root's summary (`summary_at`), and whether the channel follows its newest
-    /// message. A summary on screen takes focus as it is; one off screen is scrolled to,
-    /// unless the channel is following its newest messages, which it would stop doing
-    /// (and you'd be taken back to an old message): then the composer.
+    /// message. There you type on: the composer has it, also with the summary on screen,
+    /// where letters would go nowhere, Space open the thread again, and new messages push
+    /// it out. Further up you're reading: the summary takes focus, as it is or scrolled to.
     pub(crate) fn on_close(
         &self,
         summary_at: impl FnOnce(i64) -> Option<SummaryAt>,
         following_tail: bool,
     ) -> AfterClose {
         match self.root.and_then(summary_at) {
-            Some(SummaryAt {
-                on_screen: true, ..
-            }) => AfterClose::Summary { reveal: None },
-            Some(SummaryAt { ix, .. }) if !following_tail => {
-                AfterClose::Summary { reveal: Some(ix) }
-            }
+            Some(at) if !following_tail => AfterClose::Summary {
+                reveal: (!at.on_screen).then_some(at.ix),
+            },
             _ => AfterClose::Composer,
         }
     }
@@ -111,8 +108,8 @@ pub(crate) enum AfterClose {
     /// The summary under the root, first scrolled to this row if it's off screen.
     Summary { reveal: Option<usize> },
     /// The channel's composer: the root's summary isn't drawn in the channel (it's not
-    /// held, has no replies left or is folded, its author blocked), or reaching it would
-    /// stop the channel following its newest messages.
+    /// held, has no replies left or is folded, its author blocked), or the channel is
+    /// at its newest message, where you type on.
     Composer,
 }
 
@@ -151,14 +148,13 @@ impl ThreadPanel {
 
 impl Shell {
     /// How wide the open thread is beside the chat, if there's room for both.
-    pub(crate) fn thread_beside_the_chat(&self, window: &Window) -> Option<f32> {
-        beside_the_chat(self.room_beside_the_sidebar(window))
+    pub(crate) fn thread_beside_the_chat(&self) -> Option<f32> {
+        beside_the_chat(self.room_beside_the_sidebar())
     }
 
-    /// Whether the open thread is in the chat's place, by the room there was at the last
-    /// draw.
+    /// Whether the open thread is in the chat's place.
     pub(crate) fn thread_covers_the_chat(&self) -> bool {
-        self.thread.is_some() && !self.watching_large() && !self.room_for_both
+        self.thread.is_some() && !self.call_fills() && self.thread_beside_the_chat().is_none()
     }
 
     /// Open the thread under `root` (a message in the open channel) with the replies
@@ -173,6 +169,7 @@ impl Shell {
             return;
         };
         self.leave_panel(cx);
+        self.end_picture_alone();
         if self
             .thread
             .as_ref()
@@ -286,6 +283,7 @@ impl Shell {
                 ));
         }
         self.restore_thread_draft(cx);
+        self.return_to_edit(timeline, cx);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
         // Opening it reads what's held; what the fetch brings is read as it arrives.
@@ -314,7 +312,7 @@ impl Shell {
             && row.thread_root.is_none()
         {
             self.open_thread(&row, window, cx);
-            self.reveal_reply(reply);
+            self.reveal_reply(reply, cx);
             return;
         }
         let client = self.client.clone();
@@ -331,7 +329,7 @@ impl Shell {
                 match (s.client.message(root), result) {
                     (Ok(Some(row)), _) => {
                         s.open_thread(&row, window, cx);
-                        s.reveal_reply(reply);
+                        s.reveal_reply(reply, cx);
                     }
                     (_, Ok(Err(e))) => s.show_failure(Some("Couldn't open the thread"), &e, cx),
                     _ => s.show_problem("Couldn't open the thread."),
@@ -343,7 +341,7 @@ impl Shell {
     }
 
     /// Show the open thread's `reply`: now if it's held here, else once it's fetched.
-    fn reveal_reply(&mut self, reply: Reply) {
+    fn reveal_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let row = self.held_row(reply);
         // The root is above the replies, not one of them (#230).
         let Some(panel) = self
@@ -355,7 +353,7 @@ impl Shell {
         };
         let held = row.filter(|&id| matches!(panel.list.view.position_of(id), Ok(Some(_))));
         match held {
-            Some(local_id) => self.reveal_row(local_id),
+            Some(local_id) => self.reveal_row(local_id, cx),
             None => panel.reveal = Some(reply),
         }
     }
@@ -368,7 +366,8 @@ impl Shell {
         }
     }
 
-    /// Close the thread; the caret goes back to the channel's composer.
+    /// Close the thread; the keys go back to its summary, or at the newest message to the
+    /// channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
@@ -401,7 +400,7 @@ impl Shell {
     }
 
     /// Close the thread, if one is open: keep its draft (what's typed, its files and
-    /// quote), drop an edit of one of its replies, and stop keeping it caught up.
+    /// quote) and an edit of one of its replies, and stop keeping it caught up.
     pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
         if self.thread.is_none() {
             return;
@@ -433,7 +432,7 @@ impl Shell {
             .as_ref()
             .is_some_and(|e| e.pane == ComposeTarget::Thread)
         {
-            self.editing = None;
+            self.leave_edit(cx);
         }
         // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
         // take clicks and Escape.
@@ -476,7 +475,7 @@ impl Shell {
                 let reveal = panel.reveal.take();
                 this.refresh_thread_list();
                 if let Some(local_id) = reveal.and_then(|r| this.held_row(r)) {
-                    this.reveal_row(local_id);
+                    this.reveal_row(local_id, cx);
                 }
                 cx.notify();
             });
@@ -849,18 +848,17 @@ mod tests {
             AfterClose::Composer,
             "not drawn"
         );
-        // #243 review: on screen, nothing scrolls, so a channel following its newest
-        // messages keeps following.
-        for following in [true, false] {
+        assert_eq!(
+            back.on_close(|_| at(5, true), false),
+            AfterClose::Summary { reveal: None },
+            "on screen, nothing scrolls"
+        );
+        for on_screen in [true, false] {
             assert_eq!(
-                back.on_close(|_| at(5, true), following),
-                AfterClose::Summary { reveal: None }
+                back.on_close(|_| at(5, on_screen), true),
+                AfterClose::Composer,
+                "at the newest message you type on"
             );
         }
-        assert_eq!(
-            back.on_close(|_| at(5, false), true),
-            AfterClose::Composer,
-            "not yanked away from new messages to an old one"
-        );
     }
 }

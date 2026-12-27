@@ -55,17 +55,23 @@ pub(crate) struct Has {
     pub camera: bool,
     pub screen: bool,
     pub terminal: Terminal,
-    /// Two or more of camera, screen and terminal are on, so one row stops them all.
+    /// Two or more of camera, screen, terminal and a shared sound are on, so one row stops them all.
     pub several: bool,
     /// There are microphones and speakers to choose between, and cameras.
     pub devices: bool,
     pub cameras: bool,
     /// The call has sounds to play.
     pub sounds: bool,
+    /// Only the sound of a program may be shared here.
+    pub only_sound: bool,
     /// There's a game to play.
     pub games: bool,
     /// The call can be folded away.
     pub folds: bool,
+    /// The chat can go under the call, beside it or away.
+    pub chat: bool,
+    /// You arranged the tiles, so they can be put back.
+    pub arranged: bool,
 }
 
 /// What waits in More.
@@ -76,8 +82,12 @@ pub(crate) enum Waiting {
     Sounds,
     Games,
     Terminal,
+    OnlySound,
     StopEverything,
     Fold,
+    Tidy,
+    /// Where the chat goes.
+    ChatPlaces,
     /// The choices of a button, beside its name.
     Microphones,
     Speakers,
@@ -88,7 +98,7 @@ impl Waiting {
     pub fn is_choices(self) -> bool {
         matches!(
             self,
-            Waiting::Microphones | Waiting::Speakers | Waiting::Cameras
+            Waiting::ChatPlaces | Waiting::Microphones | Waiting::Speakers | Waiting::Cameras
         )
     }
 }
@@ -99,8 +109,11 @@ pub(crate) struct Layout {
     pub running: Vec<Button>,
     pub middle: Vec<Button>,
     pub more: Vec<Waiting>,
-    /// Fold, at the far right.
+    /// Where the chat is, and fold, at the far right.
+    pub chat: bool,
     pub fold: bool,
+    /// And before those, once there's something to tidy.
+    pub tidy: bool,
 }
 
 impl Layout {
@@ -119,8 +132,11 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
         (has.sounds, Waiting::Sounds),
         (has.games, Waiting::Games),
         (has.terminal == Terminal::AtRest, Waiting::Terminal),
+        (has.only_sound, Waiting::OnlySound),
         (has.several, Waiting::StopEverything),
         (has.folds && crowded, Waiting::Fold),
+        (has.arranged && room != Room::Words, Waiting::Tidy),
+        (has.chat && room == Room::Narrow, Waiting::ChatPlaces),
         (has.devices, Waiting::Microphones),
         (has.devices, Waiting::Speakers),
         (has.cameras, Waiting::Cameras),
@@ -144,7 +160,9 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
             .filter_map(|(there, button)| there.then_some(button))
             .collect(),
         more,
+        chat: has.chat && room != Room::Narrow,
         fold: has.folds && !crowded,
+        tidy: has.arranged && room == Room::Words,
     }
 }
 
@@ -158,7 +176,7 @@ mod tests {
     fn all() -> impl Iterator<Item = Has> {
         let terminals = [Terminal::NotHere, Terminal::AtRest, Terminal::Runs];
         terminals.into_iter().flat_map(|terminal| {
-            (0..512).map(move |bits| Has {
+            (0..4096).map(move |bits| Has {
                 deafened: bits & 1 != 0,
                 camera: bits & 2 != 0,
                 screen: bits & 4 != 0,
@@ -168,6 +186,9 @@ mod tests {
                 cameras: bits & 64 != 0,
                 sounds: bits & 128 != 0,
                 games: bits & 256 != 0,
+                chat: bits & 512 != 0,
+                arranged: bits & 1024 != 0,
+                only_sound: bits & 2048 != 0,
                 terminal,
             })
         })
@@ -183,6 +204,7 @@ mod tests {
             cameras: true,
             sounds: true,
             games: true,
+            only_sound: true,
             ..Has::default()
         };
         for room in [Room::Words, Room::Icons] {
@@ -204,6 +226,7 @@ mod tests {
                     Waiting::Sounds,
                     Waiting::Games,
                     Waiting::Terminal,
+                    Waiting::OnlySound,
                     Waiting::Microphones,
                     Waiting::Speakers,
                     Waiting::Cameras
@@ -227,6 +250,11 @@ mod tests {
                 assert_eq!(bar.middle.contains(&Button::Camera), has.camera);
                 assert_eq!(bar.middle.contains(&Button::Screen), has.screen);
                 assert_eq!(bar.fold != bar.more.contains(&Waiting::Fold), has.folds);
+                assert_eq!(
+                    bar.chat != bar.more.contains(&Waiting::ChatPlaces),
+                    has.chat
+                );
+                assert_eq!(bar.tidy != bar.more.contains(&Waiting::Tidy), has.arranged);
                 // In one place, whatever it is.
                 let twice = bar.more.contains(&Waiting::Headphones)
                     == bar.middle.contains(&Button::Headphones);

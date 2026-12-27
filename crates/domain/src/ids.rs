@@ -131,6 +131,10 @@ id_type!(
     GameId
 );
 id_type!(
+    /// One table of people at the same game in a channel, for as long as somebody sits there.
+    GameTableId
+);
+id_type!(
     /// An app registered on an instance (ADR-0016). Not its manifest's id.
     AppId
 );

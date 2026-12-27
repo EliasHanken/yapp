@@ -21,6 +21,7 @@ use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_micro
 use crate::call_menu::CallMenu;
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
+use crate::only_sound;
 use crate::share::{ShareAction, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
@@ -44,7 +45,7 @@ actions!(
         ToggleCamera,
         /// ⌘⇧S: share your screen in a call, or stop.
         ToggleShare,
-        /// ⌘.: stop your camera, screen and terminal at once.
+        /// ⌘.: stop your camera, screen, terminal and shared sound at once.
         StopEverything
     ]
 );
@@ -160,7 +161,7 @@ impl Shell {
 
     /// Whether another dialog than `wanted` is open, which a key meant for the call must
     /// not take away with what you wrote in it; says so.
-    fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
         let busy = self.has_modal() && !self.modal_is(wanted);
         if busy {
             self.show_toast("Close what's open first, then try again.", None, cx);
@@ -168,18 +169,19 @@ impl Shell {
         busy
     }
 
-    /// What people get from you besides your voice: your camera, screen and terminal, each
-    /// on or on its way.
-    pub(crate) fn sending(&self) -> [bool; 3] {
+    /// What people get from you besides your voice: your camera, screen, terminal and a
+    /// program's sound, each on or on its way.
+    pub(crate) fn sending(&self) -> [bool; 4] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
         let screen = self.client.screen_share().target().is_some();
-        [camera, screen, self.terminal_runs()]
+        let sound = self.shares_only_sound();
+        [camera, screen, self.terminal_runs(), sound]
     }
 
-    /// Stop your camera, screen and terminal at once. You stay in the call, and heard or
+    /// Stop your camera, screen, terminal and shared sound at once. You stay in the call, and heard or
     /// muted as you were.
     pub(crate) fn stop_everything(&mut self, cx: &mut Context<Self>) {
-        let [camera, screen, terminal] = self.sending();
+        let [camera, screen, terminal, sound] = self.sending();
         if camera {
             self.stop_camera(cx);
         }
@@ -188,6 +190,9 @@ impl Shell {
         }
         if terminal {
             self.client.stop_terminal();
+        }
+        if sound {
+            self.stop_only_sound(cx);
         }
         cx.notify();
     }
@@ -406,8 +411,11 @@ impl Shell {
             devices: self.client.has_audio_devices(),
             cameras: self.camera_offered(),
             sounds: self.client.call_sounds().is_some(),
+            only_sound: only_sound::offered(&self.client),
             games: crate::games::offered(&self.client, cx),
             folds: !empty,
+            chat: true,
+            arranged: self.stage_look.is_arranged(),
         };
         let layout = layout(has, room);
         self.call_bar.menu.fits(&layout.buttons());
@@ -460,7 +468,22 @@ impl Shell {
                         leave_button(room, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
                     )
-                    .children(layout.fold.then(|| self.render_fold(channel, cx).ml_auto())),
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(close))
+                            .children(layout.tidy.then(|| {
+                                IconButton::new("tidy", Icon::Tidy, "Tidy the tiles")
+                                    .ring_outside()
+                                    .build(&t)
+                                    .debug_selector(|| "tidy".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.tidy_tiles(cx)))
+                            }))
+                            .children(layout.chat.then(|| self.render_chat_place(cx)))
+                            .children(layout.fold.then(|| self.render_fold(channel, cx))),
+                    ),
             );
         Toolbar::row(row, |this: &mut Self| &mut this.call_bar.keys, cx).into_any_element()
     }
@@ -496,7 +519,13 @@ impl Shell {
 
     /// More, which opens what waits in it. The call's sounds, chosen there, open in its place.
     fn render_bar_more(&self, waiting: &[Waiting], cx: &mut Context<Self>) -> AnyElement {
-        let button = IconButton::new("stage-more", Icon::More, "More")
+        let holds_chat = waiting.contains(&Waiting::ChatPlaces);
+        let unread = self.unread_while_away().filter(|_| holds_chat);
+        let words = match unread {
+            Some(n) => format!("More, the chat is away, {n} unread").into(),
+            None => SharedString::from("More"),
+        };
+        let button = IconButton::new("stage-more", Icon::More, words)
             .look(Look::open(
                 self.call_bar.menu.open_for() == Some(Button::More),
             ))
@@ -510,6 +539,7 @@ impl Shell {
             .relative()
             .flex_none()
             .child(self.call_bar.keys.button(Button::More, button))
+            .children(unread.and_then(|_| self.render_unread_dot()))
             .children(self.render_call_menu(Button::More, waiting, cx))
             .children(self.render_sound_panel(cx))
             .into_any_element()

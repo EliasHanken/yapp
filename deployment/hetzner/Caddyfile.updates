@@ -10,5 +10,6 @@
 	# A manifest must be fetched fresh each time; downloads are named by version.
 	header /stable/* Cache-Control "no-cache"
 	header /beta/* Cache-Control "no-cache"
+	header /games/* Cache-Control "no-cache"
 	file_server
 }

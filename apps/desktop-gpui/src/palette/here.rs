@@ -29,6 +29,12 @@ pub struct Here {
     pub sharing: bool,
     /// A terminal of yours could be shared in your call from this app.
     pub terminal: bool,
+    /// The sound of a program may be shared alone in your call, and one of yours is.
+    pub only_sound: bool,
+    pub sharing_only_sound: bool,
+    /// Someone else shares one you don't hear now, and you hear one.
+    pub more_to_hear: bool,
+    pub listening: bool,
     /// The server has a game, and this app a window for it.
     pub games: bool,
     /// You may add a bot's panel to the open channel.
@@ -88,6 +94,10 @@ impl Shell {
             ),
             sharing: share == Some(ShareAction::Stop),
             terminal: crate::terminal_start::offered(client, cx),
+            only_sound: crate::only_sound::offered(client) && self.call_is_connected(),
+            sharing_only_sound: self.shares_only_sound(),
+            more_to_hear: self.sharers().iter().any(|sharer| !sharer.heard),
+            listening: self.sharers().iter().any(|sharer| sharer.heard),
             games: crate::games::offered(client, cx),
             panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),

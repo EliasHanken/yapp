@@ -159,6 +159,7 @@ impl LiveKitCall {
             share_witness,
         } = engine;
         voices.set_on(controls.even_voices);
+        voices.quieter().set_on(controls.quieter_shares);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let gate = Gate::default();
@@ -276,9 +277,10 @@ impl LiveKitCall {
 
         let room = Arc::new(room);
         voices.enter(&room.name());
+        voices.quieter().start_afresh();
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
-        let share_sounds = ShareSounds::new(controls.deafened, share_ear);
+        let share_sounds = ShareSounds::new(controls.deafened, voices.quieter().clone(), share_ear);
         #[cfg(test)]
         let share_sounds = share_sounds.witnessed_by(share_witness);
         let share_sounds = Arc::new(share_sounds);
@@ -440,6 +442,7 @@ impl Call for LiveKitCall {
         self.direct.send(controls.send);
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
+        self.voices.quieter().set_on(controls.quieter_shares);
         self.own_volumes.deafen(&self.room, controls.deafened);
         self.direct.deafen(controls.deafened);
         self.share_sounds.deafen(&self.room, controls.deafened);
@@ -569,6 +572,18 @@ impl Call for LiveKitCall {
 
     fn share_sound(&self, on: bool) {
         self.sharer.share_sound(self.room.clone(), on);
+    }
+
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        self.share_sounds.listen(&self.room, to);
+    }
+
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(self.sharer.share_program(self.room.clone(), id))
+    }
+
+    fn stop_only_sound(&self) {
+        self.sharer.sent.sound.stop_program(self.room.clone());
     }
 
     fn hold_back(&self, held: bool) {
@@ -1000,7 +1015,7 @@ async fn follow(
                 if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
                     // The share is over, and its sound with it: not once more until that's
                     // been dealt with.
-                    share_sound.fall_silent();
+                    share_sound.offer(None);
                 }
                 for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");

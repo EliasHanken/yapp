@@ -438,7 +438,7 @@ impl Shell {
             Ok(file) => {
                 let from = on.position();
                 on.source = Some(Arc::new(Source::new(file)));
-                if self.video_in_sight(window, cx) {
+                if self.video_in_sight(window) {
                     self.start_video(from, false, cx);
                 } else {
                     self.pause_video(cx);
@@ -558,15 +558,15 @@ impl Shell {
     pub(crate) fn mind_video_sight(&mut self, window: &Window, cx: &mut Context<Self>) {
         let plays =
             matches!(&self.video_player.on, Some(on) if matches!(on.state, State::Playing(_)));
-        if plays && !self.video_in_sight(window, cx) {
+        if plays && !self.video_in_sight(window) {
             self.pause_video(cx);
         }
     }
 
-    fn video_in_sight(&self, window: &Window, cx: &gpui::App) -> bool {
+    fn video_in_sight(&self, window: &Window) -> bool {
         self.video_player.on.as_ref().is_some_and(|on| {
             let covered = match on.seen.pane {
-                ComposeTarget::Channel => self.channel_covered(cx),
+                ComposeTarget::Channel => self.channel_covered(),
                 ComposeTarget::Thread => {
                     self.thread.is_none() || self.page_open() || self.window_covered()
                 }

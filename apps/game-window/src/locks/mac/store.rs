@@ -60,6 +60,7 @@ impl Store {
                 folder: kept::Folder {
                     path: folder,
                     besides: &[],
+                    remains: &[],
                 },
             })
         }

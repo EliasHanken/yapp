@@ -310,7 +310,7 @@ impl Shell {
             .find(|d| matches!(d.others.as_slice(), [one] if one.id == user))
             .map(|d| d.id);
         match existing {
-            Some(channel) => self.select_channel(channel, cx),
+            Some(channel) => self.go_and_read(channel, cx),
             None => self.open_conversation_with(user, cx),
         }
     }

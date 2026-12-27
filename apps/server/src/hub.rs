@@ -13,14 +13,16 @@
 //! And it knows who is in which voice channel ([`voice`]), which calls in
 //! conversations ring whom ([`calls`]), and between which two devices a one-to-one
 //! call's signals travel ([`direct`]). And who sits at a game in which channel
-//! ([`game_seats`]).
+//! ([`game_seats`]), and at which table ([`game_tables`]).
 
 mod asides;
 mod blocks;
 mod calls;
+mod company;
 mod direct;
 mod friends;
 mod game_seats;
+mod game_tables;
 mod moves;
 mod rooms;
 mod some;
@@ -52,7 +54,9 @@ pub type EncodedFrame = Utf8Bytes;
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
-pub use game_seats::{GameSeatRefused, HeldGameSeat};
+pub use company::{CompanyRefused, OnlySound};
+pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
@@ -162,6 +166,8 @@ struct Conn {
     soundboard: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
+    /// Negotiated `voice.company.v1`: says whose share it watches, and is told who does.
+    company: bool,
     /// Negotiated `voice.aside.v1`: plays what is said aside to it, and nothing that isn't.
     asides: bool,
 }
@@ -276,6 +282,7 @@ pub struct Registration {
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
     pub wants_terminals: bool,
+    pub wants_company: bool,
     pub wants_asides: bool,
     pub wants_passkeys: bool,
     pub wants_events: bool,
@@ -328,6 +335,9 @@ struct ConnEntry {
     session: SessionId,
     channels: Vec<ChannelId>,
     kill: KillSwitch,
+    /// It was told who shares what in voice, or never will be: before that its app may still
+    /// receive a share that ended while it was away.
+    knows_voice: bool,
     /// Held so the connection's queue stays open even with no channel subscriptions.
     _tx: mpsc::Sender<EncodedFrame>,
 }
@@ -506,8 +516,8 @@ pub struct Hub {
     next_rights_turn: AtomicU64,
     /// See [`Hub::terminal_turn`].
     next_terminal_turn: AtomicU64,
-    /// See [`Hub::aside_turn`].
-    next_aside_turn: AtomicU64,
+    /// See [`Hub::request_turn`].
+    next_turn_of_requests: AtomicU64,
     /// See [`Hub::game_turn`].
     next_game_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
@@ -526,7 +536,7 @@ impl Hub {
             inner: RwLock::new(Inner::default()),
             next_rights_turn: AtomicU64::new(1),
             next_terminal_turn: AtomicU64::new(1),
-            next_aside_turn: AtomicU64::new(1),
+            next_turn_of_requests: AtomicU64::new(1),
             next_game_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
@@ -576,6 +586,7 @@ impl Hub {
             wants_voice_host,
             wants_soundboard,
             wants_terminals,
+            wants_company,
             wants_asides,
             wants_passkeys,
             wants_events,
@@ -607,6 +618,7 @@ impl Hub {
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
             terminals: wants_terminals,
+            company: wants_company,
             asides: wants_asides,
             passkeys: wants_passkeys,
             events: wants_events,
@@ -643,7 +655,7 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
-        inner.voice_reconnected(user, session, self.aside_turn(), &mut out);
+        inner.voice_reconnected(user, session, self.request_turn(), &mut out);
         if wants_games_together {
             inner.game_device_back(user, session);
         }
@@ -654,12 +666,29 @@ impl Hub {
                 session,
                 channels,
                 kill,
+                knows_voice: !wants_voice,
                 _tx: tx,
             },
         );
         // Someone's device may be back with an app that doesn't know side talk.
         inner.hold_asides(&mut out);
+        // Nor one that says what it watches; and what it shared went with the connection.
+        inner.hold_audiences(&mut out);
         drop(inner);
+        self.finish_voice(out);
+    }
+
+    /// `conn` was sent who is in voice and who shares.
+    pub fn knows_voice(&self, conn: ConnId) {
+        let mut out = voice::Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(entry) = inner.conns.get_mut(&conn) else {
+                return;
+            };
+            entry.knows_voice = true;
+            inner.hold_audiences(&mut out);
+        }
         self.finish_voice(out);
     }
 

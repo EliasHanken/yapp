@@ -78,7 +78,13 @@ impl Render for Tooltip {
             .font_weight(FontWeight::MEDIUM)
             .text_color(c.toast_text)
             .shadow_md()
-            .child(div().min_w_0().max_w(px(WIDEST)).child(self.text.clone()))
+            .child(
+                div()
+                    .debug_selector(|| format!("tooltip: {}", self.text))
+                    .min_w_0()
+                    .max_w(px(WIDEST))
+                    .child(self.text.clone()),
+            )
             .children(self.keys.clone().map(|keys| keys_hint(keys, &t)))
     }
 }

@@ -20,7 +20,7 @@ use yapp_protocol::http::{
     AttachmentDto, ChannelDto, ImageInfo, MessageDto, ThreadDto, UserDto, WorkspaceDto,
 };
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[

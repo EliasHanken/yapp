@@ -267,7 +267,8 @@ pub enum ClientEvent {
         workspace_id: WorkspaceId,
     },
     /// Someone joined or left a voice channel you can see, changed their mute or
-    /// deafen, or started or stopped sharing; or you did; or we lost track (offline).
+    /// deafen, or started or stopped sharing or watching a share; or you did; or we lost
+    /// track (offline).
     VoiceChanged,
     /// `by` disconnected you from the voice room `channel_id` (`voice.host.v1`). You may
     /// join again.
@@ -305,6 +306,9 @@ pub enum ClientEvent {
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,
+    /// Your choice to have shares get quieter while people talk changed (see
+    /// [`ClientHandle::quieter_shares`]).
+    QuieterSharesChanged,
     /// How loud someone is for you changed, or whether you've muted them for yourself
     /// (see [`ClientHandle::person_volume`]).
     PersonVolumesChanged,

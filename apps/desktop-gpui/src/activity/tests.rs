@@ -318,7 +318,7 @@ fn steps_stop_at_either_end() {
 }
 
 fn said(row: &InboxRow) -> String {
-    Words::of(row).spoken(false, None)
+    Words::of(row, OffsetDateTime::now_utc()).spoken(false, None)
 }
 
 #[test]
@@ -420,7 +420,10 @@ fn news_of_an_event_has_its_time_and_nobodys_face() {
             "Board games moved to {when} in # design, Acme. Open it to say whether you’re still coming"
         )
     );
-    assert_eq!(Words::of(&moved).face, Face::Icon(Icon::Calendar));
+    assert_eq!(
+        Words::of(&moved, OffsetDateTime::now_utc()).face,
+        Face::Icon(Icon::Calendar)
+    );
     let off = said(&news(InboxKind::EventCancelled, "Board games", false));
     assert_eq!(
         off,
@@ -479,7 +482,8 @@ fn an_event_without_a_name_is_still_told_of() {
 #[test]
 fn a_screen_reader_hears_whether_its_new_and_when() {
     assert_eq!(
-        Words::of(&mention("Mira", "hey")).spoken(true, Some("5 minutes ago")),
+        Words::of(&mention("Mira", "hey"), OffsetDateTime::now_utc())
+            .spoken(true, Some("5 minutes ago")),
         "New: Mira mentioned you in # design, Acme, 5 minutes ago. hey"
     );
 }

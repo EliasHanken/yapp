@@ -20,7 +20,7 @@ use crate::app::AppState;
 use crate::authz;
 use crate::blocks;
 use crate::error::AppError;
-use crate::hub::{GameSeatRefused, HeldGameSeat};
+use crate::hub::{GameSeatRefused, HeldGameSeat, WantedTable};
 use crate::peace::Gate;
 
 /// How long a seat is held after its device's last connection drops.
@@ -35,13 +35,20 @@ pub async fn sit(
     session: SessionId,
     turn: u64,
     req: TakeGameSeatRequest,
+    knows_tables: bool,
 ) -> Result<GameSeatDto, AppError> {
+    let wanted = match knows_tables {
+        true => WantedTable::One(req.table),
+        false => WantedTable::None,
+    };
     state.limit(RateLimitKind::Games, user)?;
     let channel = req.channel_id;
     let mut conn = state.pool.acquire().await?;
     ensure_may_sit(&mut conn, user, channel).await?;
     let game = game(&mut conn, req.game_id).await?;
-    let seat = (state.hub.sit_at_game(user, session, channel, game, turn)).map_err(refused)?;
+    let hub = &state.hub;
+    let seat = hub.sit_at_table(user, session, channel, game, turn, wanted);
+    let seat = seat.map_err(refused)?;
     // What they may do can have changed since it was read, with the recheck that follows a
     // change done before there was a seat to end.
     if let Err(e) = ensure_may_sit(&mut conn, user, channel).await {
@@ -244,6 +251,8 @@ fn refused(why: GameSeatRefused) -> AppError {
         GameSeatRefused::Overtaken => {
             AppError::InvalidRequest("you got up, or sat down again, since asking for this".into())
         }
+        GameSeatRefused::NoSuchTable => AppError::NotFound,
+        GameSeatRefused::TableFull => AppError::Conflict("as many sit at this table as can"),
         GameSeatRefused::Full => AppError::Conflict("as many play in this channel as can"),
     }
 }

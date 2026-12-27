@@ -9,6 +9,7 @@ use gpui::{
 use super::Target;
 use crate::icons::Icon;
 use crate::shell::Shell;
+use crate::stage::{TileAction, TileId, item as tile_item};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// What a popped-out tile's menus call its way back, and the way to it.
@@ -19,6 +20,8 @@ pub(crate) const GO_TO: (Icon, &str) = (Icon::OpenExternally, "Go to its window"
 enum Action {
     PutBack,
     GoTo,
+    /// Its place is a tile as the others.
+    Tile(TileAction),
 }
 
 impl Shell {
@@ -58,17 +61,34 @@ impl Shell {
         menu.target().filter(|on| **on == target)?;
         let item =
             |action, (glyph, label): (Icon, &'static str)| MenuItem::new(action, label).icon(glyph);
+        let id = match target {
+            Target::Person(user) => TileId::Person(user),
+            Target::Share(user) => TileId::Share(user),
+        };
+        let rows = Menu::new("popped-out-menu", title.to_owned())
+            .item(item(Action::PutBack, PUT_BACK))
+            .item(item(Action::GoTo, GO_TO));
+        let tile = self.arranges(id).into_iter();
         menu.render(
-            Menu::new("popped-out-menu", title.to_owned())
-                .item(item(Action::PutBack, PUT_BACK))
-                .item(item(Action::GoTo, GO_TO)),
+            tile.fold(rows, |rows, action| {
+                rows.item(tile_item(action, Action::Tile))
+            }),
             |this: &mut Self| &mut this.pop_outs.place_menu,
             move |this, event, window, cx| {
                 cx.notify();
+                // Where it can go opened beside it, or was only passed.
+                if let MenuEvent::Opened(_) | MenuEvent::Chose(Action::Tile(TileAction::Moves(_))) =
+                    event
+                {
+                    return;
+                }
                 this.pop_outs.place_menu.close(window, cx);
                 match event {
                     MenuEvent::Chose(Action::PutBack) => this.put_tile_back(target, cx),
                     MenuEvent::Chose(Action::GoTo) => this.go_to_tile(target, cx),
+                    MenuEvent::Chose(Action::Tile(action)) => {
+                        this.tile_does(id, action, window, cx)
+                    }
                     _ => {}
                 }
             },
@@ -80,7 +100,7 @@ impl Shell {
     /// Before each draw: the menu closes once its tile is back, or the stage out of view.
     pub(crate) fn settle_place_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = self.pop_outs.place_menu.target().copied();
-        if on.is_some_and(|target| !self.popped_out(target) || !self.call_stage_in_view()) {
+        if on.is_some_and(|target| !self.popped_out(target) || !self.call_tiles_in_view()) {
             self.pop_outs.place_menu.dismiss();
         }
         self.pop_outs.place_menu.settle(window, cx);

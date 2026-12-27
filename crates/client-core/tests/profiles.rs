@@ -11,7 +11,7 @@ use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, ProfileImage};
 use yapp_protocol::http::UserDto;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[

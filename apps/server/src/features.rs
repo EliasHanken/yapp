@@ -9,10 +9,10 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
-    FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION,
-    ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS,
-    TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_PING, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO,
-    header_names,
+    FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_TABLE, GAMES_TOGETHER, INBOX, LINES_LIVE,
+    MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL,
+    THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING,
+    VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -66,12 +66,18 @@ pub struct ClientFeatures {
     pub games: bool,
     /// `games.together.v1`: it shows who plays in a channel, and may sit down there.
     pub games_together: bool,
+    /// `games.table.v1`: it sits at a table, and is told of the others'.
+    pub games_table: bool,
     /// `lines.live.v1`: it follows the live lines of panels.
     pub live_lines: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
     pub terminals: bool,
     /// `voice.aside.v1`: it may talk aside to people in a call, and be talked to.
     pub asides: bool,
+    /// `voice.company.v1`: it says whose screen share it watches in a call.
+    pub company: bool,
+    /// `voice.listen.v1`: it may share only sound in a call, and listen to it.
+    pub listening: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
     pub passkeys: bool,
     /// `roles.v1`: it knows custom roles, and goes by where someone stands.
@@ -118,9 +124,12 @@ impl ClientFeatures {
             soundboard: named(SOUNDBOARD),
             games: named(GAMES),
             games_together: named(GAMES_TOGETHER),
+            games_table: named(GAMES_TABLE),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),
+            company: named(VOICE_COMPANY),
+            listening: named(VOICE_LISTEN),
             passkeys: named(PASSKEYS),
             roles: named(ROLES),
             events: named(EVENTS),

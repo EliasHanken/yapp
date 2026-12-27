@@ -8,8 +8,6 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use std::time::Duration;
-
 use sqlx::PgPool;
 use support::{Env, PW, eventually, server_config};
 use yapp_client_core::ai_tokens::config_name;
@@ -22,7 +20,7 @@ use yapp_server::two_factor::totp;
 
 async fn online(c: &ClientHandle) {
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             c.connection() == ConnectionState::Online
         })
         .await

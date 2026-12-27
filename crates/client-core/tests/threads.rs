@@ -21,7 +21,7 @@ use yapp_protocol::http::{
     ChannelDto, FollowedThreadDto, MessageDto, ThreadDto, ThreadStateDto, UserDto, WorkspaceDto,
 };
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 struct Fx {
     dir: tempfile::TempDir,

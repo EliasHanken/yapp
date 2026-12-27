@@ -25,7 +25,7 @@ fn windows() -> impl Iterator<Item = [f32; 2]> {
 }
 
 /// One seat in `lounge`.
-fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
+pub(super) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
     VoiceStateDto {
         user_id: user,
         channel_id: lounge,
@@ -41,7 +41,10 @@ fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
 
 /// You in the lounge's call with `others` and nothing shared. The people come first, then
 /// you.
-fn in_a_call_of(cx: &mut TestAppContext, people: usize) -> (Opened<'_>, Vec<UserId>, ChannelId) {
+pub(super) fn in_a_call_of(
+    cx: &mut TestAppContext,
+    people: usize,
+) -> (Opened<'_>, Vec<UserId>, ChannelId) {
     let mut home = workspace("Home", Role::Member, &["lounge"]);
     home.channels[0].medium = ChannelMedium::Voice;
     let lounge = home.channels[0].id;
@@ -99,12 +102,12 @@ fn in_the_lounge(
     (o, people)
 }
 
-fn resize(o: &mut Opened<'_>, [wide, high]: [f32; 2]) {
+pub(super) fn resize(o: &mut Opened<'_>, [wide, high]: [f32; 2]) {
     o.cx.simulate_resize(size(px(wide), px(high)));
     o.cx.run_until_parked();
 }
 
-fn bounds(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
+pub(super) fn bounds(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
     // Its name is wanted for as long as the program runs.
     let what: &'static str = what.to_owned().leak();
     o.cx.debug_bounds(what)
@@ -132,7 +135,7 @@ fn tiles_of(people: &[UserId]) -> Vec<String> {
 }
 
 /// The tiles of `people`, as they stand: row by row, each from the left.
-fn standing(o: &mut Opened<'_>, people: &[UserId]) -> Vec<UserId> {
+pub(super) fn standing(o: &mut Opened<'_>, people: &[UserId]) -> Vec<UserId> {
     let mut placed: Vec<(UserId, Bounds<Pixels>)> = (people.iter())
         .map(|user| (*user, bounds(o, &format!("tile-{user}"))))
         .collect();
@@ -200,7 +203,7 @@ fn tiles_are_one_shape_and_take_the_room_there_is(cx: &mut TestAppContext) {
                     && one.width >= one.height * (4.0 / 3.0) - px(1.0),
                 "{at}: {one:?}"
             );
-            let grid = Grid::fitting(room.size, count, None);
+            let grid = Grid::fitting(room.size, &vec![false; count], None);
             let close = |is: Pixels, wanted: f32| (f32::from(is) - wanted).abs() < 0.6;
             let cell = grid.cell();
             assert!(

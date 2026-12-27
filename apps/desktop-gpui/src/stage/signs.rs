@@ -23,6 +23,8 @@ pub(crate) enum Sign {
     Aside,
     /// Showing a screen or a terminal.
     Sharing(Icon),
+    /// Sharing the sound of a program.
+    Sound,
     /// The connection, while it isn't good.
     Connection(CallQuality),
 }
@@ -38,6 +40,7 @@ impl Sign {
             Sign::Connection(_) => 3,
             Sign::Volume => 4,
             Sign::Sharing(_) => 5,
+            Sign::Sound => 6,
         }
     }
 }
@@ -83,6 +86,8 @@ mod tests {
         assert_eq!(on(120.0, &all), [MUTED]);
         assert_eq!(on(70.0, &all), [MUTED], "no name, one sign");
         assert_eq!(on(70.0, &[SHARING, WEAK]), [WEAK]);
+        assert_eq!(on(70.0, &[Sign::Sound]), [Sign::Sound]);
+        assert_eq!(on(150.0, &[MUTED, SHARING, Sign::Sound]), [MUTED, SHARING]);
         let aside = [MUTED, Sign::Aside, POOR];
         assert_eq!(on(210.0, &aside), aside);
         assert_eq!(on(150.0, &aside), [MUTED, Sign::Aside]);
