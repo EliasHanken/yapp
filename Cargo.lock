@@ -13533,6 +13533,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "uuid",
  "yapp-app-manifest",
  "yapp-bot",
  "yapp-domain",
