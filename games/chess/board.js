@@ -43,6 +43,13 @@ function corners(x, y) {
 const mark = (d, kind) =>
   `<path class="edge ${kind}" d="${d}"/><path class="mark ${kind}" d="${d}"/>`;
 
+/** What differs between the boards but isn't a colour or a width: a dot's size. */
+const LOOKS = {
+  calm: { dot: 7 },
+  strong: { dot: 7.4 },
+  warm: { dot: 6.6 },
+};
+
 class Board {
   /** `ask` is what it needs to know: goals(from), put(from, to), mine(square). */
   constructor(ask, changed) {
@@ -51,35 +58,43 @@ class Board {
     this.cursor = 52;
     this.flipped = false;
     this.last = null;
-    /** What was drawn last. */
+    /** What was drawn last: the squares, and all that stands on them. */
+    this.squares = "";
     this.html = "";
     this.svg = document.createElementNS(SVG, "svg");
-    this.svg.setAttribute("viewBox", "-13 -2 386 375");
     this.svg.setAttribute("class", "board");
     this.svg.setAttribute("tabindex", "0");
     this.svg.setAttribute("role", "application");
+    [this.ground, this.wood, this.top] = ["g", "image", "g"].map((kind) => {
+      const part = document.createElementNS(SVG, kind);
+      this.svg.append(part);
+      return part;
+    });
     this.svg.addEventListener("pointerdown", (event) => this.down(event));
     this.svg.addEventListener("pointermove", (event) => this.move(event));
     this.svg.addEventListener("pointerup", (event) => this.up(event));
     this.svg.addEventListener("pointercancel", () => this.drop());
   }
 
-  /** `game`: {all, last, check, you, label, still}. */
+  /** `game`: {all, last, check, you, label, still, settings}. */
   draw(game) {
     this.game = game;
+    const { settings } = game;
+    const warm = settings.board === "warm";
     if (this.flipped !== (game.you === "b")) {
       this.flipped = !this.flipped;
       this.cursor = 63 - this.cursor;
     }
     if (this.picked && !this.ask.goals(this.picked).length) this.picked = null;
     const goals = this.picked ? this.ask.goals(this.picked) : [];
+    const { dot } = LOOKS[settings.board];
     const [under, pieces, over] = [[], [], []];
     for (let seen = 0; seen < 64; seen += 1) {
       const n = this.flipped ? 63 - seen : seen;
       const [x, y] = [(seen % 8) * SIZE, (seen >> 3) * SIZE];
       const name = nameOf(n);
       const shade = ((seen % 8) + (seen >> 3)) % 2 ? "dark" : "light";
-      const was = game.last && [game.last.slice(0, 2), game.last.slice(2, 4)].includes(name);
+      const was = settings.last && game.last && [game.last.slice(0, 2), game.last.slice(2, 4)].includes(name);
       under.push(
         `<rect x="${x}" y="${y}" width="45" height="45" class="${shade}${was ? " was" : ""}"/>`,
       );
@@ -92,11 +107,11 @@ class Board {
         pieces.push(`<g data-at="${name}" class="piece ${side}">${rim}<use ${use}/></g>`);
       }
       if (name === this.picked) over.push(mark(frame(x, y, 2.6), "ink picked"));
-      if (goals.includes(name)) {
+      if (settings.goals && goals.includes(name)) {
         const [cx, cy] = [x + SIZE / 2, y + SIZE / 2];
         over.push(
           piece === "."
-            ? `<circle class="dot" cx="${cx}" cy="${cy}" r="7"/>`
+            ? `<circle class="dot" cx="${cx}" cy="${cy}" r="${dot}"/>`
             : `<circle class="edge ring" cx="${cx}" cy="${cy}" r="19.4"/>` +
                 `<circle class="mark ring" cx="${cx}" cy="${cy}" r="19.4"/>`,
         );
@@ -111,7 +126,7 @@ class Board {
       }
       if (n === this.cursor) over.push(mark(frame(x, y, 5.5), "cursor"));
     }
-    const names = [...Array(8).keys()].map((i) => {
+    const names = settings.names && [...Array(8).keys()].map((i) => {
       const n = this.flipped ? 7 - i : i;
       const [across, down] = [i * SIZE + SIZE / 2, i * SIZE + 25.7];
       return (
@@ -120,17 +135,33 @@ class Board {
       );
     });
     this.svg.setAttribute("aria-label", game.label);
-    const html =
-      SYMBOLS +
-      '<rect class="around" x="-2" y="-2" width="364" height="364" rx="2"/>' +
-      [under, pieces, over, names].map((all) => all.join("")).join("");
+    const around = warm
+      ? '<rect class="around" x="-13" y="-13" width="386" height="386" rx="5"/>'
+      : '<rect class="around" x="-2" y="-2" width="364" height="364" rx="2"/>';
+    const ground = [around, ...under, ...(names || [])].join("");
+    if (ground !== this.squares) {
+      this.squares = ground;
+      this.svg.setAttribute("viewBox", warm ? "-13 -13 386 386" : "-13 -2 386 375");
+      this.ground.innerHTML = ground;
+      this.grain(warm);
+    }
+    const html = SYMBOLS + [...pieces, ...over].join("");
     // As it was: a piece in the hand or on its way isn't disturbed.
     if (html !== this.html) {
       this.html = html;
-      this.svg.innerHTML = html;
+      this.top.innerHTML = html;
       this.hold();
     }
     this.glide(game);
+  }
+
+  /** The wood's grain lies on the squares, under all that stands there. */
+  grain(warm) {
+    this.wood.style.display = warm ? "" : "none";
+    if (!warm || this.hasGrain) return;
+    this.hasGrain = true;
+    const looks = { href: grainPicture(), x: 0, y: 0, width: 360, height: 360 };
+    for (const [name, value] of Object.entries(looks)) this.wood.setAttribute(name, value);
   }
 
   /** The piece that moved comes from where it was, unless less movement is wished for. */
@@ -209,7 +240,7 @@ class Board {
     const seen = this.flipped ? 63 - place(drag.name) : place(drag.name);
     const [left, top] = [(seen % 8) * SIZE, (seen >> 3) * SIZE];
     piece.style.transform = `translate(${drag.atX - left - SIZE / 2}px, ${drag.atY - top - SIZE / 2}px)`;
-    if (piece.nextSibling) this.svg.append(piece);
+    if (piece.nextSibling) this.top.append(piece);
   }
 
   up(event) {

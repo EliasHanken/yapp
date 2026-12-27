@@ -18,15 +18,29 @@ function aloud(said) {
   return `${what}${where} ${does} ${to}${becomes ? `, becomes a ${PIECES[becomes]}` : ""}${end}`;
 }
 
+/** The piece on `from` going to `to`, before anybody played it: "knight to f3". */
+function moveInWords(all, from, to, becomes) {
+  const piece = PIECES[all[place(from)].toUpperCase()] ?? "pawn";
+  const wide = to.charCodeAt(0) - from.charCodeAt(0);
+  if (piece === "king" && Math.abs(wide) === 2) return aloud(wide > 0 ? "O-O" : "O-O-O");
+  return `${piece} to ${to}${becomes ? `, becomes a ${PIECES[becomes.toUpperCase()]}` : ""}`;
+}
+
 /** 402_000 as "6:42". The last second reads 0:01, and 0:00 is only what's over. */
 function clock(ms) {
   const seconds = Math.ceil(Math.max(0, ms) / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** A name in a sentence that needs its room for the rest. */
+function brief(name) {
+  const signs = [...name];
+  return signs.length > 16 ? `${signs.slice(0, 15).join("").trimEnd()}…` : name;
+}
+
 /** How it ended, by the names of both. */
 function ending({ why, winner, loser }, names) {
-  const name = (side) => names[side === "w" ? 0 : 1];
+  const name = (side) => brief(names[side === "w" ? 0 : 1]);
   const other = loser && name(loser === "w" ? "b" : "w");
   if (loser && !winner) {
     const did = {

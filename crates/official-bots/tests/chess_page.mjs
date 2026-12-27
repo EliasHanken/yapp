@@ -6,9 +6,9 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ State, Board, aloud, clock, ending, onSquare, squares, place, nameOf }";
-const { State, Board, aloud, clock, ending, onSquare, squares, place, nameOf } = vm.runInThisContext(
-  `(() => {${read("words.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("board.js")}\nreturn ${names};})()`,
+const names = "{ FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf }";
+const { FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf } = vm.runInThisContext(
+  `(() => {${read("words.js")}\n${read("settings.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
 const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
@@ -245,17 +245,17 @@ const tests = {
     globalThis.matchMedia = () => ({ matches: true });
     globalThis.document = {
       createElementNS: () => ({
-        setAttribute() {}, addEventListener() {}, setPointerCapture() {}, append() {},
+        setAttribute() {}, addEventListener() {}, setPointerCapture() {}, append() {}, style: {},
         getScreenCTM: () => ({ inverse() {} }),
         set innerHTML(html) { written += 1; pieces.length = 0; },
         querySelector() { return (pieces[0] ??= { style: {} }); },
       }),
     };
     const board = new Board({ goals: () => ["e4"], put: () => false }, () => {});
-    const looks = { all: squares(START), last: null, check: null, you: "w", label: "" };
+    const looks = { all: squares(START), last: null, check: null, you: "w", label: "", settings: FIRST };
     board.draw({ ...looks });
     board.draw({ ...looks });
-    assert.equal(written, 1, "nothing changed");
+    assert.equal(written, 2, "the squares and what stands on them, and nothing changed since");
     const spot = (x, y) => ({ button: 0, pointerId: 1, clientX: x, clientY: y });
     board.down(spot(200, 290));
     board.move(spot(200, 200));
@@ -327,6 +327,103 @@ const tests = {
       assert.ok(!text.includes("undefined"), text);
     }
   },
+  "a long name leaves room for how it ended"() {
+    const names = ["A".repeat(32), "B".repeat(32)];
+    const text = ending({ why: "time", loser: "w", winner: null }, names);
+    assert.ok(text.length < 85, text);
+    assert.match(text, /A{12,}… ran out of time, but B{12,}… could never mate$/);
+  },
+  "settings show at once, and are told once they're closed"() {
+    const { state, said } = page();
+    assert.deepEqual(state.settings, FIRST);
+    assert.deepEqual([FIRST.premoves, FIRST.queen, FIRST.ask_moves, FIRST.board], [true, false, false, "calm"]);
+    state.choosing = true;
+    state.set("board", "warm");
+    state.set("goals", false);
+    assert.deepEqual([state.settings.board, said], ["warm", []]);
+    // The bot's come late: what was just chosen stands.
+    state.hear({ settings: { ...FIRST, board: "strong" } });
+    assert.equal(state.settings.board, "warm");
+    state.closeSettings();
+    assert.deepEqual(said.splice(0), [{ settings: { ...FIRST, board: "warm", goals: false } }]);
+    state.choosing = true;
+    state.closeSettings();
+    assert.deepEqual(said, [], "nothing new");
+    state.set("knows_premoves", true);
+    state.backToFirst();
+    assert.deepEqual(state.settings, { ...FIRST, knows_premoves: true });
+  },
+  "settings of the bot's are taken as far as they're known"() {
+    const { state } = page();
+    state.hear({ settings: { ...FIRST, board: "glass", last: "no", names: false, later: 1 } });
+    assert.deepEqual(state.settings, { ...FIRST, names: false });
+    for (const { name } of ROWS) assert.equal(typeof FIRST[name], "boolean", name);
+  },
+  "settings chosen while the bot is away are told once it's back"() {
+    const it = page();
+    it.state.silentSince = it.now;
+    it.state.choosing = true;
+    it.state.set("last", false);
+    it.state.closeSettings();
+    assert.deepEqual(it.said, []);
+    it.state.hear("there");
+    it.state.hear({ settings: FIRST });
+    assert.deepEqual(it.said, ["hi", { settings: { ...FIRST, last: false } }]);
+    assert.equal(it.state.settings.last, false);
+  },
+  "always a queen asks nothing, by mouse and typed"() {
+    const board = "8/4P2k/8/8/8/8/8/4K3";
+    const may = ["e7e8q", "e7e8r", "e7e8b", "e7e8n"];
+    const { state, said } = page({ board, may, ply: 90, moves: Array(90).fill("x") });
+    state.set("queen", true);
+    state.put("e7", "e8");
+    assert.deepEqual([said.splice(0), state.becomes], [[{ move: { typed: "e7e8q", ply: 90 } }], null]);
+    state.hear({ no: { why: "still" } });
+    for (const letter of "e8") state.type(letter);
+    state.playTyped();
+    state.hear({ no: { why: "becomes" } });
+    assert.deepEqual(said.at(-1), { move: { typed: "e8=q", ply: 90 } });
+  },
+  "giving up without a question, if that's wished for"() {
+    const { state, said } = page();
+    state.set("ask_to_give_up", false);
+    state.act("ask");
+    assert.deepEqual([said, state.asksToGiveUp], [["give_up"], false]);
+  },
+  "each move is asked about, if that's wished for"() {
+    const { state, said } = page();
+    state.set("ask_moves", true);
+    state.put("g1", "f3");
+    assert.deepEqual([said, state.asksMove.words], [[], "knight to f3"]);
+    assert.equal(state.shown()[place("f3")], "N", "seen before it's played");
+    assert.deepEqual(state.actions().foot.map((a) => a.label), ["Play it", "Take back"]);
+    state.act("not");
+    assert.deepEqual([state.asksMove, state.shown()[place("g1")]], [null, "N"]);
+    // Another piece in place of the first.
+    state.put("g1", "f3");
+    state.put("e2", "e4");
+    state.act("play");
+    assert.deepEqual(said.splice(0), [{ move: { typed: "e2e4", ply: 0 } }]);
+    state.hear({ no: { why: "still" } });
+    for (const letter of "Nf3") state.type(letter);
+    state.playTyped();
+    assert.deepEqual([said, state.asksMove.words], [[], "Nf3"]);
+    state.hear(game({ ply: 1, said: "e4", turn: "b", may: [] }));
+    assert.equal(state.asksMove, null, "the board has moved on");
+    // Nobody is there to hear it.
+    const it = page();
+    it.state.set("ask_moves", true);
+    it.state.put("g1", "f3");
+    for (let n = 0; n < 7; n += 1) { it.now += 1_000; it.state.passes(); }
+    assert.equal(it.state.asksMove, null);
+  },
+  "a move that is only meant, in words"() {
+    const all = squares("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
+    assert.equal(moveInWords(all, "g1", "f3"), "knight to f3");
+    assert.equal(moveInWords(all, "e2", "e4"), "pawn to e4");
+    assert.equal(moveInWords(all, "e1", "c1"), "castles on the queen's side");
+    assert.equal(moveInWords(all, "a7", "a8", "n"), "pawn to a8, becomes a knight");
+  },
   "a move in words"() {
     const said = {
       e4: "pawn to e4", "Nxe5+": "knight takes e5, check", "Nbd2": "knight from b to d2",
@@ -339,12 +436,14 @@ const tests = {
     assert.equal(squares(START).length, 64);
     assert.deepEqual([place("a8"), place("h1"), nameOf(52)], [0, 63, "e2"]);
   },
-  "pieces and marks stand out from every square, in dark and light"() {
+  "pieces and marks stand out from every square of every board, in dark and light"() {
     const css = read("style.css");
-    const [light, night] = css.split("@media (prefers-color-scheme: dark)");
+    const [day, rest] = css.split("@media (prefers-color-scheme: dark) {");
+    const night = rest.split("\n}\n")[0];
     const colours = (part) =>
       Object.fromEntries([...part.matchAll(/--([\w-]+): (#[0-9a-f]{6}|transparent);/g)].map((m) => [m[1], m[2]]));
-    const day = colours(light);
+    /** What `[data-board="…"]` says, or `:root`. */
+    const rule = (part, name) => colours(part.split(`${name} {`)[1].split("}")[0]);
     const luminance = (hex) => {
       const part = (n) => {
         const v = parseInt(hex.slice(n, n + 2), 16) / 255;
@@ -356,20 +455,34 @@ const tests = {
       const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
       return (high + 0.05) / (low + 0.05);
     };
-    for (const [mode, c] of [["light", day], ["dark", { ...day, ...colours(night.split("\n}\n")[0]) }]]) {
-      const all = [c.light, c.dark, c["light-was"], c["dark-was"]];
-      const stands = (what, ...inks) => {
-        const seen = inks.filter((ink) => ink !== "transparent");
-        const worst = Math.min(...all.map((s) => Math.max(...seen.map((ink) => ratio(ink, s)))));
-        assert.ok(worst >= 3, `${mode}: ${what} is ${worst.toFixed(2)}`);
-      };
-      stands("a white piece", c.white, c["white-line"]);
-      stands("a black piece", c.black, c["black-line"], c.rim);
-      stands("a dot, a frame", c.ink, c.edge);
-      stands("check", c.check, c.edge);
-      assert.ok(ratio(c.light, c.dark) >= 1.6, `${mode}: the squares differ in brightness`);
-      for (const ink of ["text", "soft", "muted", "danger", "warning"]) {
-        assert.ok(ratio(c[ink], c.bg) >= 4.5, `${mode}: ${ink} as words`);
+    // Wood counts twice: as it is, and where its grain is darkest.
+    const grain = (hex, much) =>
+      `#${[71, 36, 13].map((g, n) => {
+        const was = parseInt(hex.slice(1 + 2 * n, 3 + 2 * n), 16);
+        return Math.round(was * (1 - much) + g * much).toString(16).padStart(2, "0");
+      }).join("")}`;
+    for (const board of ["calm", "strong", "warm"]) {
+      const at = `[data-board="${board}"]`;
+      const light = { ...rule(day, ":root"), ...rule(day, at) };
+      const dark = { ...light, ...rule(night, ":root"), ...rule(night, at) };
+      for (const [mode, c] of [["light", light], ["dark", dark]]) {
+        const all = [c.light, c.dark, c["light-was"], c["dark-was"]];
+        if (board === "warm") all.push(...all.map((s, n) => grain(s, [0.11, 0.24][n % 2])));
+        const stands = (what, ...inks) => {
+          const seen = inks.filter((ink) => ink !== "transparent");
+          const worst = Math.min(...all.map((s) => Math.max(...seen.map((ink) => ratio(ink, s)))));
+          assert.ok(worst >= 3, `${board}, ${mode}: ${what} is ${worst.toFixed(2)}`);
+        };
+        stands("a white piece", c.white, c["white-line"]);
+        stands("a black piece", c.black, c["black-line"], c.rim);
+        stands("a dot, a frame", c.ink, c.edge);
+        stands("check", c.check, c.edge);
+        stands("a premove", c.next, c.edge);
+        assert.ok(ratio(c.light, c.dark) >= 1.6, `${board}, ${mode}: the squares differ in brightness`);
+        assert.ok(ratio(c.letters, board === "warm" ? c.around : c.bg) >= 4.5, `${board}, ${mode}: letters`);
+        for (const ink of ["text", "soft", "muted", "danger", "warning"]) {
+          assert.ok(ratio(c[ink], c.bg) >= 4.5, `${mode}: ${ink} as words`);
+        }
       }
     }
   },

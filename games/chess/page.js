@@ -84,6 +84,9 @@ const EMPTY = {
   busy: "Too many games are going on. Yours begins as soon as there's room",
 };
 
+/** Whether a move was asked about when it was last drawn. */
+let asked = false;
+
 function draw() {
   const { game } = state;
   const you = game?.you ?? "w";
@@ -92,8 +95,10 @@ function draw() {
   if (game) {
     fill(byId("them"), player(other(you), actions.them));
     fill(byId("you"), player(you, actions.you));
-    const asks = "<strong>Give up this game?</strong>";
-    fill(byId("moves"), state.asksToGiveUp ? asks : moveList(state.moves));
+    const asks = state.asksMove
+      ? `Play ${safe(state.asksMove.words)}?`
+      : state.asksToGiveUp && "Give up this game?";
+    fill(byId("moves"), asks ? `<strong>${asks}</strong>` : moveList(state.moves));
   } else {
     const silent = state.silentSince !== null;
     const says = !state.there
@@ -105,31 +110,73 @@ function draw() {
     fill(byId("you"), `<span class="beside alone">${says}</span>`);
     fill(byId("moves"), "");
   }
-  fill(byId("actions"), actions.foot.map(button).join(""));
+  const more = game
+    ? '<button data-act="more" class="more" aria-label="More" aria-haspopup="menu" title="More">⋯</button>'
+    : '<button data-act="settings">Settings</button>';
+  const asks = state.asksMove || state.asksToGiveUp;
+  fill(byId("actions"), `${asks || game ? "" : more}${actions.foot.map(button).join("")}${!asks && game ? more : ""}`);
+  document.body.dataset.board = state.settings.board;
   // What doesn't fit fades out at the left.
   const moves = byId("moves");
   const wide = moves.firstElementChild?.offsetWidth > moves.clientWidth;
-  moves.classList.toggle("more", wide && !state.asksToGiveUp);
+  moves.classList.toggle("more", wide && !asks);
 
+  const move = state.sent ?? state.asksMove;
   const last = game?.last ?? null;
   const all = state.shown();
   const king = game?.turn === "w" ? "K" : "k";
   board.draw({
     all,
-    last: state.sent?.from ? state.sent.from + state.sent.to : last,
-    still: Boolean(state.sent),
-    check: game?.check && !state.sent?.from ? nameOf(all.indexOf(king)) : null,
+    last: move?.from ? move.from + move.to : last,
+    still: Boolean(move),
+    settings: state.settings,
+    check: game?.check && !move?.from ? nameOf(all.indexOf(king)) : null,
     you,
     label: game ? `The board. ${state.moves.length ? `Last move: ${aloud(state.moves.at(-1))}` : ""}` : "An empty board",
   });
   showChoice();
+  if (state.asksMove && !asked) byId("actions").querySelector(".main").focus();
+  asked = Boolean(state.asksMove);
+  const settings = byId("settings");
+  document.body.classList.toggle("choosing", state.choosing);
+  settings.hidden = !state.choosing;
+  if (state.choosing) fill(settings, settingsPage(state.settings));
 }
 
-let chooses = "";
+function openSettings() {
+  if (state.choosing) return;
+  state.choosing = true;
+  draw();
+  byId("settings").querySelector('[aria-checked]:not([tabindex="-1"])').focus();
+}
+
+function closeSettings() {
+  if (!state.choosing) return;
+  state.closeSettings();
+  draw();
+  board.svg.focus();
+}
+
+/** Something on the settings' page was pressed. Whether it was. */
+function chooses(id) {
+  const [what, name] = id.split(":");
+  if (what === "settings") openSettings();
+  else if (what === "done") closeSettings();
+  else if (what === "first") state.backToFirst();
+  else if (what === "turn") state.set(name, !state.settings[name]);
+  else if (what === "board") state.set("board", name);
+  else return false;
+  draw();
+  const says = settingAloud(state.settings, id);
+  if (says) tell(says);
+  return true;
+}
+
+let chosen = "";
 function showChoice() {
   const html = choice();
-  if (html === chooses) return;
-  chooses = html;
+  if (html === chosen) return;
+  chosen = html;
   document.querySelector(".choice")?.remove();
   if (!html) return board.svg.focus();
   byId("middle").insertAdjacentHTML("beforeend", html);
@@ -165,7 +212,9 @@ function tellWhatHappened(what) {
 }
 
 function act(id) {
+  if (id === "more") return openMenu(byId("actions").querySelector(".more"));
   closeMenu();
+  if (chooses(id)) return;
   state.act(id);
   draw();
   if (id === "ask") document.querySelector('[data-act="go_on"]')?.focus();
@@ -179,7 +228,7 @@ document.addEventListener("click", (event) => {
     state.choose(pressed.dataset.becomes);
     draw();
   }
-  if (!event.target.closest?.(".menu")) closeMenu();
+  if (!event.target.closest?.(".menu, .more")) closeMenu();
 });
 // A press beside the four leaves the pawn where it was, and does nothing else.
 document.addEventListener(
@@ -196,10 +245,16 @@ document.addEventListener(
 // The same actions by right-click, in the same words.
 document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
+  if (event.target.closest?.("#settings")) return;
+  // A right-click by keyboard has no place of its own.
+  openMenu(board.svg, event.clientX || event.clientY ? event : null);
+});
+
+function openMenu(from, at = null) {
   closeMenu();
   const { them, you, foot } = state.actions();
   const all = [...them, ...you, ...foot].filter((action) => !action.off);
-  if (!all.length) return;
+  all.push({ id: "settings", label: "Settings" });
   const menu = document.createElement("div");
   menu.className = "menu";
   menu.setAttribute("role", "menu");
@@ -207,13 +262,12 @@ document.addEventListener("contextmenu", (event) => {
     .map(({ id, label }) => `<button role="menuitem" data-act="${id}">${label}</button>`)
     .join("");
   document.body.append(menu);
-  // A right-click by keyboard has no place of its own.
   const { width, height } = menu.getBoundingClientRect();
-  const from = event.clientX || event.clientY ? event : middleOf(board.svg);
-  menu.style.left = `${Math.max(4, Math.min(from.clientX, innerWidth - width - 4))}px`;
-  menu.style.top = `${Math.max(4, Math.min(from.clientY, innerHeight - height - 4))}px`;
+  const { clientX, clientY } = at ?? middleOf(from);
+  menu.style.left = `${Math.max(4, Math.min(clientX, innerWidth - width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(clientY, innerHeight - height - 4))}px`;
   menu.firstElementChild.focus();
-});
+}
 
 function middleOf(element) {
   const box = element.getBoundingClientRect();
@@ -234,6 +288,8 @@ const STEPS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowD
 
 document.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
+  // A key that's held down isn't a second answer.
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) return event.preventDefault();
   document.body.classList.add("keys");
   const { key } = event;
   const step = STEPS[key];
@@ -248,6 +304,18 @@ document.addEventListener("keydown", (event) => {
       state.choose(null);
       closeMenu();
       draw();
+      event.preventDefault();
+    }
+    return;
+  }
+  if (key === "s" || key === "S") {
+    if (state.choosing) closeSettings();
+    else openSettings();
+    return event.preventDefault();
+  }
+  if (document.activeElement?.closest?.("#settings")) {
+    if (step) {
+      moveInSettings(...step);
       event.preventDefault();
     }
     return;
@@ -277,6 +345,24 @@ document.addEventListener("keydown", (event) => {
   } else return;
   event.preventDefault();
 });
+
+/** ↑ ↓ go from one to the next, ← → choose among several. */
+function moveInSettings(across, down) {
+  const page = byId("settings");
+  const now = document.activeElement;
+  const boards = [...page.querySelectorAll('[role="radio"]')];
+  if (across && boards.includes(now)) {
+    const next = boards[(boards.indexOf(now) + across + boards.length) % boards.length];
+    chooses(next.dataset.act);
+    page.querySelector('[role="radio"][tabindex="0"]').focus();
+  } else if (down) {
+    const all = [...page.querySelectorAll('button:not([tabindex="-1"])')];
+    const next = all[(all.indexOf(now) + down + all.length) % all.length];
+    next.focus();
+    const says = settingAloud(state.settings, next.dataset.act);
+    if (says) tell(says);
+  }
+}
 
 // Another width: the list of moves may fit now, or no longer.
 addEventListener("resize", draw);

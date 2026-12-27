@@ -45,6 +45,13 @@ class State {
     this.becomes = null;
     /** Give up? */
     this.asksToGiveUp = false;
+    /** A move to be asked about first: {from, to, becomes, words}, or {typed, words}. */
+    this.asksMove = null;
+    this.settings = { ...FIRST };
+    /** Their page is open. */
+    this.choosing = false;
+    /** Something was chosen that the bot wasn't told. */
+    this.unsaved = false;
     /** "Wait" was pressed: the other is still gone, and that's fine. */
     this.waits = false;
     /** At a table, as YAPP says. */
@@ -60,7 +67,7 @@ class State {
     const was = this.there;
     this.there = Boolean(me);
     if (this.there && !was) this.afresh();
-    if (!this.there) this.sent = null;
+    if (!this.there) Object.assign(this, { sent: null, asksMove: null });
   }
 
   /** Ask for everything, as a page that has nothing. */
@@ -80,6 +87,7 @@ class State {
     this.news = [];
     if (wasSilent) this.say("hi");
     if (m === "there") return "";
+    if (m?.settings) return this.hearSettings(m.settings);
     if (m?.no) return this.refused(m.no);
     if (m?.game) return this.stands(m.game);
     if (["waiting", "full", "busy", "over"].includes(m)) {
@@ -90,9 +98,35 @@ class State {
     return "";
   }
 
+  hearSettings(told) {
+    // What was chosen here is newer than what the bot knew.
+    if (!this.unsaved) this.settings = known(told);
+    else if (!this.choosing) this.closeSettings();
+    return "";
+  }
+
+  set(name, value) {
+    if (this.settings[name] === value) return;
+    this.settings = { ...this.settings, [name]: value };
+    this.unsaved = true;
+  }
+
+  backToFirst() {
+    const { knows_premoves } = this.settings;
+    for (const [name, value] of Object.entries({ ...FIRST, knows_premoves })) this.set(name, value);
+  }
+
+  /** The bot keeps them. If it's away, it's told as soon as it's back. */
+  closeSettings() {
+    this.choosing = false;
+    if (!this.unsaved || this.away) return;
+    this.unsaved = false;
+    this.say({ settings: this.settings });
+  }
+
   /** No game any more, but `where`. */
   leaves(where) {
-    Object.assign(this, { where, game: null, moves: [], sent: null, then: null });
+    Object.assign(this, { where, game: null, moves: [], sent: null, asksMove: null, then: null });
   }
 
   stands(game) {
@@ -108,13 +142,13 @@ class State {
     this.news = this.changes(before, game);
     const moved = !before || before.ply !== game.ply || before.board !== game.board;
     if (moved) {
-      Object.assign(this, { sent: null, note: "", becomes: null });
+      Object.assign(this, { sent: null, note: "", becomes: null, asksMove: null });
     }
     // The whole game, and the move isn't in it: it was lost. If it's only late, the bot takes
     // no second one for the same board.
     if (game.moves) this.sent = null;
     if (!game.gone) this.waits = false;
-    if (game.over) Object.assign(this, { sent: null, asksToGiveUp: false, becomes: null, typed: "" });
+    if (game.over) Object.assign(this, { sent: null, asksToGiveUp: false, becomes: null, asksMove: null, typed: "" });
     if (this.callsOff) {
       this.callsOff = false;
       if (game.may_call_off) this.say("call_off");
@@ -143,7 +177,10 @@ class State {
   refused({ why, which: moves }) {
     const { sent } = this;
     this.sent = null;
-    if (why === "becomes" && sent?.typed) this.becomes = { typed: sent.typed };
+    if (why === "becomes" && sent?.typed) {
+      this.becomes = { typed: sent.typed };
+      if (this.settings.queen) this.choose("q");
+    }
     else if (why === "which") this.note = which(moves);
     else this.note = NOT_DONE[why] ?? "";
     if (this.note) this.news = [`${this.note}.`];
@@ -166,7 +203,7 @@ class State {
       if (now - this.askedAt < SILENT_AFTER) return false;
       this.silentSince = now;
       // The move goes back to the hand.
-      this.sent = null;
+      Object.assign(this, { sent: null, asksMove: null });
       return true;
     }
     if (now - this.heardAt >= ASK_AFTER) {
@@ -228,9 +265,10 @@ class State {
     if (!this.goals(from).includes(to)) return false;
     if (this.game.may.some((mv) => mv.startsWith(from + to) && mv.length === 5)) {
       this.becomes = { from, to };
+      if (this.settings.queen) this.choose("q");
       return true;
     }
-    this.send(from + to, { from, to });
+    this.means({ from, to });
     return true;
   }
 
@@ -240,7 +278,22 @@ class State {
     this.becomes = null;
     if (!becomes || !piece || !this.myTurn) return;
     if (becomes.typed) this.send(`${becomes.typed}=${piece}`, { typed: becomes.typed });
-    else this.send(becomes.from + becomes.to + piece, { ...becomes, becomes: piece });
+    else this.means({ ...becomes, becomes: piece });
+  }
+
+  /** Played, or asked about first. */
+  means(move) {
+    this.note = "";
+    if (!this.settings.ask_moves) return this.plays(move);
+    const { from, to, becomes, typed } = move;
+    const words = typed ?? moveInWords(squares(this.game.board), from, to, becomes);
+    Object.assign(this, { asksMove: { ...move, words }, asksToGiveUp: false });
+  }
+
+  plays({ from, to, becomes, typed }) {
+    this.asksMove = null;
+    if (typed) this.send(typed, { typed });
+    else this.send(from + to + (becomes ?? ""), becomes ? { from, to, becomes } : { from, to });
   }
 
   send(typed, sent) {
@@ -265,15 +318,16 @@ class State {
     const { typed } = this;
     this.typed = "";
     if (!typed) return;
-    if (this.myTurn) this.send(typed, { typed });
+    if (this.myTurn) this.means({ typed });
     else this.note = NOT_DONE.not_your_turn;
   }
 
-  /** How the pieces stand for the player: a move on its way is on the board already. */
+  /** How the pieces stand for the player: a move on its way, or asked about, is on the board already. */
   shown() {
     const all = squares(this.game?.board ?? START);
-    if (this.sent?.from) {
-      const { from, to, becomes } = this.sent;
+    const move = this.sent ?? this.asksMove;
+    if (move?.from) {
+      const { from, to, becomes } = move;
       const piece = all[place(from)];
       const white = piece === piece.toUpperCase();
       all[place(to)] = !becomes ? piece : white ? becomes.toUpperCase() : becomes;
@@ -298,6 +352,13 @@ class State {
     }
     if (game.over) {
       return game.end ? { ...none, foot: [{ id: "again", label: "Play again", main: true }] } : none;
+    }
+    if (this.asksMove) {
+      const foot = [
+        { id: "play", label: "Play it", main: true },
+        { id: "not", label: "Take back" },
+      ];
+      return { ...none, foot };
     }
     if (this.asksToGiveUp) {
       const foot = [
@@ -326,7 +387,10 @@ class State {
     const all = Object.values(this.actions()).flat();
     if (!all.some((action) => action.id === id && !action.off)) return;
     this.note = "";
-    if (id === "ask") this.asksToGiveUp = true;
+    if (id === "ask" && this.settings.ask_to_give_up) this.asksToGiveUp = true;
+    else if (id === "ask") this.say("give_up");
+    else if (id === "play") this.plays(this.asksMove);
+    else if (id === "not") this.asksMove = null;
     else if (id === "go_on") this.asksToGiveUp = false;
     else if (id === "wait") this.waits = true;
     else if (id === "later") this.callsOff = true;
@@ -352,7 +416,7 @@ class State {
     }
     if (game.end) {
       if (mine) return { text: ending(game.end, game.names), mark: "end" };
-      return game.next ? { text: `${game.next} wants to play`, mark: "" } : null;
+      return game.next ? { text: `${brief(game.next)} wants to play`, mark: "" } : null;
     }
     if (mine && this.typed) return { text: this.typed, mark: "typed" };
     if (mine && this.note) return { text: this.note, mark: "warn" };

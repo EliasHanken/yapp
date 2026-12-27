@@ -16,7 +16,9 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const FILES = ["index.html", "style.css", "words.js", "state.js", "board.js", "page.js"];
+const FILES = [
+  "index.html", "style.css", "words.js", "settings.js", "state.js", "grain.js", "board.js", "page.js",
+];
 const KINDS = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
 const POLICY =
   "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
