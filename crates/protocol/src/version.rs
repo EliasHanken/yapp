@@ -261,6 +261,14 @@ pub const GAMES_TOGETHER: &str = "games.together.v1";
 /// seen playing as before, and its games talk to nobody.
 pub const GAMES_TABLE: &str = "games.table.v1";
 
+/// Games' own programs ([`crate::game_program`]): `GET /v1/bot/games` for the program, and for
+/// people, being known to it by a number: `GET /v1/games/players` and
+/// `/v1/workspaces/{id}/apps/{app}/player`, and `program` in [`crate::games::GameDto`]. An app
+/// that names it keeps what such a game stores apart for each community, and nothing for a guest.
+/// One without it is answered as on an unknown route, isn't offered games that have a program,
+/// and gets no seat at one: their programs would know its guests again.
+pub const GAMES_PROGRAM: &str = "games.program.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -439,6 +447,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_COMPANY,
     VOICE_LISTEN,
     GAMES_TABLE,
+    GAMES_PROGRAM,
     VOICE_REACT,
 ];
 

@@ -308,11 +308,7 @@ class State {
     }
     if (this.askedAt !== null) {
       if (now - this.askedAt < SILENT_AFTER) return false;
-      this.silentSince = now;
-      this.dropPremove("line");
-      this.dropAsked();
-      // The move goes back to the hand.
-      this.sent = null;
+      this.fallsSilent();
       return true;
     }
     if (now - this.heardAt >= ASK_AFTER) {
@@ -320,6 +316,22 @@ class State {
       this.say("there");
     }
     return false;
+  }
+
+  fallsSilent() {
+    this.silentSince = this.now();
+    this.dropPremove("line");
+    this.dropAsked();
+    // The move goes back to the hand.
+    this.sent = null;
+  }
+
+  /** YAPP says whether the bot is at the table. Whether it just left. */
+  program(is) {
+    if (is) this.asksAgain();
+    if (is || this.away) return false;
+    this.fallsSilent();
+    return true;
   }
 
   /** While it's silent it's asked again now and then. */

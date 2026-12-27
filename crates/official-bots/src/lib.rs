@@ -19,6 +19,7 @@ mod whos_in;
 #[cfg(feature = "probe")]
 pub mod probe;
 
+pub use chess::CHESS;
 pub use game_night::{GAME_NIGHT, a_month_of_games};
 pub use run::{Options, run};
 pub use whos_in::WHOS_IN;
@@ -36,7 +37,7 @@ pub struct OfficialBot {
 }
 
 /// The official bots this program carries.
-pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT];
+pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT, CHESS];
 
 #[cfg(test)]
 mod tests {

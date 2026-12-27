@@ -418,6 +418,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::RoomBellsChanged
                         | ClientEvent::PlaySound(_)
                         | ClientEvent::SoundPlayed { .. }
+                        | ClientEvent::ReactionThrown(_)
                         | ClientEvent::CallSoundsChanged
                         | ClientEvent::SoundsChanged { .. }
                         | ClientEvent::EvenVoicesChanged

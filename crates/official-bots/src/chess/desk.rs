@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, GameTableId};
+use yapp_domain::{ChannelId, GamePlayerId, GameTableId};
 
 use super::clock::{BEAT, Limit};
 use super::game::{Game, Refused};
@@ -50,12 +50,35 @@ const MAY_BE_OFF: Duration = Duration::from_millis(500);
 /// A longer name is cut: all games have to fit where they're kept.
 const LONGEST_NAME: usize = 32;
 
+/// How a guest's begins. The server's numbers are hexadecimal.
+const GUEST: &str = "g-";
+/// In the place of whoever was forgotten, in a game that's over.
+const NOBODY: &str = "nobody";
+
 /// Someone as this bot knows them: a number the server made up for them and this app alone.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct PlayerId(String);
 
 impl PlayerId {
+    /// Somebody the server has no number for: whoever is on that seat at that table.
+    pub(super) fn guest(table: GameTableId, seat: u8) -> PlayerId {
+        PlayerId(format!("{GUEST}{}-{seat}", table.as_uuid().simple()))
+    }
+
+    pub(super) fn is_guest(&self) -> bool {
+        self.0.starts_with(GUEST)
+    }
+
+    pub(super) fn numbered(player: GamePlayerId) -> PlayerId {
+        PlayerId(player.to_string())
+    }
+
+    /// `None` for a guest.
+    pub(super) fn number(&self) -> Option<GamePlayerId> {
+        self.0.parse().ok()
+    }
+
     pub(super) fn as_str(&self) -> &str {
         &self.0
     }
@@ -92,14 +115,17 @@ pub enum Event {
         channel: ChannelId,
         people: Vec<Someone>,
     },
+    /// The same as nobody there.
+    Gone { table: GameTableId },
     /// A page said this.
     Said {
         table: GameTableId,
         seat: u8,
         m: String,
     },
-    /// They want to be forgotten here: nothing of theirs is kept, but for a game that goes on,
-    /// which [`Event::Left`] ends.
+    /// They want to be forgotten here: nothing of theirs is kept. That's their own choice, so
+    /// it counts as leaving a game that goes on. Whoever still sits there is nobody from now on,
+    /// until the next [`Event::Here`] says who it is.
     Forgotten { player: PlayerId },
     /// Somebody can't play in that channel any more. `own_choice`: they left it, or want to
     /// be forgotten. Else they were taken out.
@@ -255,15 +281,32 @@ impl Desk {
                 channel,
                 people,
             } => self.here(table, channel, people, now),
+            Event::Gone { table } => {
+                if let Some(channel) = self.tables.get(&table).map(|t| t.channel) {
+                    self.here(table, channel, Vec::new(), now);
+                }
+            }
             Event::Said { table, seat, m } => self.said((table, seat), &m, now),
             Event::Forgotten { player } => {
+                for going in self.games.iter_mut().flatten() {
+                    if let Some(side) = going.side_of(&player) {
+                        // One that's over stays as it was.
+                        let _ = going.game.leave(side, now);
+                    }
+                }
+                self.ends(now);
+                self.gets_up(&player);
                 self.people.remove(&player);
                 self.not_ready(|_, id| *id == player);
                 self.unsure.retain(|(_, id)| *id != player);
                 // A later program's game is over for them, and this one can't end it.
                 self.newer.retain(|_, game| !names(game, &player));
                 self.changed = true;
-                self.forgets.push(player);
+                self.not_named(&player);
+                // It's said again with each new line.
+                if !self.forgets.contains(&player) {
+                    self.forgets.push(player);
+                }
             }
             Event::Left {
                 channel,
@@ -287,6 +330,14 @@ impl Desk {
 
     /// Time went by. Call it at [`Desk::next`] at the latest.
     pub fn tick(&mut self, now: OffsetDateTime) -> Vec<Word> {
+        self.ends(now);
+        self.look(now);
+        self.begin(now);
+        self.tell(now);
+        std::mem::take(&mut self.words)
+    }
+
+    fn ends(&mut self, now: OffsetDateTime) {
         for going in self.games.iter_mut().flatten() {
             going.game.tick(now);
             if going.game.ended().is_some() && going.ended.is_none() {
@@ -294,10 +345,6 @@ impl Desk {
                 self.changed = true;
             }
         }
-        self.look(now);
-        self.begin(now);
-        self.tell(now);
-        std::mem::take(&mut self.words)
     }
 
     /// When something may happen by itself.
@@ -324,6 +371,45 @@ impl Desk {
     /// Some games that went on, or whose end was read, are gone.
     pub(super) fn lost_some(&mut self, now: OffsetDateTime) {
         self.lost = Some(now);
+    }
+
+    /// Whoever was forgotten is at no table under that number any more, or they'd be free for
+    /// the next game: that they got up, or are a guest now, is told only later.
+    fn gets_up(&mut self, player: &PlayerId) {
+        for (at, table) in &mut self.tables {
+            let sat = table.people.iter().filter(|p| p.player == *player);
+            for seat in sat.map(|p| (*at, p.seat)) {
+                self.told.remove(&seat);
+                self.asked.remove(&seat);
+            }
+            table.people.retain(|p| p.player != *player);
+        }
+    }
+
+    /// A game that's over stays for the other to look at, without them.
+    fn not_named(&mut self, player: &PlayerId) {
+        for table in self.tables.values_mut() {
+            table.white = table.white.take().filter(|white| white != player);
+        }
+        for going in self.games.iter_mut().flatten() {
+            let Some(ended) = &mut going.ended else {
+                continue;
+            };
+            for (one, looks) in going.players.iter_mut().zip(&mut ended.looks) {
+                if one.id == *player {
+                    one.id = PlayerId(NOBODY.to_owned());
+                    *looks = Looks::Seen;
+                }
+            }
+        }
+    }
+
+    /// Whether a game has them.
+    pub(super) fn has(&self, player: &PlayerId) -> bool {
+        let games = self.games.iter().flatten();
+        games
+            .flat_map(|going| &going.players)
+            .any(|one| one.id == *player)
     }
 
     /// Whom a bot that starts now has to ask, and whether that's everybody. The ends that are
@@ -404,12 +490,13 @@ impl Desk {
         &mut self,
         table: GameTableId,
         channel: ChannelId,
-        people: Vec<Someone>,
+        mut people: Vec<Someone>,
         now: OffsetDateTime,
     ) {
         if self.away.is_some() {
             return;
         }
+        people.retain(|p| !self.forgets.contains(&p.player));
         // Another person at a seat has heard nothing yet.
         let sits = |seat: u8, before: &Table| {
             let was = before.people.iter().find(|p| p.seat == seat);
@@ -447,6 +534,9 @@ impl Desk {
         self.not_ready(|at, id| at == channel && up.contains(id));
         self.unsure
             .retain(|(at, id)| *at != channel || !up.contains(id));
+        for id in &up {
+            self.people.guest_left(id);
+        }
         if !people.is_empty() {
             let new = Table {
                 channel,
@@ -461,11 +551,16 @@ impl Desk {
                 continue;
             }
             for side in Side::BOTH {
-                let id = &going.players[side as usize].id;
-                let mut there = tables.values().filter(|t| t.channel == channel);
-                match there.any(|t| t.people.iter().any(|p| p.player == *id)) {
-                    true => going.game.here(side, now),
-                    false => going.game.gone(side, now),
+                let player = &mut going.players[side as usize];
+                let there = tables.values().filter(|t| t.channel == channel);
+                let mut there = there.flat_map(|t| &t.people);
+                match there.find(|p| p.player == player.id) {
+                    Some(someone) => {
+                        // Another seat has another name.
+                        *player = someone.into();
+                        going.game.here(side, now);
+                    }
+                    None => going.game.gone(side, now),
                 }
             }
         }
@@ -577,6 +672,11 @@ impl Desk {
             let before = self.ready.len();
             self.ready.retain(|(at, id)| sits(*at, id));
             self.unsure.retain(|(at, id)| sits(*at, id));
+            let anywhere = |id: &PlayerId| {
+                let mut here = sat.iter().flat_map(|t| &t.people);
+                here.any(|p| p.player == *id)
+            };
+            self.people.guests_are(anywhere);
             self.changed |= self.ready.len() != before;
         }
         for place in &mut self.games {
@@ -842,12 +942,13 @@ fn short(name: &str) -> String {
 }
 
 impl Going {
-    fn side_in(&self, channel: ChannelId, player: &PlayerId) -> Option<Side> {
+    fn side_of(&self, player: &PlayerId) -> Option<Side> {
         let side = |side: &Side| self.players[*side as usize].id == *player;
-        Side::BOTH
-            .into_iter()
-            .find(side)
-            .filter(|_| self.channel == channel)
+        Side::BOTH.into_iter().find(side)
+    }
+
+    fn side_in(&self, channel: ChannelId, player: &PlayerId) -> Option<Side> {
+        self.side_of(player).filter(|_| self.channel == channel)
     }
 
     /// `side`'s page asks for something. The game decides.

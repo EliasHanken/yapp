@@ -895,6 +895,42 @@ async fn a_call_is_held_first_and_also_when_the_games_cant_be_read(pool: PgPool)
     assert_eq!(order().await, ("game", true), "failing closed");
 }
 
+/// Whoever may not be known by their number at a game's program any more gets up, also if they
+/// said once more meanwhile that they sit there. At any other game they stay.
+#[sqlx::test(migrations = "./migrations")]
+async fn getting_up_from_a_game_is_from_that_game_whichever_request_it_was(pool: PgPool) {
+    let t = Table::new(pool).await;
+    let hub = &t.c.srv.state().hub;
+    let game = SeatGameDto {
+        id: t.game,
+        name: GameLabel::parse("2048").unwrap(),
+        kind: GameKind::Web,
+    };
+    let (user, session) = (UserId::new(), SessionId::new());
+    let (tx, _rx) = tokio::sync::mpsc::channel(200);
+    hub.register(shows_games(hub, user, session, vec![t.general], tx));
+    let sits = || {
+        let turn = hub.game_turn();
+        hub.sit_at_game(user, session, t.general, game.clone(), turn)
+            .unwrap();
+    };
+    sits();
+    let seat = hub.at_games(&[user]).pop().unwrap();
+    sits();
+    hub.end_held_games(&[seat]);
+    assert_eq!(
+        hub.at_games(&[user]).len(),
+        1,
+        "that one is asked about anew"
+    );
+    hub.get_up_from(user, seat.channel, GameId::new());
+    hub.get_up_from(user, ChannelId::new(), seat.game);
+    hub.get_up_from(UserId::new(), seat.channel, seat.game);
+    assert_eq!(hub.at_games(&[user]).len(), 1, "another one's");
+    hub.get_up_from(user, seat.channel, seat.game);
+    assert!(hub.at_games(&[user]).is_empty());
+}
+
 /// Everyone in a community may sit when it's locked down.
 #[sqlx::test(migrations = "./migrations")]
 async fn looking_again_at_many_asks_the_database_as_often_as_at_one(pool: PgPool) {
