@@ -221,6 +221,21 @@ mockup's colour keeps its other jobs:
   there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going
   by Tab keeps their place, and nothing takes the caret out of a dialog, an edit or a
   thread's reply box that stays open.
+- A double-click is a shortcut, never the only way: a button, the right-click menu or a key
+  does the same. The first click does what it always does, at once, and never waits to see
+  whether a second comes. Both must be on the same thing (`double_click.rs`), so not on
+  what the first one brought under the pointer; a drag, a slip or a third click adds
+  nothing. It never sends, deletes, rings or ends anything. These are all there are:
+
+  | A double-click on | does | Also by |
+  |---|---|---|
+  | a voice channel or temporary room in the side bar | joins it, as Join does; the one you're in, on any of your devices, only opens | Join on its row, its card, its menu and its stage |
+  | a conversation in the side bar with a call going on | joins the call; without one it only opens, as that would ring them | Join on its stage |
+  | a person under People in Details | opens your messages with them | Message on their card and in their menu |
+  | what's large in a call (a share, a camera, a terminal) | goes back to the tiles | `Esc`, Back to the call |
+  | a picture that's open | pixel for pixel, or fitted | `1` and `0`, its buttons |
+  | a screen or window to share | shares it, as you're choosing just that | Share, `Enter` |
+  | text in a message or a text box | selects the word, a third click everything; a hidden password always as a whole | `⇧` and the arrows, `⌘A` |
 - Tone: a workspace is Focus, Mixed or Play, and anyone may choose their own in Settings.
   It changes four things and nothing else: whether GIFs play by themselves (never, once,
   always), whether GIFs and stickers have buttons by the message box, how big a lone emoji

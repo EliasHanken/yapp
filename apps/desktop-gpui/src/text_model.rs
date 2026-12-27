@@ -30,15 +30,18 @@ pub fn line_for_offset(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
 
-/// The word (Unicode word boundaries) containing `offset`; at the end of the text, the
-/// last word.
+/// The word (Unicode word boundaries) containing `offset`; right after a word, with no other
+/// beginning there, that one, as the far half of its last letter is told as `offset` too.
 pub fn word_range(text: &str, offset: usize) -> std::ops::Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut last = 0..0;
     for (start, word) in text.split_word_bound_indices() {
         let range = start..start + word.len();
         if range.contains(&offset) {
-            return range;
+            let is_word =
+                |r: &std::ops::Range<usize>| text[r.clone()].contains(char::is_alphanumeric);
+            let after_word = range.start == offset && is_word(&last) && !is_word(&range);
+            return if after_word { last } else { range };
         }
         last = range;
     }
@@ -164,6 +167,17 @@ mod tests {
         assert_eq!(word_range(text, 0), 0..5);
         assert_eq!(word_range(text, 16), 11..16); // end of text: the last word
         assert_eq!(word_range("", 0), 0..0);
+    }
+
+    /// A press on the far half of a word's last letter is told as the place after it.
+    #[test]
+    fn word_range_right_after_a_word_is_that_word() {
+        assert_eq!(word_range("hello wide", 5), 0..5);
+        assert_eq!(word_range("one\ntwo", 3), 0..3); // the end of a line
+        assert_eq!(word_range("one, two", 3), 0..3);
+        assert_eq!(word_range("one, two", 4), 4..5); // after the comma: the space
+        assert_eq!(word_range("one  two", 4), 3..5); // among spaces
+        assert_eq!(word_range("one two", 4), 4..7);
     }
 
     #[test]

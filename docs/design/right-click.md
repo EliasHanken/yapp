@@ -69,6 +69,8 @@ Right-click on the voice channel in the sidebar ✅ or its name in the header �
 | | Disconnect everyone | admins | Asks |
 | | Delete the voice channel | admins | Asks; disconnects anyone in it. Waits for the server to delete channels |
 
+A double-click on its row in the sidebar joins it as Join does ✅; the first click opens it at once. The room you're in only opens.
+
 A temporary room has the same menu, with Rename the room ✅ for Edit, and End the room ✅ (asks) last, for its maker and moderators. It has no invites of its own.
 
 **Editable details:**
@@ -141,6 +143,8 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 | Add a note (private, only you see it) | to build | to build |
 
 ✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
+
+A double-click on someone under People in Details opens your messages with them, as Message does ✅. The first click shows their card. All double-clicks are listed in [the design guide](README.md#interaction-rules).
 
 **Editable details** (your own profile, Settings › Account):
 

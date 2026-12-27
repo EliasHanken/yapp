@@ -11,10 +11,11 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
+use crate::double_click::On;
 use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -204,10 +205,38 @@ impl Shell {
         let steady = self.pointed_at(room).cloned().unwrap_or_default();
         match steady.meant(click) {
             true => self.join_voice(room, cx),
-            false => self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
-                this.select_channel(room, cx)
-            }),
+            false => self.row_clicked(room, click, window, cx),
         }
+    }
+
+    /// A row in the side bar was clicked: it opens, and a double-click also joins its call,
+    /// by the same rules as Join.
+    pub(crate) fn row_clicked(
+        &mut self,
+        channel: ChannelId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doubled = self.first_click.doubled_by(click, On::Row(channel));
+        self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
+            this.select_channel(channel, cx)
+        });
+        if doubled && self.double_click_joins(channel) {
+            self.join_voice(channel, cx);
+        }
+    }
+
+    /// Whether there's a call in `channel` to join, or a voice room to be the first in. Not
+    /// one you're in, on another device either, and never one that would ring someone.
+    fn double_click_joins(&self, channel: ChannelId) -> bool {
+        let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
+        let voice = channels.any(|c| c.id == channel && c.medium == ChannelMedium::Voice);
+        !self.fixture
+            && (voice || !self.client.voice_in(channel).is_empty())
+            && self.client.voice_here() != Some(channel)
+            && self.client.my_voice_channel() != Some(channel)
+            && self.client.may_use(channel, ChannelUse::Join)
     }
 
     /// Under a room's people: how many more there are, and the way to all of them.

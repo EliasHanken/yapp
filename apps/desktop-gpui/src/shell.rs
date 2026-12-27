@@ -212,6 +212,8 @@ pub struct Shell {
     pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
     /// Channels a first hello is on its way to (`first_moves`).
     pub(crate) saying_hello: HashSet<ChannelId>,
+    /// What the last press clicked, for a double-click.
+    pub(crate) first_click: crate::double_click::FirstClick,
     /// The voice room the pointer is on, and how long its Join has shown there.
     pub(crate) pointed_room: Option<(ChannelId, crate::ui::steady::Steady)>,
     /// The card of the voice room the pointer rests on.
@@ -701,6 +703,7 @@ impl Shell {
             format_menu_keys: crate::ui::menu::MenuState::new(cx),
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             saying_hello: HashSet::new(),
+            first_click: Default::default(),
             pointed_room: None,
             card_beside: Default::default(),
             tools_for: ComposeTarget::Channel,
@@ -3251,9 +3254,7 @@ impl Shell {
             .role(Role::ListItem)
             .aria_label(SharedString::from(aria))
             .on_click(cx.listener(move |this, press, window, cx| {
-                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
-                    this.select_channel(channel, cx)
-                })
+                this.row_clicked(channel, press, window, cx)
             }))
             .when_some(person, |row, person| {
                 // The other person's menu: a right-click, or the Menu key or ⇧F10.
@@ -4007,6 +4008,7 @@ impl Render for Shell {
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
         .children(self.render_lost_call(cx))
+        .child(self.watch_first_clicks(cx))
     }
 }
 

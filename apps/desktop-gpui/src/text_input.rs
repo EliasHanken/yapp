@@ -48,7 +48,7 @@ mod scrolling;
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
 };
-use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted};
+use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, word_range};
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
@@ -354,14 +354,36 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_selecting = true;
         window.request_virtual_keyboard();
+        if event.click_count > 1 && !event.modifiers.shift {
+            return self.select_around(event, window, cx);
+        }
+        self.is_selecting = true;
 
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         } else {
             self.move_to(self.index_for_mouse_position(event.position), window, cx)
         }
+    }
+
+    /// The second press in a row selects the word there, a third everything, as in a
+    /// message. Hidden text goes as a whole: its words are as secret as the rest.
+    fn select_around(
+        &mut self,
+        press: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A hand that moves a little keeps the word.
+        self.drag_ends();
+        let at = self.index_for_mouse_position(press.position);
+        let around = match press.click_count == 2 && !self.masked {
+            true => word_range(&self.content, at),
+            false => 0..self.content.len(),
+        };
+        self.move_to(around.start, window, cx);
+        self.select_to(around.end, window, cx);
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
