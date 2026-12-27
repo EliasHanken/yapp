@@ -18,9 +18,9 @@ use futures_util::StreamExt;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, comes_true, error_code, next_matching};
+use support::{Ctx, Ws, comes_true, day_ahead, error_code, next_matching};
 use time::OffsetDateTime;
-use time::macros::format_description;
+use time::macros::{format_description, time};
 use yapp_domain::{ChannelId, ClientMessageId, RemindBefore, Switch, UserId, WorkspaceId};
 use yapp_protocol::channel_events::{
     EventChange, EventDto, EventPeopleResponse, EventReminderDto, EventResponse, EventsResponse,
@@ -62,6 +62,12 @@ fn games_in(seconds: i64) -> Value {
         },
         "minutes": 60,
     })
+}
+
+/// What `e` is made of, for a change that keeps its time. Taken from the clock again, that
+/// could be a minute later: a new time, which asks everyone again.
+fn as_it_is(e: &EventDto) -> Value {
+    json!({ "name": e.name, "text": e.text, "starts": e.starts, "minutes": e.minutes })
 }
 
 /// `event` with `key` set to `value`.
@@ -368,10 +374,12 @@ async fn an_event_is_a_message_that_says_it_in_one_line_too(pool: PgPool) {
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let mut bobs = c.gateway_with(&bob, LIVE).await;
     let lounge = c.voice(c.s.ws_a, "lounge", "public").await;
+    // Tokyo's clocks never change, so this is one moment all year.
+    let day = day_ahead();
     let event = json!({
         "name": "Board games",
         "text": "Bring snacks",
-        "starts": { "day": "2027-07-09", "clock": "20:00", "zone": "Europe/Oslo" },
+        "starts": { "day": day.to_string(), "clock": "20:00", "zone": "Asia/Tokyo" },
         "minutes": 90,
         "voice_channel": lounge,
     });
@@ -380,7 +388,13 @@ async fn an_event_is_a_message_that_says_it_in_one_line_too(pool: PgPool) {
     let r = c.call(&alice, Method::POST, &path, body.clone()).await;
     assert_eq!(r.status(), StatusCode::CREATED);
     let made: MessageDto = r.json().await.unwrap();
-    assert_eq!(made.body, "Board games, Fri 9 July 2027 at 20:00 (Oslo)");
+    let written =
+        format_description!("[weekday repr:short] [day padding:none] [month repr:long] [year]");
+    let written = day.format(written).unwrap();
+    assert_eq!(
+        made.body,
+        format!("Board games, {written} at 20:00 (Tokyo)")
+    );
     let card = made.event.as_deref().unwrap();
     assert_eq!((card.made_by.id, card.message_id), (c.s.alice, made.id));
     assert_eq!(
@@ -388,9 +402,11 @@ async fn an_event_is_a_message_that_says_it_in_one_line_too(pool: PgPool) {
         ("Board games", "Bring snacks")
     );
     assert_eq!((card.minutes, card.version, card.cancelled), (90, 1, false));
-    let summer = time::macros::datetime!(2027-07-09 18:00 UTC);
     assert_eq!(card.dates.len(), 1);
-    assert_eq!(card.dates[0].starts_at, summer);
+    assert_eq!(
+        card.dates[0].starts_at,
+        day.with_time(time!(11:00)).assume_utc()
+    );
     let mine = card.mine.as_ref().unwrap();
     assert!(mine.interested, "whoever makes one is reminded of it");
     assert_eq!(mine.voice_channel, Some(lounge));
@@ -445,7 +461,7 @@ async fn a_workspace_may_leave_events_to_its_moderators(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     c.make(&mod_, c.s.a_general, games_in(HOUR)).await;
     // What's made stays its maker's.
-    let renamed = with(games_in(HOUR), "name", "Chess");
+    let renamed = with(as_it_is(&made), "name", "Chess");
     assert_eq!(
         c.change(&bob, &made, renamed).await.status(),
         StatusCode::OK
@@ -462,7 +478,8 @@ async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     let private_voice = c.voice(c.s.ws_a, "den", "private").await;
     add_channel_member(&c.pool, private_voice, c.s.alice).await;
     let elsewhere = c.voice(c.s.ws_b, "theirs", "public").await;
-    let nowhere = json!({ "day": "2027-07-09", "clock": "20:00", "zone": "Europe/Atlantis" });
+    let nowhere =
+        json!({ "day": day_ahead().to_string(), "clock": "20:00", "zone": "Europe/Atlantis" });
     let games = || games_in(HOUR);
     for (why, event) in [
         ("over already", games_in(-HOUR)),
@@ -497,12 +514,13 @@ async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     assert_eq!(seen.mine.as_ref().unwrap().voice_channel, None);
     // Someone who changes it without having been told where it is doesn't take it off.
     assert_eq!(
-        c.change(&mona, &seen, games()).await.status(),
+        c.change(&mona, &seen, as_it_is(&seen)).await.status(),
         StatusCode::OK
     );
     assert_eq!(c.mine(&bob).await.voice_channel, Some(private_voice));
     let now = c.event(&bob).await;
-    assert_eq!(c.change(&bob, &now, games()).await.status(), StatusCode::OK);
+    let same = as_it_is(&now);
+    assert_eq!(c.change(&bob, &now, same).await.status(), StatusCode::OK);
     assert!(!c.event(&bob).await.in_voice);
 }
 
@@ -622,7 +640,7 @@ async fn a_new_name_keeps_whos_going_and_a_new_time_asks_again(pool: PgPool) {
     answer(c.go(&bob, &made, true).await).await;
     answer(c.interest(&dora, &made, true, "ten_minutes").await).await;
     let r = c
-        .change(&alice, &made, with(games_in(2 * HOUR), "name", "Chess"))
+        .change(&alice, &made, with(as_it_is(&made), "name", "Chess"))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let message: MessageDto = r.json().await.unwrap();
@@ -727,25 +745,23 @@ async fn saying_yes_again_counts_and_reminds_again(pool: PgPool) {
 async fn the_same_moment_on_another_clock_moves_nothing(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    let at = |day: &str, clock: &str, zone: &str| {
-        let starts = json!({ "day": day, "clock": clock, "zone": zone });
+    // London and Oslo change their clocks in the same moment, so they're always an hour apart.
+    let (day, next_day) = (day_ahead(), day_ahead().next_day().unwrap());
+    let at = |day: time::Date, clock: &str, zone: &str| {
+        let starts = json!({ "day": day.to_string(), "clock": clock, "zone": zone });
         with(games_in(HOUR), "starts", starts)
     };
     let made = c
-        .make(
-            &alice,
-            c.s.a_general,
-            at("2027-07-09", "23:30", "Europe/London"),
-        )
+        .make(&alice, c.s.a_general, at(day, "23:30", "Europe/London"))
         .await;
     answer(c.go(&bob, &made, true).await).await;
     let r = c
-        .change(&alice, &made, at("2027-07-10", "00:30", "Europe/Oslo"))
+        .change(&alice, &made, at(next_day, "00:30", "Europe/Oslo"))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let now = c.event(&bob).await;
     assert_eq!(now.dates[0].starts_at, made.dates[0].starts_at);
-    assert_eq!(json!(now.dates[0])["day"], "2027-07-10");
+    assert_eq!(json!(now.dates[0])["day"], next_day.to_string());
     assert_eq!(c.going(&bob, &now).await, ["bob"]);
     assert!(c.activity(&bob).await.is_empty());
 }
@@ -758,7 +774,7 @@ async fn only_its_maker_and_those_who_manage_events_change_it(pool: PgPool) {
     let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
     let carol = c.login("carol").await;
     let made = c.make(&bob, c.s.a_general, games_in(HOUR)).await;
-    let new = || with(games_in(HOUR), "name", "Chess");
+    let new = || with(as_it_is(&made), "name", "Chess");
     assert_eq!(
         c.change(&dora, &made, new()).await.status(),
         StatusCode::FORBIDDEN
@@ -775,10 +791,8 @@ async fn only_its_maker_and_those_who_manage_events_change_it(pool: PgPool) {
     assert_eq!(c.change(&bob, &made, new()).await.status(), StatusCode::OK);
     assert!(c.event_log(&alice).await.is_empty(), "their own");
     let now = c.event(&bob).await;
-    assert_eq!(
-        c.change(&mona, &now, games_in(HOUR)).await.status(),
-        StatusCode::OK
-    );
+    let back = with(as_it_is(&now), "name", "Board games");
+    assert_eq!(c.change(&mona, &now, back).await.status(), StatusCode::OK);
     assert_eq!(c.cancel(&mona, &now).await.status(), StatusCode::OK);
     let log = c.event_log(&alice).await;
     let actions: Vec<_> = log.iter().map(|(action, _)| *action).collect();
@@ -803,14 +817,14 @@ async fn nobody_changes_the_event_of_someone_above_them(pool: PgPool) {
     let alice = c.login("alice").await;
     let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
     let (_, milo) = c.joined("milo", c.s.ws_a, "moderator").await;
-    let new = || with(games_in(HOUR), "name", "Chess");
     for (maker, whose, answer) in [
         (&alice, "the owner's", StatusCode::FORBIDDEN),
         (&milo, "another moderator's", StatusCode::OK),
         (&mona, "their own", StatusCode::OK),
     ] {
         let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
-        let changed = c.change(&mona, &made, new()).await.status();
+        let new = with(as_it_is(&made), "name", "Chess");
+        let changed = c.change(&mona, &made, new).await.status();
         let cancelled = c.cancel(&mona, &made).await.status();
         assert_eq!((changed, cancelled), (answer, answer), "{whose}");
     }
@@ -829,7 +843,6 @@ async fn an_event_host_is_no_moderator(pool: PgPool) {
     for id in [hana_id, hugo_id] {
         assert_eq!(c.give(&alice, id, host).await, StatusCode::NO_CONTENT);
     }
-    let new = || with(games_in(HOUR), "name", "Chess");
     for (maker, whose, answer) in [
         (&bob, "a member's", StatusCode::OK),
         (&hugo, "another host's", StatusCode::OK),
@@ -837,7 +850,8 @@ async fn an_event_host_is_no_moderator(pool: PgPool) {
         (&alice, "the owner's", StatusCode::FORBIDDEN),
     ] {
         let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
-        let changed = c.change(&hana, &made, new()).await.status();
+        let new = with(as_it_is(&made), "name", "Chess");
+        let changed = c.change(&hana, &made, new).await.status();
         let cancelled = c.cancel(&hana, &made).await.status();
         assert_eq!((changed, cancelled), (answer, answer), "{whose}");
     }

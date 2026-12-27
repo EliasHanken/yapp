@@ -389,7 +389,7 @@ fn an_app_that_doesnt_know_a_component_keeps_the_buttons_beside_it() {
 #[test]
 fn a_card_from_a_newer_server_shows_what_this_app_knows() {
     let read: ComponentDto = serde_json::from_str(
-        r#"{"type":"card","colour":"red","content":[{"type":"chart","points":[1]},
+        r#"{"type":"card","colour":"red","content":[{"type":"hologram","points":[1]},
             {"type":"time","at":"2026-12-22T20:00:00Z","style":"short"}]}"#,
     )
     .unwrap();
@@ -399,7 +399,7 @@ fn a_card_from_a_newer_server_shows_what_this_app_knows() {
     assert_eq!(
         card.content,
         [
-            WidgetNode::Unknown(json!({ "type": "chart", "points": [1] })),
+            WidgetNode::Unknown(json!({ "type": "hologram", "points": [1] })),
             WidgetNode::Time {
                 label: None,
                 at: datetime!(2026-12-22 20:00 UTC),
@@ -414,7 +414,7 @@ fn a_card_from_a_newer_server_shows_what_this_app_knows() {
 fn a_kind_this_app_doesnt_know_is_written_back_as_it_came() {
     let sent = json!([
         { "type": "hologram", "size": 3, "content": [{ "type": "text" }] },
-        { "type": "card", "content": [{ "type": "chart", "points": [1, 2] }] },
+        { "type": "card", "content": [{ "type": "hologram", "points": [1, 2] }] },
     ]);
     let read: Vec<ComponentDto> = serde_json::from_value(sent.clone()).unwrap();
     assert_eq!(serde_json::to_value(&read).unwrap(), sent);

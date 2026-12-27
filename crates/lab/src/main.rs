@@ -52,6 +52,9 @@ enum Cmd {
     MakePanel {
         #[arg(long)]
         channel: String,
+        /// The bot's name, if it isn't the panel's.
+        #[arg(long)]
+        bot: Option<String>,
         name: String,
     },
     /// Show a panel that was made to everyone, once its program runs, and use it as the story
@@ -89,6 +92,14 @@ enum Cmd {
     },
     /// Put an installed app's panels in a channel.
     AddPanels {
+        /// The app's id, as in its manifest.
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+    },
+    /// Let everyone who reads a channel follow the logs on an installed app's panels there.
+    OpenLogs {
         /// The app's id, as in its manifest.
         #[arg(long)]
         app: String,
@@ -174,10 +185,10 @@ async fn main() -> Result<()> {
             made.iter().for_each(|room| println!("{room}"));
         }
         Cmd::Rooms => story.channels.iter().for_each(|c| println!("{}", c.name)),
-        Cmd::MakePanel { channel, name } => {
+        Cmd::MakePanel { channel, bot, name } => {
             println!(
                 "{}",
-                making::make_panel(&cli.server, &story, &channel, &name).await?
+                making::make_panel(&cli.server, &story, &channel, &name, bot).await?
             );
         }
         Cmd::ShowPanel { channel, name } => {
@@ -195,6 +206,13 @@ async fn main() -> Result<()> {
             let said =
                 yapp_lab::bots::use_command(&cli.server, &story, &app, &channel, &command, &text);
             println!("#{channel}: {}", said.await?);
+        }
+        Cmd::OpenLogs { app, channel } => {
+            let opened = yapp_lab::bots::open_logs(&cli.server, &story, &app, &channel);
+            println!(
+                "#{channel}: everyone can watch {}",
+                opened.await?.join(", ")
+            );
         }
         Cmd::AddPanels { app, channel } => {
             let added = yapp_lab::bots::add_panels(&cli.server, &story, &app, &channel).await?;

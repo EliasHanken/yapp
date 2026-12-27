@@ -109,6 +109,38 @@ stops of their own, so no arrow lands on Leave by mistake. ↓, ⇧F10 or a righ
 choices of the microphone, headphones or camera (`call_menu.rs`), which are in More too. They
 are the choices Settings has, made with the same calls.
 
+### Arranging a call's tiles
+
+Tiles snap (`stage/tile_size.rs`): what's kept is their order and which are bigger, never
+where they were. Two tiles change places and nobody else moves. A bigger one takes two by two
+places, and the others close up round it.
+
+The stage is one Tab stop (`stage/moving.rs`), and these are heard while a tile has the keys:
+
+| Keys | What they do |
+|---|---|
+| ← → ↑ ↓, Home, End | To another tile, by where it stands |
+| ⇧ and an arrow | The tile changes places with the one there |
+| + and - | Bigger, or as the others |
+| H | Hide what it shares, or stop watching it, also when it's popped out; again, back on its tile. A share you weren't just watching opens as by a press: on a tile too small to say that others will see you watch, by way of its menu |
+| 0 | Tidy: all as at the start. ⌘Z brings your arrangement back |
+| Enter | Large, or what a press does |
+
+A screen reader hears where it is after each: "Bo's screen, place 2 of 5, bigger, next to Mira
+and Tove." By mouse a tile is dragged onto another, or by its corner to make it bigger; `Esc`
+during a drag puts everything back. The same is in the tile's menu.
+
+Beside bigger tiles there's sometimes no change of two that takes a tile the way you ask (about
+one time in twenty with several bigger ones). Then it stays, a screen reader hears that it can't
+go further, and the menu doesn't offer that way. It never goes another way instead, and no third
+tile moves to make room.
+
+A share you start to watch is bigger by itself until you stop watching, and that isn't kept.
+The rest is kept on this device, for the 50 rooms you arranged last and 100 tiles of each, where
+whoever is away longest makes way. Temporary rooms and direct calls have it for as long as the
+call. Whoever is away keeps their number in the order and takes no room; whoever is new stands
+last.
+
 ### Accessibility adjustments from the mockup
 
 WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks
@@ -189,6 +221,23 @@ mockup's colour keeps its other jobs:
   there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going
   by Tab keeps their place, and nothing takes the caret out of a dialog, an edit or a
   thread's reply box that stays open.
+- A double-click is a shortcut, never the only way: a button, the right-click menu or a key
+  does the same. The first click does what it always does, at once, and never waits to see
+  whether a second comes. Both must be on the same thing (`double_click.rs`), so not on
+  what the first one brought under the pointer. A drag, a press that slips, the click that
+  brings the window to the front or a third click adds nothing, and the first click is
+  forgotten when you go to another window. It never sends, deletes, rings, answers or ends
+  anything. These are all there are:
+
+  | A double-click on | does | Also by |
+  |---|---|---|
+  | a voice channel or temporary room in the side bar | joins it, as Join does, if you could at the first click already; the one you're in, on any of your devices, only opens, and so does any while reconnecting | Join on its row, its card, its menu and its stage |
+  | a conversation in the side bar with a call going on | joins the call, if it was there at the first click; without one it only opens, as that would ring them, and so it does while it's ringing you: Answer has its button | Join on its stage |
+  | a person under People in Details | opens your messages with them | Message on their card and in their menu |
+  | what's large in a call (a share, a camera, a terminal) | goes back to the tiles | `Esc`, Back to the call |
+  | a picture that's open | pixel for pixel, or fitted | `1` and `0`, its buttons |
+  | a screen or window to share | shares it, as you're choosing just that | Share, `Enter` |
+  | text in a message or a text box | selects the word, or whatever is under the pointer, never a line break; held down in a text box it goes on by words; a third click everything; a hidden password always as a whole | `⇧` and the arrows, `⌘A` |
 - Tone: a workspace is Focus, Mixed or Play, and anyone may choose their own in Settings.
   It changes four things and nothing else: whether GIFs play by themselves (never, once,
   always), whether GIFs and stickers have buttons by the message box, how big a lone emoji

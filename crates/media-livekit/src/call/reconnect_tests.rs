@@ -131,6 +131,7 @@ pub(super) async fn placed_with(
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
+            quieter_shares: false,
         },
         PersonVolumes::new(),
         DeviceSelection::default(),
@@ -172,6 +173,22 @@ impl Placed {
     pub(super) async fn carried(&self, source: &str) -> bool {
         let tracks = self.media.published(&self.channel).await.unwrap();
         tracks.iter().any(|(_, s)| s == source)
+    }
+
+    /// Wait until LiveKit has seen every microphone of this call go.
+    pub(super) async fn no_microphone_is_carried(&self) {
+        let me = self.call.room.local_participant().identity().to_string();
+        let gone = async {
+            loop {
+                let tracks = self.media.published(&self.channel).await.unwrap();
+                if !tracks.contains(&(me.clone(), "MICROPHONE".to_owned())) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let gone = tokio::time::timeout(T, gone).await;
+        gone.expect("the server sees the microphone go");
     }
 
     pub(super) async fn comes_to_carry(&self, source: &str, wanted: bool) -> bool {

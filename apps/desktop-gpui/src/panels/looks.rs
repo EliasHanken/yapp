@@ -100,6 +100,13 @@ fn with_long_names(node: WidgetNode, reader: &Reader<'_>) -> WidgetNode {
             }
             WidgetNode::KeyValue { rows }
         }
+        WidgetNode::Chart(mut chart) => {
+            chart.label = long(&chart.label);
+            for series in &mut chart.series {
+                series.name = long(&series.name);
+            }
+            WidgetNode::Chart(chart)
+        }
         other => other,
     }
 }

@@ -421,6 +421,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::CallSoundsChanged
                         | ClientEvent::SoundsChanged { .. }
                         | ClientEvent::EvenVoicesChanged
+                        | ClientEvent::QuieterSharesChanged
                         | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
                         | ClientEvent::AsideChanged
@@ -455,6 +456,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::WidgetsChanged { .. }
                         | ClientEvent::PanelsChanged { .. }
                         | ClientEvent::PanelChanged { .. }
+                        | ClientEvent::LiveLinesChanged(_)
                         | ClientEvent::TakeThere { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. }

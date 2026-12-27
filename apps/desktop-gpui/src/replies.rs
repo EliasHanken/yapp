@@ -183,7 +183,7 @@ impl Shell {
 
     fn go_to_quote(&mut self, quote: &Quote, cx: &mut Context<Self>) {
         match (&quote.held, quote.seq, self.channel) {
-            (Some(held), _, _) if !held.deleted => self.reveal_row(held.local_id),
+            (Some(held), _, _) if !held.deleted => self.reveal_row(held.local_id, cx),
             (None, Some(seq), Some(channel)) => self.reveal_remote(channel, quote.id, seq, cx),
             _ => return,
         }

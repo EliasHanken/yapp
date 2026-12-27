@@ -170,6 +170,7 @@ opt-level = 3
 # LiveKit's SDK with a capture post-processing hook, for ML noise suppression. See
 # third_party/README.md: what is patched, why, and how to rebase on a LiveKit bump.
 [patch.crates-io]
+livekit = { path = "third_party/livekit" }
 webrtc-sys = { path = "third_party/webrtc-sys" }
 libwebrtc = { path = "third_party/libwebrtc" }
 # DeepFilterNet's libDF on a tract without RUSTSEC-2026-0217 (third_party/README.md).

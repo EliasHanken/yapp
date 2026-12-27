@@ -29,6 +29,7 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::message_actions::last_editable;
 use crate::palette::{AppWide, Command, Here};
+use crate::popover::{may_click, pressed_at};
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
@@ -70,7 +71,8 @@ pub(crate) struct ActionsPalette {
 }
 
 impl Shell {
-    /// ⌘J: open the palette for the composer you're writing in, or close it.
+    /// ⌘J: open the palette for the composer you're writing in, or close it. Where that
+    /// composer isn't, nothing: what's in its place stays.
     pub(crate) fn toggle_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.actions.is_some() {
             self.close_actions(window, cx);
@@ -81,9 +83,10 @@ impl Shell {
 
     fn open_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.writing_in();
-        if self.timeline_of(target).is_none() {
+        if !self.box_takes_keys(target) {
             return;
         }
+        self.bring_writing_back(window, cx);
         let offered = self.builtins_here(target, cx);
         let here = self.here(&[], cx);
         let theme = self.theme;
@@ -126,6 +129,52 @@ impl Shell {
             _subs: subs,
         });
         cx.notify();
+    }
+
+    /// Before drawing: it goes with the composer it's over, or it would have the keys though
+    /// nobody sees it.
+    pub(crate) fn settle_actions(&mut self) {
+        let Some(target) = self.actions.as_ref().map(|open| open.target) else {
+            return;
+        };
+        if self.behind_your_call(target) || !self.has_composer(target) {
+            self.actions = None;
+        }
+    }
+
+    /// Whether `target`'s composer has no room, as your call or a thread has it.
+    pub(crate) fn behind_your_call(&self, target: ComposeTarget) -> bool {
+        match target {
+            ComposeTarget::Channel => !self.chat_in_sight(),
+            ComposeTarget::Thread => self.chat_unseen(),
+        }
+    }
+
+    /// Whether a key may do something in `target`'s composer (⌘J, ⌘U, ⇧⌘T): it's in sight,
+    /// or behind nothing but your call, which makes room for it then. Else the key would
+    /// change what nobody sees.
+    pub(crate) fn box_takes_keys(&self, target: ComposeTarget) -> bool {
+        self.has_composer(target) && !self.window_covered()
+    }
+
+    /// ⌘U: pick files for where you're writing.
+    pub(crate) fn attach_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.writing_in();
+        if self.box_takes_keys(target) {
+            self.bring_writing_back(window, cx);
+            self.pick_files(target, cx);
+        }
+    }
+
+    /// Whether `target` has its composer, if only behind your call: no page, panel or error
+    /// is in its place, nor a note that says why you can't write.
+    fn has_composer(&self, target: ComposeTarget) -> bool {
+        let panel = target == ComposeTarget::Channel && self.open_panel().is_some();
+        let replaced = panel || self.page_open() || self.gone.is_some();
+        self.timeline_of(target).is_some()
+            && !replaced
+            && self.load_error.is_none()
+            && self.may_write_here()
     }
 
     /// Close it; the caret goes back to its composer.
@@ -195,10 +244,9 @@ impl Shell {
     /// Whether ⇧⌘T does something now: only from the channel's composer with nothing
     /// over it.
     pub(crate) fn may_use_thread_key(&self) -> bool {
-        let over_it = self.has_modal()
+        let over_it = !self.box_takes_keys(ComposeTarget::Channel)
             || self.actions.is_some()
-            || self.editing.is_some()
-            || self.confirming.is_some();
+            || self.editing.is_some();
         let from_channel = self.writing_in == ComposeTarget::Channel;
         crate::thread_summary::thread_key_allowed(from_channel, over_it)
     }
@@ -440,7 +488,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.actions_closed_at = Some(press.position);
+        if let Some(palette) = &self.actions {
+            (self.actions_closed_by).closed(may_click(press), palette.target);
+        }
         self.close_actions(window, cx);
     }
 
@@ -451,10 +501,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closed_by_this = (self.actions_closed_at.take()).is_some_and(|at| match click {
-            ClickEvent::Mouse(click) => click.down.position == at,
-            _ => false,
-        });
+        let target = self.writing_in();
+        let closed_by_this = (self.actions_closed_by).closed_it(pressed_at(click), &target);
         if !closed_by_this {
             self.toggle_actions(window, cx);
         }
@@ -997,6 +1045,142 @@ mod tests {
         cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
         cx.simulate_keystrokes("cmd-2 cmd-4 up");
         assert_eq!(*heard.borrow(), ["scope 2", "workspace 3", "up"]);
+    }
+
+    /// Its list is drawn over the message box: where that isn't, ⌘J does nothing, or the
+    /// list would have the keys though nobody sees it.
+    #[gpui::test]
+    fn cmd_j_does_nothing_where_the_message_box_isnt(cx: &mut TestAppContext) {
+        for (what, hide) in HIDES {
+            let mut o = without_the_box(cx, hide);
+            let had = o.cx.update(|window, cx| window.focused(cx));
+            o.cx.simulate_keystrokes("cmd-j");
+            assert!(o.shell(|s, _, _| s.actions.is_none()), "{what}");
+            let has = o.cx.update(|window, cx| window.focused(cx));
+            assert_eq!(had, has, "{what}: the keys stay");
+        }
+    }
+
+    /// Nor do the other keys of the message box: no file goes into a draft, and no answer
+    /// goes elsewhere, where nobody sees it.
+    #[gpui::test]
+    fn no_key_does_anything_to_a_message_box_that_isnt_there(cx: &mut TestAppContext) {
+        for (what, hide) in HIDES {
+            let mut o = without_the_box(cx, hide);
+            let had = o.cx.update(|window, cx| window.focused(cx));
+            let dialog = o.shell(|s, _, _| s.has_modal());
+            for key in ["cmd-shift-t", "cmd-u", "cmd-shift-g", "cmd-shift-r"] {
+                o.cx.simulate_keystrokes(key);
+                o.cx.run_until_parked();
+                assert!(!o.cx.did_prompt_for_paths(), "{what}, {key}: files");
+                o.shell(|s, _, _| {
+                    let answer = s.composer.replying_to().expect("answering");
+                    assert!(answer.thread_root().is_none(), "{what}, {key}: elsewhere");
+                    assert!(s.thread.is_none(), "{what}, {key}: a thread");
+                    assert_eq!(s.has_modal(), dialog, "{what}, {key}: a dialog");
+                    assert!(!s.is_recording(), "{what}, {key}: a voice message");
+                });
+                let has = o.cx.update(|window, cx| window.focused(cx));
+                assert_eq!(had, has, "{what}, {key}: the keys stay");
+            }
+        }
+    }
+
+    type Hide = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+
+    /// What takes the message box out of sight.
+    const HIDES: [(&str, Hide); 5] = [
+        ("a page", |s, window, cx| {
+            s.open_requests(window, cx);
+            assert!(s.page_open());
+        }),
+        ("a time-out", |s, _, _| {
+            let (home, channel) = (s.workspaces[0].id, s.channel.expect("open"));
+            s.client.pretend_timed_out(home, channel)
+        }),
+        ("rules", |s, _, _| {
+            s.client.pretend_rules_pending(s.workspaces[0].id)
+        }),
+        ("an error in the window's place", |s, _, _| {
+            s.load_error = Some("No channels".into())
+        }),
+        ("a dialog", |s, window, cx| {
+            s.toggle_settings(window, cx);
+            assert!(s.has_modal());
+        }),
+    ];
+
+    /// You answer Ann with the caret in the message box, as `hide` takes that away.
+    fn without_the_box(cx: &mut TestAppContext, hide: Hide) -> Opened<'_> {
+        let home = shell_fixture::workspace("Home", Role::Member, &["general"]);
+        let ann = shell_fixture::person("Ann");
+        let said = shell_fixture::message(home.channels[0].id, 1, &ann, "Lunch?");
+        let mut o = shell_fixture::open(cx, vec![home], vec![said]);
+        o.bring_to_front();
+        o.shell(|s, window, cx| {
+            s.client.pretend_server_has(true, true);
+            s.client.pretend_server_has_threads(true);
+            let lunch = s.list.as_mut().and_then(|l| l.row(0)).expect("said");
+            s.start_reply(ComposeTarget::Channel, &lunch, window, cx);
+        });
+        o.shell(|s, window, cx| {
+            hide(s, window, cx);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        o
+    }
+
+    /// The list is open as a time-out or the rules take the message box away: it goes too,
+    /// and the keys go to nothing that takes letters.
+    #[gpui::test]
+    fn the_list_goes_with_the_message_box_under_it(cx: &mut TestAppContext) {
+        type Comes = fn(&mut Shell);
+        let comes: [(&str, Comes); 2] = [
+            ("a time-out", |s| {
+                let (home, channel) = (s.workspaces[0].id, s.channel.expect("open"));
+                s.client.pretend_timed_out(home, channel)
+            }),
+            ("rules", |s| {
+                s.client.pretend_rules_pending(s.workspaces[0].id)
+            }),
+        ];
+        for (what, come) in comes {
+            let home = shell_fixture::workspace("Home", Role::Member, &["general"]);
+            let mut o = shell_fixture::open(cx, vec![home], vec![]);
+            o.shell(|s, window, cx| {
+                s.client.pretend_server_has(true, true);
+                s.focus_composer(window, cx);
+            });
+            o.cx.simulate_keystrokes("cmd-j");
+            assert!(o.shell(|s, _, _| s.actions.is_some()), "{what}");
+            o.shell(|s, _, cx| {
+                come(s);
+                cx.notify();
+            });
+            o.cx.run_until_parked();
+            assert!(o.shell(|s, _, _| s.actions.is_none()), "{what}");
+            let on_the_window = o.shell(|s, window, _| s.focus.is_focused(window));
+            assert!(on_the_window, "{what}: where the keys are");
+        }
+    }
+
+    /// Nor does ⇧⌘T open a thread under a page.
+    #[gpui::test]
+    fn a_page_keeps_the_thread_key_from_opening_one_unseen(cx: &mut TestAppContext) {
+        let home = shell_fixture::workspace("Home", Role::Member, &["general"]);
+        let ann = shell_fixture::person("Ann");
+        let said = shell_fixture::message(home.channels[0].id, 1, &ann, "Lunch?");
+        let mut o = shell_fixture::open(cx, vec![home], vec![said]);
+        o.shell(|s, window, cx| {
+            s.client.pretend_server_has(true, true);
+            s.client.pretend_server_has_threads(true);
+            s.focus_composer(window, cx);
+        });
+        o.shell(|s, window, cx| s.open_requests(window, cx));
+        assert!(o.shell(|s, _, _| s.page_open()));
+        o.cx.simulate_keystrokes("cmd-shift-t");
+        assert!(o.shell(|s, _, _| s.thread.is_none() && s.page_open()));
     }
 
     /// The keys of `recents`, newest first.

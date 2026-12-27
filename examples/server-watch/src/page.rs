@@ -200,7 +200,7 @@ mod tests {
 
         let down = Answer::plain(State::Down);
         let back = message(&thing(), &watch(&[up.clone(), down, up]), true);
-        let said = |n: &WidgetNode| matches!(n, WidgetNode::Text { text } if text == "It was down for 1 minute.");
+        let said = |n: &WidgetNode| matches!(n, WidgetNode::Text { text, .. } if text == "It was down for 1 minute.");
         assert!(nodes(&back).iter().any(said), "{:?}", nodes(&back));
     }
 

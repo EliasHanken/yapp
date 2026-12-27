@@ -122,7 +122,9 @@ it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_C
 
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop
 the two `YAPP_TLS_*` lines and run `serve --bind 127.0.0.1:7171 --trusted-proxy
-127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`.
+127.0.0.1`. The proxy must pass WebSocket upgrades on `/v1/gateway`,
+on `/v1/games/table` for games people play together, and on `/v1/bot/games` for those
+games' own programs. All games together send at most 4 MB a second; set `YAPP_MAX_GAMES_KB_PER_SECOND` to less if your line is slow (at least 1025).
 
 Every connection then comes from the proxy, so `--trusted-proxy` tells the server to take
 the client's address from the `X-Forwarded-For` header the proxy adds. Without it, the
@@ -140,6 +142,11 @@ the login limit for all, and a network one person signed in from would count as 
   isn't read.
 - `tailscale serve` also sends `Tailscale-User-Login` and similar identity headers. YAPP
   ignores them: people sign in to YAPP with their own accounts.
+- The proxy's own log can say more than YAPP's, which has no request paths: the ids in them, beside
+  the IP address, say whom somebody blocks or befriends and whose terminal they watch, and what follows
+  `/i/`, `/v1/hooks/` and `/passkeys/`, or a `?`, can be secret. Leave those out of its access log and
+  its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
+  again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.
@@ -251,7 +258,8 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
-(`/daily`) in a channel. Without this, the server runs as before, and a workspace's Apps page
+(`/daily`) in a channel. **Chess** needs a game approved beside it (section
+6). Without this, the server runs as before, and a workspace's Apps page
 says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
@@ -373,6 +381,8 @@ version = "478b6ec"
 licence = "MIT"
 # You played it with the keyboard alone.
 by_keyboard = true
+# Only for a game with a program of its own: the id of the app that program connects as.
+# app = "com.example.blocks"
 ```
 
 ```sh
@@ -385,6 +395,40 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.
+
+A game may have **a program of its own**, for what one page can't keep: a world, a score for all. It never runs on your
+server. It's an app like any bot, runs on a computer of whoever adds that app to a community, and connects here from
+there. `app` in the note says which one, and that app has to be registered here first. `add` prints who registered it. The
+program is told who sits where, by numbers and never by name, and what people do in that game. Without the line, or with
+another app's id, it hears nothing, and an app that no game names can't connect. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
+20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
+game that had none, what people had saved in that game goes:** the program could have known them again by it.
+
+**Chess** is such a game, and its program is one of YAPP's own bots (section 5), so that one runs beside your server. It's
+off until all three are done: the bots' process runs; you approve the page with `admin games add games/chess`, from this
+repository at your server's version (a bot of YAPP's own takes one game, and a second that
+names it is refused); and an admin of a community adds Chess under From YAPP. Each community that has it
+takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
+game outlives a restart of the bots, but not one of the server, nor getting up from the table.
+
+From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
+that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and
+admins can turn it off for their channels, under Games on the Channels page; people can still
+play by themselves.
+
+From app 0.0.9, with a server newer than 0.0.9, everyone in a call sees who in it watches a
+shared screen. People who can read the channel but aren't in the call don't. The server keeps it
+in memory only, not in the database, its own log or an export, until the person stops
+watching or leaves, or the share ends. Someone whose connection breaks stays named for as long as
+their seat is held, up to 30 seconds after the server notices, also for what the same person shares
+next. After a restart the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
+app that is, not whether they do. There's no switch to turn this off.
+
+The same goes for who shares only the sound of a program, which program, and who listens. It takes
+the right to share and to speak. After a restart that sound goes on, if the person may still share it.
+**Listen isn't a lock:** what someone shares is open to everyone in the call. An app up to 0.0.8 plays
+that sound to whoever watches the same person's screen (up to 0.0.3 even without that). The call
+reads whose app that is and that they may hear it, not whether they do.
 
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people

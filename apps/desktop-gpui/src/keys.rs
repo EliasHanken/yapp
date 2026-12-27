@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 
-pub use held::{tells, window_left};
+pub use held::{taken, tells, window_left};
 pub use table::*;
 
 use crate::ui::shortcut;
@@ -138,6 +138,11 @@ impl Key {
     /// The one to show, for tooltips and menus.
     pub const fn shown(&self) -> &'static str {
         self.keys[0]
+    }
+
+    /// The `nth` of its keys, to show beside what that one does.
+    pub(crate) const fn nth(&self, nth: usize) -> &'static str {
+        self.keys[nth]
     }
 
     /// [`Key::shown`] as this keyboard has it, to press as well as to show: for one some

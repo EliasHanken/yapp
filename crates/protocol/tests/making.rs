@@ -49,7 +49,16 @@ fn golden_making() {
         "make_panel_request",
         &MakePanelRequest {
             name: "Thursday".into(),
+            bot: None,
             writes: true,
+        },
+    );
+    check(
+        "make_panel_request_bot",
+        &MakePanelRequest {
+            name: "Printers".into(),
+            bot: Some("Print room".into()),
+            writes: false,
         },
     );
     check(

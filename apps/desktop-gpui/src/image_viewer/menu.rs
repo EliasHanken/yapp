@@ -9,10 +9,11 @@ use gpui::{
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_domain::{AttachmentId, ChannelId};
 
-use super::zoom_switch;
+use super::{KEY_STEP, zoom_switch};
 use crate::composer::ComposeTarget;
 use crate::file_menu::{self, FileAction, Held, Named, Thing};
 use crate::icons::Icon;
+use crate::image_zoom::{Frame, Zoom};
 use crate::keys;
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
@@ -38,6 +39,8 @@ struct OnMessage {
 enum ViewerAction {
     /// Actual size, or Fit to window.
     SwitchZoom,
+    ZoomIn,
+    ZoomOut,
     File(FileAction),
     Reply,
     GoTo,
@@ -45,12 +48,36 @@ enum ViewerAction {
     Close,
 }
 
-/// The menu's rows, with a line between two groups. `switches`: the zoom has something to
-/// switch to.
-fn rows(switches: bool, thing: Thing, can: OnMessage) -> Vec<Vec<ViewerAction>> {
-    let here = thing == Thing::Picture(Held::Here);
-    // Zoom in and Zoom out go after this one, once the viewer has buttons for them (#649).
-    let zoom = [(switches && here, ViewerAction::SwitchZoom)];
+/// What the zoom of a picture that says its size can do now.
+#[derive(Clone, Copy)]
+struct Zooms {
+    /// Its button to switch between two sizes and the key, if there's something to switch to.
+    switch: Option<(Named, &'static str)>,
+    /// Whether it isn't at its largest, and not at its smallest.
+    larger: bool,
+    smaller: bool,
+}
+
+impl Zooms {
+    fn of(frame: Frame, zoom: Zoom) -> Zooms {
+        Zooms {
+            switch: zoom_switch(Some(frame), zoom).map(|(glyph, label, key)| ((glyph, label), key)),
+            larger: zoom.can_grow(&frame),
+            smaller: zoom.can_shrink(),
+        }
+    }
+}
+
+/// The menu's rows, with a line between two groups. `zooms`: none for a picture that
+/// doesn't say its size.
+fn rows(zooms: Option<Zooms>, thing: Thing, can: OnMessage) -> Vec<Vec<ViewerAction>> {
+    let zooms = zooms.filter(|_| thing == Thing::Picture(Held::Here));
+    let switches = zooms.is_some_and(|z| z.switch.is_some());
+    let zoom = [
+        (switches, ViewerAction::SwitchZoom),
+        (zooms.is_some(), ViewerAction::ZoomIn),
+        (zooms.is_some(), ViewerAction::ZoomOut),
+    ];
     let file = (file_menu::rows(thing).into_iter())
         .filter(|a| *a != FileAction::Open)
         .map(|a| (true, ViewerAction::File(a)));
@@ -75,17 +102,23 @@ fn rows(switches: bool, thing: Thing, can: OnMessage) -> Vec<Vec<ViewerAction>> 
     .collect()
 }
 
-/// `action`'s row; `switch` is the zoom's button as it is now.
-fn item(action: ViewerAction, switch: Option<(Named, &'static str)>) -> MenuItem<ViewerAction> {
+/// `action`'s row. At an end of the zoom one stays where it is, dimmed, as its button does.
+fn item(action: ViewerAction, zooms: Option<Zooms>) -> MenuItem<ViewerAction> {
     let named = |glyph, label| MenuItem::new(action, label).icon(glyph);
     match action {
         ViewerAction::SwitchZoom => {
-            let ((glyph, label), key) = switch.unwrap_or((
+            let ((glyph, label), key) = zooms.and_then(|z| z.switch).unwrap_or((
                 (Icon::Shrink, "Fit to window"),
                 keys::PICTURE_FITTED.shown(),
             ));
             named(glyph, label).shortcut(key)
         }
+        ViewerAction::ZoomIn => named(Icon::ZoomIn, "Zoom in")
+            .shortcut(keys::PICTURE_LARGER.shown())
+            .enabled(zooms.is_some_and(|z| z.larger)),
+        ViewerAction::ZoomOut => named(Icon::ZoomOut, "Zoom out")
+            .shortcut(keys::PICTURE_SMALLER.shown())
+            .enabled(zooms.is_some_and(|z| z.smaller)),
         ViewerAction::File(FileAction::Copy) => FileAction::Copy
             .item(action)
             .shortcut(keys::PICTURE_COPY.shown()),
@@ -193,6 +226,8 @@ impl Shell {
         };
         match action {
             ViewerAction::SwitchZoom => self.switch_zoom(at, window, cx),
+            ViewerAction::ZoomIn => self.step_zoom(KEY_STEP, at, window, cx),
+            ViewerAction::ZoomOut => self.step_zoom(1.0 / KEY_STEP, at, window, cx),
             ViewerAction::File(action) => self.run_viewer_file(action, window, cx),
             ViewerAction::Close => self.close_image_viewer(window, cx),
             ViewerAction::Reply | ViewerAction::GoTo | ViewerAction::CopyLink => {
@@ -261,16 +296,15 @@ impl Shell {
         self.picture_menu.settle(window, cx);
         let can = self.picture_menu.target()?.can;
         let zoom = self.image_viewer.as_ref()?.zoom;
-        let switch = zoom_switch(self.viewer_frame(window), zoom)
-            .map(|(glyph, label, key)| ((glyph, label), key));
+        let zooms = (self.viewer_frame(window)).map(|frame| Zooms::of(frame, zoom));
         let mut menu = Menu::new("picture-menu", file_menu::menu_name(&shown));
-        let groups = rows(switch.is_some(), self.picture_thing(&shown), can);
+        let groups = rows(zooms, self.picture_thing(&shown), can);
         for (i, group) in groups.into_iter().enumerate() {
             if i > 0 {
                 menu = menu.separator();
             }
             for action in group {
-                menu = menu.item(item(action, switch));
+                menu = menu.item(item(action, zooms));
             }
         }
         // As dark as the viewer.
@@ -305,16 +339,27 @@ mod tests {
         link: true,
     };
 
-    fn labels(switches: bool, thing: Thing, can: OnMessage) -> Vec<Vec<&'static str>> {
+    /// Fitted, with an actual size to switch to.
+    fn zooms() -> Option<Zooms> {
+        Some(Zooms {
+            switch: Some(((Icon::Enlarge, "Actual size"), "1")),
+            larger: true,
+            smaller: false,
+        })
+    }
+
+    fn labels(zooms: Option<Zooms>, thing: Thing, can: OnMessage) -> Vec<Vec<&'static str>> {
         let label = |action| match action {
             ViewerAction::SwitchZoom => "Actual size",
+            ViewerAction::ZoomIn => "Zoom in",
+            ViewerAction::ZoomOut => "Zoom out",
             ViewerAction::File(file) => FileAction::look(file).1,
             ViewerAction::Reply => "Reply",
             ViewerAction::GoTo => "Go to the message",
             ViewerAction::CopyLink => "Copy link to the message",
             ViewerAction::Close => "Close",
         };
-        let groups = rows(switches, thing, can).into_iter();
+        let groups = rows(zooms, thing, can).into_iter();
         groups
             .map(|group| group.into_iter().map(label).collect())
             .collect()
@@ -324,9 +369,9 @@ mod tests {
     fn a_picture_thats_here_offers_everything_in_the_designs_order() {
         let here = Thing::Picture(Held::Here);
         assert_eq!(
-            labels(true, here, ALL),
+            labels(zooms(), here, ALL),
             [
-                vec!["Actual size"],
+                vec!["Actual size", "Zoom in", "Zoom out"],
                 vec![
                     "Copy image",
                     "Save…",
@@ -345,7 +390,7 @@ mod tests {
             (Held::Coming, vec!["Save…"]),
             (Held::Failed, vec!["Try again", "Save…"]),
         ] {
-            let offered = labels(true, Thing::Picture(held), OnMessage::default());
+            let offered = labels(zooms(), Thing::Picture(held), OnMessage::default());
             assert_eq!(offered, [file, vec!["Close"]], "{held:?}");
         }
     }
@@ -356,7 +401,7 @@ mod tests {
             reply: false,
             ..ALL
         };
-        let offered = labels(false, Thing::File, can).concat();
+        let offered = labels(None, Thing::File, can).concat();
         assert_eq!(
             offered,
             [

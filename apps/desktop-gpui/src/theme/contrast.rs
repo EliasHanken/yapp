@@ -64,7 +64,12 @@ fn pairings() -> Vec<(Token, Token, Need)> {
             pairs.push((mark, surface, Need::Mark));
         }
     }
+    for mark in [Series1, Series2, Series3, Soft] {
+        pairs.push((mark, Bg, Need::Mark));
+    }
     pairs.extend([
+        // What a chart says at a step.
+        (Bg, Text, Need::Words),
         (Text, Rail, Need::Words),
         (Text, AccentPill, Need::Words),
         (AccentText, AccentPill, Need::Words),

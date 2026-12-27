@@ -156,6 +156,9 @@ pub enum RowIcon {
     Tool,
     Money,
     Star,
+    /// This and `Box` came with `panels.v2`.
+    Code,
+    Box,
     /// An icon a newer server knows: shown as none. A bot may never send it.
     #[serde(other)]
     Unknown,
@@ -165,8 +168,13 @@ impl RowIcon {
     /// Every icon a bot may send, by its word.
     pub const WORDS: &[&str] = &[
         "person", "people", "clock", "calendar", "place", "home", "car", "food", "game", "trophy",
-        "music", "book", "computer", "tool", "money", "star",
+        "music", "book", "computer", "tool", "money", "star", "code", "box",
     ];
+
+    /// Whether only a server with `panels.v2` takes it.
+    pub fn is_second(self) -> bool {
+        matches!(self, RowIcon::Code | RowIcon::Box)
+    }
 }
 
 /// Who sees a panel.

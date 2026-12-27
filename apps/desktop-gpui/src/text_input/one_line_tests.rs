@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+    Focusable as _, InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, VisualTestContext,
     Window, div, point, px,
 };
@@ -157,6 +157,23 @@ impl Field<'_> {
         let at = self.origin() + point(x, px(5.));
         self.cx
             .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// The `nth` press in a row at `x`.
+    fn click(&mut self, x: Pixels, nth: usize) {
+        self.click_with(x, nth, Modifiers::none());
+    }
+
+    fn click_with(&mut self, x: Pixels, nth: usize, modifiers: Modifiers) {
+        let position = self.origin() + point(x, px(5.));
+        self.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: nth,
+            first_mouse: false,
+        });
         self.cx.run_until_parked();
     }
 
@@ -405,5 +422,88 @@ fn what_a_screen_reader_sets_is_in_view_too(cx: &mut TestAppContext) {
         f.cx.run_until_parked();
         assert_eq!(f.cursor(), LONG.len());
         f.assert_in_view("set");
+    }
+}
+
+/// As in a message, and everywhere else.
+#[gpui::test]
+fn a_double_click_selects_the_word_and_a_third_everything(cx: &mut TestAppContext) {
+    const TEXT: &str = "say hey now";
+    for kind in KINDS {
+        let mut f = field(cx, kind, TEXT);
+        let at = f.place(5);
+        f.click(at, 1);
+        assert_eq!(f.selection(), 5..5, "{kind:?}: the caret, at once");
+        f.up(at);
+        f.click(at, 2);
+        // Where the words are is as secret as they are.
+        let word = match kind {
+            Kind::Masked => 0..TEXT.len(),
+            _ => 4..7,
+        };
+        assert_eq!(f.selection(), word, "{kind:?}");
+        // A hand that isn't quite still keeps it.
+        f.drag(at + px(1.), px(5.));
+        assert_eq!(f.selection(), word, "{kind:?}");
+        f.up(at);
+        f.click(at, 3);
+        assert_eq!(f.selection(), 0..TEXT.len(), "{kind:?}");
+        f.up(at);
+        f.click(at, 1);
+        assert_eq!(f.selection(), 5..5, "{kind:?}: and a new one starts over");
+        f.up(at);
+        // On the far side of its last letter the closest place is after the word.
+        let edge = f.place(7) - px(1.);
+        f.click(edge, 1);
+        assert_eq!(f.selection(), 7..7, "{kind:?}");
+        f.up(edge);
+        f.click(edge, 2);
+        assert_eq!(f.selection(), word, "{kind:?}: its last letter");
+        f.up(edge);
+    }
+}
+
+/// Held down at the second press, it goes on selecting from the word, a word at a time.
+#[gpui::test]
+fn a_drag_after_a_double_click_goes_on_from_the_word(cx: &mut TestAppContext) {
+    for kind in [Kind::Plain, Kind::InFront] {
+        let mut f = field(cx, kind, "ab cde fg");
+        let at = f.place(4);
+        let (ahead, behind) = (f.place(8), f.place(1));
+        f.click(at, 1);
+        f.up(at);
+        f.click(at, 2);
+        f.drag(ahead, px(5.));
+        assert_eq!(f.selection(), 3..9, "{kind:?}: ahead");
+        f.drag(behind, px(5.));
+        assert_eq!(
+            f.selection(),
+            0..6,
+            "{kind:?}: behind, the word still in it"
+        );
+        assert_eq!(f.cursor(), 0, "{kind:?}");
+        f.drag(at, px(5.));
+        assert_eq!(f.selection(), 3..6, "{kind:?}: and back");
+        f.up(at);
+        f.drag(ahead, px(5.));
+        assert_eq!(f.selection(), 3..6, "{kind:?}: let go");
+        // A new press selects by letters again.
+        f.click(at, 1);
+        f.drag(ahead, px(5.));
+        assert_eq!(f.selection(), 4..8, "{kind:?}");
+        f.up(ahead);
+    }
+}
+
+#[gpui::test]
+fn shift_with_a_double_click_stretches_what_is_selected(cx: &mut TestAppContext) {
+    let mut f = field(cx, Kind::Plain, "say hey now");
+    let (from, to) = (f.place(1), f.place(9));
+    f.click(from, 1);
+    f.up(from);
+    for nth in [1, 2] {
+        f.click_with(to, nth, Modifiers::shift());
+        assert_eq!(f.selection(), 1..9, "press {nth}");
+        f.up(to);
     }
 }

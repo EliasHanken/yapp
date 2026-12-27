@@ -39,6 +39,8 @@ impl Northside {
             format!("NORTHSIDE_HOME={}", at("home")),
             format!("NORTHSIDE_RUN={}", at("run")),
             "NORTHSIDE_TICK=0.05".to_owned(),
+            // Five and a half hours ahead, by a name that needs no list of zones.
+            "TZ=IST-5:30".to_owned(),
             PROGRAM.to_owned(),
         ];
         let first = asks(&command, &["keep"]).spawn().unwrap();
@@ -147,6 +149,12 @@ async fn at_first_everything_runs_and_has_a_past() {
         assert!((1..=2).contains(&lines.len()), "{log}: {lines:?}");
         assert!(lines.iter().all(|line| line.at.is_some()));
     }
+    // On its own clock, and the game's too.
+    let lines = northside.machine.log(&named("minecraft"), 1).await.unwrap();
+    let at = lines[0].at.unwrap();
+    assert_eq!(at.offset().as_hms(), (5, 30, 0));
+    let begins = format!("[{:02}:", at.hour());
+    assert!(lines[0].raw.starts_with(&begins), "{lines:?}");
     let nobody = northside.machine.log(&named("nobody"), 5).await;
     assert!(nobody.is_err());
 }

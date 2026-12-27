@@ -38,7 +38,8 @@ pub enum Pace {
     /// Up to 100 ms queued ahead, as fast as libwebrtc takes it: steady for bots and
     /// tests on a busy machine, but the queue is that much more delay. Noise suppression
     /// takes the time it needs, too: Strong never gives way to a lighter suppressor
-    /// because the machine was busy.
+    /// because the machine was busy. Not for talking aside: what's queued is past the gate
+    /// ([`crate::gate`]), so the end of what was said to a few would go to all.
     #[default]
     Queued,
     /// One frame each 10 ms, straight in with no queue, as a microphone hands them

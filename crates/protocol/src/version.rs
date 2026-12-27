@@ -256,6 +256,19 @@ pub const GAMES: &str = "games.v1";
 /// connections that name this.
 pub const GAMES_TOGETHER: &str = "games.together.v1";
 
+/// Tables of games ([`crate::game_tables`]): `GET /v1/games/table`, and `table` in
+/// [`crate::game_seats`]. An app that doesn't name it, and one at an older server, plays and is
+/// seen playing as before, and its games talk to nobody.
+pub const GAMES_TABLE: &str = "games.table.v1";
+
+/// Games' own programs ([`crate::game_program`]): `GET /v1/bot/games` for the program, and for
+/// people, being known to it by a number: `GET /v1/games/players` and
+/// `/v1/workspaces/{id}/apps/{app}/player`, and `program` in [`crate::games::GameDto`]. An app
+/// that names it keeps what such a game stores apart for each community, and nothing for a guest.
+/// One without it is answered as on an unknown route, isn't offered games that have a program,
+/// and gets no seat at one: their programs would know its guests again.
+pub const GAMES_PROGRAM: &str = "games.program.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -330,12 +343,37 @@ pub const LINES: &str = "lines.v1";
 
 /// Lines that come live on panels ([`crate::live_lines`]): the `panel.lines` and
 /// `panel.watching` frames reach only connections that name this, and only apps that name it may
-/// ask for such lines. No bot finds it in `features` before the app can show them.
+/// ask for such lines. A bot finds it in `features` of `GET /v1/bot/me`: a server without it
+/// refuses a page with a live sheet.
 pub const LINES_LIVE: &str = "lines.live.v1";
+
+/// Charts on panels ([`crate::chart`]). An older server refuses a page with one, so a bot
+/// looks for this in `features` of `GET /v1/bot/me` first.
+pub const PANEL_CHARTS: &str = "chart.v1";
+
+/// What a panel's page may have since: small text ([`crate::widgets::WidgetNode::Text`]) and the
+/// pictures `code` and `box` on a row ([`crate::panels::RowIcon::is_second`]). An older server
+/// refuses a page with them, so a bot looks for this in `features` of `GET /v1/bot/me` first; an
+/// older app shows the text like the rest, and no picture.
+pub const PANELS_2: &str = "panels.v2";
 
 /// The server makes an app for someone who has no manifest, and a code links the computer that
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
+
+/// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
+/// /v1/voice/watching`, and the `voice.company` frame, which reaches only the
+/// devices in the call that name this. An app that names it says so before it receives
+/// someone's share, and tells its person first that the others see it. A server without it
+/// has no such routes; an app without it is answered as on an unknown route, and the others
+/// see that it doesn't say.
+pub const VOICE_COMPANY: &str = "voice.company.v1";
+/// Sharing only sound in a call, and listening to it ([`crate::company`]): `PUT` and `DELETE
+/// /v1/voice/only-sound` and `/v1/voice/listening`, `sounds` in the `voice.company` frame and
+/// `only_sound` when a seat is taken back. An app that names it plays such a sound only while
+/// the server says that its person shares one, and only to whoever asked to listen. A server
+/// without it has no such routes; an app without it is answered as on an unknown route.
+pub const VOICE_LISTEN: &str = "voice.listen.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -399,6 +437,12 @@ pub const FEATURES: &[&str] = &[
     GAMES_TOGETHER,
     LINES,
     LINES_LIVE,
+    PANEL_CHARTS,
+    PANELS_2,
+    VOICE_COMPANY,
+    VOICE_LISTEN,
+    GAMES_TABLE,
+    GAMES_PROGRAM,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -408,13 +452,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-///
-/// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
-/// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-///
-/// `lines.live.v1` leaves it when the app can follow lines as they come; bots are told of it
-/// then, too.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, LINES_LIVE];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

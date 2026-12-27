@@ -457,6 +457,33 @@ fn the_columns_line_up_and_bars_can_be_compared(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_value_of_a_row_without_a_button_is_at_the_edge(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![text("Hello")]);
+    let row = |id: &str, bar: Option<u8>, button: bool| PanelRow {
+        title: Some(id.into()),
+        value: Some("Nobody yet".into()),
+        button: button.then(|| RowButton::new("go", "I'll look")),
+        bar,
+        ..PanelRow::new(id)
+    };
+    // One that prints has a bar, one that's done a button, and neither has both.
+    let rows = vec![
+        row("change", None, false),
+        row("looks", None, true),
+        row("short", None, true),
+        row("prints", Some(50), false),
+    ];
+    shows(&mut o, vec![WidgetNode::Rows { rows }]);
+    // The page's words end where its rows do.
+    let edge = at(&mut o, "panel-row-change-drawn").right();
+    let [change, looks, short, prints] = ["change", "looks", "short", "prints"]
+        .map(|id| at(&mut o, &format!("panel-row-{id}-value")));
+    assert_eq!((change.right(), prints.right()), (edge, edge));
+    assert_eq!(looks.right(), short.right(), "beside buttons they line up");
+    assert!(looks.right() < edge - px(40.0), "{looks:?}");
+}
+
+#[gpui::test]
 fn in_little_room_a_rows_button_has_its_own_line(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![ladder(&["Ada", "Bo"])]);
     for (window, below) in [(WIDE, false), (NARROW, true)] {

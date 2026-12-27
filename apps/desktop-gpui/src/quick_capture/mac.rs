@@ -36,11 +36,11 @@ pub(crate) fn cover(window: &Window) -> Option<super::ports::Spread> {
     }))
 }
 
-fn appkit_window(window: &Window) -> Option<Retained<NSWindow>> {
+pub(crate) fn appkit_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = match HasWindowHandle::window_handle(window) {
         Ok(handle) => handle,
         Err(e) => {
-            log::warn!("quick capture's window can't be set up: {e}");
+            log::warn!("a floating window can't be set up: {e}");
             return None;
         }
     };

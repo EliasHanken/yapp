@@ -111,6 +111,14 @@ pub fn window_left(cx: &mut App) {
     }
 }
 
+/// The press that's going on was taken before any binding: if it was held back, it isn't
+/// made anew.
+pub fn taken(cx: &mut App) {
+    if cx.has_global::<Pressed>() {
+        cx.global_mut::<Pressed>().asking = None;
+    }
+}
+
 /// `el`, the outermost of a window, tells repeats from new presses. Before any other
 /// listener of its keys: one that's held back gets no further than the first.
 pub fn tells<E: InteractiveElement>(el: E) -> E {

@@ -35,7 +35,7 @@ use yapp_protocol::http::UserDto;
 pub(crate) use banner::{ROOM as BANNER_ROOM, banner};
 pub(crate) use head::{Under, head, name_size};
 pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, local_time};
-pub(crate) use opening::{ProfileCards, menu_point};
+pub(crate) use opening::ProfileCards;
 pub(crate) use own::Own;
 pub(crate) use room::Room;
 pub(crate) use status_line::{StatusFailed, StatusLine};
@@ -50,6 +50,7 @@ use crate::theme::Theme;
 use crate::ui::button::{ghost_button, ink_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::menu::UnderButton;
 use crate::ui::steady::Steady;
 
 /// How wide a card is.
@@ -94,6 +95,8 @@ pub struct CardContent {
     /// Since when its Join shows.
     pub join: Steady,
     pub actions: Vec<CardAction>,
+    /// Where the menu of its More opens.
+    pub more: UnderButton,
     /// What the Call button says ([`model::call_label`]).
     pub call_label: String,
     /// Their sentence, colour and local time, on a server with them.
@@ -369,7 +372,9 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
                 "card-more",
                 Icon::More,
                 format!("More for {name}"),
-            )),
+            ))
+            .relative()
+            .child(content.more.watch()),
             CardAction::Friend(FriendAction::Add) => square(IconButton::new(
                 "card-add-friend",
                 Icon::AddFriend,
@@ -520,6 +525,7 @@ mod tests {
                 room: shown.room,
                 join: self.join.clone(),
                 actions: shown.actions,
+                more: UnderButton::default(),
                 call_label: "Call Alice".into(),
                 extras: shown.extras,
                 friend: shown.friend,

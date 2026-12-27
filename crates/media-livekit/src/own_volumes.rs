@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use livekit::prelude::*;
 use yapp_client_core::call::{PersonVolume, PersonVolumes};
 
+use crate::arriving::open_again;
 use crate::asides::is_aside;
 use crate::receiving::{self, FADED, SETTLED};
 use crate::share::watch::is_a_voice;
@@ -183,6 +184,19 @@ impl OwnVolumes {
     #[cfg(test)]
     pub(crate) fn held_up(&self) -> impl Drop + '_ {
         self.lock()
+    }
+
+    /// Whoever you're to hear is received, whatever closed them ([`open_again`]).
+    /// Not while that changes: the next look isn't far.
+    pub(crate) fn open_again(&self, room: &Room) {
+        let Ok(state) = self.state.try_lock() else {
+            return;
+        };
+        for person in room.remote_participants().values() {
+            if state.hears(person.identity().as_str()) {
+                open_again(voices_of(person));
+            }
+        }
     }
 
     fn follow(&self, room: &Room, identity: &str) {

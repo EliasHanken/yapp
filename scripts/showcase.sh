@@ -106,8 +106,8 @@ start_examples() {
   local bot
   export TOUR_FILE="$dir/tour.toml"
   export MINECRAFT_CONFIG="$dir/minecraft.toml" HARBOR_CONFIG="$dir/harbor.toml"
-  northside_settings "Minecraft on Bo's machine" minecraft >"$MINECRAFT_CONFIG"
-  northside_settings harbor shop database letters nightly-backup >"$HARBOR_CONFIG"
+  northside_settings "Minecraft on Bo's machine" "" minecraft >"$MINECRAFT_CONFIG"
+  northside_settings harbor deploy shop database letters nightly-backup >"$HARBOR_CONFIG"
   while read -r -u 3 bot _; do
     # A place that was made by halves may be without its own.
     [[ ! -f "$dir/$bot/.yapp/bot-token" ]] || start_bot "$bot" "yapp-$bot" "$dir/$bot"
@@ -121,13 +121,33 @@ stop_examples() {
   done 3<<<"$bots"
 }
 
+# Let everyone in Northside's rooms follow the logs there, once: whoever closes one again has
+# it stay closed. A showcase from before logs came live gets it with its next start.
+open_logs() {
+  [[ ! -f "$dir/logs-open" && -f "$dir/places" ]] || return 0
+  grep -qx northside "$dir/places" || return 0
+  if lab --story northside open-logs --app dev.yapp.minecraft --channel server-room &&
+    lab --story northside open-logs --app dev.yapp.harbor --channel harbor; then
+    touch "$dir/logs-open"
+  else
+    echo "$name: not everyone can watch Northside's logs yet. The rest is fine, and the next" \
+      "\"$command up\" tries again" >&2
+  fi
+}
+
 # ---- the small panels -------------------------------------------------------------------
 
-# Each on a line: its folder in examples/panels, whose place it's in, its channel, and its name
-# on the tab. They're made as people make their own, and yapp-panel runs them.
+# Each on a line: its folder in examples/panels, whose place it's in, its channel, its name on
+# the tab, which is one word, and its bot's. They're made as people make their own, and
+# yapp-panel runs them.
 panels="
-football northside football Saturday
-printers northside printers Printers
+football northside football Saturday Team sheet
+printers northside printers Printers Print room
+code northside code Changes Reviewer
+night-bus northside night-bus Songs Night bus
+greenhouse northside greenhouse Greenhouse Plant sitter
+roof northside roof Sky Roof station
+shop northside shop Stock Shopkeeper
 "
 
 # Run the panel in folder $1, linked before, or with what follows.
@@ -150,10 +170,10 @@ start_panels() {
 
 # Make each whose channel is one of the rooms $2 of story $1, once.
 make_panels() {
-  local folder story channel title code
-  while read -r -u 3 folder story channel title; do
+  local folder story channel title bot code
+  while read -r -u 3 folder story channel title bot; do
     [[ -n "$folder" && "$story" == "$1" && " $2 " == *" $channel "* ]] || continue
-    code="$(lab --story "$story" make-panel --channel "$channel" "$title")"
+    code="$(lab --story "$story" make-panel --channel "$channel" --bot "$bot" "$title")"
     start_panel "$folder" --server "$server" --link "$code"
     lab --story "$story" show-panel --channel "$channel" "$title"
   done 3<<<"$panels"
@@ -291,8 +311,8 @@ missing_rooms() {
 # Add these rooms to Northside, with their people and panels.
 make_rooms() {
   local made
-  # Two of the rooms' panels are Python programs. Looked for first, so that nothing is begun
-  # that can't be finished.
+  # The rooms' panels are Python programs. Looked for first, so that nothing is begun that
+  # can't be finished.
   if ! command -v python3 >/dev/null; then
     echo "$name: Northside's new rooms wait: their panels need python3, which isn't here." \
       "Nothing was changed; \"$command up\" adds them once it is" >&2
@@ -305,6 +325,42 @@ make_rooms() {
   make_panels northside "$made"
   all_rooms >"$dir/rooms"
   rm "$dir/making"
+}
+
+# The rooms of Northside whose panel came after the room was made: the room is there, and its
+# panel was never linked, or a try at it stopped halfway. A room of your own that had the name
+# first counts as there too.
+late_panels() {
+  local folder story channel there
+  [[ -f "$dir/rooms" ]] || return 0
+  there="$(<"$dir/rooms")"
+  while read -r -u 3 folder story channel _; do
+    [[ -n "$folder" && "$story" == northside && " $there " == *" $channel "* ]] || continue
+    if [[ -f "$dir/panel-$folder.late" || ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
+      echo "$channel"
+    fi
+  done 3<<<"$panels"
+}
+
+# Give each of these rooms of Northside its panel. What a try before this one got done is
+# kept: a folder that's linked is only shown. Fails at the first that doesn't work.
+make_late_panels() {
+  local folder story channel title bot code
+  if ! command -v python3 >/dev/null; then
+    echo "$name: they need python3, which isn't here" >&2
+    return 1
+  fi
+  while read -r -u 3 folder story channel title bot; do
+    [[ -n "$folder" && "$story" == northside && " $* " == *" $channel "* ]] || continue
+    : >"$dir/panel-$folder.late"
+    if [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
+      code="$(lab --story northside make-panel --channel "$channel" --bot "$bot" "$title")" ||
+        return 1
+      start_panel "$folder" --server "$server" --link "$code" || return 1
+    fi
+    lab --story northside show-panel --channel "$channel" "$title" || return 1
+    rm "$dir/panel-$folder.late"
+  done 3<<<"$panels"
 }
 
 # ---- all of it --------------------------------------------------------------------------
@@ -365,10 +421,11 @@ up() {
   start_machine
   start_new_northside
   add_games
-  local new rooms
+  local new rooms late half=""
   new="$(missing_places)"
   rooms="$(missing_rooms)"
   if [[ -f "$dir/making" ]]; then
+    half=yes
     echo "$name: $(paste -sd ' ' "$dir/making"): only half made, so it's left as it is." \
       "The rest is fine." >&2
     if grep -q 'new rooms' "$dir/making"; then
@@ -394,6 +451,15 @@ up() {
     # shellcheck disable=SC2086 # each a word of its own
     make_rooms $rooms
   fi
+  # After the rooms, whose own panels were made with them.
+  late="$(late_panels | paste -sd ' ' -)"
+  if [[ -z "$half" && -n "$late" ]]; then
+    doing "adding new panels to Northside's rooms, only this once"
+    # shellcheck disable=SC2086 # each a word of its own
+    make_late_panels $late || echo "$name: a new panel of Northside isn't there yet." \
+      "The rest is fine, and the next \"$command up\" tries again" >&2
+  fi
+  open_logs
   start_people
   status
   echo "$name: open it with $command app"

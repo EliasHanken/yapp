@@ -22,8 +22,11 @@ pub const COMPUTER_CHARS: usize = 40;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MakePanelRequest {
-    /// The panel's name on its tab, and the bot's.
+    /// The panel's name on its tab, and the bot's too, unless `bot` says another.
     pub name: String,
+    /// The bot's name, if it isn't the panel's: "Print room" keeps the tab "Printers".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
     /// The bot may write messages in the chat too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,

@@ -6,30 +6,30 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CameraError, CameraView, YourCamera};
+use yapp_client_core::call::{CameraError, CameraView, TileSizes, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
-use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::http::UserDto;
 
 use crate::call_button;
-use crate::call_delay::{self, name_and_delay};
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
     previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::ended_unseen::Shown;
-use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
+use crate::person_menu::MenuPlace;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::TileSize;
+use crate::stage::{TileAction, TileId, TileSize, under_the_bar};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::menu::ShowMenu;
+use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 use crate::watching::{Drawn, your_preview};
 
 #[cfg(test)]
@@ -77,6 +77,12 @@ impl Shell {
             && self.opened_terminal_here().is_none()
     }
 
+    /// Whether the tiles of your call are on screen: on its stage, or along what's large.
+    pub(crate) fn call_tiles_in_view(&self) -> bool {
+        let along = self.stage_look.has_strip() && self.call_in_view() && !self.picture_alone();
+        self.call_stage_in_view() || along
+    }
+
     /// The camera filling the main area: one you enlarged in your call, open here,
     /// while its tile still draws it.
     pub(crate) fn enlarged_camera_here(&self) -> Option<UserId> {
@@ -88,11 +94,20 @@ impl Shell {
     /// fills it at a time.
     pub(crate) fn enlarge_camera(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_camera = user;
+        self.large_press = Default::default();
         if user.is_some() {
             self.enlarged_share = None;
             self.terminals.opened = None;
         }
         cx.notify();
+    }
+
+    /// `tiles`, of which those along something large may be scrolled out of sight.
+    fn those_in_sight(&self, tiles: TileSizes) -> TileSizes {
+        match self.stage_look.seen_along() {
+            Some(seen) => tiles.seeing(seen.iter().copied()),
+            None => tiles,
+        }
     }
 
     /// Tell client-core how big others' cameras are drawn now, so the media server sends
@@ -109,15 +124,31 @@ impl Shell {
         let area = (f32::from(size.width), f32::from(size.height));
         let me = self.client.user_id();
         let enlarged = self.enlarged_camera_here();
-        let stage = self.call_stage_in_view();
+        // The size its tiles said, once they've been drawn.
+        let tile = (self.stage_look.shown.told()).filter(|_| self.call_tiles_in_view());
+        let larger = self.stage_look.shown.larger();
         let others = enlarged
             .filter(|user| *user != me)
             .map(|user| (user, area.0, area.1));
-        self.client.show_cameras(camera_view(stage, others, scale));
+        let view = match camera_view(tile, &larger, others, scale) {
+            CameraView::EnlargedBeside(user, size, tiles) => {
+                CameraView::EnlargedBeside(user, size, self.those_in_sight(tiles))
+            }
+            CameraView::Tiles(tiles) => CameraView::Tiles(self.those_in_sight(tiles)),
+            view => view,
+        };
+        self.client.show_cameras(view);
         let yours = match enlarged {
             Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
-            Some(_) => None,
-            None => (stage && self.your_camera_on()).then_some(Drawn::Tile),
+            Some(_) | None => tile
+                .filter(|_| self.your_camera_on())
+                .map(|usual| {
+                    self.stage_look
+                        .shown
+                        .of(TileId::Person(me))
+                        .unwrap_or(usual)
+                })
+                .map(|(width, height)| Drawn::Tile(width, height)),
         };
         self.client
             .show_your_camera(your_preview(yours, false, scale));
@@ -141,7 +172,9 @@ impl Shell {
         {
             self.enlarged_camera = None;
         }
-        self.camera_videos.keep_only(&drawn, cx);
+        let mut kept = drawn.clone();
+        kept.extend(self.popped_out_cameras());
+        self.camera_videos.keep_only(&kept, cx);
         for user in drawn {
             self.take_camera_frame(user, cx);
         }
@@ -151,7 +184,7 @@ impl Shell {
     /// returns whether the shell must draw too, as it's the camera's first.
     fn take_camera_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
         let enlarged = self.call_in_view() && self.enlarged_camera == Some(user);
-        let on_screen = enlarged || self.call_stage_in_view();
+        let on_screen = enlarged || self.call_tiles_in_view();
         let Some(frame) = on_screen.then(|| self.client.camera_frame(user)).flatten() else {
             return false;
         };
@@ -347,22 +380,19 @@ impl Shell {
     }
 
     /// `person`'s tile while their camera is drawn: the video in place of their face,
-    /// filling the tile; the speaking ring around it; their name and mute mark over a
-    /// corner. Pressing it enlarges it; a right-click opens their menu.
-    #[allow(clippy::too_many_arguments)]
+    /// filling the tile; the speaking ring around it; its label (`on_it`) over a corner. Pressing it enlarges it; a right-click opens their menu.
     pub(crate) fn render_camera_tile(
         &mut self,
         person: UserDto,
-        state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
-        delay: Option<call_delay::Drawn>,
+        on_it: Option<Div>,
         size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let (width, height) = size.picture();
+        let (width, height) = (size.width, size.height);
         let user = person.id;
         let ring = match level.is_some() {
             true => self.voice_ring(user),
@@ -373,6 +403,7 @@ impl Shell {
             true => Fit::Whole,
             false => Fit::Filled,
         };
+        let sound = self.render_sound_on_tile(user, size, cx);
         let video = match self.camera_videos.draw(user, fit, cx) {
             Some(video) => video.into_any_element(),
             None => div()
@@ -380,17 +411,16 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(size.roomy() && !sound.is_empty(), |d| {
+                    d.pt(px(crate::listen_together::strip_room(size)))
+                })
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
-        };
-        let mark = self.mark_in_call(state);
-        let mark_ink = match user == self.client.user_id() {
-            true => c.danger,
-            false => c.muted,
         };
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
+            .map(|tile| (self.stage_look).with_keys(tile, TileId::Person(user)))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label}, enlarge")))
             .map(reachable)
@@ -398,15 +428,19 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                    let place = MenuPlace::Stage(menu_for.id);
+                    this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.enlarge_camera(Some(user), cx)))
+            .on_click(cx.listener(move |this, click, _, cx| {
+                if !this.made_large_already(click) {
+                    this.enlarge_camera(Some(user), cx);
+                }
+            }))
             .relative()
             .debug_selector(move || format!("tile-{user}"))
             .w(px(width))
             .h(px(height))
-            .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.rail)
@@ -415,31 +449,8 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
-            .child(
-                div()
-                    .absolute()
-                    .left(Theme::space(1))
-                    .bottom(Theme::space(1))
-                    .max_w(px(width - 8.0))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
-                    .px(Theme::space(2))
-                    .py(px(2.0))
-                    .rounded(px(t.radius.sm))
-                    .bg(c.bg.opacity(0.85))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .children(mark.map(|m| icon(m, 12.0, mark_ink)))
-                    .children(self.volume_sign("camera", user, 12.0))
-                    .child(name_and_delay(
-                        &person,
-                        delay.filter(|_| size.camera_says_delay()),
-                        &t,
-                    ))
-                    .children(self.played_sign("camera", user)),
-            );
+            .children(on_it)
+            .children(sound);
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }
@@ -467,19 +478,39 @@ impl Shell {
                 .child(format!("Connecting to {title}…"))
                 .into_any_element(),
         };
-        // The size it arrives at, so a blurry picture can be told from a small one. Not
-        // for your own: it is drawn at the size shown here.
-        let size = (self.camera_videos.size(user, cx))
-            .filter(|_| !yours)
-            .map(|(width, height)| {
-                div()
-                    .flex_none()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(format!("{width} × {height}"))
-            });
+        let alone = self.picture_alone();
+        let on_it = (!alone).then(|| {
+            let id = TileId::Person(user);
+            self.render_on_large(OnLarge {
+                name: title.clone(),
+                // Not of your own: it is drawn at the size shown here.
+                size: (self.camera_videos.size(user, cx)).filter(|_| !yours),
+                watched_by: None,
+                buttons: vec![
+                    self.render_large_button("only-picture", id, TileAction::OnlyThis, cx),
+                    self.render_large_button("camera-shrink", id, TileAction::Back, cx),
+                ],
+                ends: None,
+            })
+        });
+        let place = MenuPlace::Stage(user);
+        let menu = self.render_person_menu(place, cx);
         div()
             .id("enlarged-camera")
+            .debug_selector(|| "enlarged-camera".into())
+            .relative()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    cx.stop_propagation();
+                    let person = this.person_in_call(user);
+                    this.person_right_clicked(person, place, press, window, cx)
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                this.person_keyed(this.person_in_call(user), place, window, cx)
+            }))
+            .children(menu.map(under_the_bar))
             .role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
             .flex_1()
@@ -487,42 +518,25 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .children((!self.picture_alone()).then(|| {
+            .child(
                 div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .px(Theme::space(4))
-                    .py(Theme::space(2))
-                    .border_b_1()
-                    .border_color(c.line)
-                    .child(icon(Icon::Camera, 16.0, c.muted))
+                    .id("large-picture")
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::large_pressed))
+                    .debug_selector(|| "large-picture".into())
+                    .flex_1()
+                    .min_h_0()
+                    .when(!alone, |d| d.p(Theme::space(3)))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .children(size)
-                    .child(self.render_only_picture_button(cx))
-                    .child(
-                        icon_button("camera-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.enlarge_camera(None, cx))),
-                    )
-            }))
-            .child(
-                div().flex_1().min_h_0().p(Theme::space(3)).child(
-                    div()
-                        .size_full()
-                        .rounded(px(t.radius.md))
-                        .overflow_hidden()
-                        .bg(c.rail)
-                        .child(video),
-                ),
+                            .relative()
+                            .group(LARGE)
+                            .size_full()
+                            .when(!alone, |d| d.rounded(px(t.radius.md)))
+                            .overflow_hidden()
+                            .bg(c.rail)
+                            .child(video)
+                            .children(on_it.into_iter().flatten()),
+                    ),
             )
             .into_any_element()
     }

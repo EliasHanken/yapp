@@ -324,9 +324,9 @@ async fn a_bot_hears_when_the_first_one_looks_and_the_last_one_leaves(pool: PgPo
     assert!(g.bot_hears(&mut again).await);
 }
 
-/// No app shows them yet: an app that doesn't name them can't ask, and no bot is told of them.
+/// An app that doesn't name them can't ask; a bot is told that it may send them.
 #[sqlx::test(migrations = "./migrations")]
-async fn nobody_is_offered_them_yet(pool: PgPool) {
+async fn an_app_that_doesnt_know_them_isnt_offered_them(pool: PgPool) {
     let g = Game::with_log(pool).await;
     let r = g.c.get(&g.alice, &g.path("/lines/log")).await;
     assert_eq!(error_code(r).await, "unknown_endpoint");
@@ -336,7 +336,7 @@ async fn nobody_is_offered_them_yet(pool: PgPool) {
         .await;
     assert_eq!(error_code(r).await, "unknown_endpoint");
     let me: BotSelfDto = g.c.bot_me(&g.app.token).await.json().await.unwrap();
-    assert!(!me.features.iter().any(|f| f == LIVE));
+    assert!(me.features.iter().any(|f| f == LIVE));
 }
 
 /// A bot that's called at a web address has no connection to hear on.
@@ -497,6 +497,18 @@ async fn a_trial_thats_shown_begins_anew(pool: PgPool) {
     assert_eq!(g.sees(&g.bob, "").await.1, []);
 }
 
+/// Whom it was opened to while nobody else saw it isn't a choice made for everyone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trial_thats_shown_begins_closed(pool: PgPool) {
+    let g = Game::new(pool).await;
+    g.added("trying").await;
+    g.sent(&log_page()).await;
+    g.opens_lines(&g.alice, true).await;
+    let shown = g.show(&g.alice).await.json::<PanelDto>().await.unwrap();
+    assert_eq!(shown.open_sheets, [] as [&str; 0]);
+    assert_eq!(g.looks(&g.bob, "").await, LinesAnswer::NotForYou);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_panel_added_again_starts_closed(pool: PgPool) {
     let g = Game::with_log(pool).await;
@@ -565,15 +577,22 @@ async fn who_signs_out_or_whose_session_ends_looks_no_more(pool: PgPool) {
     assert!(r.status().is_success());
     g.hears_that_look(&mut alice, vec![ada]).await;
 
+    // He looks first: once its end is set, his session has only to connect in time.
     let again = g.c.login("bob").await;
-    sqlx::query("UPDATE sessions SET expires_at = now() + interval '2 seconds' WHERE user_id = $1")
-        .bind(bob.as_uuid())
-        .execute(&g.c.pool)
-        .await
-        .unwrap();
-    let _connected = g.follows(&again).await;
     g.sees(&again, "").await;
     g.hears_that_look(&mut alice, vec![ada, bob]).await;
+    let ends: time::OffsetDateTime = sqlx::query_scalar(
+        "UPDATE sessions SET expires_at = now() + interval '2 seconds' WHERE user_id = $1 \
+         RETURNING expires_at",
+    )
+    .bind(bob.as_uuid())
+    .fetch_one(&g.c.pool)
+    .await
+    .unwrap();
+    let _connected = g.follows(&again).await;
+    // The time to hear of it counts from the end, not from now.
+    let left = ends - time::OffsetDateTime::now_utc();
+    tokio::time::sleep(left.try_into().unwrap_or_default()).await;
     g.hears_that_look(&mut alice, vec![ada]).await;
 }
 
@@ -800,6 +819,49 @@ async fn a_slow_reader_loses_lines_and_keeps_the_chat() {
     while slow.try_recv().is_ok() {}
     hub.publish_if_room(channel, &[device], &lines(1_001), Audience::LiveLines);
     assert!(slow.try_recv().is_ok());
+}
+
+/// Who's out hears it, whatever a log did to their queue; and if there's no room at all their
+/// connection ends, as with anything else that matters, so that their app asks anew.
+#[tokio::test]
+async fn whoever_is_out_hears_it_also_behind_a_flood_of_lines() {
+    use yapp_server::hub::{Audience, Hub, KillSwitch, Registration};
+    let (hub, channel) = (Hub::new(256), ChannelId::new());
+    let device = (UserId::new(), yapp_domain::SessionId::new());
+    let kill = KillSwitch::new();
+    let (tx, mut slow) = tokio::sync::mpsc::channel(256);
+    hub.register(Registration {
+        wants_live_lines: true,
+        kill: kill.clone(),
+        ..live::connection(&hub, channel, device, tx)
+    });
+    let watching = |watching: Vec<UserId>| ServerFrame::PanelWatching {
+        channel_id: channel,
+        installation_id: yapp_domain::InstallationId::new(),
+        panel_id: "minecraft".into(),
+        sheet: "log".into(),
+        watching,
+        watching_rev: 1,
+    };
+    for _ in 0..1_000 {
+        let flood = watching(vec![device.0]);
+        hub.publish_if_room(channel, &[device], &flood, Audience::LiveLines);
+    }
+    let out = watching(vec![]);
+    let tell = || hub.publish_to_devices(channel, &[device], &out, Audience::LiveLines);
+    tell();
+    let mut last = None;
+    while let Ok(frame) = slow.try_recv() {
+        last = Some(frame);
+    }
+    let last = serde_json::from_str::<Value>(&last.unwrap()).unwrap();
+    assert_eq!(last["d"]["watching"], json!([]));
+    assert!(!kill.is_killed());
+
+    for _ in 0..257 {
+        tell();
+    }
+    assert!(kill.is_killed());
 }
 
 // ---- Nothing is kept ----

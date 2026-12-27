@@ -106,6 +106,16 @@ impl Zoom {
         self.scale <= 1.0
     }
 
+    /// Whether it can go further in: not at [`MOST_MAGNIFIED`] yet.
+    pub fn can_grow(&self, frame: &Frame) -> bool {
+        self.within(frame).scale < frame.most()
+    }
+
+    /// Whether it can go back out: not fitted already.
+    pub fn can_shrink(&self) -> bool {
+        !self.is_fitted()
+    }
+
     /// The zoom, times the fitted size.
     #[cfg(test)]
     pub fn scale(&self) -> f32 {
@@ -270,6 +280,24 @@ mod tests {
         assert!(close(z.scale(), f.actual() * MOST_MAGNIFIED));
         assert_eq!(z.percent(&f), "400%");
         assert!(!z.zoom_by(2.0, (0.0, 0.0), &f), "nor past the most");
+    }
+
+    #[test]
+    fn it_can_go_further_only_until_it_stops() {
+        for f in [photo(), small()] {
+            let mut z = Zoom::FIT;
+            assert!(z.can_grow(&f) && !z.can_shrink());
+            let mut steps = 0;
+            while z.zoom_by(KEY_STEP, (0.0, 0.0), &f) {
+                steps += 1;
+                assert!(z.can_shrink());
+            }
+            assert!(!z.can_grow(&f), "at its largest after {steps} steps");
+            while z.zoom_by(1.0 / KEY_STEP, (0.0, 0.0), &f) {
+                assert!(z.can_grow(&f));
+            }
+            assert!(!z.can_shrink(), "at its smallest again");
+        }
     }
 
     #[test]

@@ -44,7 +44,7 @@ use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
-use crate::share::watch::{Watchers, always_heard, hear_everyone, is_a_voice};
+use crate::share::watch::{Watchers, always_heard, hear_everyone};
 use crate::share::{OwnSound, Sharer};
 use crate::signalling;
 use crate::soundboard::CallSounds;
@@ -159,6 +159,7 @@ impl LiveKitCall {
             share_witness,
         } = engine;
         voices.set_on(controls.even_voices);
+        voices.quieter().set_on(controls.quieter_shares);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let gate = Gate::default();
@@ -276,9 +277,10 @@ impl LiveKitCall {
 
         let room = Arc::new(room);
         voices.enter(&room.name());
+        voices.quieter().start_afresh();
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
-        let share_sounds = ShareSounds::new(controls.deafened, share_ear);
+        let share_sounds = ShareSounds::new(controls.deafened, voices.quieter().clone(), share_ear);
         #[cfg(test)]
         let share_sounds = share_sounds.witnessed_by(share_witness);
         let share_sounds = Arc::new(share_sounds);
@@ -325,11 +327,19 @@ impl LiveKitCall {
         let unheard = unheard::Looking::new(room.clone(), events.clone());
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
-            let for_you = for_you.clone();
+            let (own_volumes, for_you) = (own_volumes.clone(), for_you.clone());
+            let shares = share_sounds.clone();
+            let asides = for_you.clone();
             let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
                 always_heard(track) || for_you.wants(track, by) || share_sounds.wants(track, by)
             };
-            keep_claimed(move || wanted(&room, &is_wanted), silenced)
+            let sounds = move || {
+                // Their talking aside too, if it's for you.
+                asides.as_it_stands(|| own_volumes.open_again(&room));
+                shares.open_again(&room);
+                wanted(&room, &is_wanted)
+            };
+            keep_claimed(sounds, silenced)
         });
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
         // Who comes or goes from here on, `follow` hears.
@@ -343,7 +353,7 @@ impl LiveKitCall {
         ];
         let follower = yapp_client_core::spawning::spawn(follow(
             room.clone(),
-            silent_once_gone(room_events),
+            silent_once_gone(Arc::downgrade(&room), room_events),
             events,
             Hearing {
                 ears: hear.map(|hear| Ears {
@@ -432,6 +442,7 @@ impl Call for LiveKitCall {
         self.direct.send(controls.send);
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
+        self.voices.quieter().set_on(controls.quieter_shares);
         self.own_volumes.deafen(&self.room, controls.deafened);
         self.direct.deafen(controls.deafened);
         self.share_sounds.deafen(&self.room, controls.deafened);
@@ -443,6 +454,10 @@ impl Call for LiveKitCall {
 
     fn talk_aside(&self, aside: yapp_client_core::call::Aside) {
         self.aside.set(aside);
+    }
+
+    fn shuts_the_room(&self) -> yapp_client_core::call::ShutsTheRoom {
+        self.aside.shuts_the_room()
     }
 
     fn hear_asides(&self, of: HashSet<String>) {
@@ -557,6 +572,18 @@ impl Call for LiveKitCall {
 
     fn share_sound(&self, on: bool) {
         self.sharer.share_sound(self.room.clone(), on);
+    }
+
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        self.share_sounds.listen(&self.room, to);
+    }
+
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        Box::pin(self.sharer.share_program(self.room.clone(), id))
+    }
+
+    fn stop_only_sound(&self) {
+        self.sharer.sent.sound.stop_program(self.room.clone());
     }
 
     fn hold_back(&self, held: bool) {
@@ -907,10 +934,16 @@ async fn follow(
                     let voice = always_heard(&publication);
                     if voice {
                         hearing.direct.relayed(&identity, &track.rtc_track(), own);
-                    } else if is_a_voice(&publication) {
+                    } else if !hearing.for_you.wants(&publication, &participant) {
+                        // An aside that isn't for you any more, though it was when it came;
+                        // or nothing we know. Silent, as nothing of ours is on it.
+                        continue;
+                    } else {
                         // Theirs too, beside the other: it never comes directly.
-                        let voice = hearing.voices.voice(&identity, own);
-                        track.rtc_track().set_playout_processor(Box::new(voice));
+                        let voice = Box::new(hearing.voices.voice(&identity, own));
+                        #[cfg(test)]
+                        let voice = hearing.voices.seen(voice);
+                        track.rtc_track().set_playout_processor(voice);
                     }
                     if let Some(ears) = &hearing.ears {
                         let hear = ears.hear.clone();
@@ -982,7 +1015,7 @@ async fn follow(
                 if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
                     // The share is over, and its sound with it: not once more until that's
                     // been dealt with.
-                    share_sound.fall_silent();
+                    share_sound.offer(None);
                 }
                 for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
@@ -1208,6 +1241,8 @@ mod held_rights_tests;
 mod microphone_tests;
 #[cfg(test)]
 mod mute_tests;
+#[cfg(test)]
+mod opened_again_tests;
 #[cfg(test)]
 mod receiving_tests;
 #[cfg(test)]

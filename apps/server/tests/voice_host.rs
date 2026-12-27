@@ -455,6 +455,7 @@ fn sit_a_guest(hub: &Hub, room: ChannelId) -> tokio::sync::mpsc::Receiver<Encode
         wants_voice_host: false,
         wants_soundboard: false,
         wants_terminals: false,
+        wants_company: false,
         wants_asides: false,
         wants_passkeys: false,
         wants_events: false,
@@ -952,6 +953,10 @@ async fn an_app_connecting_again_hears_what_it_may_send(pool: PgPool) {
             until,
             ..
         } => Some((sources, reason, until.is_some())),
+        // Once it has these, it lets in what nothing was said of.
+        ServerFrame::VoiceSnapshot { .. } | ServerFrame::VoiceSeat { .. } => {
+            panic!("the seats come after what holds him back")
+        }
         _ => None,
     })
     .await;

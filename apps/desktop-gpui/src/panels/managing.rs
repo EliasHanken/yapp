@@ -27,7 +27,7 @@ pub(super) struct Act {
 }
 
 impl Act {
-    fn on(channel: ChannelId) -> Self {
+    pub(super) fn on(channel: ChannelId) -> Self {
         Act {
             channel,
             at: Instant::now(),
@@ -73,7 +73,7 @@ pub(super) async fn came_of<T>(
     }
 }
 
-fn why(e: &ClientError) -> String {
+pub(super) fn why(e: &ClientError) -> String {
     errors::sentence(&errors::user_message(e, "the server"))
 }
 
@@ -146,7 +146,10 @@ impl Shell {
                 continue;
             }
             match self.channel == Some(channel) {
-                true => self.load_panels(channel, cx),
+                true => {
+                    self.load_panels(channel, cx);
+                    self.ask_live_lines_again(cx);
+                }
                 false => drop(self.panels.lists.remove(&channel)),
             }
         }

@@ -27,7 +27,7 @@ use crate::avatar::{self, ProfileImages};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::message_list::{now_ms, past_label};
-use crate::palette::{self, Command, Here};
+use crate::palette::{self, Command, Here, ToAside};
 use crate::ui::avatar::{self as ui_avatar, AvatarSize};
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
@@ -189,6 +189,8 @@ enum Hit {
     /// One of the open channel's panels.
     Panel(PanelEntry),
     Command(Command),
+    /// Talking aside to someone in your call.
+    Aside(ToAside),
     /// A setting, or a page of them.
     Setting(Found),
     /// A page that runs the open workspace, or what's on one.
@@ -245,7 +247,7 @@ impl Hit {
     fn group_at_rest(&self) -> Group {
         match self {
             Hit::Channel(_) => Group::Been,
-            Hit::Command(_) => Group::AtHand,
+            Hit::Command(_) | Hit::Aside(_) => Group::AtHand,
             other => other.group(),
         }
     }
@@ -260,7 +262,7 @@ impl Hit {
             },
             Hit::Panel(_) => Group::Panels,
             Hit::Message { .. } => Group::Messages,
-            Hit::Command(_) => Group::Actions,
+            Hit::Command(_) | Hit::Aside(_) => Group::Actions,
             Hit::Setting(_) => Group::Settings,
             Hit::Running(_) => Group::Running,
         }
@@ -272,7 +274,9 @@ impl Hit {
             Hit::Person(p) | Hit::Message { author: p, .. } => Some(p),
             Hit::Choice(choice) => choice.person.as_ref(),
             Hit::Channel(c) => c.other_person(),
-            Hit::Panel(_) | Hit::Command(_) | Hit::Setting(_) | Hit::Running(_) => None,
+            Hit::Panel(_) | Hit::Command(_) | Hit::Aside(_) | Hit::Setting(_) | Hit::Running(_) => {
+                None
+            }
         }
     }
 }
@@ -311,6 +315,7 @@ pub enum SearchEvent {
     /// Open (or start) the one-to-one conversation with this person.
     OpenPerson(UserId),
     Run(Command),
+    TalkAside(UserId),
     OpenSetting(Found),
     OpenRunning(FoundOn<RunPage>),
     Dismiss,
@@ -525,8 +530,7 @@ impl SearchOverlay {
         let panels = panels.filter(|panel| panel.title.to_lowercase().contains(&needle));
         hits.extend(panels.cloned().map(Hit::Panel));
         let me = self.client.user_id();
-        let commands = palette::best(&query, &self.here, MAX_ACTIONS);
-        hits.extend(commands.into_iter().map(Hit::Command));
+        hits.extend(self.actions(&query));
         let settings = crate::paged::find::matching(&query, &self.settings_pages, |tab, name| {
             find::offered(&self.client, tab, name, cx)
         });
@@ -569,6 +573,16 @@ impl SearchOverlay {
         cx.notify();
     }
 
+    /// The actions for `query`.
+    fn actions(&self, query: &str) -> Vec<Hit> {
+        let commands = palette::best(query, &self.here, MAX_ACTIONS).into_iter();
+        let asides = palette::asides(query, &self.here).cloned();
+        commands
+            .map(Hit::Command)
+            .chain(asides.map(Hit::Aside))
+            .collect()
+    }
+
     pub(crate) fn here(&self) -> &Here {
         &self.here
     }
@@ -586,8 +600,11 @@ impl SearchOverlay {
         }
         let query = self.input.read(cx).text().trim();
         let fitting = match query.is_empty() {
-            true => palette::at_hand(&self.here),
-            false => palette::best(query, &self.here, MAX_ACTIONS),
+            true => {
+                let at_hand = palette::at_hand(&self.here).into_iter();
+                at_hand.map(Hit::Command).collect()
+            }
+            false => self.actions(query),
         };
         let group = match self.at_rest {
             true => Hit::group_at_rest,
@@ -750,6 +767,7 @@ impl SearchOverlay {
             // Completed above.
             Hit::Choice(_) => return,
             Hit::Command(command) => SearchEvent::Run(*command),
+            Hit::Aside(one) => SearchEvent::TalkAside(one.user),
             Hit::Setting(found) => SearchEvent::OpenSetting(*found),
             Hit::Running(found) => SearchEvent::OpenRunning(*found),
             Hit::Person(person) => SearchEvent::OpenPerson(person.id),
@@ -849,6 +867,7 @@ impl SearchOverlay {
         }
         let shown = match hit {
             Hit::Command(command) => command.icon(),
+            Hit::Aside(_) => Icon::TalkAside,
             Hit::Setting(found) => found.tab.icon(),
             Hit::Running(found) => found.tab.icon(),
             Hit::Choice(choice) => choice.icon,
@@ -882,6 +901,7 @@ impl SearchOverlay {
                 Some(format!("@{}", p.username)),
             ),
             Hit::Command(command) => (command.label().into(), command.keys().map(shortcut::label)),
+            Hit::Aside(one) => (one.label.clone().into(), None),
             Hit::Setting(found) => (found.name.into(), found.page().map(str::to_owned)),
             Hit::Running(found) => (found.name.into(), found.page().map(str::to_owned)),
             Hit::Choice(choice) => (choice.label.clone().into(), choice.detail.clone()),
@@ -1037,7 +1057,7 @@ fn take_server_messages(hits: &mut Vec<Hit>, selected: &mut Option<usize>, found
 fn take_commands(
     hits: &mut Vec<Hit>,
     selected: &mut Option<usize>,
-    fitting: Vec<Command>,
+    fitting: Vec<Hit>,
     group: impl Fn(&Hit) -> Group,
 ) {
     let theirs = group(&Hit::Command(Command::Settings));
@@ -1049,10 +1069,18 @@ fn take_commands(
         Some(ix) if ix < start => Some(ix),
         Some(ix) if ix >= end => Some(ix - end + start + fitting.len()),
         Some(ix) => (fitting.iter())
-            .position(|command| matches!(&hits[ix], Hit::Command(was) if was == command))
+            .position(|action| same_action(&hits[ix], action))
             .map(|at| start + at),
     };
-    hits.splice(start..end, fitting.into_iter().map(Hit::Command));
+    hits.splice(start..end, fitting);
+}
+
+fn same_action(was: &Hit, now: &Hit) -> bool {
+    match (was, now) {
+        (Hit::Command(was), Hit::Command(now)) => was == now,
+        (Hit::Aside(was), Hit::Aside(now)) => was.user == now.user,
+        _ => false,
+    }
 }
 
 /// Split an FTS snippet (match wrapped in `[` `]`) into display text and the highlighted
@@ -1495,6 +1523,7 @@ mod tests {
             .map(|h| match h {
                 Hit::Channel(c) => c.label.clone(),
                 Hit::Command(c) => c.label().to_owned(),
+                Hit::Aside(one) => one.label.clone(),
                 Hit::Setting(found) => found.name.to_owned(),
                 Hit::Panel(panel) => panel.title.clone(),
                 Hit::Running(found) => found.name.to_owned(),

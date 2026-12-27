@@ -40,6 +40,9 @@ pub const LIGHT: Hexes = Hexes {
     toast_muted: 0xa4a7aeff,
     toast_line: 0x3a3c42ff,
     toast_action: 0x9aa8f8ff,
+    series_1: 0x5266dcff,
+    series_2: 0xc2620eff,
+    series_3: 0x0f8a6dff,
     scrim: 0x10131740,
 };
 
@@ -78,5 +81,8 @@ pub const DARK: Hexes = Hexes {
     toast_muted: 0x55585fff,
     toast_line: 0xc9cbd0ff,
     toast_action: 0x4357c9ff,
+    series_1: 0x7f92f5ff,
+    series_2: 0xd9782dff,
+    series_3: 0x2fa585ff,
     scrim: 0x00000080,
 };

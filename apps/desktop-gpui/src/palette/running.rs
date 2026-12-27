@@ -9,6 +9,7 @@ use yapp_domain::{Standing, WorkspaceId};
 use crate::confirm::{Confirmation, asks};
 use crate::share::{ShareAction, share_action};
 use crate::shell::Shell;
+use crate::watch_and_talk::Chat;
 
 impl Shell {
     /// What the composer you're writing in offers, while it's on screen and you may
@@ -16,7 +17,7 @@ impl Shell {
     pub(crate) fn composers_actions(&mut self, cx: &mut Context<Self>) -> Vec<Builtin> {
         let covered = self.chat_put_away()
             || self.gone.is_some()
-            || (self.watching_large() && !self.chat_beside);
+            || (self.call_fills() && !matches!(self.chat_is(), Some(Chat::Beside(_))));
         let target = self.writing_in();
         if covered || self.timeline_of(target).is_none() || self.composer_note(cx).is_some() {
             return Vec::new();

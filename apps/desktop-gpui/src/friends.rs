@@ -29,7 +29,7 @@ pub(crate) use page::{FriendsEvent, FriendsPage};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, SharedString, Stateful,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -42,10 +42,13 @@ use yapp_protocol::http::UserDto;
 
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::person_menu::MenuPlace;
+use crate::popover::pressed_at;
 use crate::shell::{ModalKind, Shell};
 use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
+use crate::ui::menu::ShowMenu;
 use crate::ui::row::Row;
 use crate::ui::section_label::{heading_button, section_label};
 
@@ -281,6 +284,10 @@ impl Shell {
             FriendsEvent::PersonMenu(user, at) => {
                 this.open_person_menu_at(user.clone(), *at, window, cx)
             }
+            FriendsEvent::More(user, at, click) => {
+                let pressed = pressed_at(click);
+                this.person_clicked(user.clone(), MenuPlace::Window, *at, pressed, window, cx)
+            }
             FriendsEvent::DropIn(room) => this.join_voice(*room, cx),
             FriendsEvent::Wave(user) => this.wave_at(*user, cx),
         });
@@ -304,7 +311,7 @@ impl Shell {
             .find(|d| matches!(d.others.as_slice(), [one] if one.id == user))
             .map(|d| d.id);
         match existing {
-            Some(channel) => self.select_channel(channel, cx),
+            Some(channel) => self.go_and_read(channel, cx),
             None => self.open_conversation_with(user, cx),
         }
     }
@@ -387,6 +394,18 @@ impl Shell {
             }))
     }
 
+    /// The friends with a row in the sidebar.
+    pub(crate) fn friends_in_sidebar(&self) -> Vec<UserDto> {
+        if !self.friends_shown || self.fixture {
+            return Vec::new();
+        }
+        sidebar_online(
+            &self.friend_lists,
+            |u| self.client.status_of(u),
+            |u| self.client.wave_with(u) == Wave::Theirs,
+        )
+    }
+
     /// The sidebar's Friends group: its heading with Add, the friends online, and the
     /// row to the page. Nothing on a server without friends.
     pub(crate) fn render_sidebar_friends(
@@ -398,11 +417,7 @@ impl Shell {
         }
         let t = self.theme;
         let ring = t.colors.sidebar;
-        let online = sidebar_online(
-            &self.friend_lists,
-            |u| self.client.status_of(u),
-            |u| self.client.wave_with(u) == Wave::Theirs,
-        );
+        let online = self.friends_in_sidebar();
         let now = OffsetDateTime::now_utc();
         let mut ends = Vec::new();
         let rows: Vec<AnyElement> = online
@@ -416,7 +431,8 @@ impl Shell {
                 let sentence = sentence.map(|s| Sentence::line_of(&s, now));
                 let picture = self.render_avatar(user, size.px(), cx);
                 let lead = avatar::with_status(picture, size, status, ring, &t);
-                let id = user.id;
+                let (id, place) = (user.id, MenuPlace::Friend(user.id));
+                let (for_press, for_keys) = (user.clone(), user.clone());
                 let row = friend_row(i, user, lead, status, sentence.as_deref(), &t);
                 row.when(self.client.wave_with(id) == Wave::Theirs, |row| {
                     row.child(self.render_wave_back(i, user, cx))
@@ -426,6 +442,19 @@ impl Shell {
                         this.message_friend(id, cx)
                     })
                 }))
+                // Their menu, as on the row of your conversation with them.
+                .relative()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, press, window, cx| {
+                        cx.stop_propagation();
+                        this.person_right_clicked(for_press.clone(), place, press, window, cx)
+                    }),
+                )
+                .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                    this.person_keyed(for_keys.clone(), place, window, cx)
+                }))
+                .children(self.render_person_menu(place, cx))
                 .into_any_element()
             })
             .collect();

@@ -7,7 +7,7 @@ mod here;
 mod in_composer;
 mod running;
 
-pub use here::Here;
+pub use here::{Here, ToAside};
 pub(crate) use in_composer::AppWide;
 
 use yapp_client_core::Appearance;
@@ -53,6 +53,9 @@ pub enum Command {
     LeaveVoice,
     ShareScreen,
     ShareTerminal,
+    /// Of a program, without a picture; the other while one is shared.
+    ShareOnlySound,
+    ShareAnotherSound,
     Games,
     StopSharing,
     /// Leave only the share or camera you watch, or bring the rest back.
@@ -62,10 +65,23 @@ pub enum Command {
     TurnCameraOn,
     TurnCameraOff,
     StopTerminal,
-    /// Camera, screen and terminal at once.
+    StopOnlySound,
+    /// To what someone else shares so.
+    Listen,
+    StopListening,
+    /// Camera, screen, terminal and that sound at once.
     StopEverything,
     /// Fold the open call away, or show it again.
     FoldCall,
+    /// A tile of your call into a small window over other apps: what fills the main
+    /// area, else the next one that isn't out yet.
+    PopOut,
+    /// Every popped-out tile back into the call.
+    PutBack,
+    /// The keyboard to a popped-out tile, the next one each time.
+    GoToTile,
+    /// You're done talking aside.
+    EndAside,
     StartRoom,
     StartPrivateRoom,
     Status(Presence),
@@ -82,7 +98,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 54] = [
+    pub(crate) const ALL: [Command; 63] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -113,6 +129,8 @@ impl Command {
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::ShareTerminal,
+        Command::ShareOnlySound,
+        Command::ShareAnotherSound,
         Command::Games,
         Command::StopSharing,
         Command::OnlyPicture,
@@ -121,8 +139,15 @@ impl Command {
         Command::TurnCameraOff,
         Command::Camera,
         Command::StopTerminal,
+        Command::StopOnlySound,
+        Command::Listen,
+        Command::StopListening,
         Command::StopEverything,
         Command::FoldCall,
+        Command::PopOut,
+        Command::PutBack,
+        Command::GoToTile,
+        Command::EndAside,
         Command::StartRoom,
         Command::StartPrivateRoom,
         Command::Status(Presence::Online),
@@ -172,6 +197,8 @@ impl Command {
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::ShareTerminal => crate::terminal_start::LABEL,
+            Command::ShareOnlySound => crate::only_sound::LABEL,
+            Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
             Command::StopSharing => "Stop sharing your screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
@@ -180,8 +207,15 @@ impl Command {
             Command::TurnCameraOn => "Turn on your camera",
             Command::TurnCameraOff => "Turn off your camera",
             Command::StopTerminal => "Stop sharing your terminal",
+            Command::StopOnlySound => crate::only_sound::STOP,
+            Command::Listen => "Listen to the sound someone shares",
+            Command::StopListening => crate::listen_together::STOP,
             Command::StopEverything => "Stop everything you're sending",
             Command::FoldCall => "Fold the call away, or show it again",
+            Command::PopOut => "Pop out a tile of the call",
+            Command::PutBack => "Put popped-out tiles back",
+            Command::GoToTile => "Go to a popped-out tile",
+            Command::EndAside => "Stop talking aside",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
             Command::Status(Presence::Online) => "Status: online",
@@ -234,6 +268,9 @@ impl Command {
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
+            Command::ShareOnlySound | Command::ShareAnotherSound => {
+                "music song audio program app spotify listen together stream"
+            }
             Command::Games => "games fun arcade puzzle",
             Command::StopSharing => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
@@ -242,8 +279,19 @@ impl Command {
             Command::TurnCameraOn => "video webcam start",
             Command::TurnCameraOff => "video webcam stop end",
             Command::StopTerminal => "shell console yapp-term end",
+            Command::StopOnlySound => "music song audio listen together end",
+            Command::Listen => "music song audio hear together",
+            Command::StopListening => "music song audio hear together end quiet",
             Command::StopEverything => "camera screen share terminal end private privacy",
             Command::FoldCall => "hide stage smaller strip unfold",
+            Command::PopOut => {
+                "float window over game always on top picture in picture pip camera share"
+            }
+            Command::PutBack => "pop out float window close picture in picture pip",
+            Command::GoToTile => {
+                "keyboard keys focus move corner larger smaller resize pop out float window pip"
+            }
+            Command::EndAside => ASIDE_WORDS,
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
             Command::Status(Presence::Online) => "available back here",
@@ -274,6 +322,7 @@ impl Command {
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
             Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
+            Command::Listen | Command::StopListening => Some(keys::LISTEN.shown()),
             Command::StopEverything => Some(keys::STOP_EVERYTHING.shown()),
             Command::InComposer(builtin) => builtin.keys,
             Command::NewChannel
@@ -300,11 +349,18 @@ impl Command {
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
             | Command::ShareTerminal
+            | Command::ShareOnlySound
+            | Command::ShareAnotherSound
+            | Command::StopOnlySound
             | Command::Games
             | Command::StopTerminal
             | Command::CaptureScreen
             | Command::Camera
             | Command::FoldCall
+            | Command::PopOut
+            | Command::PutBack
+            | Command::GoToTile
+            | Command::EndAside
             | Command::StartRoom
             | Command::StartPrivateRoom
             | Command::Status(_)
@@ -347,15 +403,23 @@ impl Command {
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
+            Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
             Command::StopSharing => Icon::StopSharing,
-            Command::OnlyPicture => Icon::Enlarge,
+            Command::OnlyPicture => Icon::FullScreen,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera | Command::TurnCameraOn => Icon::Camera,
             Command::TurnCameraOff => Icon::CameraOn,
             Command::StopTerminal => Icon::TerminalShared,
+            Command::StopOnlySound => Icon::StopSharing,
+            Command::Listen => Icon::Listening,
+            Command::StopListening => Icon::Silent,
             Command::StopEverything => Icon::StopSharing,
             Command::FoldCall => Icon::FoldCall,
+            Command::PopOut => Icon::OpenExternally,
+            Command::PutBack => Icon::PutBack,
+            Command::GoToTile => Icon::OpenExternally,
+            Command::EndAside => Icon::TalkAside,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
             Command::Status(_) => Icon::Profile,
@@ -372,7 +436,10 @@ impl Command {
     pub fn ends_what_runs(self) -> bool {
         matches!(
             self,
-            Command::TurnCameraOff | Command::StopSharing | Command::StopTerminal
+            Command::TurnCameraOff
+                | Command::StopSharing
+                | Command::StopTerminal
+                | Command::StopOnlySound
         )
     }
 
@@ -388,6 +455,11 @@ impl Command {
             Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
             Command::ShareTerminal => here.terminal,
+            Command::ShareOnlySound => here.only_sound && !here.sharing_only_sound,
+            Command::ShareAnotherSound => here.only_sound && here.sharing_only_sound,
+            Command::StopOnlySound => here.sharing_only_sound,
+            Command::Listen => here.more_to_hear,
+            Command::StopListening => here.listening,
             Command::Games => here.games,
             Command::AddPanel => here.panels,
             Command::StopSharing => here.sharing,
@@ -398,9 +470,15 @@ impl Command {
             Command::TurnCameraOff => here.camera_now == Some(CameraAction::TurnOff),
             Command::StopTerminal => here.terminal_runs,
             Command::StopEverything => {
-                here.sharing || here.terminal_runs || Command::TurnCameraOff.fits(here)
+                here.sharing
+                    || here.terminal_runs
+                    || here.sharing_only_sound
+                    || Command::TurnCameraOff.fits(here)
             }
             Command::FoldCall => here.call_open,
+            Command::PopOut => here.can_pop_out,
+            Command::PutBack | Command::GoToTile => here.popped_out,
+            Command::EndAside => here.talking_aside,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,
             Command::Friends | Command::AddFriend => here.friends,
@@ -458,6 +536,19 @@ pub fn best(query: &str, here: &Here, most: usize) -> Vec<Command> {
         found.remove(last);
     }
     found
+}
+
+/// The other words people use for talking aside.
+const ASIDE_WORDS: &str = "whisper private secret side call";
+
+/// Those in your call to talk aside to for `query`, which has to say so: a name alone is for
+/// opening a conversation with them.
+pub fn asides<'a>(query: &str, here: &'a Here) -> impl Iterator<Item = &'a ToAside> {
+    let says_so = |one: &&ToAside| {
+        let words = format!("{} {ASIDE_WORDS}", one.label);
+        matches(&words, query) && !matches(&one.name, query)
+    };
+    here.to_aside.iter().filter(says_so).take(MAX_PEOPLE)
 }
 
 /// How many are at hand before anything is typed.

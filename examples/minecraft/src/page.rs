@@ -1,14 +1,17 @@
-//! What the panel shows. Three places wait for parts that YAPP doesn't have yet, each marked:
-//! LINES GO HERE, THE CHART GOES HERE and THE MOVING BAR GOES HERE.
+//! What the panel shows. One place waits for a part that this page doesn't use yet, and is
+//! marked: THE MOVING BAR GOES HERE.
 
-use yapp_bot::types::{RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row};
+use yapp_bot::types::{LineMark, RowIcon, RowTone, UserId};
+use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 use yapp_machine::Action;
 use yapp_machine::chat::listed;
 use yapp_machine::keeper::View;
+use yapp_machine::live;
 use yapp_machine::parts::{self, percent, size};
-use yapp_machine::state::{Program, State, What};
+use yapp_machine::state::{Numbers, Program, State, What};
 use yapp_machine::watch::Trouble;
+
+use crate::SIGNS;
 
 /// From here on it's nearly full.
 const NEARLY_FULL: u64 = 90;
@@ -19,25 +22,26 @@ pub fn page(view: &View) -> PanelPage {
     };
     let trouble = view.watch.trouble(&game.id);
     let open = trouble.filter(|trouble| !trouble.over);
+    let log = game_log(view);
     let mut page = PanelPage::new().row(how_it_is(&view.settings.name, game));
     if let Some(trouble) = open {
-        page = whats_wrong(page, trouble);
+        page = whats_wrong(page, trouble, log.clone());
         if !game.underway() {
             page = parts::who_may_press(what_helps(page, trouble, game), view);
         }
         page = page.heading("The rest");
     }
     page = page.row(playing(game, open)).rows(backup(game));
-    page = page.rows(memory(game)).row(disk(state));
+    page = memory(page, view, game).row(disk(state));
     if open.is_none() {
-        page = buttons(page, game);
+        page = buttons(page.lines(log), game);
         page = parts::who_may_press(page, view);
     }
     if let Some(trouble) = trouble {
         page = parts::what_happened(page, trouble);
     }
     match state.pretend {
-        true => page.text("A pretend server. Nothing here is real, so press what you like."),
+        true => page.small("A pretend server. Nothing here is real, so press what you like."),
         false => page,
     }
 }
@@ -59,12 +63,51 @@ fn how_it_is(name: &str, game: &Program) -> Row {
     }
 }
 
-fn whats_wrong(page: PanelPage, trouble: &Trouble<UserId>) -> PanelPage {
+/// Why, with the line that shows it, and the log as it goes on. The line is here too, and not
+/// only marked in the log: not everyone follows that.
+fn whats_wrong(page: PanelPage, trouble: &Trouble<UserId>, log: Option<Sheet>) -> PanelPage {
     let page = page.heading("What I found").text(&trouble.why);
-    // LINES GO HERE: the end of the log, with this line marked.
-    match &trouble.line {
+    let page = match &trouble.line {
         Some(line) => page.text(line),
         None => page,
+    };
+    page.lines(log)
+}
+
+/// The game's log as it's written, followed while somebody looks. The page keeps none of it.
+fn game_log(view: &View) -> Option<Sheet> {
+    let log = view.settings.logs.first()?;
+    Some(live::sheet(log, "Game log"))
+}
+
+/// `[20:41:07] [Server/WARN]: Can't keep up`, as the game writes it, for the page: when, how
+/// bad in its colour, and the words. One that says what went wrong is marked. What a player
+/// types comes after all that, so it can't pass for the game's own.
+pub fn game_line(written: &yapp_machine::Line) -> Line {
+    let text = written.shown(parts::LOG_LINE);
+    let clock = text
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("] "));
+    // The game's own clock says the same as the machine's.
+    let text = match (written.at, clock) {
+        (Some(_), Some((_, rest))) => rest,
+        _ => &text,
+    };
+    let said = text
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("]: "));
+    let said = said.and_then(|(who, words)| Some((who.rsplit_once('/')?.1, words)));
+    let line = parts::clock(written);
+    match said {
+        Some((level, words)) => {
+            let line = parts::inked(line, level, parts::level).text(format!(" {words}"));
+            let wrong = level == "ERROR" && SIGNS.iter().any(|sign| sign.is_in(&written.plain()));
+            match wrong {
+                true => line.mark(LineMark::Bad),
+                false => line,
+            }
+        }
+        None => line.text(text),
     }
 }
 
@@ -95,9 +138,40 @@ fn more_memory(game: &Program) -> u8 {
     u8::try_from(gb).unwrap_or(u8::MAX)
 }
 
-/// THE CHART GOES HERE, instead of this row: the memory of this evening
-/// (`Machine::numbers`), with all it may use as the limit.
-fn memory(game: &Program) -> Option<Row> {
+/// Its memory over the evening as a chart, once the machine said what it used. Until then,
+/// and with a machine that keeps no numbers, a row with what it uses now.
+fn memory(page: PanelPage, view: &View, game: &Program) -> PanelPage {
+    let used = view.used(Some(&game.id));
+    match used.and_then(|used| memory_chart(used, game)) {
+        Some(chart) => page.chart(chart),
+        None => page.rows(memory_row(game)),
+    }
+}
+
+/// With all it may use as the line that means something. `None` for fewer than two numbers,
+/// which is no line.
+fn memory_chart(used: &Numbers, game: &Program) -> Option<Chart> {
+    // In tenths of a GB, cut as `size` cuts them, so the chart and the words agree.
+    let gb = |mb: u64| u32::try_from(mb * 10 / 1024).map(|tenths| f64::from(tenths) / 10.0);
+    if used.memory_mb.iter().flatten().count() < 2 {
+        return None;
+    }
+    let every = std::time::Duration::from_secs(used.every_seconds.into());
+    let most = size(game.memory_most_mb);
+    let chart = Chart::line("Memory this evening", used.from, every);
+    let chart = chart.unit("GB").low(0);
+    let chart = chart.limit(
+        gb(game.memory_most_mb).ok(),
+        format!("All it may use: {most}"),
+    );
+    let memory = used
+        .memory_mb
+        .iter()
+        .map(|mb| mb.and_then(|mb| gb(mb).ok()));
+    Some(chart.series("Memory", memory))
+}
+
+fn memory_row(game: &Program) -> Option<Row> {
     let (used, most) = (game.memory_mb, game.memory_most_mb);
     if used == 0 {
         return None;
@@ -169,13 +243,15 @@ fn buttons(page: PanelPage, game: &Program) -> PanelPage {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use serde_json::{Value, json};
+    use time::Time;
+    use time::macros::{date, time};
     use yapp_bot::types::WidgetNode;
     use yapp_machine::Line;
+    use yapp_machine::keeper::Used;
     use yapp_machine::settings::Settings;
     use yapp_machine::watch::Watch;
 
     use super::*;
-    use crate::SIGNS;
 
     fn view() -> View {
         View {
@@ -183,6 +259,7 @@ mod tests {
             state: None,
             watch: Watch::default(),
             admins: vec![UserId::new(), UserId::new()],
+            used: Vec::new(),
         }
     }
 
@@ -252,7 +329,14 @@ mod tests {
         assert_eq!(buttons(&well)[0], restart);
         // What you press stands under everything it's about.
         let shown = all(&well);
-        let places = ["Playing now", "Last backup", "Memory", "Disk", "do:restart"];
+        let places = [
+            "Playing now",
+            "Last backup",
+            "Memory",
+            "Disk",
+            r#"{"id":"minecraft","title":"Game log","live":true}"#,
+            "do:restart",
+        ];
         let places = places.map(|part| shown.find(part).unwrap());
         assert!(places.is_sorted(), "{shown}");
 
@@ -286,6 +370,118 @@ mod tests {
         let back = page(&view);
         assert!(all(&back).contains("Well again"));
         assert_eq!(buttons(&back)[0], restart);
+    }
+
+    /// The game's line as people read it.
+    fn drawn(at: Option<Time>, raw: &str) -> (String, Option<LineMark>, String) {
+        let line = Line {
+            at: at.map(|at| date!(2026 - 12 - 25).with_time(at).assume_utc()),
+            raw: raw.to_owned(),
+        };
+        let page = PanelPage::new().lines([Sheet::new("log", "Log").line(game_line(&line))]);
+        let sent = all(&page);
+        let [WidgetNode::Lines { sheets }] = &page.into_request().content[..] else {
+            panic!("{sent}")
+        };
+        let line = &sheets[0].lines[0];
+        (line.words(), line.mark, sent)
+    }
+
+    #[test]
+    fn the_games_log_reads_as_people_read_one() {
+        let (words, mark, sent) = drawn(
+            Some(time!(20:29:58)),
+            "[20:29:58] [Server/WARN]: Can't keep up: 12 ticks behind",
+        );
+        assert_eq!(words, "20:29:58 WARN Can't keep up: 12 ticks behind");
+        assert_eq!(mark, None);
+        assert!(sent.contains(r#"["WARN","yellow"]"#), "{sent}");
+        let (words, ..) = drawn(
+            Some(time!(20:30:05)),
+            "[20:30:05] [Server/INFO]: Bo logged in from 192.0.2.44",
+        );
+        assert_eq!(words, "20:30:05 INFO Bo logged in from hidden");
+        assert_eq!(drawn(None, "without a time").0, "without a time");
+
+        let (words, mark, _) = drawn(Some(time!(20:41:09)), FELL);
+        let fell = "20:41:09 ERROR Out of memory: it has 4096 MB and wants more";
+        assert_eq!((words.as_str(), mark), (fell, Some(LineMark::Bad)));
+        // A player who writes the same isn't the game.
+        let said = "[20:41:10] [Server/INFO]: <Robin> [Server/ERROR]: Out of memory";
+        let (_, mark, sent) = drawn(Some(time!(20:41:10)), said);
+        assert_eq!(mark, None);
+        assert!(!sent.contains("red"), "{sent}");
+    }
+
+    #[test]
+    fn the_games_log_is_followed_where_it_matters() {
+        let live = r#"{"id":"minecraft","title":"Game log","live":true}"#;
+        let mut view = view();
+        sees(&mut view, "2026-12-25T20:30:00Z", running(), &[]);
+        let ordered = |view: &View, parts: [&str; 3]| {
+            let shown = all(&page(view));
+            let places = parts.map(|part| shown.find(part).unwrap_or_else(|| panic!("{part}")));
+            assert!(places.is_sorted(), "{shown}");
+        };
+        // Under what it's about, and over what can be pressed.
+        ordered(&view, ["Disk", live, "do:restart"]);
+        sees(&mut view, "2026-12-25T20:41:12Z", fallen(), &[FELL]);
+        ordered(&view, ["wants more", live, "do:memory"]);
+        view.settings.logs.clear();
+        assert!(
+            !all(&page(&view)).contains("Game log"),
+            "nobody asked for one"
+        );
+    }
+
+    /// The page's chart, if it has one, as it's sent.
+    fn chart(page: &PanelPage) -> Option<Value> {
+        let sent: Value = serde_json::from_str(&all(page)).unwrap();
+        let mut blocks = sent.as_array().unwrap().iter();
+        blocks.find(|block| block["type"] == "chart").cloned()
+    }
+
+    /// What the machine says the game used, a number every two minutes.
+    fn used(memory_mb: Value) -> Used {
+        let numbers = json!({"pretend": true, "from": "2026-12-25T16:42:00Z",
+            "every_seconds": 120, "cpu": [], "memory_mb": memory_mb});
+        Used {
+            by: Some("minecraft".parse().unwrap()),
+            numbers: serde_json::from_value(numbers).unwrap(),
+        }
+    }
+
+    #[test]
+    fn the_memory_of_the_evening_is_a_chart_with_all_it_may_use_as_its_line() {
+        let mut view = view();
+        sees(&mut view, "2026-12-25T20:40:00Z", running(), &[]);
+        assert_eq!(chart(&page(&view)), None, "nobody said what it used yet");
+        assert!(all(&page(&view)).contains(r#""id":"memory""#), "so the row");
+
+        view.used = vec![used(json!([2150, 3072, null, 3700]))];
+        let memory = chart(&page(&view)).unwrap();
+        // The numbers as the row would write them, and none where it didn't run: not zero.
+        let drawn = json!({"type": "chart", "label": "Memory this evening", "unit": "GB",
+            "from": "2026-12-25T16:42:00Z", "every_seconds": 120, "low": 0,
+            "limit": {"at": 4.0, "label": "All it may use: 4 GB"},
+            "series": [{"name": "Memory", "values": [2.0, 3.0, null, 3.6]}]});
+        assert_eq!(memory, drawn);
+        assert!(!all(&page(&view)).contains(r#""id":"memory""#), "not twice");
+
+        // It fell: the row is gone, and the chart tells how it got there.
+        sees(&mut view, "2026-12-25T20:42:00Z", fallen(), &[FELL]);
+        view.used = vec![used(json!([3700, 3990, 4096, null]))];
+        let fell = chart(&page(&view)).unwrap();
+        assert_eq!(fell["series"][0]["values"], json!([3.6, 3.8, 4.0, null]));
+    }
+
+    #[test]
+    fn one_number_is_no_chart() {
+        let mut view = view();
+        sees(&mut view, "2026-12-25T20:40:00Z", running(), &[]);
+        view.used = vec![used(json!([null, null, 3700]))];
+        assert_eq!(chart(&page(&view)), None);
+        assert!(all(&page(&view)).contains(r#""id":"memory""#));
     }
 
     #[test]

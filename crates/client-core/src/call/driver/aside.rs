@@ -11,6 +11,7 @@
 //! last, never by what the server shows of it, which is late.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -22,7 +23,9 @@ use yapp_protocol::version::VOICE_ASIDE;
 
 use super::Driver;
 use crate::api::ApiError;
-use crate::call::aside::{self, Aside, AsideError, AsideWay, AsideWord, Pressed, TalkingAside};
+use crate::call::aside::{
+    self, Aside, AsideError, AsideWay, AsideWord, Pressed, ShutsTheRoom, Shutting, TalkingAside,
+};
 use crate::call::{BoxFuture, announce::ECHO_WAIT};
 use crate::engine::Shared;
 
@@ -45,7 +48,7 @@ pub(super) struct GoingAside {
     to_end: bool,
     /// The key as it was last looked at.
     key: Pressed,
-    /// It's down, and you had chosen someone by then. Until you let go the room doesn't hear
+    /// It's down, and you had chosen someone by then, or asked to. Until you let go the room doesn't hear
     /// you, whatever becomes of them or of the call.
     held: bool,
     /// Why nobody hears you while you hold it.
@@ -59,11 +62,15 @@ pub(super) struct GoingAside {
     is_news: bool,
     failures: u32,
     not_before: Option<Instant>,
+    /// What came of what was asked, for whoever did, and isn't shown yet.
+    replies: Vec<(Reply, Result<(), AsideError>)>,
     /// What the call there is was last told.
     applied: Aside,
     hears: HashSet<UserId>,
     /// The call looks whose voices don't come.
     looks: bool,
+    /// The key shut the room out by itself, which the call is to be told of anew.
+    shut_at_once: bool,
 }
 
 /// Whom you talk aside to.
@@ -117,9 +124,11 @@ impl GoingAside {
             is_news: false,
             failures: 0,
             not_before: None,
+            replies: Vec::new(),
             applied: Aside::default(),
             hears: HashSet::new(),
             looks: false,
+            shut_at_once: false,
         }
     }
 
@@ -144,9 +153,38 @@ impl GoingAside {
         self.not_before.into_iter().chain(due).min()
     }
 
+    /// What came of it, to whoever asked: once it's shown.
+    fn tell_who_asked(&mut self) {
+        for (reply, came) in self.replies.drain(..) {
+            let _ = reply.send(came);
+        }
+    }
+
+    /// Whom you want to talk to by now, where the server hasn't answered: what's asked, and
+    /// what's still to be.
+    fn wanted(&self) -> impl Iterator<Item = &BTreeSet<UserId>> {
+        let asked = match &self.asking {
+            Some((Ask::Choose(to, Some(_)), _)) if !self.to_end => Some(to),
+            _ => None,
+        };
+        asked
+            .into_iter()
+            .chain(self.rather.iter().map(|(to, _)| to))
+    }
+
+    /// Those who are to hear you: whoever you just took off doesn't any more, though the
+    /// server hasn't agreed yet.
+    fn reached(&self) -> Option<BTreeSet<UserId>> {
+        let chosen = self.chosen.as_ref()?;
+        let still = |who: &&UserId| self.wanted().all(|to| to.contains(who));
+        Some(chosen.to.iter().filter(still).copied().collect())
+    }
+
     fn follow_key(&mut self, key: Pressed) {
         if std::mem::replace(&mut self.key, key) != key {
-            self.held = key.is_down() && self.chosen.is_some();
+            // Asked is enough: you believe it's for them.
+            let chose = self.chosen.is_some() || self.wanted().next().is_some();
+            self.held = key.is_down() && chose;
         }
     }
 
@@ -161,6 +199,8 @@ impl GoingAside {
         self.applied = Aside::default();
         self.hears = HashSet::new();
         self.looks = false;
+        self.shut_at_once = false;
+        *sh.calls.at_once.lock() = Shutting::default();
         sh.calls.aside().way = AsideWay::Off;
         unheard(sh, &[]);
     }
@@ -286,17 +326,17 @@ impl GoingAside {
                     to,
                     server: Server::Agreed(Instant::now()),
                 });
-                if let Some(reply) = reply {
-                    let _ = reply.send(Ok(()));
-                }
+                self.replies.extend(reply.map(|reply| (reply, Ok(()))));
             }
-            (Ask::Choose(_, Some(reply)), Err(e)) => {
+            (Ask::Choose(to, Some(reply)), Err(e)) => {
                 if !refused {
                     // It may have come through, so what stood before may not stand.
                     self.to_end = self.chosen.is_none();
                     self.forgot();
                 }
-                let _ = reply.send(Err(AsideError::of(e)));
+                let why = AsideError::of(e);
+                self.not_those_you_took_off(&to, &why);
+                self.replies.push((reply, Err(why)));
             }
             (Ask::Choose(to, None), Err(e)) => self.not_again(to, e, later.is_some()),
             // Never refused but for a reason to do without.
@@ -320,6 +360,23 @@ impl GoingAside {
                 if !self.to_end {
                     self.told = Some(false);
                 }
+            }
+        }
+    }
+
+    /// You asked for `to` and got a no: `why`. Whom you had chosen before stands, but for
+    /// those you wanted off: the server still has them, and is asked again once that shows
+    /// ([`Self::seat_says`]). With nobody left it's over.
+    fn not_those_you_took_off(&mut self, to: &BTreeSet<UserId>, why: &AsideError) {
+        let Some(chosen) = &mut self.chosen else {
+            return;
+        };
+        chosen.to.retain(|who| to.contains(who));
+        if chosen.to.is_empty() {
+            self.over();
+            self.to_end = true;
+            if self.held {
+                self.refused = Some(why.to_string());
             }
         }
     }
@@ -350,6 +407,15 @@ impl GoingAside {
             self.over();
         }
     }
+}
+
+/// It, wherever the key is pressed: an engine may start jobs.
+fn in_here(shut: ShutsTheRoom) -> ShutsTheRoom {
+    let runtime = tokio::runtime::Handle::current();
+    Arc::new(move || {
+        let _here = runtime.enter();
+        shut();
+    })
 }
 
 impl Driver {
@@ -409,6 +475,8 @@ impl Driver {
         if !self.sh.api.speaks(VOICE_ASIDE) {
             return;
         }
+        // Before the key is looked at: one that went down after this is told of next time.
+        self.aside.shut_at_once |= std::mem::take(&mut self.sh.calls.at_once.lock().done);
         self.follow_who_is_left();
         if self.aside.asking.is_none()
             && self.aside.not_before.is_none()
@@ -435,6 +503,7 @@ impl Driver {
         self.look_for_unheard();
         self.follow_who_talks_to_you();
         self.show_aside();
+        self.aside.tell_who_asked();
     }
 
     fn follow_who_is_left(&mut self) {
@@ -469,11 +538,13 @@ impl Driver {
             return;
         };
         let aside = &mut self.aside;
-        let to = aside.chosen.iter().flat_map(|chosen| &chosen.to);
+        let to = aside.reached().unwrap_or_default();
         let people = self.sh.voice.in_channel(live.room);
         let everyone = people.iter().map(|seat| seat.user_id);
+        // Held on to until the call is told, so the key doesn't go down in between.
+        let mut at_once = self.sh.calls.at_once.lock();
         let now = Aside {
-            to: to.map(UserId::to_string).collect(),
+            to: to.iter().map(UserId::to_string).collect(),
             everyone: match self.sh.voice.seats_known() {
                 true => everyone
                     .filter(|u| *u != self.sh.user.id)
@@ -482,14 +553,24 @@ impl Driver {
                 // As it was: offline it isn't known who is in it.
                 false => aside.applied.everyone.clone(),
             },
-            held: aside.held,
-            may_talk: aside.may_talk(),
+            // By then the room was shut out again.
+            held: aside.held || at_once.done,
+            may_talk: aside.may_talk() && !to.is_empty(),
         };
         // Before the first there's nothing to tell of.
         let is_none = now.to.is_empty() && !now.held;
-        if now != aside.applied && !(is_none && aside.applied == Aside::default()) {
+        let is_news = now != aside.applied && !(is_none && aside.applied == Aside::default());
+        if is_news || std::mem::take(&mut aside.shut_at_once) {
             live.call.talk_aside(now.clone());
             aside.applied = now;
+        }
+        let chose = aside.chosen.is_some() || aside.wanted().next().is_some();
+        match chose {
+            true if at_once.how.is_none() => {
+                at_once.how = Some(in_here(live.call.shuts_the_room()))
+            }
+            true => {}
+            false => at_once.how = None,
         }
     }
 
@@ -525,10 +606,7 @@ impl Driver {
 
     fn show_aside(&self) {
         let aside = &self.aside;
-        let to = aside
-            .chosen
-            .as_ref()
-            .map(|chosen| chosen.to.iter().copied().collect());
+        let to = aside.reached().map(Vec::from_iter);
         let is_there = to.is_some() || aside.held && self.sh.voice.here().is_some();
         let may_talk = aside.may_talk();
         aside::show(&self.sh, |shown| {
@@ -663,6 +741,62 @@ mod tests {
             aside.answered(Ask::Talk(false), Ok(()), None);
             assert!(aside.ask().is_none());
         }
+    }
+
+    /// The server still has them, which is put right: until then nobody hears you.
+    #[tokio::test(start_paused = true)]
+    async fn whom_you_took_off_stays_off_though_the_server_says_no() {
+        let (bo, eve) = (UserId::new(), UserId::new());
+        for no in [
+            no(429, ErrorCode::RateLimited, None),
+            no(500, ErrorCode::Internal, None),
+        ] {
+            let mut aside = GoingAside::new();
+            chosen(&mut aside, &[bo, eve]);
+            aside.seat_says(Some(people(&[bo, eve])));
+            let (reply, _answer) = oneshot::channel();
+            aside.answered(Ask::Choose(people(&[eve]), Some(reply)), Err(no), None);
+            assert_eq!(to(&aside), people(&[eve]));
+            aside.seat_says(Some(people(&[bo, eve])));
+            assert!(!aside.may_talk());
+            aside.sits_with(&place("first"), &people(&[bo, eve]));
+            assert!(matches!(aside.ask(), Some(Ask::Choose(to, None)) if to == people(&[eve])));
+        }
+    }
+
+    /// You added someone and took off whom you had: refused, there's nobody you want left.
+    #[tokio::test(start_paused = true)]
+    async fn with_nobody_left_that_you_want_a_no_ends_it() {
+        let (bo, eve) = (UserId::new(), UserId::new());
+        for no in [
+            no(409, ErrorCode::AsideUnreachable, Some(eve)),
+            no(500, ErrorCode::Internal, None),
+        ] {
+            let mut aside = GoingAside::new();
+            chosen(&mut aside, &[bo]);
+            aside.seat_says(Some(people(&[bo])));
+            aside.held = true;
+            let (reply, mut answer) = oneshot::channel();
+            aside.answered(Ask::Choose(people(&[eve]), Some(reply)), Err(no), None);
+            assert!(aside.chosen.is_none(), "bo was taken off");
+            assert!(aside.refused.is_some(), "and you see why nobody hears you");
+            aside.tell_who_asked();
+            assert!(matches!(answer.try_recv(), Ok(Err(_))));
+            aside.told = Some(false);
+            assert!(matches!(aside.ask(), Some(Ask::End)), "the server is told");
+        }
+    }
+
+    /// Whoever asked reads who it is by the answer.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_comes_once_its_shown() {
+        let mut aside = GoingAside::new();
+        let (reply, mut answer) = oneshot::channel();
+        let ask = Ask::Choose(people(&[UserId::new()]), Some(reply));
+        aside.answered(ask, Ok(()), Some(place("first")));
+        assert!(answer.try_recv().is_err(), "it isn't shown yet");
+        aside.tell_who_asked();
+        assert_eq!(answer.try_recv(), Ok(Ok(())));
     }
 
     #[tokio::test(start_paused = true)]

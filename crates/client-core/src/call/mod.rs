@@ -25,6 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+mod arranged;
 pub(crate) mod aside;
 mod backgrounds;
 mod camera;
@@ -32,19 +33,24 @@ mod camera_ask;
 mod camera_hold;
 mod camera_preview;
 mod camera_settings;
+mod chat_place;
+pub(crate) mod company;
 mod delay;
 mod devices;
 mod direct;
 mod driver;
 mod effects;
 mod even_voices;
+mod listening;
 mod microphone;
 mod noise;
+mod only_sound;
 mod own_share_sound;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod quiet;
+mod quieter_shares;
 pub(crate) mod ready;
 mod report;
 pub(crate) mod share;
@@ -67,12 +73,14 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
-pub use aside::{Aside, AsideError, AsideWay, TalkingAside};
+pub use arranged::{ArrangedRooms, ArrangedTile, TileKind};
+pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
 pub use camera::{
-    CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
+    CameraError, CameraStop, CameraView, CamerasApart, MAX_CAMERAS, MAX_LARGE, SelfView, TileSize,
+    TileSizes, YourCamera, sizes_asked,
 };
 use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};
@@ -80,6 +88,7 @@ pub use camera_preview::{
     CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
 };
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
+pub use chat_place::ChatPlace;
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, DelayPart, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
@@ -95,6 +104,8 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+use only_sound::OnlySoundAsk;
+pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
@@ -123,6 +134,14 @@ use crate::client::ClientHandle;
 
 /// The preference that keeps your own share hidden from your call's stage.
 const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
+/// The same for your own terminal.
+const HIDE_YOUR_TERMINAL: &str = "terminal.hide_your_own";
+/// The preference for how much of the window your call's stage takes.
+const STAGE_SHARE: &str = "stage.share_of_window";
+/// Where you want the chat of your call.
+const CHAT_PLACE: &str = "stage.chat_place";
+/// How you arranged the tiles, by room.
+const ARRANGED: &str = "stage.arranged";
 
 /// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -181,6 +200,20 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// ([`SharePicking::List`]); none where the system picks ([`SharePicking::System`]).
     /// Must never capture anything or ask for a permission.
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Whether the sound of one program can be shared here ([`Call::share_only_sound`]). Must
+    /// be quick, look at no program and never ask the OS for a permission. Engines that can't
+    /// say so (the default).
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        OnlySoundSupport::NotHere("This app can't share sound.".into())
+    }
+
+    /// The programs that play a sound now, never this app itself. Client-core asks only when
+    /// the person opens the list. Must never capture anything or ask for a permission. None by
+    /// default.
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -311,6 +344,13 @@ pub trait Call: Send {
         let _ = aside;
     }
 
+    /// Does at once what [`Self::talk_aside`] with the key held does to the room: it hears
+    /// nothing of you from the moment this returns. Called wherever the key goes down, as
+    /// what's told by `talk_aside` may come a moment later. That always comes, and holds.
+    fn shuts_the_room(&self) -> ShutsTheRoom {
+        Arc::new(|| {})
+    }
+
     /// Those who talk aside to you now, by the media server's names for them: hear what they
     /// say aside, and of nobody else. Nobody, until it's said.
     fn hear_asides(&self, of: HashSet<String>) {
@@ -356,6 +396,26 @@ pub trait Call: Send {
     fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
         let _ = (identity, volume);
     }
+
+    /// Play the sound `to` shares without a picture (their name on the media server), now or
+    /// once it comes, this loud: nobody else's, and with `None` nobody's. Others' aren't
+    /// received at all.
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        let _ = to;
+    }
+
+    /// Capture the sound of the program `id` and send it into the call without a picture, in
+    /// place of any sent so before. Done once it's captured; the server was told first. How
+    /// it goes from there comes as [`CallEvent::OnlySound`]. Engines that can't say so here
+    /// (the default).
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        let _ = id;
+        Box::pin(async { Err(CallError::Share("this app can't share sound".into())) })
+    }
+
+    /// Stop capturing it and take it out of the call. Fine if there's none, and safe while
+    /// [`Call::share_only_sound`] is still starting one (that one is stopped too).
+    fn stop_only_sound(&self) {}
 
     /// Open the camera `setup` says and publish it into the call. A picked camera that
     /// isn't there is an error; no other opens in its place. Done once it is captured and
@@ -448,6 +508,8 @@ pub struct CallControls {
     /// Make each person equally loud as they're played. Voices only: never the sound of
     /// a shared screen.
     pub even_voices: bool,
+    /// Turn the sound of others' shares down while someone you hear talks.
+    pub quieter_shares: bool,
 }
 
 /// Why a call ended without us hanging up.
@@ -501,6 +563,8 @@ pub enum CallEvent {
     ShareEnded(CaptureEnd),
     /// Whether the sound of your share is sent, as that changes ([`Call::share_sound`]).
     ShareSound(ShareSoundState),
+    /// How the sound you share without a picture goes ([`Call::share_only_sound`]).
+    OnlySound(OnlySoundNews),
     /// Whether what your share captures includes this app's own windows, as that changes
     /// ([`ShareStarted::shows_this_app`] is how it began).
     ShareShowsThisApp(bool),
@@ -639,6 +703,8 @@ pub(crate) struct Calls {
     pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
+    /// Who watches whose share in it.
+    pub(crate) company: company::Company,
     /// Terminals shared in the call.
     pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
@@ -656,6 +722,8 @@ pub(crate) struct Calls {
     pub(crate) server_asides: AtomicBool,
     /// The key for talking aside, as of this moment: the driver may be busy connecting.
     pub(crate) aside_key: aside::Key,
+    /// What the key does by itself, before the driver hears of it.
+    pub(crate) at_once: aside::AtOnce,
 }
 
 /// What the app asks of the driver.
@@ -664,6 +732,8 @@ pub(crate) enum CallCommand {
     Stop(oneshot::Sender<()>),
     /// Send the sound of your share too, or not.
     ShareSound(bool),
+    OnlySoundOn(OnlySoundAsk),
+    OnlySoundOff,
     /// The shares you want to watch, how your own is shown, or how cameras are
     /// drawn, changed.
     Follow,
@@ -698,6 +768,8 @@ struct CallsInner {
     noise: Option<NoiseSuppressionState>,
     /// Whether everyone is made equally loud, once read or set; `None` until then.
     even_voices: Option<bool>,
+    /// Whether shares get quieter while people talk, likewise.
+    quieter_shares: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.
     person_volumes: Option<Arc<Choices>>,
     /// Your own share.
@@ -708,22 +780,31 @@ struct CallsInner {
     shares_taken_back: u64,
     /// Its sound, if it's on and can have any.
     own_share_sound: Option<OwnShareSound>,
-    /// The shares you asked to watch (see [`share::still_watchable`]).
+    /// The sound you share without a picture.
+    only_sound: OnlySound,
+    /// Since when others see it, as the server last said.
+    only_sound_since: Option<OffsetDateTime>,
+    /// The sound you asked to listen to.
+    listening: Option<listening::Listening>,
+    /// The shares you asked to watch (see [`share::still_watchable`]), in the stay counted next.
     watching: share::Watching,
+    watching_in: u64,
     /// How loud each person's shares play, once read or set.
     share_volumes: HashMap<UserId, ShareVolume>,
     /// How the app shows your own share now; `None` while it doesn't.
     preview: Option<PreviewSize>,
     /// What your share captures of this app, while it's on.
     share_started: ShareStarted,
-    /// You hid your own share from the stage; `None` until read or set.
-    hide_yours: Option<bool>,
+    /// What of yours you hid from the stage, by its preference, once read or set.
+    hidden: HashMap<&'static str, bool>,
     /// Your own camera.
     camera: YourCamera,
     /// Counts asking for it and taking that back ([`camera_ask`]).
     camera_asks: u64,
     /// How the app draws others' cameras.
     camera_view: CameraView,
+    /// Whose cameras it draws in windows of their own, and how big.
+    cameras_apart: CamerasApart,
     /// How the app shows your own camera now; `None` while it doesn't.
     camera_preview: Option<PreviewSize>,
     /// Whose cameras are received now.
@@ -849,6 +930,19 @@ impl Calls {
     /// Keeps the choice as read from the preferences, unless one was set meanwhile.
     pub(crate) fn remember_even_voices(&self, on: bool) {
         self.lock().even_voices.get_or_insert(on);
+    }
+
+    pub(crate) fn quieter_shares(&self) -> Option<bool> {
+        self.lock().quieter_shares
+    }
+
+    pub(crate) fn set_quieter_shares(&self, on: bool) {
+        self.lock().quieter_shares = Some(on);
+    }
+
+    /// Keeps the choice as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_quieter_shares(&self, on: bool) {
+        self.lock().quieter_shares.get_or_insert(on);
     }
 
     pub(crate) fn person_volumes(&self) -> Option<Arc<Choices>> {
@@ -1019,7 +1113,11 @@ impl Calls {
     }
 
     pub(crate) fn camera_view(&self) -> CameraView {
-        self.lock().camera_view
+        self.lock().camera_view.clone()
+    }
+
+    pub(crate) fn cameras_apart(&self) -> CamerasApart {
+        self.lock().cameras_apart.clone()
     }
 
     pub(crate) fn camera_preview(&self) -> Option<PreviewSize> {
@@ -1038,15 +1136,31 @@ impl Calls {
         self.lock().share.clone()
     }
 
-    pub(crate) fn watching(&self) -> HashSet<UserId> {
-        self.lock().watching.keys().copied().collect()
+    /// The shares you watch in this `stay`.
+    fn watching(&self, stay: u64) -> HashSet<UserId> {
+        let state = self.lock();
+        let watching = (state.watching_in == stay).then(|| state.watching.keys().copied());
+        watching.into_iter().flatten().collect()
     }
 
-    /// Change the shares you watch with `change`, the set locked throughout, so the app
-    /// (a click) and the driver (pruning) can't undo each other. Returns what `change`
-    /// returns.
-    pub(crate) fn update_watching<R>(&self, change: impl FnOnce(&mut share::Watching) -> R) -> R {
-        change(&mut self.lock().watching)
+    /// Change the shares you watch in this `stay` ([`crate::voice::Voices::stay`]) with `change`,
+    /// the set locked throughout, so the app (a click) and the driver (pruning) can't undo each
+    /// other. Those of an earlier stay are over, and a change meant for one changes nothing.
+    /// Returns what `change` returns.
+    pub(crate) fn update_watching<R>(
+        &self,
+        stay: u64,
+        change: impl FnOnce(&mut share::Watching) -> R,
+    ) -> R {
+        let mut state = self.lock();
+        if stay < state.watching_in {
+            return change(&mut share::Watching::new());
+        }
+        if stay > state.watching_in {
+            state.watching_in = stay;
+            state.watching.clear();
+        }
+        change(&mut state.watching)
     }
 
     pub(crate) fn engine(&self) -> Option<&Arc<dyn CallEngine>> {
@@ -1192,38 +1306,39 @@ impl ClientHandle {
     /// Receive the share `user` has on now in your call. Watched shares send their frames
     /// ([`Self::share_frame`]) and are heard ([`Self::share_volume`]); others aren't
     /// received at all. Forgotten when the share ends or they leave your call: their next
-    /// one is another share, to open anew. Someone you've blocked isn't watched: blocking
+    /// one is another share, to open anew. Where the server can say it
+    /// ([`Self::says_who_watches`]), everyone in the call reads that you watch, from before
+    /// the first frame until you stop. Someone you've blocked isn't watched: blocking
     /// them closes it, and unblocking them doesn't open it again.
     pub fn watch_share(&self, user: UserId) {
         let sh = &self.shared;
         if sh.blocks.contains(user) {
             return;
         }
-        let shown = sh.voice.here().and_then(|room| {
+        let (here, stay) = sh.voice.here_now();
+        let shown = here.and_then(|room| {
             let people = sh.voice.in_channel(room);
             people.into_iter().find(|seat| seat.user_id == user)
         });
         let since = shown.and_then(|seat| seat.sharing).map(|share| share.since);
         let opened = |watching: &mut share::Watching| watching.insert(user, since) != Some(since);
-        if sh.calls.update_watching(opened) {
+        if sh.calls.update_watching(stay, opened) {
             sh.calls.command(CallCommand::Follow);
         }
     }
 
     /// Stop receiving `user`'s screen share.
     pub fn unwatch_share(&self, user: UserId) {
-        if self
-            .shared
-            .calls
-            .update_watching(|watching| watching.remove(&user).is_some())
-        {
-            self.shared.calls.command(CallCommand::Follow);
+        let sh = &self.shared;
+        let closed = |watching: &mut share::Watching| watching.remove(&user).is_some();
+        if sh.calls.update_watching(sh.voice.stay(), closed) {
+            sh.calls.command(CallCommand::Follow);
         }
     }
 
     /// The shares you watch now.
     pub fn watched_shares(&self) -> HashSet<UserId> {
-        self.shared.calls.watching()
+        self.shared.calls.watching(self.shared.voice.stay())
     }
 
     /// Show your own share at `size` (`None`: it isn't shown): its frames come as
@@ -1237,22 +1352,98 @@ impl ClientHandle {
 
     /// Whether you hid your own share from your call's stage on this device.
     pub fn your_share_hidden(&self) -> bool {
-        let calls = &self.shared.calls;
-        if let Some(hidden) = calls.lock().hide_yours {
-            return hidden;
-        }
-        let stored = self.shared.cache.pref(HIDE_YOUR_SHARE).ok().flatten();
-        let hidden = stored.as_deref() == Some("true");
-        *calls.lock().hide_yours.get_or_insert(hidden)
+        self.is_hidden(HIDE_YOUR_SHARE)
     }
 
     /// Hide your own share from your call's stage, or show it again; kept on this
     /// device.
     pub fn hide_your_share(&self, hidden: bool) {
-        self.shared.calls.lock().hide_yours = Some(hidden);
+        self.keep_hidden(HIDE_YOUR_SHARE, hidden);
+    }
+
+    /// Whether you hid your own terminal from your call's stage on this device.
+    pub fn your_terminal_hidden(&self) -> bool {
+        self.is_hidden(HIDE_YOUR_TERMINAL)
+    }
+
+    /// Hide your own terminal from your call's stage, or show it again; kept on this
+    /// device. Others see it all the same.
+    pub fn hide_your_terminal(&self, hidden: bool) {
+        self.keep_hidden(HIDE_YOUR_TERMINAL, hidden);
+    }
+
+    /// Whether what the preference `what` is about is hidden from you.
+    fn is_hidden(&self, what: &'static str) -> bool {
+        let calls = &self.shared.calls;
+        if let Some(hidden) = calls.lock().hidden.get(what) {
+            return *hidden;
+        }
+        let stored = self.shared.cache.pref(what).ok().flatten();
+        let hidden = stored.as_deref() == Some("true");
+        *calls.lock().hidden.entry(what).or_insert(hidden)
+    }
+
+    fn keep_hidden(&self, what: &'static str, hidden: bool) {
+        self.shared.calls.lock().hidden.insert(what, hidden);
         let value = if hidden { "true" } else { "false" };
-        if let Err(e) = self.shared.cache.queue_pref(HIDE_YOUR_SHARE, value) {
-            tracing::warn!(error = %e, "couldn't keep hiding your share");
+        if let Err(e) = self.shared.cache.queue_pref(what, value) {
+            tracing::warn!(error = %e, what, "couldn't keep what you hide");
+        }
+    }
+
+    /// How much of the window's height your call's stage takes on this device, if you
+    /// dragged its edge.
+    pub fn stage_share(&self) -> Option<f32> {
+        let stored = self.shared.cache.pref(STAGE_SHARE).ok().flatten()?;
+        stored.parse().ok().filter(|share: &f32| share.is_finite())
+    }
+
+    /// Keep how much of the window's height the stage takes; on this device.
+    pub fn keep_stage_share(&self, share: f32) {
+        if let Err(e) = (self.shared.cache).queue_pref(STAGE_SHARE, &share.to_string()) {
+            tracing::warn!(error = %e, "couldn't keep the stage's height");
+        }
+    }
+
+    /// Where you want the chat of your call on this device, if you chose. For when the app
+    /// starts: a new choice takes a moment to be written.
+    pub fn chat_place(&self) -> Option<ChatPlace> {
+        let stored = self.shared.cache.pref(CHAT_PLACE).ok().flatten()?;
+        ChatPlace::ALL
+            .into_iter()
+            .find(|place| place.stored() == stored)
+    }
+
+    /// Keep where you want the chat of your call; on this device.
+    pub fn keep_chat_place(&self, place: ChatPlace) {
+        if let Err(e) = (self.shared.cache).queue_pref(CHAT_PLACE, place.stored()) {
+            tracing::warn!(error = %e, "couldn't keep where the chat is");
+        }
+    }
+
+    /// How you arranged the tiles of your calls on this device, by room. For when the app
+    /// starts, as [`Self::chat_place`].
+    pub fn arranged_rooms(&self) -> ArrangedRooms {
+        let stored = self.shared.cache.pref(ARRANGED).ok().flatten();
+        let read = stored.map(|stored| serde_json::from_str(&stored));
+        read.and_then(|rooms| {
+            rooms
+                .inspect_err(|e| tracing::warn!(error = %e, "couldn't read how the tiles stood"))
+                .ok()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Keep how you arranged them; on this device.
+    pub fn keep_arranged_rooms(&self, rooms: &ArrangedRooms) {
+        let kept = serde_json::to_string(rooms)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                let cache = &self.shared.cache;
+                cache.queue_pref(ARRANGED, &json).map_err(|e| e.to_string())
+            });
+        if let Err(error) = kept {
+            tracing::warn!(error, "couldn't keep how the tiles stand");
         }
     }
 
@@ -1373,7 +1564,25 @@ impl ClientHandle {
     pub fn show_cameras(&self, view: CameraView) {
         let changed = {
             let mut inner = self.shared.calls.lock();
-            std::mem::replace(&mut inner.camera_view, view) != view
+            let changed = inner.camera_view != view;
+            inner.camera_view = view;
+            changed
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// Say whose cameras the app draws in windows of their own now, and how big each is
+    /// there in pixels: they are received at that size whatever [`Self::show_cameras`]
+    /// says, also while the main window draws nothing. Nobody is received twice for it.
+    /// Kept until said again; nobody until said.
+    pub fn show_cameras_apart(&self, apart: CamerasApart) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            let changed = inner.cameras_apart != apart;
+            inner.cameras_apart = apart;
+            changed
         };
         if changed {
             self.shared.calls.command(CallCommand::Follow);
@@ -1467,15 +1676,15 @@ mod tests {
             let (calls, done) = (calls.clone(), done.clone());
             std::thread::spawn(move || {
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                    calls.update_watching(|watching| watching.retain(|_, _| true));
+                    calls.update_watching(0, |watching| watching.retain(|_, _| true));
                 }
             })
         };
         for user in &users {
-            calls.update_watching(|watching| watching.insert(*user, None));
+            calls.update_watching(0, |watching| watching.insert(*user, None));
         }
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         pruning.join().unwrap();
-        assert_eq!(calls.watching().len(), users.len(), "every click counted");
+        assert_eq!(calls.watching(0).len(), users.len(), "every click counted");
     }
 }

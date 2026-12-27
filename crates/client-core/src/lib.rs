@@ -17,6 +17,7 @@ pub mod cards;
 mod channel_access;
 mod channel_bans;
 pub mod channel_events;
+pub mod chart;
 mod client;
 pub mod commands;
 pub mod composer;
@@ -51,6 +52,7 @@ pub mod known_servers;
 mod landing;
 mod left_at;
 pub mod link_cards;
+pub mod live_lines;
 mod logging;
 mod look;
 pub mod making;
@@ -64,6 +66,7 @@ mod peace;
 mod pictures;
 pub mod play_box;
 pub mod polls;
+mod pop_out_prefs;
 mod presence;
 #[cfg(feature = "testing")]
 mod pretend;
@@ -120,7 +123,8 @@ pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{
-    GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS, inside as game_inside, talk as game_talk,
+    GameList, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS, held as games_held,
+    inside as game_inside, talk as game_talk,
 };
 pub use hidden_notes::{StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};
@@ -131,6 +135,7 @@ pub use logging::may_log;
 pub use look::{LookPlace, LooksShown, OwnLook};
 pub use notification_prefs::NotificationPrefs;
 pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
+pub use pop_out_prefs::{Corner, PopOutPrefs};
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;
 pub use rings::IncomingCall;

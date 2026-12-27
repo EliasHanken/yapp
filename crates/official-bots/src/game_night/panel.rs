@@ -239,7 +239,7 @@ mod tests {
         let said = |text: &str| {
             blocks
                 .iter()
-                .any(|b| matches!(b, WidgetNode::Text { text: t } if t == text))
+                .any(|b| matches!(b, WidgetNode::Text { text: t, .. } if t == text))
         };
         assert!(said("And 190 more."));
     }

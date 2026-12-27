@@ -1765,7 +1765,7 @@ pub struct JoinVoiceRequest {
 
 /// `PUT /v1/channels/{id}/voice/reclaim`: take back the seat this device held when the
 /// server restarted ([`crate::version::VOICE_RECLAIM`]), as muted and deafened as it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReclaimVoiceRequest {
     #[serde(default, skip_serializing_if = "is_false")]
     pub self_mute: bool,
@@ -1775,6 +1775,10 @@ pub struct ReclaimVoiceRequest {
     /// before: those watching it know it by that. A share begun since is told as any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<crate::share::ShareDto>,
+    /// The sound you share without a picture, if that went on (`voice.listen.v1`, see
+    /// [`crate::company`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_sound: Option<crate::company::OnlySoundGoingOn>,
 }
 
 /// Everyone in the voice channel just joined, you included.

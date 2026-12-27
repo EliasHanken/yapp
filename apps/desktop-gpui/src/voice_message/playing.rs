@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use yapp_media_livekit::clips::{self, Player};
 
-use super::devices::Devices;
+use super::devices::{Devices, WaitsFor};
 use super::patience::Patience;
 
 /// How often it decodes ahead: less than the player decodes at once.
@@ -82,6 +82,8 @@ pub(super) struct Playing {
     shared: Arc<Shared>,
     /// Closed as this is dropped, which ends the thread.
     asks: Sender<Ask>,
+    /// How long the speakers may take no sound.
+    stuck_after: Duration,
     patience: Patience,
 }
 
@@ -97,6 +99,7 @@ impl Playing {
     pub(super) fn start(devices: Devices, file: Vec<u8>, from: Duration, speed: f64) -> Playing {
         let shared = Arc::new(Shared::default());
         shared.place().at = from;
+        let stuck_after = devices.patience(WaitsFor::Speakers, STUCK_AFTER);
         let (asks, asked) = mpsc::channel();
         let thread = {
             let shared = shared.clone();
@@ -114,6 +117,7 @@ impl Playing {
         Playing {
             shared,
             asks,
+            stuck_after,
             patience: Patience::new(Instant::now()),
         }
     }
@@ -121,7 +125,7 @@ impl Playing {
     /// Look at it now and then while it plays: it ends if the speakers do nothing.
     pub(super) fn look(&mut self, now: Instant) {
         let moved = self.shared.moved.load(Ordering::Relaxed);
-        if self.patience.is_over(moved, STUCK_AFTER, now) {
+        if self.patience.is_over(moved, self.stuck_after, now) {
             let why = "no sound got to the speakers".to_owned();
             // Ended by itself just now: that stands.
             if self.shared.end.set(Err(CantPlay::Speakers(why))).is_ok() {
@@ -236,4 +240,41 @@ fn run(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use yapp_client_core::call::NoiseSuppression;
+
+    use super::super::pretend::Pretend;
+    use super::*;
+
+    /// Whether playing on `speakers` is given up when they take nothing for a minute.
+    fn is_given_up(speakers: Pretend) -> bool {
+        let devices = Devices {
+            input: None,
+            output: None,
+            preset: NoiseSuppression::Off,
+            pretend: Some(speakers),
+        };
+        let mut file = yapp_ogg_opus::Writer::new(0);
+        for _ in 0..500 {
+            file.push(&[31 << 3; 80]).unwrap();
+        }
+        let file = file.finish(480_000).unwrap();
+        let mut playing = Playing::start(devices, file, Duration::ZERO, 1.0);
+        let start = Instant::now();
+        for at in 0..600 {
+            playing.look(start + Duration::from_millis(at * 100));
+        }
+        playing.end().is_some()
+    }
+
+    /// A slow machine may be that late to run the ones that work.
+    #[test]
+    fn only_speakers_that_hang_are_given_up_in_a_test() {
+        assert!(is_given_up(Pretend::Hanging));
+        assert!(is_given_up(Pretend::Stuck));
+        assert!(!is_given_up(Pretend::Speech));
+    }
 }

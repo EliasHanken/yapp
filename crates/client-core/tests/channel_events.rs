@@ -26,7 +26,7 @@ use yapp_protocol::inbox::InboxKind;
 use yapp_server::app::Config;
 
 /// Generous: a loaded computer can stall for seconds, and a passing test never waits it.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = support::PATIENCE;
 
 async fn online(clients: &[&ClientHandle]) {
     for c in clients {
@@ -413,6 +413,7 @@ async fn a_refused_change_says_what_the_event_is_now(pool: PgPool) {
     assert_eq!(alice.changed_since(&old), None);
     let film = EventInput {
         name: "Film".into(),
+        starts: old.starts.clone(),
         ..games(2)
     };
     alice.change_event(&old, film).await.unwrap();

@@ -1,7 +1,8 @@
 # The call stage: tiles that fill, stay and answer
 
 **Status: approved by the founder** (2026-12-25, with all the picks below, and "a friend over your game" moved up). Slices 1
-and 2 are being built. Code read at 42288f00d; names are from there, and paths are under `apps/desktop-gpui/src/` unless
+and 2 are on `main`. Slice 4 on the Mac is #680. Slices 3, 5, 6 and 7 are for 0.0.9
+([#769](https://github.com/EliasHanken/yapp/issues/769)). Slice 8, and slice 4 on Windows and Linux, have no release yet. Code read at 42288f00d; names are from there, and paths are under `apps/desktop-gpui/src/` unless
 they say otherwise. *Not checked* marks what nobody has tried. Sizes (S, M, L) and unmeasured numbers are guesses, and say
 so.
 
@@ -125,9 +126,13 @@ seconds of good (guesses, to be tried).
   is not at hand, the sign says delay only. Not found in the code; check before promising it.
 - **Coming in:** for people being called the state exists (`stage/ringing.rs`). For someone whose sound has not arrived
   yet none was found.
+- **Declined and no answer** are signs too where the words don't fit: a phone that's put down, and a clock. They stay as
+  long as coming in.
 - **A setting for numbers always: no.** Call details has them for everyone at once. Add it only if someone misses it.
-- **Narrow:** 200 and up all signs, 130 to 200 two, below that one. What stays longest: coming in, muted, bad connection,
-  aside, middling connection, sharing.
+- **Narrow:** 200 and up all signs, 130 to 200 two, below that one. What stays longest: coming in, talking aside, muted,
+  bad connection, middling connection, sharing.
+- **Talking aside** outlasts the others because everyone is to see who does. Whom to stands beside its sign from 130 up;
+  on every tile it's under the pointer and read aloud.
 - **Fading:** only on a large tile, and there the whole label goes 3 seconds after the pointer stopped. If any sign is on,
   it stays. On ordinary tiles the name stays: 25 names coming and going would be the opposite of calm, and redraws all
   tiles.
@@ -136,6 +141,11 @@ seconds of good (guesses, to be tried).
 - Yours is red when you are muted or deafened (as on the call bar: red means cut off).
 
 ## 5. One sign that you're sharing
+
+> **Built otherwise in 0.0.9 (#735):** the fallback named below, a line on top of the page, not a sign on the call's
+> card. In the side bar it's easily overlooked, and it must not be; one calm line takes the place of the two bars, for
+> all that's shared, also on the call itself. Its button is **Stop both** when both are out, not "all": your camera has a button of its own. Its menu has the notes and a Stop for each. Only the picture: as below, a
+> chip in the corner, and one bar at the bottom.
 
 | You look at | You see |
 |---|---|
@@ -265,8 +275,20 @@ saver: never large, as today.
 Worked out, not measured. On screens with 1 pixel a point (many Windows computers) only the small layer arrives today, so
 filling the stage raises traffic there from about 0.5 to 1.4 with four people.
 
-**Processor: not known.** Slice 2 measures before it ships: 4 and 9 cameras, laptop and big screen, on the Mac and one
-Windows computer, against today. If nine middle pictures cost too much, the middle layer's limit goes to six.
+**Processor: measured on a Mac (Apple M5 Pro, 2026-12-25)** with made-up cameras through a media server on the same machine
+(`crates/media-livekit/tests/tile_cost.rs`), receiving and decoding only, an unoptimised build, 2 pixels a point:
+
+| Others' cameras | Stage | Came | Arrived, kbit/s | Processor, % of one core |
+|---|---|---|---|---|
+| 4 | before (256 x 144 tiles) | 4 middle | 1131, 1217 | 6.6, 6.4 |
+| 4 | 1200 x 760 window | 4 middle | 1122, 1179 | 6.2, 5.8 |
+| 4 | 2560 x 1440 window | 1 middle, 3 large | 3897, 4201 | 7.2, 7.4 |
+| 9 | before | 9 middle | 2121, 2649 | 11.4, 10.2 |
+| 9 | 1200 x 760 window | 9 middle | 2162, 2646 | 11.0, 11.0 |
+| 9 | 2560 x 1440 window | 6 middle, 3 large | 5361, 5598 | 11.6, 11.0 |
+
+Two runs, five seconds each. Nine middle pictures cost no more than before, so the middle layer's limit stays at nine. Not
+measured: a Windows computer, and what drawing larger pictures costs the app's window.
 
 | The window | Pictures |
 |---|---|
@@ -404,7 +426,7 @@ Mac). This starts from there: a face, a camera, a share or a terminal is the sam
 | Looks | Only the picture, with rounded corners and the label. **No title bar.** With the pointer on it: Bring back, Corner, Close, and a grip to resize |
 | Size | 240 wide at first, 160 to 640, the shape of what's in it |
 | By hand | Drag it anywhere. Let go near a corner and it snaps there, 16 from the edges |
-| By keys | From its place on the stage: shift and an arrow sends it to the next corner, + and - change its size. **Not in the window itself, because it never has the keys** |
+| By keys | Its place on the stage is a tile as the others: shift and an arrow moves the place, + and - size it. The window's own corner and size are in its menu, by keys too: **Go to its window**, in the place's menu and the search, gives it the keys; a press never does |
 | The game | A press on the window doesn't take the front or the keys from the game. With the pointer caught by the game nothing changes |
 | Remembered | Corner and size for each screen, on this computer. A screen that's gone: the same corner of the main one |
 | How many | One at first. A second joins it, stacked along the same edge |
@@ -440,6 +462,10 @@ shared with quick capture, `camera_view.rs` (who's looked at now has two windows
 ### Slice 5: large, bigger, the chat beside (M)
 
 Large as a tile state with the strip; bigger; chat below, beside, away.
+**Built in #736:** large with the strip, and the chat's place. What is large keeps the others' real tiles along it; where
+there is no room for them (a stage under 360 x 260) their faces stand by the call's buttons. Until you choose, the chat is
+beside what is large and below the tiles, as before; the choice then holds for both. A thread or a panel you open is shown
+though you chose only the call. **Bigger** (2 x 2 cells) moved to slice 6: it is a size that is kept with the order.
 Files: `watch_and_talk.rs`, `watching.rs`, `stage.rs`, `camera_view.rs`.
 **Meets head on:** Play together's place beside the chat (a game becomes one more thing in `watching_large()`). **After
 its slice 2b**, and the game comes in as a kind. Building both at once means building it twice.
@@ -448,6 +474,10 @@ its slice 2b**, and the game comes in as a kind. Building both at once means bui
 
 Dragging, the corner, keys, the sentence, Tidy, undo, remembering. New `stage/arrange.rs` (pure, tested without drawing),
 `stage/remembered.rs`; `small_moves.rs`, `keys/table.rs`.
+**Built in #738.** What moves is in `stage/moving.rs`, the order in `stage/order.rs`, and what's remembered in
+client-core's `call/arranged.rs`. Two tiles change places, by keys, by drag and from the menu (**Move the tile**). Where
+bigger tiles are close together, sometimes no such change takes a tile the way you ask: it stays, and it's said. A share
+you start to watch is bigger by itself while you watch; that isn't kept for the next time.
 
 ### Slice 7: light and reactions (S, then M)
 

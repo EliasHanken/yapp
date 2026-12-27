@@ -26,6 +26,11 @@ impl Own {
         }
     }
 
+    /// They're to be silent for you: muted, turned all the way down, or you're deafened.
+    pub(super) fn is_silent(&self) -> bool {
+        gain(&self.at) == 0.0
+    }
+
     /// One 10 ms frame, in place, its `channels` interleaved. A change goes evenly over
     /// one frame, as a jump would click. At 100 % the frame stays exactly as it came.
     pub(super) fn process(&mut self, channels: usize, samples: &mut [i16]) {

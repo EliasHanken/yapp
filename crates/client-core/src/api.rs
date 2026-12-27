@@ -20,6 +20,8 @@ use yapp_domain::{
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -419,6 +421,27 @@ fn wire_name<T: Serialize>(value: &T) -> Option<String> {
     }
 }
 
+/// Where a live sheet is. Its id is the bot's own word and may hold anything that can be seen,
+/// so each byte is encoded. `.` and `..` can't be: an address takes them for a step up, encoded
+/// too, and leaving a sheet would ask to take out its panel.
+fn lines_path(at: &crate::live_lines::LinesPlace) -> Result<String, ApiError> {
+    if matches!(at.sheet.as_str(), "" | "." | "..") {
+        return Err(ApiError::Status {
+            status: 404,
+            code: ErrorCode::NotFound,
+            message: "no such sheet".into(),
+            retry_after_s: None,
+            limit: None,
+            user_id: None,
+        });
+    }
+    let sheet: String = at.sheet.bytes().map(|b| format!("%{b:02X}")).collect();
+    let (channel, installation, panel) = (at.channel, at.panel.installation, &at.panel.panel);
+    Ok(format!(
+        "/v1/channels/{channel}/panels/{installation}/{panel}/lines/{sheet}"
+    ))
+}
+
 fn join(base: &Url, path: &str) -> Url {
     let mut u = base.clone();
     u.set_path(path);
@@ -528,7 +551,16 @@ impl Api {
     }
 
     pub(crate) fn gateway_url(&self) -> Url {
-        let mut u = join(&self.base, "/v1/gateway");
+        self.socket_url("/v1/gateway")
+    }
+
+    /// Where a game's page talks to the others at its table.
+    pub(crate) fn table_url(&self) -> Url {
+        self.socket_url("/v1/games/table")
+    }
+
+    fn socket_url(&self, path: &str) -> Url {
+        let mut u = join(&self.base, path);
         // http → ws and https → wss are permitted special-scheme changes.
         let scheme = if self.base.scheme() == "https" {
             "wss"
@@ -755,6 +787,35 @@ impl Api {
     }
 
     /// A request with no body whose answer has none either.
+    /// What's on the live sheet `at` after line `has`, a run and a number; and this device
+    /// looks at it from now on.
+    pub(crate) async fn live_lines(
+        &self,
+        at: &crate::live_lines::LinesPlace,
+        has: Option<(u64, u64)>,
+    ) -> Result<yapp_protocol::live_lines::LinesAnswer, ApiError> {
+        let has = has.map_or_else(Vec::new, |(run, after)| {
+            vec![("run", run.to_string()), ("after", after.to_string())]
+        });
+        self.get_json_query(&lines_path(at)?, &has).await
+    }
+
+    pub(crate) async fn leave_lines(
+        &self,
+        at: &crate::live_lines::LinesPlace,
+    ) -> Result<(), ApiError> {
+        self.send(Method::DELETE, &lines_path(at)?).await
+    }
+
+    pub(crate) async fn open_lines(
+        &self,
+        at: &crate::live_lines::LinesPlace,
+        everyone: bool,
+    ) -> Result<yapp_protocol::panels::PanelDto, ApiError> {
+        let req = yapp_protocol::live_lines::OpenLinesRequest { everyone };
+        self.ask_json(Method::PUT, &lines_path(at)?, &req).await
+    }
+
     pub(crate) async fn send(&self, method: Method, path: &str) -> Result<(), ApiError> {
         self.request(method, path).await.map(drop)
     }
@@ -1091,6 +1152,53 @@ impl Api {
     pub(crate) async fn unwatch_terminal(&self, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/voice/terminal/{user}/watch");
         self.send(Method::DELETE, &path).await
+    }
+
+    /// You watch the screen that `req` names (`voice.company.v1`).
+    pub(crate) async fn watch_share(&self, req: &WatchRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/watching", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn unwatch_share(&self, req: &WatchRequest) -> Result<(), ApiError> {
+        self.send_json(Method::DELETE, "/v1/voice/watching", req)
+            .await
+            .map(drop)
+    }
+
+    /// You share the sound of a program without a picture (`voice.listen.v1`).
+    pub(crate) async fn share_only_sound(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/only-sound", req)
+            .await
+            .map(drop)
+    }
+
+    /// [`Api::share_only_sound`], for one that is on in the call already.
+    pub(crate) async fn only_sound_is_on(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/only-sound"));
+        self.said(on.json(req)).await
+    }
+
+    pub(crate) async fn stop_only_sound(&self, channel_id: ChannelId) -> Result<(), ApiError> {
+        let req = StopRequest { channel_id };
+        self.send_json(Method::DELETE, "/v1/voice/only-sound", &req)
+            .await
+            .map(drop)
+    }
+
+    /// You listen to the sound that `req` names, and to no other (`voice.listen.v1`).
+    pub(crate) async fn listen(&self, req: &ListenRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/listening", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn stop_listening(&self, channel_id: ChannelId) -> Result<(), ApiError> {
+        let req = StopRequest { channel_id };
+        self.send_json(Method::DELETE, "/v1/voice/listening", &req)
+            .await
+            .map(drop)
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).
@@ -1949,6 +2057,12 @@ impl Api {
         Ok(r.games)
     }
 
+    /// The apps whose games' programs know this account by a number.
+    pub(crate) async fn known_to(&self) -> Result<Vec<KnownToDto>, ApiError> {
+        let r: GamePlayersResponse = self.get_json("/v1/games/players").await?;
+        Ok(r.known_to)
+    }
+
     /// `game`'s package, or `None` if it's longer than `at_most` bytes.
     pub(crate) async fn game_package(
         &self,
@@ -2136,6 +2250,32 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
+
+    /// A bot may name a sheet anything that can be seen; it stays one step of the address.
+    #[test]
+    fn a_live_sheets_name_stays_one_step_of_the_address() {
+        use crate::live_lines::LinesPlace;
+        let base = Url::parse("https://yapp.example/").unwrap();
+        let at = |sheet: &str| {
+            let (channel, bot) = (ChannelId::new(), yapp_domain::InstallationId::new());
+            LinesPlace::of(channel, bot, "server".into(), sheet.into())
+        };
+        for sheet in [
+            "log", "a/b", "a/../..", "?run=1", "#x", "%2e%2e", "\\..\\", "ø 雪", "...",
+        ] {
+            let at = at(sheet);
+            let url = join(&base, &lines_path(&at).unwrap());
+            let steps: Vec<&str> = url.path_segments().unwrap().collect();
+            assert_eq!((steps.len(), steps[6]), (8, "lines"), "{url}");
+            let hex = |byte: &str| u8::from_str_radix(byte, 16).unwrap();
+            let last: Vec<u8> = steps[7].split('%').skip(1).map(hex).collect();
+            assert_eq!(last, sheet.as_bytes());
+            assert_eq!((url.query(), url.fragment()), (None, None));
+        }
+        for sheet in ["", ".", ".."] {
+            assert!(lines_path(&at(sheet)).unwrap_err().is_refusal());
+        }
+    }
 
     #[tokio::test]
     async fn a_failed_connection_says_why() {

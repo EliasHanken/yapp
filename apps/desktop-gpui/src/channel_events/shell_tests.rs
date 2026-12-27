@@ -697,6 +697,26 @@ fn a_row_in_activity_says_so_once_its_event_is_on(cx: &mut TestAppContext) {
     assert!(f.has("Button", "Join: On now: Games"));
 }
 
+/// Listed before its event starts, a row may be drawn only after, as when it's scrolled to.
+#[gpui::test]
+fn a_row_first_drawn_once_its_event_is_on_says_so(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.gathers_in(Duration::milliseconds(1500));
+    let client = f.o.shell(|s, _, _| s.client.clone());
+    f.o.rt
+        .block_on(client.pretend_inbox(Some(Vec::new())))
+        .unwrap();
+    // Heard of already, so nothing lists it anew.
+    f.o.cx.run_until_parked();
+    f.o.shell(|s, window, cx| {
+        s.open_activity(window, cx);
+        let left = event.dates[0].starts_at - OffsetDateTime::now_utc();
+        std::thread::sleep(left.try_into().unwrap_or_default());
+    });
+    f.o.cx.run_until_parked();
+    assert!(f.has("Button", "Join: On now: Games"));
+}
+
 /// You're in a call elsewhere: joining takes you out of it, so it's said first.
 #[gpui::test]
 fn a_press_that_said_join_takes_nobody_out_of_a_call(cx: &mut TestAppContext) {
@@ -803,4 +823,13 @@ fn join_on_a_notification_goes_to_voice_or_to_whats_become_of_it(cx: &mut TestAp
     off.version += 1;
     f.arrives(off);
     assert!(press(&mut f, &event).is_empty(), "nobody's there any more");
+}
+
+#[gpui::test]
+fn the_options_of_an_open_event_close_with_their_button(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.comes("Games", 3, true);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.click("event-row-0".into());
+    crate::menu_button_tests::toggles(f.o.cx, "event-inside-more");
 }

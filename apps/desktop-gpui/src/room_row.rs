@@ -1,19 +1,21 @@
 //! A voice room in the sidebar, before you join it: who of the people there is listed
-//! under it, Join on its row, and the card that says who's there and what they share.
+//! under it, Join on its row, and the card that says who's there and what they share, which
+//! opens beside the sidebar (`beside.rs`).
 //!
 //! Join opens your microphone and turns up under the pointer, so a press on it by mouse
 //! counts only when it was meant ([`Steady`]).
 
 use gpui::{
-    AccessibleAction, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, FontWeight,
+    AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
+use crate::double_click::{Joins, On};
 use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -21,8 +23,11 @@ use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::steady::Steady;
 
+mod beside;
 #[cfg(test)]
 pub(crate) mod tests;
+
+pub(crate) use beside::CardBeside;
 
 /// How many people are listed under a room; more are counted.
 const LISTED: usize = 8;
@@ -178,6 +183,7 @@ impl Shell {
             self.pointed_room = Some((room, Steady::default()));
         } else if self.pointed_at(room).is_some() {
             self.pointed_room = None;
+            self.card_beside.left(room);
         }
     }
 
@@ -199,9 +205,52 @@ impl Shell {
         let steady = self.pointed_at(room).cloned().unwrap_or_default();
         match steady.meant(click) {
             true => self.join_voice(room, cx),
-            false => self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
-                this.select_channel(room, cx)
-            }),
+            false => self.row_clicked(room, click, window, cx),
+        }
+    }
+
+    /// A row in the side bar was clicked: it opens, and a double-click also joins its call,
+    /// by the same rules as Join.
+    pub(crate) fn row_clicked(
+        &mut self,
+        channel: ChannelId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let joins = self.double_click_joins(channel);
+        let first = (self.first_click).doubled_by(click, On::Row(channel), joins.clone());
+        self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
+            this.select_channel(channel, cx)
+        });
+        // It was there to be joined at the first click already, and is the same call.
+        if let Some(then) = first.and_then(|first| first.joins)
+            && joins.is_some_and(|now| then.is_still(&now))
+        {
+            self.join_voice(channel, cx);
+        }
+    }
+
+    /// What a double-click on `channel`'s row would join: a voice room, or a call going on in
+    /// a conversation. Not one you're in, on another device either, which isn't known while
+    /// reconnecting. Nothing that would ring someone or answer a call that rings you: those
+    /// have their buttons.
+    fn double_click_joins(&self, channel: ChannelId) -> Option<Joins> {
+        let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
+        let voice = channels.any(|c| c.id == channel && c.medium == ChannelMedium::Voice);
+        let people = self.client.voice_in(channel);
+        let rings = (self.client.incoming_calls().iter()).any(|call| call.channel == channel);
+        let may = !self.fixture
+            && !rings
+            && self.client.voice_known()
+            && self.client.voice_here() != Some(channel)
+            && self.client.my_voice_channel() != Some(channel)
+            && self.client.may_use(channel, ChannelUse::Join);
+        match voice {
+            _ if !may => None,
+            true => Some(Joins::Room),
+            false if people.is_empty() => None,
+            false => Some(Joins::Call(people.iter().map(|p| p.user_id).collect())),
         }
     }
 
@@ -239,19 +288,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The card for `room`, for as long as the pointer rests there.
-    pub(crate) fn room_card(
-        &self,
-        room: ChannelId,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let shell = cx.weak_entity();
-        move |_, cx| {
-            let shell = shell.clone();
-            cx.new(|cx| RoomCard::new(shell, room, cx)).into()
-        }
-    }
-
     /// Whether resting on `room` shows its card.
     pub(crate) fn has_room_card(&self, room: ChannelId) -> bool {
         self.goes_on_without_you(room)
@@ -280,7 +316,7 @@ impl Shell {
             || self.workspace_menu.target().is_some()
             || self.channel_list.menu_open()
             || self.row_menu.target().is_some()
-            || self.poll_menu.is_some()
+            || self.poll_menu.target().is_some()
             || self.event_menu_open()
             || !self.client.incoming_calls().is_empty()
     }
@@ -304,27 +340,23 @@ pub(crate) const ROOM: &str = "voice-room";
 struct RoomCard {
     shell: WeakEntity<Shell>,
     room: ChannelId,
-    /// Something opened over the sidebar. It stays closed until the pointer comes back,
-    /// not to jump up under it.
+    /// Something opened over the sidebar, or there's nothing to say any more. It stays
+    /// closed until the pointer comes back, not to jump up beside it.
     closed: bool,
     join: Steady,
     join_muted: Steady,
-    _shell_changes: Option<Subscription>,
+    _shell_changes: Subscription,
 }
 
 impl RoomCard {
-    fn new(shell: WeakEntity<Shell>, room: ChannelId, cx: &mut Context<Self>) -> Self {
-        let here = shell.upgrade();
-        // GPUI asks by place only: something may lie over the room there by now.
-        let pointed_at = (here.as_ref()).is_some_and(|s| s.read(cx).pointed_at(room).is_some());
-        let changes = here.map(|s| cx.observe(&s, |_, _, cx| cx.notify()));
+    fn new(shell: &Entity<Shell>, room: ChannelId, cx: &mut Context<Self>) -> Self {
         RoomCard {
-            shell,
+            shell: shell.downgrade(),
             room,
-            closed: !pointed_at,
+            closed: false,
             join: Steady::default(),
             join_muted: Steady::default(),
-            _shell_changes: changes,
+            _shell_changes: cx.observe(shell, |_, _, cx| cx.notify()),
         }
     }
 
@@ -349,9 +381,9 @@ impl Render for RoomCard {
             return div().into_any_element();
         };
         let shell = shell.read(cx);
-        self.closed |= shell.card_would_cover(cx);
         // Or they left, or you joined, while it was open.
-        if self.closed || !shell.goes_on_without_you(room) {
+        self.closed |= shell.card_would_cover(cx) || !shell.goes_on_without_you(room);
+        if self.closed {
             return div().into_any_element();
         }
         let people = shell.client.voice_in(room);

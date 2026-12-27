@@ -28,7 +28,7 @@ use media::{ALL, Asked, FakeMedia, eventually};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, day_ahead, error_code, next_matching};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, ChannelUse, ClientMessageId, MessageId, RoleId, Switch, UserId};
 use yapp_protocol::bot_gateway::BotServerFrame;
@@ -584,7 +584,7 @@ async fn only_those_listed_post_and_everyone_reads(pool: PgPool) {
 
     let at = format!("/v1/channels/{here}");
     let key = ClientMessageId::new;
-    let later = "2027-06-01T12:00:00Z";
+    let later = format!("{}T12:00:00Z", day_ahead());
     let writes = || {
         [
             (
@@ -707,7 +707,7 @@ async fn what_was_ready_to_send_stays_unsent_and_says_why(pool: PgPool) {
     let (here, plans) = (c.s.a_general, crew.plans().await);
     crew.bob_gets(crew.raids).await;
     for channel in [here, plans] {
-        let later = "2027-06-01T12:00:00Z";
+        let later = format!("{}T12:00:00Z", day_ahead());
         let body =
             json!({ "client_message_id": ClientMessageId::new(), "body": "x", "send_at": later });
         let path = format!("/v1/channels/{channel}/scheduled");

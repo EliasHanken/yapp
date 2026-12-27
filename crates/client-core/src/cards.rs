@@ -124,17 +124,25 @@ impl<'a> Reader<'a> {
             return "At an unknown time".to_owned();
         };
         let days = days_between(now.date(), then.date());
-        let day = match days {
+        let day = self.day(at);
+        let clock = then.strftime("%H:%M");
+        match distance((at - self.now).whole_seconds(), days) {
+            Some(off) => format!("{day} {clock}, {off}"),
+            None => format!("{day} {clock}"),
+        }
+    }
+
+    /// The day `at` is on: "Today", "Fri 2 Oct".
+    pub fn day(&self, at: OffsetDateTime) -> String {
+        let (Some(then), Some(now)) = (self.civil(at), self.civil(self.now)) else {
+            return "An unknown day".to_owned();
+        };
+        match days_between(now.date(), then.date()) {
             0 => "Today".to_owned(),
             1 => "Tomorrow".to_owned(),
             -1 => "Yesterday".to_owned(),
             _ if then.year() == now.year() => then.strftime("%a %-d %b").to_string(),
             _ => then.strftime("%a %-d %b %Y").to_string(),
-        };
-        let clock = then.strftime("%H:%M");
-        match distance((at - self.now).whole_seconds(), days) {
-            Some(off) => format!("{day} {clock}, {off}"),
-            None => format!("{day} {clock}"),
         }
     }
 
@@ -168,6 +176,12 @@ impl<'a> Reader<'a> {
         said.strip_prefix("Today ").unwrap_or(said).to_owned()
     }
 
+    /// The same with its seconds: "20:41:07".
+    pub fn since_to_the_second(&self, at: OffsetDateTime) -> String {
+        let seconds = self.civil(at).map_or(0, |at| at.second());
+        format!("{}:{seconds:02}", self.since(at))
+    }
+
     fn civil(&self, at: OffsetDateTime) -> Option<jiff::civil::DateTime> {
         let stamp = Timestamp::from_second(at.unix_timestamp()).ok()?;
         Some(stamp.to_zoned(self.zone.clone()).datetime())
@@ -195,7 +209,7 @@ impl<'a> Reader<'a> {
         let mut lines: Vec<String> = Vec::new();
         for node in nodes {
             match node {
-                WidgetNode::Text { text } => lines.push(text.clone()),
+                WidgetNode::Text { text, .. } => lines.push(text.clone()),
                 WidgetNode::List { items } => {
                     let items = items.iter().filter_map(|item| self.say(item));
                     lines.extend(items.map(|item| format!("- {item}")));
@@ -242,7 +256,7 @@ impl<'a> Reader<'a> {
 
     fn say(&self, node: &WidgetNode) -> Option<String> {
         Some(match node {
-            WidgetNode::Heading { text } | WidgetNode::Text { text } => text.replace('\n', " "),
+            WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => text.replace('\n', " "),
             WidgetNode::List { items } => {
                 let items: Vec<String> = items.iter().filter_map(|n| self.say(n)).collect();
                 items.join(", ")
@@ -278,6 +292,7 @@ impl<'a> Reader<'a> {
                 let titles: Vec<&str> = sheets.iter().map(|s| s.title.as_str()).collect();
                 titles.join(", ")
             }
+            WidgetNode::Chart(chart) => self.chart(chart).said,
             // A button says itself, and the rest says nothing.
             WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
                 return None;
@@ -462,10 +477,7 @@ mod tests {
             text: "Scores".into(),
         };
         let list = WidgetNode::List {
-            items: vec![
-                WidgetNode::Text { text: "one".into() },
-                WidgetNode::Text { text: "two".into() },
-            ],
+            items: vec![WidgetNode::text("one"), WidgetNode::text("two")],
         };
         let all = [
             heading,
@@ -678,7 +690,7 @@ mod tests {
     fn a_card_is_said_in_one_go() {
         let here = [person("Ada"), person("Bo"), person("Cy")];
         let r = reader(Some(&here), &UTC);
-        let text = |t: &str| WidgetNode::Text { text: t.into() };
+        let text = |t: &str| WidgetNode::text(t);
         let nodes = [
             WidgetNode::Heading {
                 text: "Ranked?".into(),

@@ -9,6 +9,7 @@
 //!   gateway. It keeps nothing on disk and reaches nothing but the server on this
 //!   machine; what a bot must remember goes in its storage on the server.
 
+pub mod chess;
 mod game_night;
 mod kit;
 mod run;
@@ -18,6 +19,7 @@ mod whos_in;
 #[cfg(feature = "probe")]
 pub mod probe;
 
+pub use chess::CHESS;
 pub use game_night::{GAME_NIGHT, a_month_of_games};
 pub use run::{Options, run};
 pub use whos_in::WHOS_IN;
@@ -35,7 +37,7 @@ pub struct OfficialBot {
 }
 
 /// The official bots this program carries.
-pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT];
+pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT, CHESS];
 
 #[cfg(test)]
 mod tests {

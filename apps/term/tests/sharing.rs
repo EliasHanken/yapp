@@ -405,15 +405,23 @@ fn a_flood_ends_with_the_same_screen_for_everyone() {
 fn a_new_size_reaches_the_shell_and_the_viewers() {
     let home = Home::new();
     let (_listener, window, app) = shared(&home);
+    // Told to the viewers only once the shell has it. Keys go their own way, and a command
+    // typed sooner can run while the shell still has the size before.
+    let told = |size| {
+        until(&format!("the viewers have {size:?}"), || {
+            app.view.lock().unwrap().size() == size
+        });
+    };
     for (cols, rows) in [(100, 30), (90, 28), (60, 12)] {
         window.resize(cols, rows);
     }
+    told([60, 12]);
     window.types(b"clear; stty size\r");
     app.wait_for("12 60");
-    assert_eq!(app.view.lock().unwrap().size(), [60, 12]);
     until("the same screen", || app.rows() == window.rows());
     // Larger than can be shared: programs get as much as can.
     window.resize(700, 300);
+    told([500, 200]);
     window.types(b"clear; stty size\r");
     app.wait_for("200 500");
 }

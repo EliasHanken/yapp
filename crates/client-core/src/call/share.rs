@@ -92,8 +92,7 @@ pub enum SharePicking {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSupport {
     pub picking: SharePicking,
-    /// Whether the sound of what is shared can go with it, when the person turns it on. Not
-    /// yet in any release (M2b decision 4).
+    /// Whether the sound of what is shared can go with it, when the person turns it on.
     pub system_audio: bool,
     /// Whether the app can close the system's picker ([`SharePicking::System`]) when a
     /// share is called off while it is open. macOS's can't be: the person picks or
@@ -179,6 +178,9 @@ pub enum ShareError {
     /// Only some roles may share in this room: nothing was captured.
     #[error("only some roles may share here")]
     NotAllowed,
+    /// It was meant for another call than the one you're in by now: nothing was captured.
+    #[error("you're in another call now, so nothing was shared")]
+    OtherCall,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
@@ -411,8 +413,9 @@ pub(crate) fn still_watchable(
 /// [`ClientEvent::BlocksChanged`](crate::client::ClientEvent::BlocksChanged), so that an app
 /// drawing itself again sees them closed; a call that is up looks again then too.
 pub(crate) fn blocks_changed(sh: &Shared) {
-    sh.calls
-        .update_watching(|watching| watching.retain(|user, _| !sh.blocks.contains(*user)));
+    sh.calls.update_watching(sh.voice.stay(), |watching| {
+        watching.retain(|user, _| !sh.blocks.contains(*user))
+    });
 }
 
 #[cfg(test)]

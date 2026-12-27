@@ -55,7 +55,7 @@ impl DraftStore {
         }
     }
 
-    fn get(&self, client: &ClientHandle, timeline: Timeline) -> String {
+    pub(crate) fn get(&self, client: &ClientHandle, timeline: Timeline) -> String {
         if let Some(text) = self.known.get(&timeline) {
             return text.clone();
         }
@@ -111,13 +111,14 @@ pub(crate) fn left_of<'a>(now: &'a str, sent: &str) -> &'a str {
 
 impl Shell {
     /// Put the text of a message taken back into `timeline`'s draft: in its composer if
-    /// one shows it, else in the draft kept for it.
+    /// one shows it, else in the draft kept for it. Whether it's there now: an input method in
+    /// the middle of a word keeps the composer's text as it is.
     pub(crate) fn put_back_draft(
         &mut self,
         timeline: Timeline,
         taken: &str,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if let Some(composer) = self
             .composer_showing(timeline)
             .and_then(|t| self.composer_mut(t))
@@ -126,14 +127,45 @@ impl Shell {
             let draft = put_back(taken, &composer.draft_text(cx));
             let input = composer.input.clone();
             input.update(cx, |c, cx| c.set_text(draft.clone(), cx));
-            // An input method in the middle of a word keeps its text, and so the chip.
-            if input.read(cx).text() == draft {
+            let went_in = input.read(cx).text() == draft;
+            if went_in {
                 composer.drop_command(cx);
             }
-            return;
+            return went_in;
         }
         let draft = put_back(taken, &self.drafts.get(&self.client, timeline));
         self.drafts.put(timeline, draft);
+        true
+    }
+
+    /// Put `text` in the message box showing `timeline`, as its draft, if nothing at all is
+    /// in it and you may write there. Returns which box has it now.
+    pub(crate) fn put_in_empty_box(
+        &mut self,
+        timeline: Timeline,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<ComposeTarget> {
+        let target = self.composer_showing(timeline)?;
+        let composer = self.composer(target)?;
+        let model = composer.model();
+        let empty = composer.is_blank(cx)
+            && model.chip().is_none()
+            && model.form().is_none()
+            && model.attachments().is_empty()
+            && self.draft_gif(target).is_none()
+            && !self.has_voice_message(timeline)
+            && !self.is_sending(target);
+        if !empty || !self.may_write_here() {
+            return None;
+        }
+        // As one that's back: it isn't you typing.
+        self.restore_draft(target, text.to_owned(), cx);
+        if self.composer(target)?.input.read(cx).text() != text {
+            return None;
+        }
+        self.drafts.put(timeline, text.to_owned());
+        Some(target)
     }
 
     /// `target`'s composer changed to `text`: keep it as the draft of what it writes in.
@@ -244,12 +276,14 @@ impl Shell {
     /// Save what's typed in the composers now, without waiting for a pause in typing
     /// (before a restart).
     pub(crate) fn keep_drafts_now(&mut self, cx: &mut Context<Self>) {
+        self.keep_lost_edits(cx);
         if let Some(timeline) = self.timeline_of(ComposeTarget::Channel) {
             self.composer.draft_save = None;
             let typed = self.composer.draft_text(cx);
             self.drafts.put(timeline, typed);
         }
         self.keep_thread_draft(cx);
+        self.keep_waiting_edits();
     }
 
     /// `sent` went out of `timeline`'s draft after you left it: it isn't brought back, only

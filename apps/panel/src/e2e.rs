@@ -201,7 +201,7 @@ async fn words(who: &ClientHandle, channel: ChannelId, key: &PanelKey) -> String
     };
     let words = content.iter();
     let words = words.filter_map(|node| match node {
-        WidgetNode::Text { text } => Some(text.as_str()),
+        WidgetNode::Text { text, .. } => Some(text.as_str()),
         _ => None,
     });
     words.collect::<Vec<_>>().join("\n")

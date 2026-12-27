@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::owner::Action;
+use super::row::{AROUND, GLYPH};
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
@@ -141,6 +142,19 @@ impl MenuSlider<Action> {
     }
 }
 
+/// What a slider's words need: its label beside the most it can say and the way back to the
+/// usual, so that the menu doesn't change as it's moved.
+pub(super) fn width(
+    slider: &MenuSlider<Action>,
+    words: impl Fn(&SharedString, f32) -> Pixels,
+    t: &Theme,
+) -> Pixels {
+    let most = SharedString::from(format!("{} %", slider.scale.most));
+    let said = words(&slider.said, t.size.caption).max(words(&most, t.size.caption));
+    let icons = GLYPH + px(t.layout.icon_button);
+    AROUND + icons + Theme::space(2) * 3.0 + words(&slider.label, t.size.body) + said
+}
+
 /// What a slider becomes when moved.
 pub(super) type Mover = Rc<dyn Fn(Move) -> Action>;
 
@@ -195,6 +209,7 @@ pub(super) fn row(
             .debug_selector(move || id)
             .on_click(move |_, window, cx| to(scale.usual, window, cx))
     });
+    let name = label.clone();
     let words = div()
         .h(px(WORDS_HEIGHT))
         .flex()
@@ -202,13 +217,20 @@ pub(super) fn row(
         .gap(Theme::space(2))
         .child(
             div()
-                .w(px(16.0))
+                .w(GLYPH)
                 .flex_none()
                 .flex()
                 .justify_center()
                 .child(icon(glyph, 14.0, c.muted)),
         )
-        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+        .child(
+            div()
+                .debug_selector(move || format!("slider: {name}"))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(label.clone()),
+        )
         .child(
             div()
                 .flex_none()

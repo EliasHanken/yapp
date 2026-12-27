@@ -9,7 +9,7 @@ use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::http::{AttachmentDto, MessageDto};
 
-use super::support::Ctx;
+use super::support::{Ctx, day_ahead};
 
 /// The lists something in the channel is in, and what each answer calls them.
 const LISTS: [(&str, &str); 5] = [
@@ -56,10 +56,11 @@ impl Doors {
         let event = c.holds_event(alice, here, evening.clone()).await;
         let bobs = c.holds_event(bob, here, evening.clone()).await;
         let nearby = c.says(bob, elsewhere, json!({ "body": "nearby" })).await;
-        let later = "2027-06-01T12:00:00Z";
+        let later = format!("{}T12:00:00Z", day_ahead());
         let key = ClientMessageId::new;
 
         let (at, m) = (format!("/v1/channels/{here}"), said.id);
+        let day = day_ahead();
         let forward = |from: ChannelId, message: MessageId| json!({ "client_message_id": key(), "channel_id": from, "message_id": message });
         let doors = vec![
             (Method::GET, format!("{at}/messages"), json!({})),
@@ -155,13 +156,13 @@ impl Doors {
             ),
             (
                 Method::GET,
-                format!("{at}/events/{}/going/{EVENING}", event.id),
+                format!("{at}/events/{}/going/{day}", event.id),
                 json!({}),
             ),
             (
                 Method::PUT,
-                format!("{at}/events/{}/going/{EVENING}", event.id),
-                json!({ "going": true, "starts_at": format!("{EVENING}T18:00:00Z") }),
+                format!("{at}/events/{}/going/{day}", event.id),
+                json!({ "going": true, "starts_at": format!("{day}T18:00:00Z") }),
             ),
             (
                 Method::PUT,
@@ -234,14 +235,11 @@ async fn found(c: &Ctx, token: &str, path: &str, key: &str) -> usize {
     list.unwrap_or_else(|| panic!("{path}: {answer}")).len()
 }
 
-/// The day of [`an_evening`].
-const EVENING: &str = "2027-06-01";
-
-/// What an event is made of.
+/// What an event is made of, on [`day_ahead`].
 pub fn an_evening() -> Value {
     json!({
         "name": "Zebra evening",
-        "starts": { "day": EVENING, "clock": "18:00", "zone": "Etc/UTC" },
+        "starts": { "day": day_ahead().to_string(), "clock": "18:00", "zone": "Etc/UTC" },
         "minutes": 60,
     })
 }

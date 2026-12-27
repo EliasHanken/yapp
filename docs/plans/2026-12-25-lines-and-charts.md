@@ -141,8 +141,8 @@ Asked again on every delivery, so losing a role or leaving a private channel sto
 **Those who watch see each other** (`watching`), blocked and invisible people too. People should know they aren't alone,
 so the app says this before somebody looks. The panel's other readers don't see it.
 
-**What we promise, exactly:** kept nowhere; seen by our server on the way. Not end to end encrypted, and the panel says
-so in "About this panel".
+**What we promise, exactly:** kept nowhere; seen by our server on the way. Not end to end encrypted, and the app says so
+where you choose to watch, with who sees you. That's asked once on a device; "Stop watching" takes it back.
 
 ## 4. Input that means harm
 
@@ -150,7 +150,7 @@ so in "About this panel".
 |---|---|
 | Escape codes | `Line::from_ansi` in the SDK keeps the colours and bold, drops all else (cursor, titles, links, clipboard). Raw ones that reach the server are written out like the characters below, so they do nothing |
 | Bidirectional and invisible characters | **Written out**, as `‹U+202E›`, by the server. Other panel text drops them silently (`without_hidden_characters`); in code that would hide the attack |
-| A very long line | Cut at 400 with `…` *after* secrets are hidden. Nothing wraps, the box scrolls sideways |
+| A very long line | Cut at 400 with `…` *after* secrets are hidden. Nothing wraps, the box scrolls sideways, and an arrow stands at each edge a line goes on past |
 | Tabs, odd widths | A tab becomes spaces to the next 4th place; a cell cuts off what's wider, as `terminal_grid.rs` does |
 | Thousands of different letters | The terminal's own guard: `DIFFERENT` = 1,500, then boxes, and drawing never over a quarter of the app's time |
 | "YAPP says: your password, please" | Always inside our box: sunken ground, our header with the bot's name, no links, nothing to press. Lines never get the solid accent edge that the machine's card has. Marks and colours are ours, picked for contrast in both themes |

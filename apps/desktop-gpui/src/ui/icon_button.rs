@@ -122,8 +122,11 @@ impl IconButton {
         let says = hint.clone().unwrap_or_else(|| self.label.clone());
         let tooltip = Tooltip::with_keys(says, self.keys.as_deref(), *t);
         let ring_outside = self.ring_outside;
+        let selector = self.id.clone();
         div()
             .id(self.id)
+            // For tests; a caller's own takes its place.
+            .debug_selector(move || selector.to_string())
             .role(gpui::Role::Button)
             .aria_label(self.label)
             .when_some(hint, |d, hint| d.aria_description(hint))

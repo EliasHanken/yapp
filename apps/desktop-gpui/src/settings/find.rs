@@ -24,6 +24,8 @@ pub(crate) type Found = crate::paged::find::Found<SettingsTab>;
 
 /// Under Voice's Advanced, which opens for it.
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
+/// As the menu of a share you watch says it too.
+pub(super) const QUIETER: &str = crate::share_volume::QUIETER;
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
@@ -99,6 +101,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "volume quiet even normalise normalize level",
             ),
             (
+                QUIETER,
+                "share screen sound duck ducking lower volume film music game voice",
+            ),
+            (
                 "Noise suppression",
                 "background cancelling reduction keyboard fan krisp",
             ),
@@ -172,6 +178,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 super::direct_calls::NAME,
                 "peer to peer p2p ip address calls voice network location",
             ),
+            (
+                super::aside::NAME,
+                "side talk whisper private call voice reach few",
+            ),
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
         SettingsTab::About => &[
@@ -201,9 +211,10 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         }
         (SettingsTab::Account, "Two-step sign-in") => client.server_has_two_factor(),
         (SettingsTab::Account, "Passkeys") => client.server_has_passkeys(),
-        (SettingsTab::Voice, "Microphone" | "Speakers" | "Make everyone equally loud") => {
-            client.has_audio_devices()
-        }
+        (
+            SettingsTab::Voice,
+            "Microphone" | "Speakers" | "Make everyone equally loud" | QUIETER,
+        ) => client.has_audio_devices(),
         // Without a camera of yours, others' still show.
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
@@ -214,6 +225,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         (SettingsTab::Privacy, super::direct_calls::NAME) => client.server_has_direct_calls(),
+        (SettingsTab::Privacy, super::aside::NAME) => client.server_has_asides(),
         _ => true,
     }
 }

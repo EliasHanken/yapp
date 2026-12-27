@@ -335,6 +335,7 @@ impl Making {
         }
         let req = MakePanelRequest {
             name: name.clone(),
+            bot: None,
             writes: say.writes,
         };
         let client = self.client.clone();

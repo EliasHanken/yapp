@@ -164,7 +164,7 @@ writes_per_minute = 20              # also reads_per_minute, writes_per_day
 
 ### 3. Scopes
 
-Six scopes in M3. Each names what it allows; nothing else is allowed.
+Six scopes in M3, and `games` since 2026-12-27. Each names what it allows; nothing else is allowed.
 
 | Scope | Allows | Events it unlocks |
 |---|---|---|
@@ -173,6 +173,7 @@ Six scopes in M3. Each names what it allows; nothing else is allowed.
 | `reactions:write` | Add and remove **its own** reactions on messages it may read | |
 | `commands` | Its manifest's slash commands appear in the composer; it gets `interaction` events for them and for its own buttons, and may answer them | `interaction` (implicit) |
 | `widgets` | Set the content of its manifest's widgets | `interaction` from widget buttons |
+| `games` | Its game's program connects to the tables of that game in channels the bot may see (`GET /v1/bot/games`, [ADR-0021](0021-web-games.md) points 8 and 9): it gets seats, players' numbers and what they say to it, never a name | |
 | `members:read` | List the workspace's members (id, username, display name, picture, bot or not) | `workspace.member.joined` |
 
 `app.installed` and `app.uninstalled` concern the app itself and need no scope.
@@ -744,3 +745,16 @@ for what section 8 describes: a page on a tab of its own in a channel.
   the maker's program for each page and each press, one at a time: a line of JSON in, one out. It's an ordinary bot to the
   server. `app check` runs the program once and says what's wrong with its page, with the server's own checker
   (`crates/app-content`) and without a server.
+
+## Amendment 2026-12-25: lines that come live
+
+From the [lines and charts plan](../plans/2026-12-25-lines-and-charts.md), section 3, with `lines.live.v1`. A bot can
+let people follow a log as it's written, on a sheet of a panel's page.
+
+- **They never stand on the page.** A page is stored and in backups. The page only says that a sheet is `live`; its lines
+  go through `POST /v1/bot/channels/{channel}/panels/{panel}/lines/{sheet}` and are held in memory while somebody looks.
+- **The bot is told that somebody looks, never who** (`panel.watching` on its connection). With nobody there it sends
+  nothing: the server answers `409`. A bot that only gets webhooks can't be told, so it can't have a live sheet.
+- **A person says who may look**, never the bot or its manifest: those who may manage channels, until one of them opens
+  that sheet to everyone who reads the channel.
+- **Those who look see each other**, and are told so before they do.

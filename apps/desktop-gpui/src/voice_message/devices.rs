@@ -2,6 +2,8 @@
 //! call: those picked in Settings › Voice, opened as "Test my mic" opens them, or in a
 //! debug build the pretend ones.
 
+use std::time::Duration;
+
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::NoiseSuppression;
 use yapp_media_livekit::capture::{Permission, microphone};
@@ -19,6 +21,21 @@ pub(crate) struct Devices {
     /// Nothing real is opened: generated sound stands in.
     #[cfg(any(test, debug_assertions))]
     pub(crate) pretend: Option<Pretend>,
+}
+
+/// What can take so long that it's given up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitsFor {
+    /// The microphone to open and the recording to go on, and to finish.
+    Recording,
+    /// Anything from an open microphone, even silence.
+    FirstSound,
+    /// The microphone to close.
+    Closing,
+    /// The speakers to open and take sound.
+    Speakers,
+    /// What plays to get to its end.
+    End,
 }
 
 /// An open device: closed when it's dropped.
@@ -76,6 +93,24 @@ impl Devices {
             #[cfg(any(test, debug_assertions))]
             pretend: Pretend::wanted(),
         }
+    }
+
+    /// How long to wait for `what` before it's given up: for `limit`. In tests only what
+    /// never comes on purpose is given up. A slow machine may leave any other alone for
+    /// longer than that, and nothing is wrong with it.
+    pub(crate) fn patience(
+        &self,
+        #[cfg_attr(not(test), expect(unused_variables))] what: WaitsFor,
+        limit: Duration,
+    ) -> Duration {
+        #[cfg(test)]
+        if self
+            .pretend
+            .is_some_and(|pretend| !pretend.never_gives(what))
+        {
+            return Duration::MAX;
+        }
+        limit
     }
 
     /// Opens the microphone. `heard` makes what takes its sound, given its rate: blocks

@@ -8,9 +8,7 @@
 //! ([`Line::mended`]): the server and `yapp-bot` go by the same.
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{
-    has_hidden_characters, with_hidden_characters_written_out, without_hidden_characters,
-};
+use yapp_domain::{with_hidden_characters_written_out, without_hidden_characters};
 
 /// Sheets in one block.
 pub const SHEETS: usize = 8;
@@ -186,13 +184,11 @@ impl Line {
                     text.extend(std::iter::repeat_n(' ', spaces));
                     at += spaces;
                 }
-                let part = match has_hidden_characters(part) {
-                    true => {
-                        note(&mut done, LineMended::Hidden);
-                        with_hidden_characters_written_out(part)
-                    }
-                    false => part.to_owned(),
-                };
+                let shown = with_hidden_characters_written_out(part);
+                if shown != part {
+                    note(&mut done, LineMended::Hidden);
+                }
+                let part = shown;
                 at += part.chars().count();
                 text.push_str(&part);
             }

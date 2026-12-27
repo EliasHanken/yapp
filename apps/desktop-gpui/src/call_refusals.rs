@@ -48,6 +48,7 @@ impl Shell {
         let in_call = self.client.voice_here().is_some();
         for (note, refused, what) in [
             (&mut self.your_share.note, NO_SHARE, ChannelUse::Share),
+            (&mut self.your_sound.note, NO_SHARE, ChannelUse::Share),
             (&mut self.your_camera.note, NO_CAMERA, ChannelUse::Camera),
             (&mut self.terminals.note, NO_TERMINAL, ChannelUse::Share),
         ] {

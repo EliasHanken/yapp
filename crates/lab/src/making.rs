@@ -20,13 +20,20 @@ use crate::story::{Press, Story};
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
-/// The story's owner makes the panel `name` in `channel`. Returns the code for `yapp-panel run
-/// --link`, which is good for ten minutes.
-pub async fn make_panel(server: &str, story: &Story, channel: &str, name: &str) -> Result<String> {
+/// The story's owner makes the panel `name` in `channel`, kept by a bot called `bot` or else as
+/// the panel is. Returns the code for `yapp-panel run --link`, which is good for ten minutes.
+pub async fn make_panel(
+    server: &str,
+    story: &Story,
+    channel: &str,
+    name: &str,
+    bot: Option<String>,
+) -> Result<String> {
     let (owner, _) = at_home(server, story).await?;
     let id = channel_named(&owner, story, channel).await?.to_string();
     let ask = MakePanelRequest {
         name: name.to_owned(),
+        bot,
         writes: false,
     };
     let path = ["v1", "channels", &id, "panels", "make"];
@@ -41,23 +48,31 @@ pub async fn show_panel(server: &str, story: &Story, channel: &str, name: &str) 
     let id = channel_named(&owner, story, channel).await?;
     let path = ["v1", "channels", &id.to_string(), "panels"];
     let there: PanelsResponse = owner.get(&path).await?;
-    let mut panels = there.panels.into_iter();
-    let panel = panels.find(|p| p.title == name);
-    let panel = panel.with_context(|| format!("no panel {name} in #{channel}"))?;
-    let app = panel.installation_id.to_string();
+    let named = there.panels.into_iter().filter(|p| p.title == name);
+    let named: Vec<PanelDto> = named.collect();
+    ensure!(!named.is_empty(), "no panel {name} in #{channel}");
 
-    let path = ["v1", "installations", &app, "link"];
+    // Two have the name when making one stopped halfway: the one whose program runs.
     let page = async {
         loop {
-            let link: AppLinkDto = owner.get(&path).await?;
-            if link.computer.is_some_and(|computer| computer.sent_a_page) {
-                return anyhow::Ok(());
+            for panel in &named {
+                let path = [
+                    "v1",
+                    "installations",
+                    &panel.installation_id.to_string(),
+                    "link",
+                ];
+                let link: AppLinkDto = owner.get(&path).await?;
+                if link.computer.is_some_and(|computer| computer.sent_a_page) {
+                    return anyhow::Ok(panel.clone());
+                }
             }
             tokio::time::sleep(LOOK_AGAIN).await;
         }
     };
     let page = tokio::time::timeout(PATIENCE, page).await;
-    page.with_context(|| format!("{name} never sent a page"))??;
+    let panel = page.with_context(|| format!("{name} never sent a page"))??;
+    let app = panel.installation_id.to_string();
     let path = [
         "v1",
         "channels",

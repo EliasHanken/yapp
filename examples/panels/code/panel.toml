@@ -1,0 +1,2 @@
+run = ["python3", "panel.py"]
+every = "20s"

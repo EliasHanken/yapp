@@ -79,6 +79,7 @@ impl Shell {
                 name: here.game.name.to_string(),
                 others: others.into_iter().map(player).collect(),
                 yours: (elsewhere && !you.is_empty()).then_some(Yours::Elsewhere),
+                no_room: false,
                 joining: self.joining(channel, here.game.kind, cx),
             });
         }
@@ -99,14 +100,17 @@ impl Shell {
             GameNow::Stopped(stop) => Yours::Stopped(stop),
             GameNow::Closed => return,
         };
+        let no_room = self.client.game_waits_for_room(place.game);
         if let Some(line) = lines.iter_mut().find(|line| line.game == place.game) {
             line.yours = Some(yours);
+            line.no_room = no_room;
         } else if let Some(name) = self.game_name(place.game) {
             lines.push(Line {
                 game: place.game,
                 name,
                 others: Vec::new(),
                 yours: Some(yours),
+                no_room,
                 joining: Joining::Can,
             });
         }
@@ -128,10 +132,10 @@ impl Shell {
     }
 
     /// Whether the row says that `game` stopped, so nothing else has to.
-    pub(super) fn row_says_it_stopped(&self, game: GameId, cx: &App) -> bool {
+    pub(super) fn row_says_it_stopped(&self, game: GameId) -> bool {
         let place = self.client.shown_game();
         let here = place.is_some_and(|p| p.game == game && Some(p.channel) == self.channel);
-        here && !self.channel_covered(cx)
+        here && !self.channel_covered()
     }
 
     /// Who plays where changed.
@@ -217,23 +221,17 @@ impl Shell {
     }
 
     /// How wide the chat is.
-    fn chat_width(&self, window: &Window) -> f32 {
-        let room = self.room_beside_the_sidebar(window);
-        match self.chat_while_watching(window) {
+    fn chat_width(&self) -> f32 {
+        let room = self.room_beside_the_sidebar();
+        match self.chat_is() {
             Some(Chat::Beside(width)) => width,
-            _ if self.thread.is_some() => {
-                room - self.thread_beside_the_chat(window).unwrap_or_default()
-            }
+            _ if self.thread.is_some() => room - self.thread_beside_the_chat().unwrap_or_default(),
             _ => room,
         }
     }
 
     /// The row, over the messages of the open channel; nothing where nobody plays.
-    pub(crate) fn render_game_row(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(crate) fn render_game_row(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.channel.filter(|_| !self.fixture)?;
         let lines = self.game_lines(channel, cx);
         let Says {
@@ -241,7 +239,7 @@ impl Shell {
             under,
             faces,
             buttons,
-        } = says(&lines, self.chat_width(window) < NARROW)?;
+        } = says(&lines, self.chat_width() < NARROW)?;
         let t = self.theme;
         let c = t.colors;
         let people: Vec<_> = (faces.iter())

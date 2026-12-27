@@ -14,8 +14,11 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_protocol::interactions::{ComponentDto, InteractRequest};
+use yapp_protocol::lines::Sheet;
+use yapp_protocol::live_lines::OpenLinesRequest;
 use yapp_protocol::official::OfficialAppsResponse;
-use yapp_protocol::panels::{AddPanelRequest, PanelDto, PanelState};
+use yapp_protocol::panels::{AddPanelRequest, PanelAnswer, PanelDto, PanelState, PanelsResponse};
+use yapp_protocol::widgets::WidgetNode;
 
 use crate::api::{Api, Session};
 use crate::seed::{channel_named, community, password};
@@ -121,6 +124,60 @@ pub async fn add_panels(
     }
     anyhow::ensure!(!names.is_empty(), "{app} has no panels");
     Ok(names)
+}
+
+/// As the owner, let everyone who reads `channel` follow the logs on the panels that the
+/// installed app `app` has there: those whose lines come live. Returns their names. The bot may
+/// still be starting, so its first page is waited for.
+pub async fn open_logs(
+    server: &str,
+    story: &Story,
+    app: &str,
+    channel: &str,
+) -> Result<Vec<String>> {
+    let (owner, community) = at_home(server, story).await?;
+    let installed = installation(&owner, &community, app).await?;
+    let channel = channel_named(&owner, story, channel).await?.to_string();
+    let path = ["v1", "channels", &channel, "panels"];
+    let there: PanelsResponse = owner.get(&path).await?;
+    let its = there.panels.into_iter();
+    let its = its.filter(|panel| panel.installation_id == installed.id);
+    let id = installed.id.to_string();
+    let mut names = Vec::new();
+    for panel in its {
+        let at = [&path[..], &[&id, &panel.panel_id]].concat();
+        for sheet in live_sheets(&owner, &at).await? {
+            if !panel.open_sheets.contains(&sheet.id) {
+                let path = [&at[..], &["lines", &sheet.id]].concat();
+                let everyone = OpenLinesRequest { everyone: true };
+                (owner.put(&path, &everyone).await)
+                    .with_context(|| format!("opening {}", sheet.title))?;
+            }
+            names.push(sheet.title);
+        }
+    }
+    anyhow::ensure!(!names.is_empty(), "{app} has no logs to follow there");
+    Ok(names)
+}
+
+/// Those on the page at `path`, once the bot sent one with some.
+async fn live_sheets(reader: &Session, path: &[&str]) -> Result<Vec<Sheet>> {
+    for _ in 0..PATIENCE {
+        let page: serde_json::Value = reader.get(path).await?;
+        // Before the first one there's none.
+        if let Ok(PanelAnswer::Page { content, .. }) = serde_json::from_value(page) {
+            let sheets = content.into_iter().filter_map(|block| match block {
+                WidgetNode::Lines { sheets } => Some(sheets),
+                _ => None,
+            });
+            let live: Vec<Sheet> = sheets.flatten().filter(|sheet| sheet.live).collect();
+            if !live.is_empty() {
+                return Ok(live);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(Vec::new())
 }
 
 /// The day before Lantern's first word (examples/lantern/rules.js).

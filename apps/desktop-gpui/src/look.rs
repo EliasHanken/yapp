@@ -20,6 +20,7 @@ use crate::shell::Shell;
 use hands::{FRAME, Hands};
 use steps::{At, Step};
 
+mod call;
 mod games;
 mod hands;
 mod steps;
@@ -86,6 +87,12 @@ fn source() -> Result<Source, String> {
     let server = yapp_client_core::server_address::read(&told("YAPP_SERVER")?);
     let server = server.map_err(|e| format!("YAPP_SERVER: {e}"))?;
     let engine = crate::bridge::silent_engine().with_share_ear(crate::dev_screen::meter());
+    // Drawn ones and made-up programs, never this computer's.
+    let drawn = std::env::var(crate::dev_screen::VAR).ok();
+    let engine = match crate::dev_screen::mode(drawn.as_deref())? {
+        Some(mode) => engine.with_screens(mode.screens()),
+        None => engine,
+    };
     let servers = crate::servers::Servers::new(Some(server), told("YAPP_DATA_DIR")?.into())
         .keeping_sessions_in(TokenStore::File)
         .calling_with(Arc::new(engine));
@@ -136,6 +143,7 @@ impl Looking<'_> {
                 hands.update(|_, _, cx| crate::appearance::choose(*choice, cx))?
             }
             Step::Open(channel) => self.open(channel)?,
+            Step::Call(call) => call::make_up(hands, *call)?,
             Step::Click(press, at) => {
                 let at = self.place(at)?;
                 self.hands.click(*press, at);

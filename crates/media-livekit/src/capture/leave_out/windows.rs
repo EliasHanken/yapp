@@ -4,9 +4,7 @@
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
     IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
@@ -15,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use super::{CaptureError, LeftOut, OurWindow, OurWindows, Shares};
+use crate::capture::win_build;
 
 /// Windows 10 2004, the first that leaves a window out. Before it the same call paints the
 /// window black in every capture instead, hiding what is behind it.
@@ -24,13 +23,7 @@ static SHARES: Mutex<Shares> = Mutex::new(Shares::none());
 
 /// Whether this Windows can leave a window out of captures.
 pub(in crate::capture) fn supported() -> bool {
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: a structure of ours that says its own size, only written during the call.
-    let answer = unsafe { RtlGetVersion(&mut version) };
-    answer.is_ok() && version.dwBuildNumber >= FIRST_BUILD
+    win_build::number().is_some_and(|build| build >= FIRST_BUILD)
 }
 
 /// Keep this app's windows out of every capture while the answer lives; none where

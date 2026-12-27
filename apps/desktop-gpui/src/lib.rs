@@ -19,6 +19,7 @@ mod app_nodes;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
+mod aside;
 mod attachments;
 mod avatar;
 mod bench;
@@ -76,6 +77,7 @@ mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
+mod double_click;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
@@ -83,6 +85,7 @@ mod drafts;
 pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
+mod edit_lost;
 mod editing;
 mod effects_picker;
 mod emoji_picker;
@@ -121,6 +124,7 @@ mod lifecycle;
 mod link_card;
 mod links;
 mod list_scroll;
+mod listen_together;
 mod lit_faces;
 mod live_call;
 mod local_time;
@@ -130,6 +134,8 @@ pub mod look;
 mod member_roles;
 mod mention_pills;
 mod mentions;
+#[cfg(test)]
+mod menu_button_tests;
 mod message_actions;
 mod message_body;
 mod message_list;
@@ -145,6 +151,8 @@ mod notice;
 mod notifications;
 mod offline_banner;
 mod one_at_a_time;
+mod one_sign;
+mod only_sound;
 mod paged;
 mod palette;
 mod panel_helper;
@@ -158,6 +166,7 @@ mod person_volume;
 mod pins;
 mod play;
 mod poll_card;
+mod pop_out;
 mod popover;
 mod presence_choice;
 mod profile_card;
@@ -198,6 +207,7 @@ mod share;
 mod share_picker;
 mod share_sound;
 mod share_video;
+mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
@@ -244,6 +254,7 @@ mod voice;
 mod voice_host;
 mod voice_message;
 mod watch_and_talk;
+mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;
@@ -344,6 +355,8 @@ pub fn run() {
         flags::register(cx);
         keys::bind_keys(cx);
         install_quick_capture(cx);
+        #[cfg(target_os = "macos")]
+        pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
@@ -360,7 +373,7 @@ pub fn run() {
         terminal_start::install(cx);
         play::install(cx);
         if let bridge::Source::Live { servers } = &source {
-            games::install(servers.data_dir().to_owned(), cx);
+            games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);

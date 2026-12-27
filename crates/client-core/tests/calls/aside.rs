@@ -25,7 +25,6 @@ impl Side {
         let engine = Arc::new(FakeEngine::default());
         let proxy = FaultProxy::start(env.addr).await;
         let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
-        // Also while the app we ship leaves it out.
         let named = |feature: &&str| speaks || *feature != VOICE_ASIDE;
         let config = ClientConfig {
             call_engine: Some(engine.clone()),
@@ -260,13 +259,93 @@ async fn nothing_goes_to_anyone_before_the_server_agreed(pool: PgPool) {
     let (app, bob) = (t.alice.app.clone(), t.bob.id);
     let asking = tokio::spawn(async move { app.talk_aside_to(&[bob]).await });
     t.shows(&[&t.bob], false).await;
-    // The key, too early, means nothing.
+    // The key, too early, goes to nobody: you believe it's for bob alone.
     t.alice.app.hold_aside(true);
+    t.alice.comes_to(t.aside(&[], true, false)).await;
+    let nobody = |now: &TalkingAside| now.held && now.to.is_empty();
+    t.alice.shows(|now| now.as_ref().is_some_and(nobody)).await;
     tokio::time::sleep(ms(300)).await;
-    assert_eq!(t.alice.times_told(), 0);
+    assert_eq!(t.alice.told(), t.aside(&[], true, false));
     t.alice.proxy.set_holding_downstream(false);
     asking.await.unwrap().unwrap();
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+}
+
+/// The key goes down before the server says no.
+/// The driver may be busy: what you say as the key goes down isn't to wait for it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_room_is_shut_out_the_moment_the_key_goes_down(pool: PgPool) {
+    let t = Three::new(pool).await;
+    t.alice.app.hold_aside(true);
+    assert_eq!(t.alice.times_told(), 0, "you chose nobody");
+    t.alice.app.hold_aside(false);
+    t.alice.app.talk_aside_to(&[t.bob.id]).await.unwrap();
     t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+    // Nothing else runs between these two.
+    t.alice.app.hold_aside(true);
+    assert!(t.alice.told().held);
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+    // Up again before the driver looked: the room hears you all the same.
+    for _ in 0..20 {
+        t.alice.app.hold_aside(false);
+        t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+        t.alice.app.hold_aside(true);
+        assert!(t.alice.told().held);
+        t.alice.app.hold_aside(false);
+        t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+        tokio::time::sleep(ms(5)).await;
+        assert!(!t.alice.told().held);
+        t.alice.app.hold_aside(true);
+    }
+    t.alice.app.hold_aside(false);
+    t.alice.app.end_aside();
+    t.alice.shows(|yours| yours.is_none()).await;
+    let told = t.alice.times_told();
+    t.alice.app.hold_aside(true);
+    assert_eq!(t.alice.times_told(), told, "nobody is chosen any more");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_no_with_the_key_down_doesnt_open_you_to_the_room(pool: PgPool) {
+    let t = Three::new(pool).await;
+    t.bob.app.set_reachable_aside(false).await.unwrap();
+    t.alice.proxy.set_holding_downstream(true);
+    let (app, bob) = (t.alice.app.clone(), t.bob.id);
+    let asking = tokio::spawn(async move { app.talk_aside_to(&[bob]).await });
+    // Asked by then.
+    tokio::time::sleep(ms(200)).await;
+    t.alice.app.hold_aside(true);
+    t.alice.comes_to(t.aside(&[], true, false)).await;
+    t.alice.proxy.set_holding_downstream(false);
+    assert!(asking.await.unwrap().is_err());
+    tokio::time::sleep(ms(200)).await;
+    assert_eq!(
+        t.alice.told(),
+        t.aside(&[], true, false),
+        "until you let go"
+    );
+    t.alice.app.hold_aside(false);
+    t.alice.comes_to(t.aside(&[], false, false)).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_you_take_off_hears_no_more_before_the_server_answered(pool: PgPool) {
+    let t = Three::new(pool).await;
+    let both = [t.bob.id, t.carol.id];
+    t.alice.app.talk_aside_to(&both).await.unwrap();
+    t.alice.app.hold_aside(true);
+    t.alice
+        .comes_to(t.aside(&[&t.bob, &t.carol], true, true))
+        .await;
+    t.shows(&[&t.bob, &t.carol], true).await;
+    t.alice.proxy.set_holding_downstream(true);
+    let (app, carol) = (t.alice.app.clone(), t.carol.id);
+    let asking = tokio::spawn(async move { app.talk_aside_to(&[carol]).await });
+    t.alice.comes_to(t.aside(&[&t.carol], true, true)).await;
+    assert!(!asking.is_finished(), "nothing was answered yet");
+    t.alice.proxy.set_holding_downstream(false);
+    asking.await.unwrap().unwrap();
+    t.alice.comes_to(t.aside(&[&t.carol], true, true)).await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -367,6 +446,8 @@ async fn a_lost_connection_stops_it_and_it_goes_on_once_the_server_agreed_again(
     t.alice.app.talk_aside_to(&[t.bob.id]).await.unwrap();
     t.alice.app.hold_aside(true);
     t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+    // The server knows by then: lost on the way, it isn't said again before the next press.
+    t.shows(&[&t.bob], true).await;
     t.alice.proxy.set_accepting(false);
     t.alice.proxy.cut_all().await;
     t.alice.comes_to(t.aside(&[&t.bob], true, false)).await;
@@ -508,7 +589,7 @@ async fn whom_you_cant_hear_is_named(pool: PgPool) {
     assert!(t.alice.app.unheard().is_empty());
 }
 
-/// The app as we ship it, until slice 3.
+/// An app from before side talk.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_app_that_doesnt_speak_it_has_nothing_of_it(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;

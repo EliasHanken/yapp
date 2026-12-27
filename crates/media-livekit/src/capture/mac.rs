@@ -41,13 +41,15 @@ use objc2_screen_capture_kit::{
     SCStreamOutput, SCStreamOutputType,
 };
 use yapp_client_core::call::{
-    CaptureEnd, PICK_WAIT, SharePicking, ShareSupport, ShareTarget, SoundOf,
+    CaptureEnd, OnlySoundSupport, PICK_WAIT, ProgramSound, SharePicking, ShareSupport, ShareTarget,
+    SoundOf,
 };
 
+use super::mac_programs;
 use super::mac_sound::FilterSound;
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
-    answer_unless_called_off, fit_within,
+    SoundSource, answer_unless_called_off, fit_within,
 };
 
 /// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
@@ -63,27 +65,18 @@ pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Captures with ScreenCaptureKit (macOS 14.4 and later).
 #[derive(Debug, Default, Clone, Copy)]
-pub struct ScreenCaptureKit {
-    /// The sound of what's shared can go with it ([`mac_sound`](super::mac_sound)).
-    sound: bool,
-}
-
-impl ScreenCaptureKit {
-    /// One that can share sound too; see [`super::platform_with_sound`].
-    pub fn with_sound() -> Self {
-        ScreenCaptureKit { sound: true }
-    }
-}
+pub struct ScreenCaptureKit;
 
 /// What sharing is here: the system's picker, on a macOS `recent_enough` for our
 /// capture (14.4, for this process's own windows without permission). `leaves_app_out`:
 /// on one that lets us take those out of a display picked there (15.2,
-/// [`leaving_us_out`]). `sound`: with that of what's shared, if it's turned on.
-fn support(recent_enough: bool, leaves_app_out: bool, sound: bool) -> ShareSupport {
+/// [`leaving_us_out`]). The sound of what's shared can go with it
+/// ([`mac_sound`](super::mac_sound)).
+fn support(recent_enough: bool, leaves_app_out: bool) -> ShareSupport {
     match recent_enough {
         true => ShareSupport {
             picking: SharePicking::System,
-            system_audio: sound,
+            system_audio: true,
             // `SCContentSharingPicker` has no way to dismiss it (see `Waiting`).
             picker_closes: false,
             leaves_app_out,
@@ -101,9 +94,18 @@ pub(super) fn at_least(major: isize, minor: isize) -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(version)
 }
 
+/// Whether the sound of one program can be shared, on a macOS `recent_enough` for it: 14.4, as
+/// for [`support`], though the taps are there from 14.2 ([`mac_programs`]).
+fn programs_support(recent_enough: bool) -> OnlySoundSupport {
+    match recent_enough {
+        true => OnlySoundSupport::Here,
+        false => OnlySoundSupport::NotHere("Sharing only sound needs macOS 14.4 or later.".into()),
+    }
+}
+
 impl ScreenSource for ScreenCaptureKit {
     fn support(&self) -> ShareSupport {
-        support(at_least(14, 4), at_least(15, 2), self.sound)
+        support(at_least(14, 4), at_least(15, 2))
     }
 
     fn open(
@@ -136,14 +138,30 @@ impl ScreenSource for ScreenCaptureKit {
         let display = may_be_a_display(unsafe { filter.style() });
         let ours = window.is_some_and(is_ours);
         let shows_this_app = shows_us(display, left_out, ours);
-        let sound = (self.sound).then(|| sound_of(display, window, ours, || app_of(&filter)));
+        let sound = sound_of(display, window, ours, || app_of(&filter));
         Ok(Box::new(Opened {
             filter,
             size,
             window,
             shows_this_app,
-            sound: sound.flatten(),
+            sound,
         }))
+    }
+
+    fn programs_support(&self) -> OnlySoundSupport {
+        programs_support(at_least(14, 4))
+    }
+
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        match self.programs_support() {
+            OnlySoundSupport::Here => Ok(mac_programs::playing()),
+            OnlySoundSupport::NotHere(why) => Err(CaptureError::Failed(why)),
+        }
+    }
+
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        let here = self.programs_support() == OnlySoundSupport::Here;
+        here.then(|| mac_programs::sound_of(id))
     }
 }
 
@@ -957,22 +975,18 @@ mod tests {
 
     #[test]
     fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
-        let recent = support(true, true, false);
+        let recent = support(true, true);
         assert_eq!(recent.picking, SharePicking::System);
-        assert!(!recent.system_audio);
-        assert!(support(true, true, true).system_audio);
-        assert!(!support(false, true, true).system_audio);
+        assert!(recent.system_audio);
+        assert!(!support(false, true).system_audio);
         assert!(
             !recent.picker_closes,
             "macOS gives no way to close its picker"
         );
         assert!(recent.leaves_app_out);
-        assert!(
-            !support(true, false, false).leaves_app_out,
-            "before macOS 15.2"
-        );
+        assert!(!support(true, false).leaves_app_out, "before macOS 15.2");
         assert_eq!(
-            support(false, false, false).picking,
+            support(false, false).picking,
             SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())
         );
     }

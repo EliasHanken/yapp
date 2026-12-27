@@ -63,12 +63,15 @@ async fn make(
     if !maker.may_register(config.app_registration) {
         return Err(AppError::Forbidden);
     }
-    let name = manifest::name(&req.name, &maker, &config.official_bots)?;
+    // People read both, so both follow the rules for an app's name.
+    let read = |typed: &str| manifest::name(typed, &maker, &config.official_bots);
+    let tab = read(&req.name)?;
+    let name = read(req.bot.as_deref().unwrap_or(&req.name))?;
     registry::ensure_room(&mut tx, &maker).await?;
 
     let mut enrolled = None;
     for id in manifest::ids(&name, &maker, &config.official_bots).take(ID_ATTEMPTS) {
-        let manifest = manifest::write(&id, &name, req.writes)?;
+        let manifest = manifest::write(&id, &name, &tab, req.writes)?;
         let key = &config.two_factor_key;
         // Its webhook secret stays here: a made app is told of things over its connection.
         let app = registry::enroll(&mut tx, key, &maker, &manifest, Origin::Made).await?;
@@ -249,8 +252,8 @@ async fn trade(state: &AppState, req: &TradeCodeRequest) -> Result<TradeCodeResp
     tracing::info!(%installation, "computer linked to a made app");
     if let Some(workspace) = given.another_holder {
         state.members_changed(workspace);
-        panels::tell_of(state, Whose::Installation(installation)).await;
     }
+    super::changed(state, Whose::Installation(installation)).await;
     Ok(TradeCodeResponse {
         token: given.token,
         installation_id: installation,

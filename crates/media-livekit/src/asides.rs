@@ -51,6 +51,14 @@ impl ForYou {
         }
     }
 
+    /// Does `this` while it stays as it is whose is for you: so that none is opened just as
+    /// it's taken from you. Not at all while that changes.
+    pub(crate) fn as_it_stands(&self, this: impl FnOnce()) {
+        if let Ok(_now) = self.0.try_lock() {
+            this();
+        }
+    }
+
     pub(crate) fn wants(
         &self,
         publication: &RemoteTrackPublication,

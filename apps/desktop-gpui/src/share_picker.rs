@@ -1,7 +1,8 @@
 //! The app's own picker of what to share (M2b slice 3), where there's no system picker:
 //! Windows, and Linux without Wayland. It lists your screens and windows by name (the
 //! engine reads names only, never pictures), one of them picked; Share starts sharing
-//! it. Arrow keys move the pick, Enter shares, Escape closes.
+//! it, with its sound if you turn that on. Arrow keys move the pick, Enter shares, Escape
+//! closes.
 //!
 //! [`Choices`] is the list and the pick, in plain Rust; [`SharePickerDialog`] draws it.
 
@@ -15,11 +16,13 @@ use yapp_client_core::call::{ShareSource, ShareTarget};
 
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::share_sound::{no_sound_here, sound_before};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::section_label::section_label;
+use crate::ui::switch::switch_row;
 
 /// What there is to share, screens first (there are few, and they're shared most), then
 /// windows; and which one is picked.
@@ -74,8 +77,11 @@ impl Choices {
 
 pub(crate) enum SharePickerEvent {
     Dismiss,
-    /// Share this.
-    Picked(ShareSource),
+    /// Share this, `with_sound` or without.
+    Picked {
+        source: ShareSource,
+        with_sound: bool,
+    },
 }
 
 impl EventEmitter<SharePickerEvent> for SharePickerDialog {}
@@ -92,6 +98,10 @@ pub(crate) struct SharePickerDialog {
     rt: crate::job::Jobs,
     client: ClientHandle,
     listing: Listing,
+    /// Whether the sound of what's shared can go along here.
+    can_have_sound: bool,
+    /// Its sound goes along: off each time this opens.
+    with_sound: bool,
     /// The sources: the one the keys are on is the pick.
     grid: Grid,
     scroll: ScrollHandle,
@@ -107,11 +117,14 @@ impl SharePickerDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let scroll = ScrollHandle::new();
+        let can_have_sound = client.share_support().system_audio;
         let mut dialog = SharePickerDialog {
             theme,
+            can_have_sound,
             rt,
             client,
             listing: Listing::Loading,
+            with_sound: false,
             grid: Grid::new(scroll.clone(), cx),
             scroll,
             focus: cx.focus_handle(),
@@ -144,8 +157,44 @@ impl SharePickerDialog {
         if let Listing::Listed(choices) = &self.listing
             && let Some(source) = choices.picked()
         {
-            cx.emit(SharePickerEvent::Picked(source.clone()));
+            cx.emit(SharePickerEvent::Picked {
+                source: source.clone(),
+                with_sound: self.with_sound,
+            });
         }
+    }
+
+    /// Whether its sound goes along, for what's picked; `None` where none can, or with
+    /// nothing picked.
+    fn render_sound(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Listing::Listed(choices) = &self.listing else {
+            return None;
+        };
+        let target = choices.picked()?.target;
+        if !self.can_have_sound {
+            return None;
+        }
+        let (on, t) = (self.with_sound, self.theme);
+        let picture = icon(
+            if on { Icon::Voice } else { Icon::Silent },
+            15.0,
+            t.colors.muted,
+        );
+        let what = Some(sound_before(target, std::env::consts::OS).into());
+        let row = switch_row(
+            "share-picker-sound",
+            picture,
+            "Share its sound too",
+            what,
+            on,
+            true,
+            &t,
+        );
+        let row = row.on_click(cx.listener(|this, _, _, cx| {
+            this.with_sound = !this.with_sound;
+            cx.notify();
+        }));
+        Some(row.into_any_element())
     }
 
     /// Keys with nothing pressed first: the arrows go into the list, Enter shares the pick.
@@ -307,6 +356,13 @@ impl Render for SharePickerDialog {
                 true,
             ),
         };
+        let about = match self.can_have_sound {
+            true => "Everyone in the call can watch it.".to_owned(),
+            false => format!(
+                "Everyone in the call can watch it. {}",
+                no_sound_here(std::env::consts::OS)
+            ),
+        };
         form::trap_focus(div().id("share-picker"), &self.focus)
             .role(Role::Dialog)
             .aria_label("Share your screen")
@@ -324,7 +380,7 @@ impl Render for SharePickerDialog {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 "Share your screen",
-                Some("Everyone in the call can watch it. The sound of what you share isn't sent yet.".into()),
+                Some(about.into()),
                 icon_button("share-picker-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SharePickerEvent::Dismiss))),
                 &t,
@@ -345,6 +401,7 @@ impl Render for SharePickerDialog {
                     .gap(Theme::space(3))
                     .children(list),
             )
+            .children(self.render_sound(cx))
             .child(
                 div()
                     .flex()
@@ -454,7 +511,10 @@ mod tests {
             let heard = move |_, e: &SharePickerEvent, _: &mut App| {
                 hears.borrow_mut().push(match e {
                     SharePickerEvent::Dismiss => "closed".into(),
-                    SharePickerEvent::Picked(source) => source.title.clone(),
+                    SharePickerEvent::Picked { source, with_sound } => match with_sound {
+                        true => format!("{} with sound", source.title),
+                        false => source.title.clone(),
+                    },
                 })
             };
             cx.subscribe(&dialog, heard).detach();
@@ -485,6 +545,39 @@ mod tests {
         assert!(said.borrow().is_empty(), "Space doesn't start a share");
         cx.simulate_keystrokes("enter");
         assert_eq!(*said.borrow(), ["Budget"]);
+    }
+
+    #[gpui::test]
+    fn its_sound_goes_along_only_if_you_turn_that_on_there(cx: &mut gpui::TestAppContext) {
+        let (dialog, said, cx) = dialog(cx);
+        const NAME: &str = "Share its sound too";
+        assert!(!crate::a11y_tree::tree(cx).has("Switch", NAME), "none can");
+        dialog.update(cx, |d, cx| {
+            d.can_have_sound = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let switch = |cx: &mut gpui::VisualTestContext| {
+            let tree = crate::a11y_tree::tree(cx);
+            let switch = tree.one("Switch");
+            (
+                switch.label.clone().unwrap(),
+                switch.toggled.clone().unwrap(),
+            )
+        };
+        let (label, on) = switch(cx);
+        assert_eq!(on, "False");
+        assert!(label.contains("Everything this computer plays, except YAPP"));
+        cx.simulate_keystrokes("down");
+        assert!(switch(cx).0.ends_with("from its other windows too"));
+
+        // By keyboard: from the list, the next stop.
+        cx.simulate_keystrokes("tab space");
+        let keystroke = gpui::Keystroke::parse("space").expect("a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        assert_eq!(switch(cx).1, "True");
+        cx.simulate_keystrokes("shift-tab enter");
+        assert_eq!(*said.borrow(), ["Notes with sound"]);
     }
 
     #[gpui::test]

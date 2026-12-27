@@ -55,6 +55,8 @@ const APP: &[&str] = &[
     "terminal.v1",
     "voice.aside.v1",
 ];
+/// An app from before sounds without a picture.
+const BEFORE_SOUNDS: &str = "resume.v1,voice.v1,voice.host.v1,voice.reclaim.v1";
 
 /// Alice (the owner of workspace A) and bob, and a server that can restart under them.
 struct Night {
@@ -1426,4 +1428,80 @@ async fn whoever_had_no_connection_as_the_other_came_back_is_offered_it_then(poo
     let hers = told_of_direct(&mut alice_ws).await;
     assert_eq!(hers, Some(DirectOffer::StillOffered));
     assert_eq!(told_of_direct(&mut bob_ws).await, OFFERED);
+}
+
+/// The program's sound someone shares goes on through the restart, as what it was; who
+/// watched and listened says so again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sound_that_went_on_keeps_its_name_and_its_time(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let began = OffsetDateTime::now_utc() - Duration::from_secs(600);
+    let ahead = OffsetDateTime::now_utc() + Duration::from_secs(600);
+    let mut night = night;
+    let said = |from: &str, since: OffsetDateTime| json!({ "only_sound": { "from": from, "since": since.format(&Rfc3339).unwrap() } });
+    for (meanwhile, sound, name) in [
+        ("SELECT 1", said("Music", began), Some(Some("Music"))),
+        ("SELECT 1", said("Mu\nsic", ahead), Some(None)),
+        (MUTED, said("Music", began), Some(Some("Music"))),
+        (TIMED_OUT, said("Music", began), None),
+    ] {
+        night = night.restarts(LONG, &[meanwhile]).await;
+        let _ws = night.c.gateway_with(&night.bob, APP).await;
+        let back = night.reclaim(&night.bob, room, sound).await;
+        assert_eq!(back.status(), StatusCode::OK);
+        let now = night.c.srv.state().hub.voice_company(room).sounds;
+        let shared = now.first().map(|s| s.from.as_deref());
+        assert_eq!(shared, name, "{meanwhile}");
+        assert!(now.iter().all(|s| s.since <= OffsetDateTime::now_utc()));
+        if name == Some(Some("Music")) {
+            assert_eq!(now[0].since, began);
+        }
+    }
+}
+
+/// Listed for a sound, its person could never be shown it nor stop it.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_doesnt_know_sounds_brings_none_back(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &["SELECT 1"]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    let since = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let path = format!("/v1/channels/{room}/voice/reclaim");
+    let r = (night.c.http.put(night.c.url(&path)))
+        .bearer_auth(&night.bob)
+        .header("yapp-features", BEFORE_SOUNDS)
+        .json(&json!({ "only_sound": { "from": "Music", "since": since } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let now = night.c.srv.state().hub.voice_company(room);
+    assert!(now.sounds.is_empty(), "{now:?}");
+}
+
+/// Whoever may only listen there now, by their roles, has no sound to come back with.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sound_doesnt_come_back_where_its_person_may_not_speak(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let path = format!("/v1/channels/{room}/access");
+    let limits = json!([{ "what": "speak", "roles": [] }]);
+    let nobody_speaks = json!({ "from": 1, "everyone": true, "limits": limits });
+    let r = night
+        .c
+        .ask(&night.alice, Method::PUT, &path, &nobody_speaks);
+    assert_eq!(r.await.status(), StatusCode::OK);
+    let night = night.restarts(LONG, &["SELECT 1"]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    let since = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let sound = json!({ "only_sound": { "from": "Music", "since": since } });
+    let back = night.reclaim(&night.bob, room, sound).await;
+    assert_eq!(back.status(), StatusCode::OK);
+    let now = night.c.srv.state().hub.voice_company(room);
+    assert!(now.sounds.is_empty(), "{now:?}");
 }

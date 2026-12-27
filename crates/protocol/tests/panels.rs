@@ -13,6 +13,7 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, DeliveryId, InstallationId, InteractionId, MessageId, UserId};
 use yapp_protocol::bot::BotMemberDto;
+use yapp_protocol::chart::{Chart, ChartLimit, ChartShape, Series};
 use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
@@ -116,7 +117,46 @@ fn content() -> Vec<WidgetNode> {
                 },
             ],
         },
+        WidgetNode::Chart(memory()),
     ]
+}
+
+/// With a step nobody measured, and decimals as they came.
+fn memory() -> Chart {
+    let number = |text: &str| text.parse().unwrap();
+    Chart {
+        label: "Memory".into(),
+        unit: Some("GB".into()),
+        shape: ChartShape::Bars,
+        from: datetime!(2026-12-24 17:00 UTC),
+        every_seconds: 1_200,
+        low: Some(number("0")),
+        high: Some(number("4")),
+        limit: Some(ChartLimit {
+            at: number("3.8"),
+            label: "Nearly full".into(),
+        }),
+        series: vec![Series {
+            name: "Server".into(),
+            values: vec![
+                Some(number("1.2")),
+                None,
+                Some(number("0")),
+                Some(number("3")),
+            ],
+        }],
+    }
+}
+
+#[test]
+fn a_shape_from_a_newer_server_is_drawn_as_a_line() {
+    let mut newer = serde_json::to_value(WidgetNode::Chart(memory())).unwrap();
+    newer["shape"] = json!("pie");
+    let WidgetNode::Chart(read) = serde_json::from_value(newer).unwrap() else {
+        panic!("still a chart");
+    };
+    assert_eq!(read.shape, ChartShape::Unknown);
+    assert_eq!(read.series, memory().series);
 }
 
 #[test]
@@ -398,7 +438,7 @@ fn a_newer_servers_words_dont_close_the_page() {
     row["tone"] = json!("on_fire");
     row["button"]["style"] = json!("glowing");
     row["sparkline"] = json!([1, 2, 3]);
-    let block = json!({ "type": "chart", "points": [1, 2] });
+    let block = json!({ "type": "hologram", "points": [1, 2] });
     page["content"][0] = block.clone();
     let PanelAnswer::Page { content, .. } = serde_json::from_value(page).unwrap() else {
         panic!("still a page")
@@ -493,7 +533,7 @@ fn a_block_that_cant_be_read_is_refused_from_a_bot() {
 
 #[test]
 fn a_page_with_a_block_from_the_future_is_kept_as_it_came() {
-    let page = json!([{ "type": "chart", "points": [1, 2] }, { "type": "divider" }]);
+    let page = json!([{ "type": "hologram", "points": [1, 2] }, { "type": "divider" }]);
     let read: Vec<WidgetNode> = serde_json::from_value(page.clone()).unwrap();
     assert_eq!(serde_json::to_value(read).unwrap(), page);
 }

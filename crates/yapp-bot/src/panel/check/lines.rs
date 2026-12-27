@@ -39,6 +39,14 @@ impl<'a> Check<'a> {
         }
         self.needed(&sheet.title, SHEET_TITLE_CHARS, format!("{at}.title"));
         self.text(&sheet.title, at);
+        // They'd be kept with the page.
+        if sheet.live && !sheet.lines.is_empty() {
+            self.wrong(
+                format!("{at}.lines"),
+                "Lines that come live don't stand on the page.",
+                "Leave `lines` out, and send them once somebody looks.",
+            );
+        }
         for (i, line) in sheet.lines.iter().enumerate() {
             self.sheet_line(line, &format!("{at}.lines[{i}]"));
         }

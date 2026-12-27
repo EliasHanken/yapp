@@ -74,7 +74,37 @@ fn log() -> Vec<WidgetNode> {
     vec![
         text("The last ten minutes, until it went down."),
         WidgetNode::Lines {
-            sheets: vec![sheet],
+            sheets: vec![sheet, chat()],
         },
     ]
 }
+
+/// What players wrote: lines longer than the box, some in letters that other fonts draw.
+fn chat() -> Sheet {
+    let plain = [
+        "Mira: found it",
+        "Silas: the bridge by the old mill is out again, so go round by the north gate until it is mended",
+        "春: 東の門はまだ閉まっています。北の門から入って、古い水車小屋のそばの橋を渡ってください。終わり",
+        "Кофи: мост у старой мельницы снова сломан, идите через северные ворота, пока его не починят",
+        "Ines: 🎉🎉🎉 we did it 🎉🎉🎉 all ten of us, and nobody fell into the lava this time 🌋🧑‍🤝‍🧑 the end",
+        "Bram: gg",
+    ];
+    let mut lines: Vec<Line> = plain.into_iter().map(Line::plain).collect();
+    for (line, mark) in lines.iter_mut().skip(1).zip(MARKS) {
+        line.mark = mark;
+    }
+    Sheet {
+        id: "chat".into(),
+        title: "Chat".into(),
+        lines,
+        ..Sheet::default()
+    }
+}
+
+/// Of the longer lines in [`chat`].
+const MARKS: [Option<LineMark>; 4] = [
+    None,
+    Some(LineMark::Added),
+    Some(LineMark::Removed),
+    Some(LineMark::Here),
+];

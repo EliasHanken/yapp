@@ -13,10 +13,12 @@ use std::collections::HashSet;
 
 use time::UtcOffset;
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::chart::{Chart, ChartShape};
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{PageProblem, PanelRow, RowButton, RowIcon, RowTone};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use crate::chart::{self, CHART_CHARS, CHARTS, NAME_CHARS, UNIT_CHARS};
 use crate::runs::length_ok;
 pub use crate::text::{TEXT_CHARS, TEXT_LINES};
 use crate::text::{Wrong, custom_ok, label_ok, line_ok, paragraph_ok};
@@ -36,7 +38,7 @@ pub(crate) struct Limits {
     pub people: usize,
     /// Buttons outside rows, or why there can be none.
     pub buttons: Result<usize, &'static str>,
-    /// Whether it may hold `rows`. An app from before them would leave a hole.
+    /// Whether it may hold `rows`, charts and small text. An app from before them would leave a hole.
     rows: bool,
     /// How many problems to tell of: all that's wrong with a page, else the first.
     problems: usize,
@@ -198,7 +200,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
     let mut out = Vec::new();
     for node in content {
         match node {
-            WidgetNode::Heading { text } | WidgetNode::Text { text } => out.push(text.clone()),
+            WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => out.push(text.clone()),
             WidgetNode::List { items } => out.extend(words(items)),
             WidgetNode::KeyValue { rows } => {
                 out.extend(rows.iter().map(|r| format!("{}: {}", r.key, r.value)));
@@ -213,6 +215,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
             }
             WidgetNode::Rows { rows } => out.extend(rows.iter().map(row_words)),
             WidgetNode::Lines { sheets } => lines::words(sheets, &mut out),
+            WidgetNode::Chart(chart) => out.push(chart::words(chart)),
             WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
     }
@@ -287,6 +290,7 @@ enum Total {
     People,
     Buttons,
     InSheets,
+    Charts,
 }
 
 struct Check<'a> {
@@ -295,6 +299,7 @@ struct Check<'a> {
     chars: usize,
     lines: usize,
     people: usize,
+    charts: usize,
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
@@ -315,6 +320,7 @@ impl<'a> Check<'a> {
             chars: 0,
             lines: 0,
             people: 0,
+            charts: 0,
             buttons: HashSet::new(),
             rows: HashSet::new(),
             sheets: HashSet::new(),
@@ -348,6 +354,7 @@ impl<'a> Check<'a> {
                 Total::People => "Show fewer people, or only say how many.",
                 Total::Buttons => "Take some out, or put them on rows.",
                 Total::InSheets => "Show the last ones, or the part that matters.",
+                Total::Charts => "Show fewer, or put several series in one chart.",
             };
             let what = format!("From here on it's too much: {rule}.");
             self.wrong(at, Wrong::new(rule, what, fix));
@@ -450,7 +457,13 @@ impl<'a> Check<'a> {
     fn node(&mut self, node: &'a WidgetNode, depth: usize, at: &str) {
         match node {
             WidgetNode::Heading { text } => self.line(text, SHORT_CHARS, at, "text"),
-            WidgetNode::Text { text } => {
+            WidgetNode::Text { text, small } => {
+                if *small && !self.limits.rows {
+                    let rule = "small text is for a panel's page";
+                    let what = "Text can't be small here.";
+                    let wrong = Wrong::new(rule, what, "Leave small out.");
+                    self.wrong(format!("{at}.small"), wrong);
+                }
                 self.is_ok(format!("{at}.text"), paragraph_ok(text));
                 self.text(text, at);
             }
@@ -512,9 +525,19 @@ impl<'a> Check<'a> {
                 self.rows(rows, at);
             }
             WidgetNode::Lines { sheets } if self.limits.rows => self.sheets(sheets, depth, at),
+            WidgetNode::Chart(chart) if self.limits.rows => {
+                if depth > 1 {
+                    let what = "A chart can't stand in a list.";
+                    self.wrong(at, Wrong::new(what, what, "Put it on the page itself."));
+                }
+                self.chart(chart, at);
+            }
             // The front said so (`page_problems`).
             WidgetNode::Unknown(_) if self.limits.rows => {}
-            WidgetNode::Rows { .. } | WidgetNode::Lines { .. } | WidgetNode::Unknown(_) => {
+            WidgetNode::Rows { .. }
+            | WidgetNode::Lines { .. }
+            | WidgetNode::Chart(_)
+            | WidgetNode::Unknown(_) => {
                 let rule = "heading, text, list, key_value, progress, button, divider, time, \
                             people or channel";
                 let wrong = Wrong::new(rule, "This can't stand here.", format!("Use {rule}."));
@@ -613,6 +636,32 @@ impl<'a> Check<'a> {
         }
     }
 
+    fn chart(&mut self, chart: &Chart, at: &str) {
+        self.charts += 1;
+        if self.charts > CHARTS {
+            let rule = format!("{} has at most {CHARTS} charts", self.limits.what);
+            self.total(Total::Charts, at, rule);
+        }
+        self.line(&chart.label, CHART_CHARS, at, "label");
+        self.some_line(chart.unit.as_ref(), UNIT_CHARS, at, "unit");
+        if chart.shape == ChartShape::Unknown {
+            let what = "There is no such shape.";
+            let fix = format!("Use {}.", ChartShape::WORDS.join(" or "));
+            self.wrong(format!("{at}.shape"), Wrong::new(what, what, fix));
+        }
+        self.year(chart.from, format!("{at}.from"));
+        self.year(chart::last(chart), format!("{at}.every_seconds"));
+        if let Some(limit) = &chart.limit {
+            self.line(&limit.label, NAME_CHARS, at, "limit.label");
+        }
+        for (i, series) in chart.series.iter().enumerate() {
+            self.line(&series.name, NAME_CHARS, at, &format!("series[{i}].name"));
+        }
+        for (field, wrong) in chart::problems(chart) {
+            self.wrong(format!("{at}.{field}"), wrong);
+        }
+    }
+
     /// A press names the row too, so a row's button may be called as another one is.
     fn row_button(&mut self, button: &RowButton, at: &str) {
         self.is_ok(format!("{at}.label"), label_ok(&button.label));
@@ -638,7 +687,7 @@ mod tests {
     const MAX_BUTTONS: usize = 5;
 
     fn text(t: &str) -> WidgetNode {
-        WidgetNode::Text { text: t.into() }
+        WidgetNode::text(t)
     }
 
     fn button(id: &str) -> WidgetNode {
@@ -775,6 +824,20 @@ mod tests {
         ];
         assert!(ok(content.clone()));
         assert_eq!(card_ok(&content, "card"), Ok(()));
+    }
+
+    /// A remark belongs to a page (`panels.v2`), and not to a card among people's messages.
+    #[test]
+    fn small_text_is_for_pages_only() {
+        let small = WidgetNode::Text {
+            text: "by the way".into(),
+            small: true,
+        };
+        for content in [vec![small.clone()], vec![list(vec![small.clone()])]] {
+            assert!(card_ok(&content, "card").is_err());
+            assert!(refused(content).contains("small"));
+        }
+        assert_eq!(page_problems(&[small], Live::Can), []);
     }
 
     #[test]

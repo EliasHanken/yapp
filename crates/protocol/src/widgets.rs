@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 
+use crate::chart::Chart;
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
 use crate::lines::Sheet;
@@ -28,7 +29,14 @@ pub enum WidgetNode {
     /// A short title for what follows.
     Heading { text: String },
     /// A paragraph; may hold line breaks.
-    Text { text: String },
+    Text {
+        text: String,
+        /// A remark beside what matters: the app draws it small and grey. Only on a
+        /// panel's page (`panels.v2`), and refused elsewhere. An app from before it draws it
+        /// like the rest.
+        #[serde(default, skip_serializing_if = "is_false")]
+        small: bool,
+    },
     /// Items one under another; an item may itself be a list (nesting is limited).
     List { items: Vec<WidgetNode> },
     /// Rows of a name and its value ("Votes: 12").
@@ -72,13 +80,27 @@ pub enum WidgetNode {
     /// Text in letters of one width, on sheets that each reader turns for themselves. Only
     /// on panels, as `Rows`.
     Lines { sheets: Vec<Sheet> },
+    /// Numbers over time, drawn by the app. Only on panels, like `Rows`.
+    Chart(Chart),
     /// A kind a newer server knows, or one an app can't read (`as_shown`), as it came: not
     /// shown. A bot may never send it.
     #[serde(skip)]
     Unknown(Value),
 }
 
+fn is_false(it: &bool) -> bool {
+    !it
+}
+
 impl WidgetNode {
+    /// A paragraph like any other.
+    pub fn text(text: impl Into<String>) -> WidgetNode {
+        WidgetNode::Text {
+            text: text.into(),
+            small: false,
+        }
+    }
+
     /// Every kind above, as `type` names it.
     pub const KINDS: &[&str] = &[
         "heading",
@@ -93,6 +115,7 @@ impl WidgetNode {
         "channel",
         "rows",
         "lines",
+        "chart",
     ];
 }
 

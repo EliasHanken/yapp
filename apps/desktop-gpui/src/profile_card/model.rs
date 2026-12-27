@@ -248,43 +248,6 @@ pub fn mentioned(pill: &str) -> &str {
     pill.strip_prefix('@').unwrap_or(pill)
 }
 
-/// The card's open-or-close rule for the button that opened it. A press outside the
-/// card closes it, and a press on its own button arrives first as that, then as the
-/// button's click: the click from the press that just closed `who`'s card leaves it
-/// closed instead of opening it again. A press on someone else opens theirs.
-#[derive(Debug)]
-pub struct Reopen<K> {
-    closed_by: Option<(Point<Pixels>, K)>,
-}
-
-impl<K> Default for Reopen<K> {
-    fn default() -> Self {
-        Reopen { closed_by: None }
-    }
-}
-
-impl<K: PartialEq> Reopen<K> {
-    /// A press outside `who`'s open card went down at `at`: it closes the card.
-    pub fn closed_by_press(&mut self, at: Point<Pixels>, who: K) {
-        self.closed_by = Some((at, who));
-    }
-
-    /// Something else closed it (Escape, a choice in it).
-    pub fn closed(&mut self) {
-        self.closed_by = None;
-    }
-
-    /// A button that opens `who`'s card was clicked, the press going down at
-    /// `pressed_at` (`None` from the keyboard): whether to open it.
-    pub fn should_open(&mut self, pressed_at: Option<Point<Pixels>>, who: K) -> bool {
-        let closed_by = self.closed_by.take();
-        match (pressed_at, closed_by) {
-            (Some(at), Some((closing, whose))) => !(at == closing && who == whose),
-            _ => true,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -548,41 +511,5 @@ mod tests {
     fn a_mention_names_its_username() {
         assert_eq!(mentioned("@alice"), "alice");
         assert_eq!(mentioned("bob"), "bob");
-    }
-
-    #[test]
-    fn the_press_that_closed_the_card_does_not_reopen_it() {
-        let mut rule = Reopen::default();
-        let at = point(px(10.0), px(20.0));
-        rule.closed_by_press(at, "alice");
-        assert!(
-            !rule.should_open(Some(at), "alice"),
-            "same press: stays closed"
-        );
-        assert!(
-            rule.should_open(Some(at), "alice"),
-            "the next press opens it"
-        );
-    }
-
-    #[test]
-    fn the_press_that_closed_one_card_opens_someone_elses() {
-        let mut rule = Reopen::default();
-        let at = point(px(10.0), px(20.0));
-        rule.closed_by_press(at, "alice");
-        assert!(rule.should_open(Some(at), "bob"));
-    }
-
-    #[test]
-    fn a_press_elsewhere_or_the_keyboard_opens_it() {
-        let here = point(px(10.0), px(20.0));
-        let mut rule = Reopen::default();
-        rule.closed_by_press(point(px(400.0), px(300.0)), "alice");
-        assert!(rule.should_open(Some(here), "alice"));
-        rule.closed_by_press(here, "alice");
-        assert!(rule.should_open(None, "alice"), "the keyboard always opens");
-        rule.closed_by_press(here, "alice");
-        rule.closed();
-        assert!(rule.should_open(Some(here), "alice"));
     }
 }

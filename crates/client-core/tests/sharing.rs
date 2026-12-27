@@ -13,6 +13,9 @@
 #[path = "support/mod.rs"]
 mod support;
 
+mod company;
+mod only_sound;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,15 +23,16 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
-use support::{Env, back_online, cut_off, eventually};
+use support::{Env, back_online, cut_off, eventually, gone_offline};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
-    CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, OwnShareSound, PersonVolumes, Picture, PreviewSize, ScreenShare, ShareError,
-    ShareFrame, ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop,
-    ShareSupport, ShareTarget, ShareVolume, SoundOf,
+    ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
+    CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace, Connected,
+    DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport, OwnShareSound,
+    PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError, ShareFrame,
+    ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop, ShareSupport,
+    ShareTarget, ShareVolume, SoundOf, TileKind,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -36,14 +40,23 @@ use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareKind;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// A device is online again after an outage.
 const BACK: Duration = Duration::from_secs(35);
 const WINDOW: ShareTarget = ShareTarget::Window(7);
 
 /// Remembers whom it gave a pass and hasn't taken out: they're in their rooms.
 #[derive(Debug, Default)]
-struct FakeMediaServer(Mutex<Vec<Occupant>>);
+struct FakeMediaServer {
+    present: Mutex<Vec<Occupant>>,
+    /// While true, it says that nobody is in any room, as when it has just started too.
+    empty: AtomicBool,
+}
+
+/// The one connection `who` has to the media server.
+fn connection(who: &Occupant) -> yapp_server::media::Connection {
+    yapp_server::media::Connection(who.identity.clone())
+}
 
 impl MediaBackend for FakeMediaServer {
     fn engine(&self) -> MediaEngine {
@@ -51,10 +64,7 @@ impl MediaBackend for FakeMediaServer {
     }
 
     fn admit(&self, pass: &Pass) -> Credential {
-        self.0
-            .lock()
-            .unwrap()
-            .push(Occupant::of(pass.user, pass.channel));
+        (self.present.lock().unwrap()).push(Occupant::of(pass.user, pass.channel));
         Credential {
             url: "wss://media.example.test".into(),
             token: format!("pass-for-{}", pass.user),
@@ -64,9 +74,12 @@ impl MediaBackend for FakeMediaServer {
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
-        let there = self.0.lock().unwrap().clone();
+        let there = match self.empty.load(Ordering::SeqCst) {
+            true => Vec::new(),
+            false => self.present.lock().unwrap().clone(),
+        };
         let there = there.into_iter().map(|who| yapp_server::media::Present {
-            connection: yapp_server::media::Connection(who.identity.clone()),
+            connection: connection(&who),
             who,
             may_send: None,
             sends: Vec::new(),
@@ -77,18 +90,21 @@ impl MediaBackend for FakeMediaServer {
 
     fn restrict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
         _: &'a yapp_server::media::MaySend,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
     {
-        Box::pin(async { Ok(None) })
+        // Told of nobody there, the server takes whoever turns up for someone with an older pass,
+        // and takes them out.
+        let there = self.present.lock().unwrap().contains(who);
+        Box::pin(async move { Ok(there.then(|| connection(who))) })
     }
 
     fn evict<'a>(
         &'a self,
         who: &'a Occupant,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
-        self.0.lock().unwrap().retain(|p| p != who);
+        self.present.lock().unwrap().retain(|p| p != who);
         Box::pin(async { Ok(()) })
     }
 }
@@ -109,11 +125,18 @@ struct Placed {
     /// Each volume set for a sharer, in percent, and whether before their share was
     /// received.
     volumes: Vec<(String, u8, bool)>,
+    /// Whose sound it plays that they share without a picture, and how loud, each time that
+    /// changed.
+    listened: Vec<Option<(String, u8)>>,
+    /// Each program whose sound it was asked to send, and each time to stop (`None`).
+    programs: Vec<Option<u64>>,
     /// Where your own share is drawn, and how big, while the app shows it.
     preview: Option<(PreviewSize, ShareFrames)>,
     hung_up: bool,
     /// The call was last told to send no sound.
     muted: bool,
+    /// Times it was told to send your microphone's sound after it hadn't.
+    opened: u32,
     events: Option<CallEvents>,
 }
 
@@ -132,6 +155,21 @@ struct FakeEngine {
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     /// The next share to be stopped is over once this says so.
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next call is connected once this says so.
+    connecting: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// The next call to be hung up is over once this says so.
+    hanging_up: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    /// Why the sound of one program can't be shared here, if it can't.
+    no_programs: Arc<Mutex<Option<String>>>,
+    /// Times it was asked which programs play.
+    looked: Arc<AtomicU32>,
+}
+
+fn fake_programs() -> Vec<ProgramSound> {
+    vec![
+        ProgramSound::new(7, "Player"),
+        ProgramSound::new(8, "Browser"),
+    ]
 }
 
 fn fake_sources() -> Vec<ShareSource> {
@@ -169,6 +207,18 @@ impl CallEngine for FakeEngine {
         Box::pin(async { Ok(fake_sources()) })
     }
 
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        match self.no_programs.lock().unwrap().clone() {
+            Some(why) => OnlySoundSupport::NotHere(why),
+            None => OnlySoundSupport::Here,
+        }
+    }
+
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
+        self.looked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(fake_programs()) })
+    }
+
     fn connect(
         &self,
         _: MediaPass,
@@ -178,6 +228,7 @@ impl CallEngine for FakeEngine {
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
         Box::pin(async move {
+            said(&self.connecting).await;
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 events: Some(events),
@@ -192,6 +243,7 @@ impl CallEngine for FakeEngine {
                     shares_show_us: self.shares_show_us.clone(),
                     sound_of: self.sound_of.clone(),
                     stopping: self.stopping.clone(),
+                    hanging_up: self.hanging_up.clone(),
                 }),
                 input: Ok(()),
                 output: Ok(()),
@@ -208,6 +260,17 @@ struct FakeCall {
     shares_show_us: Arc<AtomicBool>,
     sound_of: Arc<Mutex<Option<SoundOf>>>,
     stopping: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    hanging_up: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+}
+
+/// Returns once `word` says so, if there is one to wait for.
+fn said(word: &Mutex<Option<oneshot::Receiver<()>>>) -> impl Future<Output = ()> + Send + use<> {
+    let word = word.lock().unwrap().take();
+    async move {
+        if let Some(word) = word {
+            let _ = word.await;
+        }
+    }
 }
 
 impl FakeCall {
@@ -218,7 +281,10 @@ impl FakeCall {
 
 impl Call for FakeCall {
     fn apply(&self, controls: CallControls) {
-        self.with(|c| c.muted = !controls.send);
+        self.with(|c| {
+            c.opened += u32::from(c.muted && controls.send);
+            c.muted = !controls.send;
+        });
     }
 
     fn use_device(
@@ -235,7 +301,7 @@ impl Call for FakeCall {
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
         self.with(|c| c.hung_up = true);
-        Box::pin(async {})
+        Box::pin(said(&self.hanging_up))
     }
 
     fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
@@ -263,12 +329,7 @@ impl Call for FakeCall {
 
     fn stop_sharing(&self) -> BoxFuture<'static, ()> {
         self.with(|c| c.stops += 1);
-        let stopping = self.stopping.lock().unwrap().take();
-        Box::pin(async move {
-            if let Some(stopped) = stopping {
-                let _ = stopped.await;
-            }
-        })
+        Box::pin(said(&self.stopping))
     }
 
     fn share_sound(&self, on: bool) {
@@ -298,11 +359,47 @@ impl Call for FakeCall {
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
         self.with(|c| c.preview = preview);
     }
+
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        let to = to.map(|(who, volume)| (who.to_owned(), volume.percent()));
+        self.with(|c| c.listened.push(to));
+    }
+
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        self.with(|c| c.programs.push(Some(id)));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stop_only_sound(&self) {
+        self.with(|c| c.programs.push(None));
+    }
 }
 
 impl FakeEngine {
     fn placed(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+
+    /// The next call takes until the sender says so to connect.
+    fn hold_connecting(&self) -> oneshot::Sender<()> {
+        let (go, held) = oneshot::channel();
+        *self.connecting.lock().unwrap() = Some(held);
+        go
+    }
+
+    async fn comes_to_connect(&self) -> bool {
+        eventually(T, || async { self.connecting.lock().unwrap().is_none() }).await
+    }
+
+    /// The next call to be hung up takes until the sender says so.
+    fn hold_hanging_up(&self) -> oneshot::Sender<()> {
+        let (go, held) = oneshot::channel();
+        *self.hanging_up.lock().unwrap() = Some(held);
+        go
+    }
+
+    async fn comes_to_hang_up(&self) -> bool {
+        eventually(T, || async { self.hanging_up.lock().unwrap().is_none() }).await
     }
 
     fn with<R>(&self, i: usize, f: impl FnOnce(&Placed) -> R) -> R {
@@ -367,6 +464,8 @@ impl FakeEngine {
 fn config(media: &Arc<FakeMediaServer>) -> yapp_server::app::Config {
     yapp_server::app::Config {
         media: Some(media.clone()),
+        // Seats can be taken back for longer than coming back may take here ([`BACK`]).
+        voice_reclaim: Duration::from_secs(60),
         ..support::server_config()
     }
 }
@@ -555,10 +654,7 @@ async fn the_app_learns_what_this_device_can_share_from_its_engine(pool: PgPool)
     let engine = Arc::new(FakeEngine::default());
     let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
     assert_eq!(alice.share_support().picking, SharePicking::List);
-    assert!(
-        !alice.share_support().system_audio,
-        "not yet (M2b decision 4)"
-    );
+    assert!(!alice.share_support().system_audio, "as its engine says");
     assert_eq!(
         alice.share_sources().await,
         Ok(fake_sources()),
@@ -736,13 +832,19 @@ async fn a_mute_for_everyone_holds_the_sound_of_your_share_back(pool: PgPool) {
     let ws = env.s.ws_a;
     alice.mute_in_voice(ws, env.s.bob, 15).await.unwrap();
     told(&[true]).await;
-    proxy.cut_all().await;
-    let away = || async { bob.connection() != ConnectionState::Online };
-    assert!(eventually(T, away).await);
+    cut_off(&proxy, &bob).await;
+    proxy.set_accepting(true);
     let back = || async {
         bob.connection() == ConnectionState::Online && bob.microphone_held_back().is_some()
     };
     assert!(eventually(T, back).await);
+    // More than once: what's let in only for a moment is easily missed.
+    for _ in 0..5 {
+        cut_off(&proxy, &bob).await;
+        proxy.set_accepting(true);
+        assert!(eventually(T, back).await);
+        told(&[true]).await;
+    }
     alice.unmute_in_voice(ws, env.s.bob).await.unwrap();
     let free = || async { bob.microphone_held_back().is_none() };
     assert!(eventually(T, free).await);
@@ -972,10 +1074,64 @@ async fn a_mute_for_everyone_holds_through_a_restart(pool: PgPool) {
     assert!(eventually(BACK, back).await, "{}", bob.voice_debug());
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(held(), [true], "all along");
-    assert!(bob.microphone_held_back().is_some());
+    let why = bob.microphone_held_back();
+    assert!(why.is_some(), "{}", bob.voice_debug());
     assert_eq!(engine.placed(), 1, "in the same call");
     alice.unmute_in_voice(ws, b).await.unwrap();
     assert!(eventually(T, || async { held() == [true, false] }).await);
+    env.stop_server().await;
+}
+
+/// The same while his seat is long in coming: the media server has just started too, and his
+/// connection drops as he asks. The server says of everything he may send only once he's back,
+/// and until then nothing is let in: not the microphone, nor the sound of a share.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_for_everyone_holds_while_the_seat_is_long_in_coming(pool: PgPool) {
+    let media: Arc<FakeMediaServer> = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = env.client("alice").await;
+    let his = FaultProxy::start(env.addr).await;
+    let through = Url::parse(&format!("http://{}", his.addr())).unwrap();
+    let bob = device(&env, through, "bob", "bob", &engine).await;
+    let (ws, b) = (env.s.ws_a, env.s.bob);
+    let lounge = voice_channel(&env, &alice).await;
+    join(&bob, lounge).await;
+    alice.mute_in_voice(ws, b, 15).await.unwrap();
+    // Every time either was let in or not, so a moment counts too.
+    let held = || engine.with(0, |c| (c.held_back.clone(), c.muted, c.opened));
+    let shut = || (vec![true], true, 0);
+    let closed = || async { held() == shut() };
+    assert!(eventually(T, closed).await, "{:?}", held());
+
+    env.stop_server().await;
+    media.empty.store(true, Ordering::SeqCst);
+    env.start_server_with(config(&media)).await;
+    let asks = format!("PUT /v1/channels/{lounge}/voice/reclaim");
+    let asked = async |more: usize| {
+        let so_far = his.asked_for(&asks);
+        let again = || async { his.asked_for(&asks) >= so_far + more };
+        assert!(eventually(BACK, again).await, "{}", bob.voice_debug());
+    };
+    asked(3).await;
+    assert_eq!(held(), shut(), "asking");
+    for _ in 0..3 {
+        cut_off(&his, &bob).await;
+        his.set_accepting(true);
+        asked(2).await;
+        assert_eq!(held(), shut(), "asking on another connection");
+    }
+    assert!(!bob.voice_known() && bob.voice_here() == Some(lounge));
+
+    media.empty.store(false, Ordering::SeqCst);
+    assert!(eventually(BACK, || async { bob.voice_known() }).await);
+    let told = || async { bob.microphone_held_back().is_some() };
+    assert!(eventually(T, told).await, "{}", bob.voice_debug());
+    assert_eq!(held(), shut(), "back in his seat");
+    assert_eq!(engine.placed(), 1, "in the same call");
+    alice.unmute_in_voice(ws, b).await.unwrap();
+    let over = || async { held() == (vec![true, false], true, 0) };
+    assert!(eventually(T, over).await, "it takes a press: {:?}", held());
     env.stop_server().await;
 }
 
@@ -1348,8 +1504,69 @@ async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     assert!(alice.your_share_hidden(), "remembered");
+    assert!(
+        !alice.your_terminal_hidden(),
+        "a terminal is hidden by itself"
+    );
+    alice.hide_your_terminal(true);
     alice.hide_your_share(false);
-    assert!(!alice.your_share_hidden());
+    assert!(!alice.your_share_hidden() && alice.your_terminal_hidden());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_the_chat_of_your_call_goes_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    assert_eq!(alice.chat_place(), None, "until you choose");
+    alice.shutdown().await;
+    for place in ChatPlace::ALL {
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        alice.keep_chat_place(place);
+        alice.shutdown().await;
+
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.chat_place(), Some(place), "another run");
+        alice.shutdown().await;
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_you_arranged_a_room_s_tiles_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let mut rooms = alice.arranged_rooms();
+    assert_eq!(rooms, ArrangedRooms::default());
+    let (lounge, user) = (ChannelId::new(), UserId::new());
+    let tile = |kind, bigger| ArrangedTile {
+        kind,
+        user,
+        bigger,
+        away: 0,
+    };
+    let tiles = vec![tile(TileKind::Share, true), tile(TileKind::Person, false)];
+    rooms.keep(lounge, Some(tiles.clone()));
+    alice.keep_arranged_rooms(&rooms);
+    alice.shutdown().await;
+
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(alice.arranged_rooms().of(lounge), Some(&tiles[..]));
+    alice.shutdown().await;
 }
 
 /// As when the screen locks just after the press: neither is awaited before the other.

@@ -207,8 +207,9 @@ fn the_menu_of_someone_kept_out_lets_them_back_in(cx: &mut TestAppContext) {
     let menu = |o: &mut Opened<'_>, bans: Vec<ChannelBanDto>| -> Vec<String> {
         (o.cx).update(|window, cx| {
             shell.update(cx, |s, cx| {
+                s.person_menu.close(window, cx);
                 let before = s.kept_out_here.ask(plans);
-                s.open_card_more(bob.clone(), Default::default(), window, cx);
+                s.open_card_more(bob.clone(), Default::default(), None, window, cx);
                 let number = s.kept_out_here.ask(plans);
                 assert_eq!(number, before + 2, "the menu asked as it opened");
                 s.kept_out_here.arrived(number, bans);
@@ -313,7 +314,7 @@ fn what_opens_from_a_cards_menu_by_keyboard_closes_the_card(cx: &mut TestAppCont
                 s.focus_composer(window, cx);
                 let (author, at) = (crate::profile_card::Opener::Author, Default::default());
                 s.open_profile_card(bob.clone(), author, at, window, cx);
-                s.open_card_more(bob.clone(), at, window, cx);
+                s.open_card_more(bob.clone(), Default::default(), None, window, cx);
                 let number = s.kept_out_here.ask(plans);
                 s.kept_out_here.arrived(number, bans);
                 let levels = &[(bob.id, Level::Member)];

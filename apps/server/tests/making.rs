@@ -189,6 +189,40 @@ async fn a_name_and_a_channel_make_an_app_you_try(pool: PgPool) {
     assert!(!mine.apps[0].shared);
 }
 
+/// "Print room" keeps the tab "Printers". Both are names people read, so both follow the rules.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_may_have_another_name_than_its_tab(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let general = m.c.s.a_general;
+    let r = m
+        .make(
+            &m.alice,
+            general,
+            json!({ "name": "Printers", "bot": " Print room " }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
+    let list = format!("/v1/channels/{general}/panels");
+    let hers: PanelsResponse = m.c.get(&m.alice, &list).await.json().await.unwrap();
+    let panel = &hers.panels[0];
+    assert_eq!(
+        (panel.title.as_str(), panel.bot.display_name.as_str()),
+        ("Printers", "Print room")
+    );
+
+    for (name, bot) in [
+        ("Printers", "Official news"),
+        ("Official news", "Print room"),
+        ("Printers", " "),
+        (" ", "Print room"),
+    ] {
+        let r = m
+            .make(&m.alice, general, json!({ "name": name, "bot": bot }))
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{name:?} by {bot:?}");
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn it_writes_in_the_chat_only_if_asked(pool: PgPool) {
     let m = Making::new(pool).await;

@@ -1,6 +1,6 @@
 # Roadmap
 
-What YAPP is getting, in order. Updated 2026-12-25.
+What YAPP is getting, in order. Updated 2026-12-27.
 
 This file is the truth for **what comes and why**. Who is on what is in the
 [issues](https://github.com/EliasHanken/yapp/issues), how each feature should work in
@@ -20,58 +20,90 @@ one's look.
 | | What is on `main` |
 |---|---|
 | **Chat** | Channels, direct messages, threads, forums, polls, reactions, stickers, GIFs, files, voice messages, search, scheduled messages, reminders, one Activity list, videos that play in their message, a right-click menu on pictures, videos and files |
-| **Voice** | Rooms and calls, noise suppression, everyone equally loud, a volume for each person, temporary rooms, screen sharing, hearing a share's sound, camera with blur, terminal sharing, a soundboard, a bell on a voice room, calls that go on while the server restarts |
+| **Voice** | Rooms and calls, noise suppression, everyone equally loud, a volume for each person, temporary rooms, screen sharing with its sound (Mac and Windows), camera with blur, terminal sharing, tiles that fill the window, a friend's tile over your game (Mac), [talking aside](plans/2026-12-22-side-talk.md) to a few people, a soundboard, tiles you put where you want them, the sound of a single program (from a Mac), what's shared getting quieter while people talk, a bell on a voice room, calls that go on while the server restarts |
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules, events, who can see a channel, sections, a community's own icon, colour, banner and name |
-| **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, official bots, [panels](plans/2026-12-23-app-panels.md): a page on a tab beside a channel's chat that a bot or a small program of your own keeps, with "Copy for your AI" |
-| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own ([ADR-0021](adr/0021-web-games.md)), scores for daily word games in the Game night bot |
+| **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, official bots, [panels](plans/2026-12-23-app-panels.md): a page on a tab beside a channel's chat that a bot or a small program of your own keeps, with charts, logs that come live and "Copy for your AI" |
+| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own on a Mac ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, the first half of [games that talk to bots](plans/2026-12-25-networked-games.md) (a page can say and hear through YAPP, but no program answers yet), scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
-**Released:** app 0.0.7 on 2026-12-25 and server 0.0.7 on 2026-12-24, both as pre-releases
-([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.7.md)). Server 0.0.8 is built and
-published, and goes on the public server when nobody is in a call. What was tried on which
-system is in the [README](../README.md#what-works-where).
+**Released:** app 0.0.9 ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.9.md)) and server 0.0.10, both on
+2026-12-27 and both as pre-releases. What was tried on which system is in the
+[README](../README.md#what-works-where).
 
 ## Now
 
-Being built, most of it behind a switch until both halves are on `main`:
+**0.0.10**: chess, games inside YAPP, and an app that feels instant. Nothing else starts before it's out. On `main` so far:
 
-- **Northside**, the showcase's place for friends who run machines: every room of its
-  [drawing](plans/2026-12-24-panels-and-consoles.md), with a box of
-  [lines and a chart](plans/2026-12-25-lines-and-charts.md) as new parts of a panel, and a
-  terminal whose lines arrive while you watch
-- **[Play together](plans/2026-12-25-play-together.md)**: a game beside the chat, one line
-  that says who plays, and Play too for everyone else
-- **[The call stage](plans/2026-12-25-call-stage.md)**: tiles that fill the window, your own
-  share shown grey when you hide it, one calm sign that you share, and a friend's tile on top
-  of your game
-- **[Games that talk to bots](plans/2026-12-25-networked-games.md)**: a game's page can say
-  and hear through YAPP, so its maker's own bot and database can keep a world for several
-  players. YAPP never runs a maker's program
-- **[Side talk](plans/2026-12-22-side-talk.md)** in the app ([#488](https://github.com/EliasHanken/yapp/issues/488)): the server and the sound
-  are on `main`
-- the microphone's device closed whenever you're muted
+- **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)): the rules, the board, and settings with moves made ahead, a whole game with clocks and draws. Nobody can open it in YAPP yet
+- **Tables on our server** ([#697](https://github.com/EliasHanken/yapp/issues/697)), where the pages of people who play together talk to each other
+- **Friends in the sidebar have their menu**, by right-click and by keyboard ([#845](https://github.com/EliasHanken/yapp/pull/845))
 
-## Next, in order
+Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
+shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).
 
-1. **Bots and panels that stay on** when their maker's computer sleeps, on a machine the
-   maker runs (YAPP hosts none of it).
-2. **Games several people play in one world**, with the maker's bot as the place they meet.
-   The goal is a small block world in three.js, played with the people in a channel.
-3. **"This needs your yes"**: a card where an admin approves what a bot proposes. It opens
-   the shop's till in Northside.
-4. **The rest of the call stage**: one big tile with the chat beside it, tiles you drag and
-   arrange, and reactions. More than one screen share from one person is being thought through.
-5. **After that:** the rest of the keyboard and screen reader work ([#238](https://github.com/EliasHanken/yapp/issues/238)),
-   [what you're playing](plans/2026-12-24-activity.md) on your profile,
-   [sending a file directly](#send-a-file-directly-peer-to-peer) ([#485](https://github.com/EliasHanken/yapp/issues/485)), and the last beta
-   steps (below).
+## The road to 0.1
 
-**Games** go beside this:
+By release, agreed on 2026-12-26. **Each release has one theme**, more in 0.0.10, and fixes go into whichever release is next,
+whatever its theme. Each theme has its epics on GitHub with their tasks, and each release is a
+[milestone](https://github.com/EliasHanken/yapp/milestones). No dates: a version comes when it's ready.
 
-- the game box, where games run inside YAPP in a sandbox: its own milestone,
-  [Play](https://github.com/EliasHanken/yapp/milestones) ([#514](https://github.com/EliasHanken/yapp/issues/514), [spec](plans/2026-12-24-play-box.md))
-- web games on Windows stay off until a second run of the walls trial there
+### A small release for calls
+
+[Its milestone](https://github.com/EliasHanken/yapp/milestone/15) is "Calls, after 0.0.9".
+
+| | What people get | Plan |
+|---|---|---|
+| [#766](https://github.com/EliasHanken/yapp/issues/766) | **Side talk's key inside games**, and push-to-talk and mute in every program ([#722](https://github.com/EliasHanken/yapp/issues/722)) | [The key](plans/2026-12-26-side-talk-key-in-games.md) |
+| [#715](https://github.com/EliasHanken/yapp/issues/715) | **Listen together from Windows**: share only the sound of a program there | [Listen together](plans/2026-12-26-listen-together.md) |
+| [#778](https://github.com/EliasHanken/yapp/issues/778), [#711](https://github.com/EliasHanken/yapp/issues/711) | **Voices that light the room**, and a room that gets quieter while someone talks aside to you | [The call stage](plans/2026-12-25-call-stage.md), [Side talk](plans/2026-12-22-side-talk.md) |
+
+### 0.0.10: chess, games inside YAPP, and an app that feels instant
+
+| | What people get | Plan |
+|---|---|---|
+| [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel** between two people, with friends who watch, three looks and moves made ahead. Mac and Windows first | [Chess](plans/2026-12-26-chess.md) |
+| [#804](https://github.com/EliasHanken/yapp/issues/804) | **Games inside YAPP** on a Mac, with the chat beside them. Switched off in the release until it was tried on macOS 15 and 26 | [Play together](plans/2026-12-25-play-together.md) |
+| [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699) | **A game's own program joins its table**, and one question before a game knows who you are | [Networked games](plans/2026-12-25-networked-games.md) |
+| [#835](https://github.com/EliasHanken/yapp/issues/835), [#837](https://github.com/EliasHanken/yapp/issues/837), [#838](https://github.com/EliasHanken/yapp/issues/838) | **What you've seen before opens at once**, without a flash of the default; channels and profiles are fetched before you click; and a test keeps it fast | In the issues |
+| [#847](https://github.com/EliasHanken/yapp/issues/847) | **A way back in without recovery codes**: whoever runs the server can make one for you, and you're told | In the issue |
+
+### 0.0.11: the music bot and more games
+
+| | What people get | Plan |
+|---|---|---|
+| [#770](https://github.com/EliasHanken/yapp/issues/770) | **Bots that can speak in voice rooms**, and never listen: music from files, radio, game sounds, spoken notices | The design is its first task ([#740](https://github.com/EliasHanken/yapp/issues/740)) |
+| [#841](https://github.com/EliasHanken/yapp/issues/841), [#703](https://github.com/EliasHanken/yapp/issues/703), [#709](https://github.com/EliasHanken/yapp/issues/709) | **More to play**: five computers to play chess against, Pong for two, and games with friends on Windows | [Chess](plans/2026-12-26-chess.md), [Networked games](plans/2026-12-25-networked-games.md) |
+| [#791](https://github.com/EliasHanken/yapp/issues/791) | **Made by YAPP**: a shelf with a few bots of our own, none of them on until somebody adds it | In the issue |
+| [#839](https://github.com/EliasHanken/yapp/issues/839), [#840](https://github.com/EliasHanken/yapp/issues/840) | **More that feels instant**: a soft preview until a picture is there, and what you do shows at once | In the issues |
+| [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
+| [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
+| [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
+
+Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
+
+### 0.0.12: ready for strangers
+
+[#771](https://github.com/EliasHanken/yapp/issues/771): easy hosting for others, help on the first day, pictures and a short video on GitHub, a signed Windows
+installer (its price first), one page for running a community ([#167](https://github.com/EliasHanken/yapp/issues/167)), and the last steps of the beta ([#463](https://github.com/EliasHanken/yapp/issues/463)).
+
+**Sign in with GitHub or Google** ([#854](https://github.com/EliasHanken/yapp/issues/854)), GitHub first. An invite is still needed, and accounts are never matched by email.
+
+Also **many made-up people in the test lab** ([#747](https://github.com/EliasHanken/yapp/issues/747)), to learn how many one server can carry.
+
+### 0.1: the first public version
+
+- [#772](https://github.com/EliasHanken/yapp/issues/772): **bots that stay on**, on machines their makers run. YAPP hosts none of it.
+- [#773](https://github.com/EliasHanken/yapp/issues/773): **a small phone companion**, if we decide on it after 0.0.12: notifications, read and reply, join by voice.
+
+### Beside the road
+
+Wanted, and not tied to a release:
+
+- the rest of the keyboard and screen reader work ([#238](https://github.com/EliasHanken/yapp/issues/238)), [what you're playing](plans/2026-12-24-activity.md) on your
+  profile ([#596](https://github.com/EliasHanken/yapp/issues/596)), and [sending a file directly](#send-a-file-directly-peer-to-peer) ([#485](https://github.com/EliasHanken/yapp/issues/485))
+- in calls: several screens at once ([#737](https://github.com/EliasHanken/yapp/issues/737)), reactions ([#739](https://github.com/EliasHanken/yapp/issues/739)), and "How was the call?" ([#728](https://github.com/EliasHanken/yapp/issues/728)), one question that nobody
+  has to answer
 
 **Waits for a designer:** a logo and app icon ([#574](https://github.com/EliasHanken/yapp/issues/574)).
 
@@ -83,12 +115,12 @@ founder's go.
 
 | | What |
 |---|---|
-| **The game box (Play)** | Games people play inside YAPP, in a sandbox ([plan](plans/2026-12-18-play.md)) |
+| **A block world with friends** | Built with what 0.0.11 brings ([#760](https://github.com/EliasHanken/yapp/issues/760), slice 7 of [networked games](plans/2026-12-25-networked-games.md)) |
+| **The game box (Play)** | Games in a sandbox ([plan](plans/2026-12-18-play.md), [#514](https://github.com/EliasHanken/yapp/issues/514)). It ends after its first slice once Pong works as a web page ([why](plans/2026-12-25-networked-games.md#11-one-road-not-two-the-play-box)) |
 | **Can wait** | Your events in Google and Apple Calendar ([#465](https://github.com/EliasHanken/yapp/issues/465)), better shares for [games](plans/2026-12-22-game-share.md) ([#473](https://github.com/EliasHanken/yapp/issues/473)), guests in a [meeting](#meetings-and-two-calls-at-once-2026-12-23) ([#478](https://github.com/EliasHanken/yapp/issues/478)), two calls at once ([#490](https://github.com/EliasHanken/yapp/issues/490)) |
-| **After those** | The full calendar, ["Clip that"](plans/2026-12-22-clips.md) ([#469](https://github.com/EliasHanken/yapp/issues/469)), and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md) ([#474](https://github.com/EliasHanken/yapp/issues/474)) |
+| **After those** | The full calendar with meetings ([#761](https://github.com/EliasHanken/yapp/issues/761)), ["Clip that"](plans/2026-12-22-clips.md) ([#469](https://github.com/EliasHanken/yapp/issues/469)), and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md) ([#474](https://github.com/EliasHanken/yapp/issues/474)) |
 | **Encryption end to end** | Calls first, then direct messages. Nothing is called encrypted before an outside review |
 | **Studio** | Make your own pages, from templates first |
-| **Phones** | Once the desktop app has settled: read, reply, notifications, voice |
 | **A library** | Share and install what people made, with open review |
 | **Our own media server** | Only if it measures better than LiveKit ([research](research/own-sfu.md)) |
 | Smaller | [Search that forgives typing mistakes](plans/2026-12-22-search-by-meaning.md), [the system's own passkey windows](plans/2026-12-22-passkeys.md), [camera on Linux](plans/2026-12-21-camera.md), [quick capture on Windows](plans/2026-12-22-quick-capture.md), [pictures of a share before you open it](#see-a-share-before-you-open-it-founder-2026-12-23-nice-to-have) |
@@ -96,9 +128,12 @@ founder's go.
 ## Not now
 
 Thought through, and **not to be built until the founder says so**: a
-[whiteboard and shared notes](plans/2026-12-22-notes-and-whiteboard.md),
-[live captions](plans/2026-12-22-captions.md), [Decisions](plans/2026-12-22-decisions.md) and
+[whiteboard and shared notes](plans/2026-12-22-notes-and-whiteboard.md) ([#762](https://github.com/EliasHanken/yapp/issues/762)),
+[live captions](plans/2026-12-22-captions.md) ([#763](https://github.com/EliasHanken/yapp/issues/763)), [Decisions](plans/2026-12-22-decisions.md) and
 [search by meaning](plans/2026-12-22-search-by-meaning.md).
+
+**"Seen" under your messages** (founder 2026-12-27): it's sometimes nice not to know, and nobody should
+feel they have to answer. Others never see what you've read.
 
 YAPP makes no finished AI features of its own (founder 2026-12-23). It gives people the
 parts, such as MCP, bots and panels, and they bring their own AI.
@@ -116,7 +151,7 @@ The stages come from [AGENT.md](../AGENT.md) §13. What each one brought is in
 | Beta | Strangers can join and stay | Built; the last steps are above |
 | M4 | Events, then the calendar | Events done; the calendar later |
 | M5 | Studio | Later |
-| M6 | Play | Web games: on `main`, off on Windows until a second trial there. The game box: later, before encryption |
+| M6 | Play | Web games: on `main` for the Mac, off on Windows until their walls have held there, Linux in 0.0.11. The game box: later, before encryption |
 | M7, M8 | Library, workflows | Later |
 | M9 | AI | Only the parts people build with |
 
@@ -322,6 +357,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Keys, in detail (2026-12-23, delegated) | One table holds every key, and tooltips and ⌘K read it. A key does its thing once per press unless the table says it repeats: moving, deleting and new lines do. A row of kinds or categories is one Tab stop, and its arrows switch at once. Enter on a GIF puts it in the message, ⌘Enter sends it. E on a message goes to the reactions. Space never starts a share, and Escape doesn't close recovery codes that are shown | A held key can't send, delete or undo twice, and the coming Shortcuts page has one source | Holding ⌘V pastes once. On X11 a held key is told by a missing key-up, which nobody tried on a real desktop | Someone uses YAPP on X11, or people choose their own keys |
 | The call card and a narrow window (2026-12-22, delegated) | Mute and Leave stay in the bar while the card is shown. The card's picture of a share changes twice a second. In a narrow window Send is an arrow, and a thread and the chat share the room there is | What you need most is always in the same place, and a small picture needs no more | Two pictures a second look jerky | People watch shares in the card |
 | Passkeys on our own domain (founder 2026-12-22) | They start on a name of a domain we own already. If YAPP gets another domain later, people add their passkey once more. The password stays, always | Waiting for the final name would hold it up for no gain | A passkey belongs to its domain, so everyone does it again | There's a domain for YAPP |
+| Signing in with GitHub or Google (founder 2026-12-27) | In 0.0.12, GitHub first. An account may have no password once its recovery codes are saved, which replaces "the password stays, always" above. A company's own sign-in through OpenID Connect is free for everyone | New people have one password less to make up. Paying for a way to sign in would keep small groups from the safer one | Whoever loses both GitHub and the recovery codes needs the server's owner ([#847](https://github.com/EliasHanken/yapp/issues/847)) | People lose accounts this way |
 | Versions instead of months (2026-12-23, delegated) | The roadmap and the milestones say 0.0.5, 0.0.6, Next, Later and Play, and no months | A month reads as a promise, and the order changes more often than we thought | Nobody can plan around a date | People outside need one |
 | What goes into 0.0.5, and what comes after (founder 2026-12-23) | 0.0.5 stays small: events with channel access and sections, ways back, menus, fields, the update button, signing in, mute and photos. Then a community's own look, then the calls and sound work as 0.0.6 | What people meet every day comes out sooner, and the big changes to calls get more time for checking | Much finished work waits a version longer, and has to be kept in step with `main` | 0.0.5 is out |
 | YAPP stays with you on Windows comes first after 0.0.6 (founder 2026-12-23) | Then a bell on a voice room, and videos in the chat. Panels, the calendar feed, shares for games, meeting guests and two calls at once can wait | On Windows, closing the window ends YAPP, and then no call, message or reminder arrives. Most friends use Windows | An app that stays after you close it annoys some people, so it says so once and has a switch. Panels, which others could build on, come later | Someone asks to build on panels, or to invite a guest |
@@ -339,6 +375,21 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | GIFs play by themselves (founder 2026-12-24) | Moving pictures play without a press. A setting stops them. A default that changes for everyone is told to the founder first | A Play button on every GIF was a step back that nobody asked for | They cost some processor in a busy channel | Someone asks for calmer channels |
 | Libraries a decided feature needs (founder 2026-12-24) | I approve them myself and say which: free, a licence that fits, pinned, clean in `cargo deny`, and inside the app's size limit of 110 MB. Money, programs installed on the founder's computer and anything for an undecided feature still need a yes | Waiting for a yes on each small library stopped agents for hours | A library I judged fine turns out unmaintained | One has to be replaced |
 | A showcase copy before the merge (2026-12-25, delegated) | The founder can look at a copy of the showcase built from work that isn't merged yet. That copy is never pushed, and what it showed goes onto `main` only through its own pull requests | Waiting for every merge would delay each look by hours | What the founder saw can differ a little from what is merged later | A difference surprises someone |
+| A chart on a panel: its limits (2026-12-25, delegated) | One to three lines of 2 to 120 numbers, eight charts a page at most, one line across with its own words. Long numbers are written short on the axis. The server refuses numbers that aren't numbers and those too small to mean anything | A chart is a general part: it has to be right for a greenhouse and for a server, and cheap to draw in a busy channel | 120 numbers is half a day at six minutes each: someone will want a week. No zooming, no hover on a point | A maker asks for more points, or to look closer |
+| What a machine's page shows of its past (2026-12-25, delegated) | The keeper in `examples/machine` reads the end of each log every five seconds at most, 14 lines, and asks what was used over time once a minute at most. A page gets a chart when the machine gave two numbers or more, and keeps its plain rows when not. The memory's numbers are cut like the words beside them, so the two agree | A page that is drawn for many people mustn't ask a small machine for its logs each time, and a chart of one point says nothing | The log is up to five seconds old and the chart up to a minute, with nothing on the page saying so. Live lines replace the log reading | Live lines are in the app |
+| A new panel for a room that's already there (2026-12-25, delegated) | `showcase.sh up` adds it once and leaves every message as it was. A try that stopped halfway is marked and tried again by the next `up`. Of two panels with one name the lab shows the one whose program runs | A showcase someone has used for a day shouldn't have to be made again for one new tab | A second try presses the story's buttons again, which takes back who "heard it" or "saw it". A panel left over from a stopped try stays in the list under Panels | Someone sees a doubled panel, or a count that is off |
+| The greenhouse and the roof are pretend (2026-12-25, delegated) | Their programs make up the soil, the wind, the passes and the radio from the clock alone, and say so on the page. The soil dries 1.13 points an hour and may be watered twice in 24 hours. The station passes every 92 minutes. The radio's lines are new with each page | The showcase has to run on one computer with nothing bought or plugged in, and still show a chart that moves | Someone takes the numbers for real ones. The radio's box doesn't move between pages though the drawing shows it live | Live lines are in the app, or a friend connects a real sensor |
+| The road to 0.1 (founder 2026-12-26) | Everything up to the first public version is planned by release, with milestones, epics and tasks on GitHub. Which release has what is in the two rows on themes below | Everyone sees what comes and what is free to take, and a release is about something | That's far ahead to see, and the later releases will change | A release is out |
+| Listen together, five picks (founder 2026-12-26) | Everyone presses Listen, it never plays by itself. Music and shares get quieter while people talk, from the start. Others see the program's name, and who listens. It ends when the sharer locks their computer | No surprise in your ears, and one rule for everything you send. Seeing who listens is what makes it together | At first nobody hears Ada's song. Every comment dips a film. Some feel watched | Friends have listened together for some evenings |
+| Side talk's key in games, four picks (founder 2026-12-26) | YAPP asks for its one key only. When it isn't sure that you let go, you're muted. Only F-keys outside YAPP's window. A quiet sound at each press and release | YAPP never sees what else you press, and a word said aside never reaches the room | In some games the key does nothing, and we can't list them beforehand. F-keys are far from WASD. You may talk to nobody for a moment | The trial on a Mac, then real games with friends |
+| "Needs your yes", four picks (founder 2026-12-26) | Owner and admins answer, and one yes is enough at first. Everyone in the channel sees who answered. A yes the bot doesn't fetch within an hour is void. Whoever started it may say yes too | It's useful from the first step, and nothing happens long after you've forgotten it | A helper who isn't an admin can't answer yet. An admin can wave their own thing through until two people can be asked for. A No in front of everyone takes courage | After its third slice: if every yes comes within a second |
+| Who's watching a screen (founder 2026-12-26) | A count on the share, names when you point at it, seen by everyone in the call. People are told that their name shows when they press Watch | You know if anyone is there before you explain something, as with a shared terminal | Some would rather watch unseen, and can't | People say they don't press Watch because of it |
+| Bots that speak (founder 2026-12-26) | A general part: an admin allows a bot for each room, it can speak and never listen, everyone has their own volume for it, and it gets quieter while people talk. Whoever makes the bot runs it | Music, radio, game sounds and notices need the same thing. A bot that hears a room would be a different promise | Whoever runs it needs the right to play what it plays, and we can't check that | The design ([#740](https://github.com/EliasHanken/yapp/issues/740)) and what the music services allow ([#746](https://github.com/EliasHanken/yapp/issues/746)) |
+| Bots that stay on come in 0.1 (2026-12-26, delegated) | "Start with the computer", the download for a small machine and "Where should it run?" wait for 0.1. The helper that runs a game's program comes in 0.0.11 | Friends can play while the maker's computer is on, and the games are a full release without it | Until then a world is gone whenever its host sleeps, and the fourth slice of networked games is only whole in 0.1 | Friends give up on a game because it's never on |
+| One theme for each release (founder 2026-12-26; what 0.0.9 to 0.0.11 hold changed the same day, last row) | 0.0.9 calls and listening, 0.0.10 bots, 0.0.11 games, 0.0.12 ready for strangers, then 0.1. Fixes go into whichever release is next | Something new comes out sooner, and one theme is easier to test. Calls come first because they're used every day | Friends in the same game world, once the first pick, comes two releases later | 0.0.9 is out |
+| Bots before games (founder 2026-12-26; changed the same day, next row) | 0.0.10 has "needs your yes" ([#767](https://github.com/EliasHanken/yapp/issues/767)), bots that speak ([#770](https://github.com/EliasHanken/yapp/issues/770)) and bots that suggest moderation ([#732](https://github.com/EliasHanken/yapp/issues/732)). The games and Arcade follow in 0.0.11 | Arcade needs bots that keep scores and suggest moderation | A release about bots says little to someone who only wants to play | 0.0.9 is out |
+| A new order up to 0.0.11 (founder 2026-12-26) | 0.0.9 ships with what had been started, and a small calls release follows it. 0.0.10 is bots, chess ([#790](https://github.com/EliasHanken/yapp/issues/790)) and games inside YAPP, with only the first "needs your yes" card ([#723](https://github.com/EliasHanken/yapp/issues/723)). 0.0.11 is the music bot and more games, with the rest of that card and moderation that a bot suggests ([#732](https://github.com/EliasHanken/yapp/issues/732)). Then 0.0.12 and 0.1 as before | 0.0.9 comes out sooner. Chess tries bots, pages and games together, and it's something to play | 0.0.10 has two themes and most of the hard parts of games. Whoever waits for music or for bots that suggest moderation waits a release longer | 0.0.9 is out |
+| 0.0.10 is smaller (founder 2026-12-27) | It has chess between two people, games inside YAPP on a Mac, and the work on speed. The computer players, Pong, games on Windows, the shelf and "needs your yes" move to 0.0.11, and nothing new starts until 0.0.10 is out | What was started gets finished, and chess comes sooner | Playing against a computer comes a version later, and 0.0.11 is full | 0.0.10 is out |
 
 ## Ideas, in more detail
 
@@ -521,7 +572,7 @@ when official hosting launches; nothing here is built in M1.
    80–85%). AGENT.md keeps payments out of early milestones.
 4. **Services for self-hosters**: encrypted off-site backups, voice/video relay (TURN),
    uptime monitoring, one-click updates.
-5. **Organisations**: SSO, audit logs, retention controls, support agreements, dedicated
+5. **Organisations**: help with setting up a company's own sign-in, audit logs, retention controls, support agreements, dedicated
    deployments.
 
 **Never:** ads, selling data, degraded voice quality, paywalled privacy or security, or

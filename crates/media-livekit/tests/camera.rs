@@ -21,7 +21,7 @@ use sqlx::PgPool;
 use support::{Stack, T, eventually, livekit};
 use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
-use yapp_client_core::call::{CameraView, ShareVideo, TileSize, YourCamera};
+use yapp_client_core::call::{CameraView, ShareVideo, TileSize, TileSizes, YourCamera};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::{MediaBackend, Pass};
@@ -66,7 +66,8 @@ async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(
         stack.sign_in("bob", 660.0).await,
     );
     let lounge = stack.everyone_joins(&alice, &[&alice, &bob]).await;
-    bob.client.show_cameras(CameraView::Tiles(TILE));
+    bob.client
+        .show_cameras(CameraView::Tiles(TileSizes::all(TILE)));
     assert!(alice.client.camera_available());
     alice.client.start_camera().await.unwrap();
     assert_eq!(alice.client.camera(), YourCamera::On);

@@ -152,7 +152,7 @@ fn leave_those(state: &AppState, device: SessionId, which: impl Fn(&SheetAt) -> 
 
 /// `PUT` there: `actor` opens the live sheet to everyone who reads the channel, or closes it.
 /// Whoever may not look any more is out when this returns. What was sent before it was opened
-/// stays with those who manage channels ([`Watched::add`](super::watched::Watched::add)).
+/// stays with those who manage channels ([`Watched::turned`](super::watched::Watched::turned)).
 pub async fn open_lines(
     state: &AppState,
     actor: UserId,
@@ -160,7 +160,8 @@ pub async fn open_lines(
     sheet: &str,
     OpenLinesRequest { everyone }: OpenLinesRequest,
 ) -> Result<PanelDto, AppError> {
-    let SheetAt { place, sheet } = sheet_at(place, sheet)?;
+    let at = sheet_at(place, sheet)?;
+    let SheetAt { place, sheet } = at.clone();
     let mut tx = state.pool.begin().await?;
     turn(&mut tx, actor, place.channel).await?;
     let placed = Placed::one(&mut tx, place.channel, place.installation, &place.panel).await?;
@@ -196,6 +197,8 @@ pub async fn open_lines(
     placed
         .record_of(&mut tx, actor, action, Some(title))
         .await?;
+    // Before anyone can see that it's open.
+    state.watched.turned(&at);
     tx.commit().await?;
     hold_or_end(state, |one| one.at.place == place).await;
     // It's in the panel's entry of everyone's list.
@@ -233,9 +236,7 @@ pub async fn send(
     require(bot, Scope::Widgets)?;
     let at = sheet_at(Place::of(bot, channel, panel), sheet)?;
     // Also if there's no such sheet: nothing is read for a bot that goes on to nobody.
-    if !state.watched.is_watched(&at) {
-        return Err(NOBODY);
-    }
+    let turn = state.watched.turn(&at).ok_or(NOBODY)?;
     let lines = page::read_lines(&sent.lines).map_err(AppError::InvalidPage)?;
     count(state, bot, Use::SheetLines(at.key(), size(bytes)))?;
     let seen = hold_to(state, |one| one.at == at).await?;
@@ -245,7 +246,7 @@ pub async fn send(
     // All of them look at the panel that's there now.
     let (_, sheet, open) = *may.first().ok_or(NOBODY)?;
     let added = (state.watched)
-        .add(sheet, sent.start, sent.skipped, lines, open)
+        .add(sheet, (turn, open), sent.start, sent.skipped, lines)
         .map_err(|_| NOBODY)?;
     // Whoever came since was asked too, but may have lost it since: they see the gap, and ask.
     let may: HashSet<UserId> = may.iter().map(|(person, ..)| *person).collect();

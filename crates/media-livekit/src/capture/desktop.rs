@@ -17,6 +17,9 @@
 //! the portal has no option to leave a window out. So the app doesn't draw a screen shared
 //! there, nor what the portal picked (it may be one), for you ([`shows_this_app`]).
 //!
+//! The sound of what's shared is no part of it: on Windows our own code captures that
+//! (`super::win_sound`), on Linux nothing does yet.
+//!
 //! Not yet run on Windows or Linux: the first measurements belong to #25 and #26
 //! (frame rate and CPU at 1080p60, and the watcher's H.264 decoder).
 
@@ -36,8 +39,8 @@ use yapp_client_core::call::{
 };
 
 use super::{
-    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
-    answer_unless_called_off, fit_within,
+    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
+    StopOnDrop, answer_unless_called_off, fit_within,
 };
 
 /// How long finding the source and its first frame may take.
@@ -79,14 +82,14 @@ fn wanted(target: ShareTarget, portal: bool) -> Result<Wanted, CaptureError> {
     }
 }
 
-/// How the person picks what to share; `portal` as for [`wanted`].
-fn support(portal: bool) -> ShareSupport {
+/// How the person picks what to share, with `sound` or not; `portal` as for [`wanted`].
+fn support(portal: bool, sound: bool) -> ShareSupport {
     ShareSupport {
         picking: match portal {
             true => SharePicking::System,
             false => SharePicking::List,
         },
-        system_audio: false,
+        system_audio: sound,
         // Our own picker closes; the portal's request ends with its capturer. (Not yet
         // seen on screen under Wayland.)
         picker_closes: true,
@@ -142,7 +145,7 @@ pub struct DesktopCapture;
 
 impl ScreenSource for DesktopCapture {
     fn support(&self) -> ShareSupport {
-        support(under_wayland())
+        support(under_wayland(), can_share_sound())
     }
 
     fn sources(&self) -> Result<Vec<ShareSource>, CaptureError> {
@@ -193,7 +196,27 @@ impl ScreenSource for DesktopCapture {
             size: found.size,
             start,
             shows_this_app: found.shows_this_app,
+            sound: can_share_sound().then(|| sound_of(target)).flatten(),
         }))
+    }
+}
+
+/// Whether the sound of what's shared can go with it here.
+fn can_share_sound() -> bool {
+    #[cfg(target_os = "windows")]
+    return super::win_sound::supported();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+/// The sound that can go with `target`.
+fn sound_of(target: ShareTarget) -> Option<ShareSound> {
+    #[cfg(target_os = "windows")]
+    return super::win_sound::sound_of(target);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+        None
     }
 }
 
@@ -265,6 +288,7 @@ struct Opened {
     size: FrameSize,
     start: mpsc::Sender<(FrameOut, Arc<AtomicBool>)>,
     shows_this_app: bool,
+    sound: Option<ShareSound>,
 }
 
 impl OpenSource for Opened {
@@ -280,20 +304,16 @@ impl OpenSource for Opened {
         may_show_new_windows(self.target)
     }
 
+    fn sound(&self) -> Option<ShareSound> {
+        self.sound.clone()
+    }
+
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let stop = Arc::new(AtomicBool::new(false));
         self.start
             .send((out, stop.clone()))
             .map_err(|_| CaptureError::Failed("the capturer stopped".into()))?;
         Ok(Capture::new(StopOnDrop(stop)))
-    }
-}
-
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -520,9 +540,14 @@ mod tests {
 
     #[test]
     fn under_wayland_the_system_picks_and_elsewhere_the_app_lists() {
-        assert_eq!(support(true).picking, SharePicking::System);
-        assert_eq!(support(false).picking, SharePicking::List);
-        assert!(!support(false).system_audio, "not yet (M2b decision 4)");
+        assert_eq!(support(true, false).picking, SharePicking::System);
+        assert_eq!(support(false, false).picking, SharePicking::List);
+    }
+
+    #[test]
+    fn it_says_whether_sound_can_go_along() {
+        assert!(!support(false, false).system_audio);
+        assert!(support(false, true).system_audio);
     }
 
     #[test]

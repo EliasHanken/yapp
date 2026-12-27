@@ -69,7 +69,9 @@ cards use.
 | heading, text, list, key and value, progress, divider, time, people, channel, button | There today | Step 1 |
 | **rows** | Scores, lifts with free seats, machines, tasks | Step 1 |
 | **link** | A map, a document, a shop's order page | Step 2 |
-| form, chart, picture | A sign-up, a temperature, a floor plan | When two makers ask |
+| **chart** | Memory, how wet the soil is, who came each week | `chart.v1`, below |
+| **small text** | What the colours mean, "twice a day at most", that it's a pretend shop | `panels.v2`, below |
+| form, picture | A sign-up, a floor plan | When two makers ask |
 
 **Rows** ship whole in step 1, so there's never an app that knows rows but not their buttons:
 
@@ -105,7 +107,7 @@ pub struct PanelRow {
   and shows `bar`, standing still, so a bot sends both, and the SDK does that by itself.
 - **A press names its row,** so every row's button may be called "in".
 
-**The 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
+**The first 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
 money, star. Ten are new files in `assets/icons`, from the set we have. Both lists will grow, and one value an app doesn't
 know would fail the whole page (`kinds.rs` reads a known block strictly). So `RowIcon` and `RowTone` end in
 `#[serde(other)] Unknown`, as `ButtonStyle` does: drawn as no icon and no tone, and refused from bots.
@@ -115,6 +117,59 @@ reduced. It never sorts or counts. A person the reader can't see is "Someone els
 follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
 "You" in `lead` or `title`, so the word alone says nothing. It's a tinted ground across the row with a bar in the page's
 margin, where no block reaches, and "You" in a filled shape.
+
+**`panels.v2`** added two pictures, code and box. An app from before shows none in their place. An older server refuses a
+word it doesn't know, so the SDK leaves the picture out there, and the row stays.
+
+**A row without a button ends with its value,** at the page's edge, and rows with one line their values up beside the
+buttons. Only where a row has a bar and a button both does every row with a bar leave that room, so the bars stay as long
+as each other and can be compared.
+
+**Small text** is a text with `small: true`: a remark, small and grey.
+
+- **After `lines`** it stands at the foot of their box, one for each. Not if a sheet comes live: YAPP's own words are
+  there, and a bot's could pass for them, so then it's under the box.
+- **After buttons** it stands beside the last, or under them where there's no room. Anywhere else it has its own line.
+- **It's only a look.** An app from before `panels.v2` shows it like other text, and to an older server, which would refuse
+  the field, the SDK sends the words without it.
+- **A screen reader** reads it as any text: small to the eye isn't less said.
+
+**How old a page is** stands over it. It's "changed" and since when, but on a page with a chart "heard from" and since when:
+of something measured it matters how old it is, also if nothing changed.
+
+**Chart** is numbers over time, one to three series with the same steps, as a line or as bars:
+
+```rust
+Chart { label, unit, shape,                  // line, bars
+        from, every_seconds,                 // the first number's moment, and a second to a year between two
+        low, high,                           // where the axis ends, unless a number goes further
+        limit: Option<{ at, label }>,        // one line across that means something
+        series: Vec<{ name, values }> }      // 2 to 120 each, and as many in each; null where there's none
+```
+
+- **A gap isn't zero.** A line has a hole there, a zero bar is flat and a missing one isn't there, and it reads "no number".
+- **It can't hide what it does with the axis.** Low and high are always written. Bars always grow from zero, whatever `low`
+  says. A number outside `low` and `high` makes the axis longer, it's never cut off. Numbers with next to nothing between
+  them count as the same all along: the axis begins at zero or makes room for a whole one, so its ends always read apart.
+- **Numbers go as they came** (`serde_json::Number`), up to 1,000,000,000,000 either way, and none nearer to zero than
+  1e-300 that isn't zero. Only the app rounds, to write them.
+- **At most 8 charts on a page:** each is drawn and measured anew whenever the page is, and is a Tab stop.
+- **The app draws all of it:** three colours of its own, each with a contrast of 3 to 1 or more in both themes, and lines that
+  go differently too (whole, dashed, dotted; bars filled, striped, light). A bot chooses none of it. The first, one between and
+  the last moment stand under it on the reader's own clock, and the last is "now" while it is.
+- **The limit's words** stand by its line where nothing is drawn, over or under it, left or right. Where there's no such place
+  they stand beside the title.
+- **One Tab stop.** ← and → read its steps, Home and End go to the ends, and the pointer reads what it's over. The keys stay on
+  a moment when newer numbers come. A screen reader hears what it's about, the number now, the lowest, the highest, and which
+  side of the limit it's on. It can't know which side is the bad one: the label says that. What the bot wrote is in quotes
+  there, and the side comes before the limit's name, so a bot's words can't pass for what the app found.
+- **Beside the plot numbers are whole while the plot keeps half the page's width.** Where it wouldn't, they're written short,
+  all the same way and 8 characters at most: the unit goes first, then it's three digits in thousands, millions and so on
+  ("240 bn"), or "2e-7" under one. Read with the pointer, the keys or a screen reader they stay whole.
+- **Only on panels,** like rows, and not in a list. `yapp_client_core::chart` works out places and words, so every app says
+  the same.
+- **An older server** refuses a page with a block it doesn't know, so it says `chart.v1` in `BotSelfDto.features`. The SDK leaves
+  charts out where that's missing, says so once in the log, and asks again when the bot is connected again.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
@@ -457,7 +512,8 @@ can't edit or delete it. After a server start nobody counts as quiet until their
 when), `app_kept_presses`, `messages.notice`, and
 on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All go with the app.
 
-**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps), `GET` and `POST
+**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps; the bot is called as its tab
+is, unless `bot` says another name), `GET` and `POST
 /v1/installations/{id}/link` for the maker (how the linking goes, and a new code), `POST /v1/installations/{id}/writes` for
 whoever may approve apps, `POST /v1/app-links`, the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the
 helper.

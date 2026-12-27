@@ -197,6 +197,37 @@ impl DisplayName {
     }
 }
 
+/// Longest name of a program whose sound someone shares, in Unicode scalar values.
+pub const MAX_PROGRAM_NAME_CHARS: usize = 60;
+
+/// Not the name of a program: empty, too long, or with a control or hidden character. It
+/// doesn't say which name, so none ends up in a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a program's name is 1 to {MAX_PROGRAM_NAME_CHARS} characters on one line")]
+pub struct ProgramNameError;
+
+/// The name of a program whose sound someone shares in a call: cleaned as [`DisplayName`],
+/// 1 to 60 characters. What someone listens to is theirs, so it isn't written out for a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProgramName(String);
+
+impl ProgramName {
+    pub fn parse(input: &str) -> Result<Self, ProgramNameError> {
+        let name = single_line(input, MAX_PROGRAM_NAME_CHARS).map_err(|_| ProgramNameError)?;
+        Ok(Self(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ProgramName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProgramName(<left out>)")
+    }
+}
+
 pub const MAX_BIO_CHARS: usize = 300;
 pub const MAX_BIO_LINES: usize = 8;
 
@@ -270,19 +301,32 @@ pub fn has_hidden_characters(text: &str) -> bool {
 
 /// `text` less what [`has_hidden_characters`] finds in it.
 pub fn without_hidden_characters(text: &str) -> String {
-    with_each_hidden(text, |_, _| {})
+    with_each_hidden(text, |_, _| false, |_, _| {})
 }
 
-/// `text` with what [`has_hidden_characters`] finds in it written out, like `‹U+202E›`: for
-/// code and logs, where taking it out would hide that it was there.
+/// `text` with what nobody sees in it written out, like `‹U+202E›`: for code and logs, where
+/// taking it out would hide that it was there. That's what [`has_hidden_characters`] finds,
+/// and the marks that draw nothing by themselves ([`draws_nothing`]): in a name they're part
+/// of how a letter looks, in a log a row of them is words that are copied with the line.
 pub fn with_hidden_characters_written_out(text: &str) -> String {
-    with_each_hidden(text, |out, hidden| {
+    with_each_hidden(text, draws_nothing, |out, hidden| {
         out.push_str(&format!("‹U+{:04X}›", u32::from(hidden)));
     })
 }
 
-/// `text`, where `put` says what stands for each character that's hidden.
-fn with_each_hidden(text: &str, put: impl Fn(&mut String, char)) -> String {
+/// `text` less everything that draws nothing: what [`has_hidden_characters`] finds, and the
+/// marks and fillers of [`draws_nothing`]. To compare how names look, not to change one.
+pub fn only_whats_drawn(text: &str) -> String {
+    with_each_hidden(text, draws_nothing, |_, _| {})
+}
+
+/// `text`, where `put` says what stands for each character that's hidden, or that `also`
+/// finds at that place.
+fn with_each_hidden(
+    text: &str,
+    also: impl Fn(&[char], usize) -> bool,
+    put: impl Fn(&mut String, char),
+) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut kept = String::with_capacity(text.len());
     let mut i = 0;
@@ -294,7 +338,8 @@ fn with_each_hidden(text: &str, put: impl Fn(&mut String, char)) -> String {
             i = end;
             continue;
         }
-        if !is_hidden_char(chars[i]) || is_joining(&chars, i) {
+        let hidden = is_hidden_char(chars[i]) && !is_joining(&chars, i);
+        if !hidden && !also(&chars, i) {
             kept.push(chars[i]);
         } else {
             put(&mut kept, chars[i]);
@@ -308,7 +353,9 @@ const ZWJ: char = '\u{200D}';
 const ZWNJ: char = '\u{200C}';
 const BLACK_FLAG: char = '\u{1F3F4}';
 const CANCEL_TAG: char = '\u{E007F}';
+const TEXT_PRESENTATION: char = '\u{FE0E}';
 const EMOJI_PRESENTATION: char = '\u{FE0F}';
+const KEYCAP: char = '\u{20E3}';
 
 /// Cc, Cf, Zl or Zp: the categories [`has_hidden_characters`] starts from.
 fn is_hidden_char(c: char) -> bool {
@@ -320,6 +367,51 @@ fn is_hidden_char(c: char) -> bool {
             | GeneralCategory::LineSeparator
             | GeneralCategory::ParagraphSeparator
     )
+}
+
+/// Is the character at `i` one that Unicode says to draw nothing for, without being in the
+/// categories of [`is_hidden_char`]: a variation selector, the grapheme joiner, a filler? One
+/// selector right after a character that takes it ([`takes_selector`]) is that character's
+/// spelling, and isn't counted.
+fn draws_nothing(chars: &[char], i: usize) -> bool {
+    match chars[i] {
+        '\u{180B}'..='\u{180D}'
+        | '\u{180F}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{E0100}'..='\u{E01EF}' => !takes_selector(chars, i),
+        '\u{034F}'
+        | '\u{115F}'..='\u{1160}'
+        | '\u{17B4}'..='\u{17B5}'
+        | '\u{3164}'
+        | '\u{FFA0}'
+        | '\u{FFF0}'..='\u{FFF8}'
+        | '\u{E0000}'..='\u{E0FFF}' => true,
+        _ => false,
+    }
+}
+
+/// Is the variation selector at `i` right after a character that is written with one: an
+/// emoji, a keycap's digit before its frame, a Chinese character (some names have a form of
+/// their own) or a Mongolian letter?
+fn takes_selector(chars: &[char], i: usize) -> bool {
+    let Some(before) = i.checked_sub(1).map(|i| chars[i]) else {
+        return false;
+    };
+    match chars[i] {
+        EMOJI_PRESENTATION if before.is_ascii() => {
+            matches!(before, '0'..='9' | '#' | '*') && chars.get(i + 1) == Some(&KEYCAP)
+        }
+        TEXT_PRESENTATION | EMOJI_PRESENTATION => is_pictographic(before),
+        '\u{180B}'..='\u{180D}' | '\u{180F}' => ('\u{1820}'..='\u{18AA}').contains(&before),
+        '\u{FE00}'..='\u{FE02}' | '\u{E0100}'..='\u{E01EF}' => matches!(
+            before,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{20000}'..='\u{3FFFF}'
+        ),
+        _ => false,
+    }
 }
 
 /// The subdivision flags whose tags are let through, as the text their tags spell.

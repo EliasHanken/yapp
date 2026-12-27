@@ -19,6 +19,7 @@ use super::owner::{Owner, Reach};
 use super::slider::Move;
 use super::state::{Level, MenuState, Wait, Why};
 use super::{BACK_ENTRIES, MenuEvent};
+use crate::popover::may_click;
 
 impl Why {
     /// How long a row waits.
@@ -439,7 +440,7 @@ impl Hands {
                 self.leave(owner, window);
                 owner.app().stop_propagation();
             }
-            _ => owner.tell(MenuEvent::PressedOutside(press.position), window),
+            _ => owner.tell(MenuEvent::PressedOutside(may_click(press)), window),
         }
     }
 }

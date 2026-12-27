@@ -14,6 +14,10 @@ every = 5
 # The game, as the machine calls it.
 programs = ["minecraft"]
 
+# Its logs that people can follow on the panel while they look, as the machine calls them. A log
+# has things in it that aren't for everybody. Leave this out for a page without any.
+logs = ["minecraft"]
+
 # Who may press the buttons, by username, and who's called when it's down. A bot can't see who is
 # an admin, so say it here.
 admins = ["ada", "mira"]

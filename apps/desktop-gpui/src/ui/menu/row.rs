@@ -89,6 +89,7 @@ pub(super) fn item<A>(
             None => Role::MenuItem,
         })
         .aria_label(label.clone())
+        .when_some(item.detail.clone(), |d, detail| d.aria_description(detail))
         .when_some(item.checked, |d, checked| {
             d.aria_toggled(if checked {
                 Toggled::True
@@ -152,7 +153,9 @@ pub(super) fn item<A>(
                 .map(|keys| SharedString::from(shortcut::label(keys))))
             .or(item.hint)
             .map(|hint| {
+                let shown = hint.clone();
                 div()
+                    .debug_selector(move || format!("hint: {shown}"))
                     .flex_none()
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)

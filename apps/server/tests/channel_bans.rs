@@ -29,7 +29,7 @@ use media::{Asked, FakeMedia, eventually};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, day_ahead, error_code, next_matching};
 use uuid::Uuid;
 use yapp_domain::{AppId, ChannelId, ClientMessageId, MessageId, Switch, UserId};
 use yapp_protocol::apps::{BotTokenResponse, InstallAppResponse, RegisterAppResponse};
@@ -312,7 +312,7 @@ async fn what_he_had_ready_to_send_stays_unsent(pool: PgPool) {
     )
     .await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    let soon = "2027-06-01T12:00:00Z";
+    let soon = format!("{}T12:00:00Z", day_ahead());
     let body =
         json!({ "client_message_id": ClientMessageId::new(), "body": "sneaky", "send_at": soon });
     let path = format!("/v1/channels/{}/scheduled", c.s.a_general);

@@ -542,7 +542,9 @@ impl Running {
         };
         for block in page.into_request().content {
             match block {
-                WidgetNode::Heading { text } | WidgetNode::Text { text } => said.words.push(text),
+                WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => {
+                    said.words.push(text)
+                }
                 WidgetNode::People { label, ids } => {
                     said.words
                         .push(format!("{}: {}", label.unwrap(), ids.len()));

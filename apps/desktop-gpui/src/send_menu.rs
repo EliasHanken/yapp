@@ -16,7 +16,6 @@ use yapp_domain::ScheduledMessageId;
 use yapp_protocol::scheduled::ScheduledMessageDto;
 
 use crate::icons::{Icon, icon};
-use crate::popover::PopoverToggle;
 use crate::scheduling::SENT_ALREADY;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -34,6 +33,13 @@ pub(crate) enum SendPage {
     Scheduled,
     /// One of them: change it or cancel it.
     One(ScheduledMessageId),
+}
+
+impl SendPage {
+    /// The Scheduled button's; the others are of the ▾ beside Send.
+    fn is_scheduled(self) -> bool {
+        matches!(self, SendPage::Scheduled | SendPage::One(_))
+    }
 }
 
 /// What an item does.
@@ -241,7 +247,8 @@ fn snippet(body: &str) -> String {
 }
 
 impl Shell {
-    /// Open the menu on `page`, or close it if it shows that page already.
+    /// Open the menu on `page`, or close it: a button (`click`) on any page of its own, a
+    /// command only on that one.
     pub(crate) fn toggle_send_menu(
         &mut self,
         page: SendPage,
@@ -249,13 +256,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.send_menu.is_open() && self.send_page != page {
-            self.send_page = page;
-        } else {
-            self.send_menu
-                .clicked(click.and_then(crate::popover::pressed_at));
-            self.send_page = page;
-        }
+        let pressed = click.and_then(crate::popover::pressed_at);
+        self.send_menu
+            .clicked_by_owner(page, pressed, |shown| match click {
+                Some(_) => shown.is_scheduled() == page.is_scheduled(),
+                None => *shown == page,
+            });
         if self.send_menu.is_open() {
             self.send_menu_keys.opened(window, cx);
         }
@@ -272,11 +278,10 @@ impl Shell {
     /// The Send, + and Aa menus were closed from somewhere else, with the keys still in them:
     /// they go to the message box, as when the menus close themselves.
     pub(crate) fn settle_composer_menus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let left =
-            |menu: &PopoverToggle, keys: &MenuState| !menu.is_open() && keys.has_focus(window);
-        if left(&self.send_menu, &self.send_menu_keys)
-            || left(&self.add_menu, &self.add_menu_keys)
-            || left(&self.format_menu, &self.format_menu_keys)
+        let left = |open: bool, keys: &MenuState| !open && keys.has_focus(window);
+        if left(self.send_menu.is_open(), &self.send_menu_keys)
+            || left(self.add_menu.is_open(), &self.add_menu_keys)
+            || left(self.format_menu.is_open(), &self.format_menu_keys)
         {
             self.focus_composer(window, cx);
         }
@@ -321,7 +326,7 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let open = self.send_menu.is_open();
+        let open = self.send_menu.open_for().copied();
         div()
             .relative()
             .flex()
@@ -354,7 +359,7 @@ impl Shell {
                         this.toggle_send_menu(SendPage::Main, Some(click), window, cx)
                     })),
             )
-            .when(open, |d| d.child(self.render_send_menu(cx)))
+            .children(open.map(|page| self.render_send_menu(page, cx)))
             .into_any_element()
     }
 
@@ -380,6 +385,7 @@ impl Shell {
         Some(
             div()
                 .id("composer-scheduled")
+                .debug_selector(|| "composer-scheduled".into())
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .map(crate::ui::focus::reachable)
@@ -408,7 +414,7 @@ impl Shell {
         )
     }
 
-    fn render_send_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_send_menu(&self, page: SendPage, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let scheduled = self.client.scheduled();
         // A command runs: it isn't sent silently or later.
@@ -420,7 +426,7 @@ impl Shell {
             wall_clock: &crate::local_time::wall_clock,
             place: &place,
         };
-        let built = page_menu(self.send_page, has_text, &scheduled, &seen, &t).build(
+        let built = page_menu(page, has_text, &scheduled, &seen, &t).build(
             &self.send_menu_keys,
             |this: &mut Self| &mut this.send_menu_keys,
             |this, event, window, cx| match event {

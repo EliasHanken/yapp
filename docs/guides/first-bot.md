@@ -286,7 +286,13 @@ workspace. Real events are never recorded to replay later.
   shown, or the panel's name isn't the manifest's, the log says what's wrong and what to do,
   and `page.problems()` says the same in a test. For something with a known end, a print or a
   countdown, `Row::new("print").title("The wing").runs(from, until)` is one page for all of it:
-  the bar moves and the time left counts down in everyone's app. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
+  the bar moves and the time left counts down in everyone's app. For numbers over time there's
+  `page.chart(Chart::line("Memory", from, every).unit("MB").series("Server", values))`, with
+  `None` where there was no number. Code and logs go on a page as `page.lines([Sheet::new("build",
+  "Build").line(Line::from_ansi(printed))])`. A log people follow as it's written is
+  `Sheet::live("log", "Game log")` with a [`LiveLines`](../../crates/yapp-bot/src/panel/live.rs):
+  it starts closed to all but those who manage channels, and nothing looks for passwords in it, so
+  leave them out. These need server 0.0.9; on an older one the library leaves them off the page. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
   words: names change, and everyone has their own zone. The
   [module's own words](../../crates/yapp-bot/src/panel/mod.rs) have this list whole, with
   who brings what on the page. `client.update(key, …)` changes what you keep so that of two

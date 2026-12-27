@@ -166,15 +166,13 @@ impl Board {
     pub fn widget(&self, people: usize) -> Vec<WidgetNode> {
         let (done, max) = self.count(people);
         let list = if self.checked_in.is_empty() {
-            WidgetNode::Text {
-                text: "Nobody has checked in yet.".into(),
-            }
+            WidgetNode::text("Nobody has checked in yet.")
         } else {
             WidgetNode::List {
                 items: self
                     .checked_in
                     .iter()
-                    .map(|(_, name)| WidgetNode::Text { text: name.clone() })
+                    .map(|(_, name)| WidgetNode::text(name))
                     .collect(),
             }
         };
@@ -266,9 +264,7 @@ mod tests {
         assert_eq!(
             nodes[1],
             WidgetNode::List {
-                items: vec![WidgetNode::Text {
-                    text: "Alice".into()
-                }]
+                items: vec![WidgetNode::text("Alice")]
             }
         );
         assert_eq!(

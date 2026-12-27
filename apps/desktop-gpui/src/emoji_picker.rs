@@ -719,7 +719,7 @@ impl Shell {
             _ => EmojiTarget::Composer(self.writing_in()),
         };
         // Only over a message box you may write in, and not over ⌘J's list.
-        let writing = self.composer_is_shown(self.writing_in(), window, cx);
+        let writing = self.composer_is_shown(self.writing_in(), window);
         match writing && self.actions.is_none() {
             true => self.open_gif_picker_for(target, window, cx),
             false => cx.propagate(),

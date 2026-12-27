@@ -11,6 +11,7 @@ pub(super) mod devices;
 mod meter;
 mod mic_check;
 mod noise;
+mod quieter;
 mod sensitivity;
 
 use std::sync::Arc;
@@ -299,6 +300,11 @@ impl SettingsPanel {
         }
     }
 
+    /// Whether the next key pressed becomes the one for push-to-talk.
+    pub(crate) fn waits_for_talk_key(&self) -> bool {
+        self.voice.capturing_talk_key
+    }
+
     /// While waiting for the push-to-talk key: take the next key pressed (Escape
     /// cancels), so it doesn't reach the rest of the window. A key with a binding, such
     /// as Escape, reaches actions first: see [`cancel_talk_key_capture`].
@@ -466,6 +472,7 @@ impl SettingsPanel {
             .child(section_label("Output", &t))
             .child(self.render_device("Speakers", &speakers, &devices.outputs, &devices.output, cx))
             .child(self.render_even_voices(cx))
+            .child(self.render_quieter(cx))
             .into_any_element()
     }
 

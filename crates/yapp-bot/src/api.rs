@@ -25,6 +25,7 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::live_lines::SendLinesRequest;
 use yapp_protocol::panels::{BotPanelDto, BotPanelsResponse, ClearPanelResponse, SetPanelResponse};
 use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
@@ -47,8 +48,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most an answer may be. The members of a large workspace come in one, and so do a hundred
 /// long messages.
 const ANSWER_BYTES: usize = 8 * 1024 * 1024;
-const OLD_SERVER: &str = "This YAPP server is too old for some of the blocks on this bot's panel. \
-    They're left out, and the rest is shown. They come once the server is updated and the page \
+const OLD_SERVER: &str = "This YAPP server is too old for some of what's on this bot's panel. \
+    It's left out, and the rest is shown. It comes once the server is updated and the page \
     changes, or the bot is started again.";
 
 /// A client for the bot API, cheap to clone and share between handlers.
@@ -334,6 +335,20 @@ impl Client {
         Ok(cleared.rev)
     }
 
+    /// Send lines to those who look at a live sheet, as [`crate::LiveLines`] does. `409` says
+    /// that nobody does.
+    pub(crate) async fn send_lines(
+        &self,
+        channel: ChannelId,
+        panel_id: &str,
+        sheet: &str,
+        lines: &SendLinesRequest,
+    ) -> Result<()> {
+        let channel = channel.to_string();
+        let url = self.url(&["channels", &channel, "panels", panel_id, "lines", sheet]);
+        self.send(Method::POST, url, Some(lines)).await.map(drop)
+    }
+
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this
     /// installation's own and needs no scope: up to 500 keys, 16 KB a value and 1 MB in
     /// all, deleted when the app is uninstalled.
@@ -499,7 +514,16 @@ impl Client {
 
     /// The bot gateway's address: this server's, over `ws` or `wss`.
     pub(crate) fn gateway_url(&self) -> Url {
-        let mut url = self.url(&["gateway"]);
+        self.ws_url("gateway")
+    }
+
+    /// Where a game's program connects ([`crate::games`]).
+    pub(crate) fn games_url(&self) -> Url {
+        self.ws_url("games")
+    }
+
+    fn ws_url(&self, of: &str) -> Url {
+        let mut url = self.url(&[of]);
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
         url.set_scheme(scheme)
             .unwrap_or_else(|()| unreachable!("http(s) becomes ws(s)"));

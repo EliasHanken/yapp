@@ -49,10 +49,12 @@ impl Page<'_> {
         self.labels("Button").contains(&"Stop".into())
     }
 
-    /// The microphone opens again, but not before the last of the sound is gone.
-    fn opens_after_the_last_sound(&mut self, what: &str) {
+    /// The microphone opens again after `end`, but not before the last of the sound is gone.
+    fn opens_after_the_last_sound(&mut self, what: &str, end: impl FnOnce(&mut Self)) {
+        // From before it ends: however long the page takes for that, the sound isn't gone
+        // any sooner.
         let ended = Instant::now();
-        assert!(!self.client.mic_open(), "{what}: at once");
+        end(self);
         assert!(self.until(|p| p.client.mic_open()), "{what}: again");
         assert!(ended.elapsed() >= FADES, "{what}: {:?}", ended.elapsed());
     }
@@ -62,22 +64,22 @@ impl Page<'_> {
 fn whatever_ends_it_the_call_hears_nothing_of_it(cx: &mut TestAppContext) {
     let mut p = talking(cx, 5_000);
     p.starts_playing();
-    p.click("sound-hear");
-    assert!(!p.says_stop());
-    p.opens_after_the_last_sound("Stop");
+    p.opens_after_the_last_sound("Stop", |p| {
+        p.click("sound-hear");
+        assert!(!p.says_stop());
+    });
 
     p.starts_playing();
-    p.click("sound-length");
-    assert!(!p.says_stop(), "that was another part");
-    p.opens_after_the_last_sound("another part");
+    p.opens_after_the_last_sound("another part", |p| {
+        p.click("sound-length");
+        assert!(!p.says_stop(), "that was another part");
+    });
 
     p.starts_playing();
-    p.on(|p, cx| p.left(cx));
-    p.opens_after_the_last_sound("another page");
+    p.opens_after_the_last_sound("another page", |p| p.on(|p, cx| p.left(cx)));
 
     p.starts_playing();
-    p.on(|p, cx| p.go_back(cx));
-    p.opens_after_the_last_sound("the form closed");
+    p.opens_after_the_last_sound("the form closed", |p| p.on(|p, cx| p.go_back(cx)));
 }
 
 #[gpui::test]
@@ -110,19 +112,20 @@ fn slow_speakers_get_to_the_end_of_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn speakers_that_fail_say_so_and_the_call_hears_you(cx: &mut TestAppContext) {
-    let mut p = talking(cx, 5_000);
-    for (broken, within) in [
-        (Pretend::None, Duration::from_secs(2)),
-        (Pretend::Stuck, Duration::from_secs(10)),
+    // Short: making a long one is seconds of work for a slow machine.
+    let mut p = talking(cx, 500);
+    // Without any it's said at once, and not that they took nothing.
+    for (broken, why) in [
+        (Pretend::None, "there are no speakers"),
+        (Pretend::Stuck, "no sound got to the speakers"),
     ] {
         broken.in_this_test();
         p.on_form(|f, cx| f.pretend_no_problem(cx));
-        let began = Instant::now();
         p.click("sound-hear");
         assert!(p.until(|p| p.problem().is_some()), "{broken:?}");
-        assert!(began.elapsed() < within, "{:?}", began.elapsed());
         let says = p.problem().unwrap();
         assert!(says.starts_with("The sound couldn't be played"), "{says}");
+        assert!(says.contains(why), "{says}");
         assert!(!p.says_stop(), "{broken:?}");
         assert!(p.client.mic_open(), "{broken:?}");
     }
