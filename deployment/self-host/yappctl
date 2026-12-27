@@ -1,0 +1,583 @@
+#!/usr/bin/env bash
+# A YAPP server of your own, on a rented Ubuntu server (docs/your-own-server.md):
+#
+#   curl -fsSLO https://raw.githubusercontent.com/EliasHanken/yapp/main/deployment/self-host/yappctl
+#   sudo bash yappctl setup
+#
+# Afterwards `sudo yappctl` lists what else it does. It runs the scripts our own public server
+# runs on (deployment/hetzner/box), and puts what differs here beside them:
+# docs/plans/2026-12-27-own-server.md says what and why.
+#
+# Fetched alone it only downloads the newest server release, checks it against the SHA-256
+# GitHub lists, and goes on with the copy in there, so these scripts fit the server they run.
+set -euo pipefail
+
+repo=${YAPP_RELEASE_REPO:-EliasHanken/yapp}
+site=/etc/yapp/site.conf            # the names; also the mark that this set the machine up
+settings=/etc/yapp/yapp.env
+current=/opt/yapp/current
+data=/var/lib/yapp/data
+key=/var/lib/yapp/two-factor.key
+predeploy=/var/lib/yapp-predeploy
+backups=/var/backups/yapp
+keep=14                             # nightly backups
+log=/var/log/yappctl.log            # all that the scripts underneath say
+
+say() { printf '%s\n' "$*"; }
+step() { printf '\n==> %s\n' "$*"; }
+stop() { printf '\nyappctl: %s\n' "$*" >&2; exit 1; }
+# Shows the steps of a long script, and its last words if it fails.
+steps() {
+    "$@" 2>&1 | tee -a "$log" | sed -un '/^==> done/d; /^==>/p' && return 0
+    printf '\n' >&2
+    tail -n 15 "$log" >&2
+    printf '\n(All of it is in %s.)\n' "$log" >&2
+    return 1
+}
+usage() {
+    cat <<'HELP'
+sudo yappctl setup              set YAPP up on this machine
+sudo yappctl check              what works, and what's missing
+sudo yappctl update             back up, then install the newest server
+sudo yappctl back               go back to the version before the last update
+sudo yappctl backup             make a backup now (one is made every night)
+sudo yappctl restore <folder>   put a backup back
+sudo yappctl admin <...>        yapp-server admin, such as: admin invite
+HELP
+}
+
+# --- The release ---------------------------------------------------------------------------
+
+# The newest server release for this kind of machine, or YAPP_VERSION, as
+# "<tag> <sha256> <url>". Like `newest` in install.sh.
+newest() {
+    local releases
+    releases=$(curl -fsSL --max-time 30 "https://api.github.com/repos/$repo/releases?per_page=100") || return 1
+    tr ',{}' '\n' <<<"$releases" | awk -F'"' -v wanted="${YAPP_VERSION:-}" -v arch="$(uname -m)" '
+        $2 == "digest" { digest = $4; sub(/^sha256:/, "", digest) }
+        $2 == "browser_download_url" {
+            url = $4
+            if (url !~ /\/server-v[0-9]+[.][0-9]+[.][0-9]+\/[^\/]+$/) next
+            version = url; sub(/.*\/server-v/, "", version); sub(/\/.*/, "", version)
+            name = url; sub(/.*\//, "", name)
+            if (name != "yapp-server-" version "-" arch "-linux.tar.gz") next
+            if (wanted != "" && version != wanted) next
+            split(version, n, ".")
+            rank = n[1] * 1000000 + n[2] * 1000 + n[3]
+            if (found == "" || rank > best) { best = rank; found = "server-v" version " " digest " " url }
+        }
+        END { print found }'
+}
+find_release() { # sets tag, sha and url
+    local found
+    found=$(newest) || stop "couldn't reach GitHub. Try again in a while."
+    [ -n "$found" ] || stop "there's no server${YAPP_VERSION:+ $YAPP_VERSION} for this kind of machine at https://github.com/$repo/releases"
+    read -r tag sha url <<<"$found"
+    [[ $sha =~ ^[0-9a-f]{64}$ ]] || stop "GitHub lists no SHA-256 for $tag, so nothing was installed."
+}
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ -L "${BASH_SOURCE[0]}" ]; then here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); fi
+box=$here/../hetzner/box
+
+fetch_and_go_on() { # setup, from the release
+    find_release
+    say "Downloading $tag"
+    tmp=$(mktemp -d /var/tmp/yappctl.XXXXXX)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fsSL -o "$tmp/server.tar.gz" "$url" || stop "the download failed, so nothing was installed."
+    sha256sum -c --quiet <<<"$sha  $tmp/server.tar.gz" >/dev/null 2>&1 \
+        || stop "the download isn't what GitHub lists, so nothing was installed."
+    mkdir "$tmp/release"
+    tar -C "$tmp/release" --no-same-owner --no-same-permissions -xzf "$tmp/server.tar.gz"
+    [ -f "$tmp/release/deployment/self-host/yappctl" ] \
+        || stop "$tag is from before yappctl. Until the next one, docs/self-hosting.md has the way by hand."
+    YAPP_VERSION=${tag#server-v} bash "$tmp/release/deployment/self-host/yappctl" setup
+}
+
+# --- What this machine is ------------------------------------------------------------------
+
+fits() {
+    local id version
+    id=$(. /etc/os-release && echo "$ID")
+    version=$(. /etc/os-release && echo "$VERSION_ID")
+    [ "$id" = ubuntu ] && dpkg --compare-versions "$version" ge 24.04 \
+        || stop "this is for Ubuntu 24.04 or newer, and this is $id $version. docs/self-hosting.md has the way by hand."
+    case $(uname -m) in x86_64 | aarch64) ;; *) stop "there's no server for $(uname -m)." ;; esac
+    [ -d /run/systemd/system ] || stop "this machine doesn't run systemd."
+}
+# Only a machine that has none of this yet: setup changes how Postgres and Caddy listen.
+unused() {
+    local there port
+    [ ! -f "$site" ] || return 0
+    for there in /etc/yapp /etc/postgresql /etc/caddy /etc/livekit; do
+        [ ! -e "$there" ] || stop "$there is already here, so something was set up by hand. This is for a fresh machine; nothing was changed."
+    done
+    ! id yapp >/dev/null 2>&1 || stop "there's already a user named yapp. This is for a fresh machine; nothing was changed."
+    for port in 80 443; do
+        [ -z "$(ss -Hltn "sport = :$port")" ] \
+            || stop "something already answers on port $port (sudo ss -ltnp 'sport = :$port' says what). Nothing was changed."
+    done
+}
+is_set_up() { [ -f "$site" ] && [ -L "$current" ] || stop "YAPP isn't set up here yet: sudo yappctl setup"; }
+
+# --- Names ---------------------------------------------------------------------------------
+
+mine() { ip -o -"$1" addr show scope global | awk '{ sub(/\/.*/, "", $4); print $4 }'; }
+# From DNS alone: many machines have their own name in /etc/hosts, as 127.0.1.1.
+points_at() { getent -s hosts:dns "ahostsv$1" "$2" | awk '{ print $1 }' | sort -u; }
+is_private() { [[ $1 =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; }
+
+# Whether $1 leads here. Says what to change if not. Sets public_ip where the machine only
+# has a private address and its provider passes a public one on to it.
+public_ip=''
+leads_here() {
+    local name=$1 four six own
+    four=$(points_at 4 "$name") six=$(points_at 6 "$name")
+    own=$(mine 4 | head -n 1)
+    if [ -z "$four" ]; then
+        say "$name has no IPv4 address yet. Where you got the name, make an A record for it with $(is_private "$own" && echo "the address your provider shows for this machine" || echo "$own")."
+        return 1
+    fi
+    if [ "$(wc -l <<<"$four")" != 1 ]; then
+        say "$name points at more than one machine: $(xargs <<<"$four")."
+        return 1
+    fi
+    if ! grep -qxF "$four" <<<"$(mine 4)"; then
+        if ! is_private "$own" || is_private "$four"; then
+            say "$name points at $four, and this machine is $own. Change its A record. (Cloudflare: turn its proxy off, \"DNS only\".)"
+            return 1
+        fi
+        public_ip=$four
+    fi
+    if [ -n "$six" ] && [ -n "$(comm -23 <(echo "$six") <(mine 6 | sort -u))" ]; then
+        say "$name has an AAAA record ($(xargs <<<"$six")) that isn't this machine. Take it away, or correct it."
+        return 1
+    fi
+}
+is_name() { [[ $1 =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])$ ]]; }
+
+# --- Setup ---------------------------------------------------------------------------------
+
+ask() { # QUESTION [DEFAULT]: sets `answer`
+    printf '%s%s: ' "$1" "${2:+ [$2]}"
+    read -r answer || stop "no answer, so nothing was changed."
+    answer=${answer:-${2:-}}
+}
+ask_name() { # QUESTION [DEFAULT]
+    while :; do
+        ask "$@"
+        answer=${answer,,}
+        if ! is_name "$answer"; then say "A name looks like chat.example.org."; continue; fi
+        until leads_here "$answer"; do
+            local name=$answer
+            ask "Press Enter to look again (a new record can take a while), or type another name" "$name"
+            answer=${answer,,}
+            is_name "$answer" || answer=$name
+        done
+        return 0
+    done
+}
+ask_account() {
+    say "Your own account. It runs the server and invites the others."
+    while :; do
+        ask "Username"
+        username=${answer,,}
+        [[ $username =~ ^[a-z0-9_.-]{2,32}$ ]] && break
+        say "2 to 32 letters (a to z), digits, dots, dashes or underscores."
+    done
+    while :; do
+        printf 'Password (nothing shows while you type): '; read -rs password || stop "no answer, so nothing was changed."; echo
+        [ "${#password}" -ge 8 ] || { say "At least 8 characters."; continue; }
+        printf 'The same once more: '; read -rs again || stop "no answer, so nothing was changed."; echo
+        [ "$password" = "$again" ] && return 0
+        say "They weren't the same."
+    done
+}
+accounts() { runuser -u postgres -- psql -d yapp -tAc "SELECT count(*) FROM users" 2>/dev/null || echo 0; }
+
+setup() {
+    local YAPP_DOMAIN='' MEDIA_DOMAIN='' ACME_EMAIL='' guess username='' password='' again answer tag sha url
+    fits
+    unused
+    if [ -f "$site" ]; then
+        # Run again, after stopping half-way or to mend something: the same names.
+        # shellcheck source=/dev/null
+        . "$site"
+        say "Going on with $YAPP_DOMAIN and $MEDIA_DOMAIN."
+        leads_here "$YAPP_DOMAIN" && leads_here "$MEDIA_DOMAIN" || stop "correct that, then run this again."
+    else
+        say "YAPP needs two names that point at this machine: one people sign in to, and one for calls."
+        ask_name "The name people sign in to, such as chat.example.org"
+        YAPP_DOMAIN=$answer
+        guess=media.$YAPP_DOMAIN
+        [[ $YAPP_DOMAIN != *.*.* ]] || guess=media.${YAPP_DOMAIN#*.}
+        while :; do
+            ask_name "The name for calls" "$guess"
+            MEDIA_DOMAIN=$answer
+            [ "$MEDIA_DOMAIN" = "$YAPP_DOMAIN" ] || break
+            say "It must be another name than the first."
+        done
+        while :; do
+            ask "Your email address, for Let's Encrypt, which makes the certificates"
+            ACME_EMAIL=$answer
+            [[ $ACME_EMAIL =~ ^[^[:space:]@\'\"\$\`\\]+@[^[:space:]@\'\"\$\`\\]+$ ]] && break
+        done
+    fi
+    if [ -n "$public_ip" ] && [ "$public_ip" != "$(told_livekit)" ]; then
+        say "This machine only knows its address inside your provider's network. The names point at $public_ip."
+        ask "Is that the public address your provider shows for this machine? (yes or no)"
+        [ "$answer" = yes ] || stop "correct the names' A records, then run this again. Nothing was changed."
+    fi
+    [ "$(accounts)" != 0 ] || ask_account
+    ports
+    say "Now it sets up. That takes a few minutes, and asks nothing more."
+
+    trap 'printf "\n%s\n" "It stopped before it was done (above). When that is mended, run the same command again: it goes on from here." >&2' EXIT
+    wait_for_updates
+    install -d -m 0755 /etc/yapp
+    printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' "$YAPP_DOMAIN" "$MEDIA_DOMAIN" "$ACME_EMAIL" \
+        | install -m 0644 /dev/stdin "$site"
+    apply
+    if [ -L "$current" ]; then
+        tag=$(basename "$(readlink "$current")") sha=$(cat "$current/.sha256")
+    else
+        find_release
+    fi
+    steps "$box/deploy.sh" "$tag" "$sha"
+    install -d /usr/local/sbin
+    ln -sfn "$current/deployment/self-host/yappctl" /usr/local/sbin/yappctl
+    systemctl enable --quiet --now yapp-backup.timer
+
+    trap - EXIT
+    rm -f "$apt_wait"
+    if [ -n "$username" ]; then
+        step "your account"
+        admin create-user --username "$username" --admin <<<"$password" \
+            || stop "everything but your account is there. Try another name: sudo yappctl admin create-user --username NAME --admin, then type the password."
+    fi
+    step "the first backup"
+    backup
+    step "certificates"
+    for _ in $(seq 1 20); do
+        if has_certificate "$YAPP_DOMAIN" && has_certificate "$MEDIA_DOMAIN"; then break; fi
+        sleep 3
+    done
+    step "check"
+    check || true
+    cat <<DONE
+
+Sign in from the app with  https://$YAPP_DOMAIN
+
+Two things aren't in the backups. Copy them somewhere safe, such as your password manager:
+  sudo base64 $key   (two-step sign-in stops working without it)
+  sudo cat $settings                 (your settings, with secrets)
+DONE
+}
+
+# A machine that was just made installs its own updates at first, and only one may install.
+wait_for_updates() {
+    local unit told=no
+    if command -v cloud-init >/dev/null; then cloud-init status --wait >/dev/null 2>&1 || true; fi
+    for unit in apt-daily.service apt-daily-upgrade.service; do
+        while [ "$(systemctl show -P ActiveState "$unit")" = activating ]; do
+            [ "$told" = yes ] || say "Waiting for the machine to finish its own updates."
+            told=yes
+            sleep 5
+        done
+    done
+    # For what starts meanwhile.
+    apt_wait=$(mktemp /var/tmp/yappctl-apt.XXXXXX)
+    echo 'DPkg::Lock::Timeout "600";' > "$apt_wait"
+    export APT_CONFIG=$apt_wait
+}
+# What our own server's setup does, and what differs here. Also after `update` and `back`,
+# from the release they went to.
+apply() {
+    local before
+    # LiveKit's API is for Caddy and the server on this machine; there may be no firewall in
+    # front. An address the machine itself can't see has to be told to the apps.
+    public_ip=${public_ip:-$(told_livekit)}
+    before=$(livekit_now)
+    drop_in livekit <<UNIT
+# Written by yappctl. Changes of your own: systemctl edit livekit
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/livekit-server --config /etc/livekit/livekit.yaml --bind 127.0.0.1${public_ip:+ --node-ip $public_ip}
+UNIT
+    drop_in yapp-backup <<UNIT
+# Written by yappctl: a backup on this machine instead of Borg on another.
+[Service]
+ExecStart=
+ExecStart=$current/deployment/self-host/yappctl nightly
+ReadWritePaths=$backups
+UNIT
+    steps "$box/setup.sh" "$site"
+    install -d -o yapp-backup -g yapp-backup -m 0700 "$backups"
+    grep -q '^YAPP_DOWNLOADS_URL=' "$settings" \
+        || printf '# Where an invite page sends people for the app.\nYAPP_DOWNLOADS_URL=https://github.com/%s/releases\n' "$repo" >> "$settings"
+    [ "$before" = "$(livekit_now)" ] || systemctl restart livekit
+}
+told_livekit() { sed -n 's/.*--node-ip //p' /etc/systemd/system/livekit.service.d/self-host.conf 2>/dev/null || true; }
+drop_in() { # UNIT, the text on stdin
+    install -d -m 0755 "/etc/systemd/system/$1.service.d"
+    install -m 0644 /dev/stdin "/etc/systemd/system/$1.service.d/self-host.conf"
+}
+livekit_now() {
+    { cat /usr/local/bin/livekit-server /etc/livekit/livekit.yaml /etc/systemd/system/livekit.service \
+        /etc/systemd/system/livekit.service.d/self-host.conf 2>/dev/null || true; } | sha256sum
+}
+
+ports() {
+    cat <<'PORTS'
+
+These ports must be open from the internet, also in your provider's own firewall if it has one:
+  80 and 443 (tcp)                      YAPP and its certificates
+  7881 (tcp) and 50000 to 60000 (udp)   calls
+PORTS
+    if ufw_is_on && ! ufw_has_ports; then
+        ask "This machine's own firewall (ufw) has them closed. Open them there? (yes or no)" yes
+        if [ "$answer" = yes ]; then
+            ufw allow 80,443,7881/tcp >/dev/null
+            ufw allow 50000:60000/udp >/dev/null
+        fi
+    fi
+    say ""
+}
+ufw_is_on() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; }
+
+# --- Check ---------------------------------------------------------------------------------
+
+good() { printf '  ok       %s\n' "$*"; }
+missing() { printf '  MISSING  %s\n' "$*"; lacks=1; }
+note() { printf '  note     %s\n' "$*"; }
+has_certificate() { curl -s -o /dev/null --max-time 10 --resolve "$1:443:127.0.0.1" "https://$1/"; }
+runs() { systemctl is-active --quiet "$1"; }
+
+check() {
+    local lacks=0 YAPP_DOMAIN MEDIA_DOMAIN name said running found last age used
+    is_set_up
+    # shellcheck source=/dev/null
+    . "$site"
+    running=$(basename "$(readlink "$current")")
+    if curl -fsS --max-time 5 http://127.0.0.1:7171/healthz >/dev/null 2>&1; then
+        good "the server runs ($running)"
+    else
+        missing "the server doesn't answer: sudo journalctl -u yapp-server -n 50"
+    fi
+    for name in "$YAPP_DOMAIN" "$MEDIA_DOMAIN"; do
+        if ! said=$(leads_here "$name"); then
+            missing "$said"
+        elif ! has_certificate "$name"; then
+            missing "$name has no certificate yet. It comes by itself within minutes if port 80 is open from the internet: sudo journalctl -u caddy -n 50"
+        else
+            good "$name leads here and has a certificate"
+        fi
+    done
+    if runs livekit; then
+        good "calls: the media server runs"
+        note "calls also need 7881 (tcp) and 50000-60000 (udp) open from the internet, which can't be seen from here"
+    else
+        missing "calls: the media server doesn't run: sudo journalctl -u livekit -n 50"
+    fi
+    if ufw_is_on && ! ufw_has_ports; then
+        missing "this machine's firewall: sudo ufw allow 80,443,7881/tcp && sudo ufw allow 50000:60000/udp"
+    fi
+    if runs yapp-bots; then good "YAPP's own bots run"
+    else note "YAPP's own bots don't run: sudo journalctl -u yapp-bots -n 50"; fi
+    last=$(newest_backup)
+    if [ -z "$last" ]; then
+        missing "there's no backup yet: sudo yappctl backup"
+    else
+        age=$(( ($(date +%s) - $(stat -c %Y "$last")) / 3600 ))
+        if [ "$age" -gt 30 ]; then missing "the newest backup is $age hours old: sudo journalctl -u yapp-backup -n 50"
+        elif ! runs yapp-backup.timer; then missing "no backup is made at night: sudo systemctl enable --now yapp-backup.timer"
+        else good "the newest backup is $last"; fi
+        note "the backups lie on this machine only: copy $backups somewhere else, or they are lost with it"
+    fi
+    used=$(df --output=pcent /var/lib/yapp | tail -n 1 | tr -dc 0-9)
+    [ "$used" -lt 90 ] || missing "the disk is $used % full"
+    if found=$(newest) && [ -n "$found" ]; then
+        if [ "${found%% *}" = "$running" ]; then good "that is the newest version"
+        else note "${found%% *} is out: sudo yappctl update"; fi
+    fi
+    return "$lacks"
+}
+ufw_has_ports() {
+    local rules
+    rules=$(ufw status)
+    # As the line above writes them, or one by one.
+    { grep -q '80,443,7881/tcp .*ALLOW' <<<"$rules" \
+        || { grep -qE '^80(/tcp)? .*ALLOW' <<<"$rules" && grep -qE '^443(/tcp)? .*ALLOW' <<<"$rules" \
+            && grep -qE '^7881(/tcp)? .*ALLOW' <<<"$rules"; }; } \
+        && grep -q '^50000:60000/udp .*ALLOW' <<<"$rules"
+}
+
+# --- Update and back -----------------------------------------------------------------------
+
+update() {
+    local tag sha url
+    is_set_up
+    find_release
+    if [ "$(basename "$(readlink "$current")")" = "$tag" ]; then say "$tag is the newest, and it runs."; return 0; fi
+    # It backs up first, and changes nothing if that fails.
+    steps "$box/deploy.sh" "$tag" "$sha" \
+        || stop "$tag isn't in use, or didn't start (above). \`sudo yappctl check\` says which one runs. If it's $tag: sudo yappctl back"
+    "$current/deployment/self-host/yappctl" apply
+    say ""
+    say "Updated to $tag. If something is wrong with it: sudo yappctl back"
+}
+
+newest_migration() { runuser -u postgres -- psql -d yapp -tAc 'SELECT max(version) FROM _sqlx_migrations WHERE success'; }
+back() {
+    local previous now dump before answer how=()
+    is_set_up
+    previous=$(basename "$(readlink /opt/yapp/previous 2>/dev/null || true)")
+    now=$(basename "$(readlink "$current")")
+    [ -n "$previous" ] && [ "$previous" != "$now" ] || stop "there's no earlier version to go back to. $now runs."
+    dump=$predeploy/$previous/backup/db.dump
+    [ -f "$dump" ] || stop "the backup from before the update isn't there ($dump), so this can't tell whether $previous can read the database."
+    before=$(pg_restore --data-only --table=_sqlx_migrations --file=- "$dump" | awk '/^COPY/ { on = 1; next } /^\\\./ { on = 0 } on && $1 + 0 > most { most = $1 + 0; row = $1 } END { print row }')
+    if [ "$before" != "$(newest_migration)" ]; then
+        say "$now changed the database, and $previous can't read it that way. Going back puts back the"
+        say "backup from $(date -u -r "$predeploy/$previous/MADE" '+%-d %B, %H:%M') UTC, so what people wrote after that is gone from YAPP."
+        say "It is kept on this machine."
+        ask "Type yes to go back to $previous"
+        [ "$answer" = yes ] || stop "nothing was changed."
+        how=(--restore)
+    fi
+    steps "$box/rollback.sh" "${how[@]}"
+    "$current/deployment/self-host/yappctl" apply
+    say ""
+    say "$previous runs again. \`sudo yappctl update\` installs the newest once more."
+}
+
+# --- Backups -------------------------------------------------------------------------------
+
+newest_backup() { find "$backups" -mindepth 2 -maxdepth 2 -name RELEASE -printf '%h\n' 2>/dev/null | sort | tail -n 1; }
+# Run by yapp-backup.service, as `yapp-backup`: it reads the database and the files, and
+# writes only here. A folder gets its name once it is whole.
+nightly() {
+    local new out
+    umask 077
+    find "$backups" -mindepth 1 -maxdepth 1 -name '.new.*' -exec rm -rf -- {} +
+    new=$(mktemp -d "$backups/.new.XXXXXX")
+    out=$backups/$(date -u +%Y-%m-%dT%H%M%SZ)
+    DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' YAPP_DATA_DIR=$data \
+        "$current/scripts/backup.sh" "$new/backup"
+    basename "$(readlink "$current")" > "$new/backup/RELEASE"
+    mv "$new/backup" "$out"
+    rmdir "$new"
+    find "$backups" -mindepth 2 -maxdepth 2 -name RELEASE -printf '%h\n' | sort | head -n "-$keep" \
+        | while read -r old; do rm -rf -- "$old"; done
+    echo "backed up to $out"
+}
+backup() {
+    is_set_up
+    systemctl start yapp-backup.service || stop "the backup failed: sudo journalctl -u yapp-backup -n 50"
+    say "Backed up to $(newest_backup)"
+}
+
+connected() { # to the database, but not as one of the users in the SQL list $1
+    runuser -u postgres -- psql -tAc "SELECT count(*) FROM pg_stat_activity WHERE datname = 'yapp' AND usename NOT IN ($1)"
+}
+# What is there now is moved aside, and put back if anything fails.
+restore() {
+    local from=${1:-} made now answer new_key='' file
+    is_set_up
+    if [ -z "$from" ]; then
+        say "Which one? sudo yappctl restore <folder>"
+        find "$backups" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort
+        exit 1
+    fi
+    for file in db.dump files.tar.gz SHA256SUMS; do
+        [ -f "$from/$file" ] && [ ! -L "$from/$file" ] || stop "$from isn't a backup: it has no $file."
+    done
+    made=$(cat "$from/RELEASE" 2>/dev/null || true) now=$(basename "$(readlink "$current")")
+    if [ -n "$made" ] && [ "$made" != "$now" ] && [ "$(printf '%s\n' "$made" "$now" | sort -V | tail -n 1)" = "$made" ]; then
+        stop "$from was made by $made, and $now can't read it. First: sudo yappctl update"
+    fi
+    [ "$(connected "'yapp', 'yapp-backup'")" = 0 ] || stop "someone else is connected to the database. Close that first; nothing was changed."
+    say "Everything in YAPP becomes as it was in $from. What is there now is kept on this machine."
+    say "On another machine than the one it was made on, paste the two-step key you saved. Otherwise just press Enter."
+    printf 'Two-step key: '; read -r new_key || true
+    if [ -n "$new_key" ] && [ "$(base64 -d 2>/dev/null <<<"$new_key" | wc -c)" != 32 ]; then stop "that isn't the key, so nothing was changed."; fi
+    ask "Type yes to go on"
+    [ "$answer" = yes ] || stop "nothing was changed."
+
+    aside=before_$(date -u +%Y%m%d%H%M%S)
+    copy=$(mktemp -d /var/tmp/yapp-restore.XXXXXX)
+    trap 'rm -rf "$copy"' EXIT
+    install -o root -g yapp -m 0640 "$from"/{db.dump,files.tar.gz,SHA256SUMS} "$copy/"
+    chgrp yapp "$copy" && chmod 0750 "$copy"
+    step "stop, and move what is there aside"
+    trap 'put_back "$aside"' EXIT
+    systemctl stop yapp-backup.timer yapp-backup.service yapp-server
+    runuser -u postgres -- psql -qc "ALTER DATABASE yapp RENAME TO yapp_$aside"
+    mv "$data" "$data.$aside"
+    [ -z "$new_key" ] || [ ! -f "$key" ] || cp -p "$key" "$key.$aside"
+    step "restore"
+    runuser -u postgres -- createdb --owner yapp yapp
+    install -d -o yapp -g yapp-backup -m 2750 "$data"
+    (cd / && runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
+        YAPP_DATA_DIR="$data" "$current/scripts/restore.sh" "$copy")
+    chgrp -R yapp-backup "$data"                # the backup reads it through its group
+    chmod -R g+rX,g-w,o-rwx "$data"
+    find "$data" -type d -exec chmod g+s {} +
+    [ -z "$new_key" ] || base64 -d <<<"$new_key" | install -o yapp -g yapp -m 0600 /dev/stdin "$key"
+    systemctl start yapp-server
+    healthy || stop "the server doesn't start on it: sudo journalctl -u yapp-server -n 50"
+    trap 'rm -rf "$copy"' EXIT
+    systemctl start yapp-backup.timer
+    say ""
+    say "Restored. Sign in and look around. Then delete what was there before:"
+    say "  sudo -u postgres dropdb yapp_$aside; sudo rm -r $data.$aside${new_key:+ $key.$aside}"
+}
+healthy() {
+    for _ in $(seq 1 30); do
+        if curl -fsS --max-time 2 http://127.0.0.1:7171/healthz >/dev/null 2>&1; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+put_back() { # what restore moved aside; runs without `set -e`
+    set +e
+    say "That failed. Putting back what was there." >&2
+    systemctl stop yapp-server
+    if [ -n "$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp_$1'")" ]; then
+        runuser -u postgres -- dropdb --if-exists yapp
+        runuser -u postgres -- psql -qc "ALTER DATABASE yapp_$1 RENAME TO yapp"
+    fi
+    if [ -d "$data.$1" ]; then rm -rf "$data"; mv "$data.$1" "$data"; fi
+    [ ! -f "$key.$1" ] || mv "$key.$1" "$key"
+    systemctl start yapp-server yapp-backup.timer
+    rm -rf "$copy"
+    if healthy; then say "It runs as before." >&2; else say "It doesn't answer: sudo journalctl -u yapp-server -n 50" >&2; fi
+}
+
+# As systemd starts the server: the same user, and the same reading of the settings.
+admin() {
+    systemd-run --quiet --pipe --wait --collect -E RUST_LOG=warn -p User=yapp -p EnvironmentFile="$settings" \
+        /usr/local/bin/yapp-server admin "$@"
+}
+
+main() {
+    local command=${1:-help}
+    [ $# = 0 ] || shift
+    case $command in
+        help | -h | --help) usage; return ;;
+        nightly) nightly; return ;;
+        setup | check | update | back | backup | restore | admin | apply) ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    [ "$(id -u)" = 0 ] || stop "run it with sudo: sudo yappctl $command"
+    if [ ! -f "$box/setup.sh" ]; then
+        [ "$command" = setup ] || stop "this copy only does setup. On a machine that's set up, it's: sudo yappctl $command"
+        fits
+        unused
+        fetch_and_go_on
+        return
+    fi
+    "$command" "$@"
+}
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

@@ -56,6 +56,7 @@ step() { printf '==> %s\n' "$*"; }
 step "packages"
 export DEBIAN_FRONTEND=noninteractive
 if [ ! -f /etc/apt/sources.list.d/caddy-stable.list ]; then
+    apt-get update      # a fresh machine knows no packages yet
     apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
         | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
@@ -89,21 +90,27 @@ install -d -o root -g livekit -m 0750 /etc/livekit
 install -d -o caddy -g caddy -m 0750 /var/log/caddy
 # YAPP's official bots: their user and the folder their key goes in.
 "$here/box/setup-bots.sh"
+# What only our own public server has, where cloud-init made `ops`: app updates and, below, the
+# word about web games. A server set up with deployment/self-host has neither.
+ours=no
+if id ops >/dev/null 2>&1; then ours=yes; fi
 # App updates, served by Caddy under /desktop/: `ops` publishes them over Tailscale
 # (scripts/publish-update.sh), everyone may read them (they're public downloads,
 # signed). Not backed up: every file is published again from the founder's Mac.
-install -d -o ops -g ops -m 0755 /srv/yapp-updates /srv/yapp-updates/stable \
+[ "$ours" = no ] || install -d -o ops -g ops -m 0755 /srv/yapp-updates /srv/yapp-updates/stable \
     /srv/yapp-updates/beta /srv/yapp-updates/downloads
 
 step "postgres: socket only, peer authentication"
 pg_conf=$(find /etc/postgresql -maxdepth 3 -type d -name conf.d | head -n1)
 [ -n "$pg_conf" ] || { echo "no Postgres conf.d directory found" >&2; exit 1; }
+pg_before=$(cat "$pg_conf/10-yapp.conf" 2>/dev/null || true)
 cat > "$pg_conf/10-yapp.conf" <<'CONF'
 # No TCP at all: the YAPP server and the backup connect over the Unix socket as `yapp`.
 listen_addresses = ''
 CONF
 systemctl enable --now postgresql
-systemctl restart postgresql
+# Only when that changed: a restart cuts off the server that is running.
+[ "$pg_before" = "$(cat "$pg_conf/10-yapp.conf")" ] || systemctl restart postgresql
 grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp'")" \
     || runuser -u postgres -- createuser yapp
 grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp'")" \
@@ -177,7 +184,7 @@ systemctl enable caddy
 # yapp.env.
 "$here/box/set-names.sh" "$site" --restart
 # The word about web games, beside the updates of each name.
-"$here/box/setup-games.sh"
+[ "$ours" = no ] || "$here/box/setup-games.sh"
 # The server starts with its first deploy (box/deploy.sh), the backup timer once
 # /etc/yapp/backup/backup.env exists (README, "Backups").
 systemctl enable yapp-server yapp-bots
