@@ -56,6 +56,9 @@ const SOONER: Rate = Rate {
 const OLDER_AGAIN: Duration = Duration::from_secs(30);
 /// For so long it tries to keep the rest as it ends.
 const AT_THE_END: Duration = Duration::from_secs(10);
+/// Between two forgettings, each a few writes: who comes meanwhile goes with the next. So
+/// nobody uses up the writes of all by saying yes and taking it back again and again.
+const FORGETS_AT_MOST: Duration = Duration::from_secs(10);
 /// Between two writes of settings: two a minute.
 const SETTINGS_AT_MOST: Duration = Duration::from_secs(30);
 
@@ -241,9 +244,34 @@ async fn write(keeps: &impl Keeps, what: What) -> (What, Result<()>) {
 }
 
 /// As it's kept now, not as this bot knows it: so it's right also for what can't be read, and
-/// while another bot is at the tables.
+/// while another bot is at the tables. Whom it forgets is noted only if there's more to write
+/// than the games: one write can't stop in the middle.
 async fn forget(keeps: &impl Keeps, players: &[PlayerId], live: Option<&Live>) -> Result<()> {
-    keeps.store(FORGETS, &players).await?;
+    let nobody = Value::Array(Vec::new());
+    let noted = keeps.stored::<Value>(FORGETS).await?;
+    let noted = noted.filter(|noted| *noted != nobody);
+    let rests = rests(keeps, players).await;
+    let only_games = rests.as_ref().is_ok_and(Vec::is_empty);
+    let whom = serde_json::json!(players);
+    let note = !only_games && noted.as_ref() != Some(&whom);
+    if note {
+        keeps.store(FORGETS, &whom).await?;
+    }
+    for (key, rest) in rests? {
+        keeps.store(&key, &rest).await?;
+    }
+    if let Some(live) = live {
+        keeps.store(LIVE, live).await?;
+    }
+    if note || noted.is_some() {
+        keeps.store(FORGETS, &nobody).await?;
+    }
+    Ok(())
+}
+
+/// What names them, but for the games, and how it is without them.
+async fn rests(keeps: &impl Keeps, players: &[PlayerId]) -> Result<Vec<(String, Value)>> {
+    let mut rests = Vec::new();
     let broken = [BROKEN, BROKEN_AGAIN].map(str::to_owned);
     for key in (0..KEYS).map(settings_key).chain(broken) {
         let Some(value) = keeps.stored::<Value>(&key).await? else {
@@ -253,14 +281,9 @@ async fn forget(keeps: &impl Keeps, players: &[PlayerId], live: Option<&Live>) -
         for player in players {
             rest = without(rest.as_ref().unwrap_or(&value), player).or(rest);
         }
-        if let Some(rest) = rest {
-            keeps.store(&key, &rest).await?;
-        }
+        rests.extend(rest.map(|rest| (key, rest)));
     }
-    if let Some(live) = live {
-        keeps.store(LIVE, live).await?;
-    }
-    keeps.store(FORGETS, &Vec::<PlayerId>::new()).await
+    Ok(rests)
 }
 
 /// When what is written.
@@ -324,6 +347,7 @@ impl Writes {
     fn next(&mut self, desk: &mut Desk, now: OffsetDateTime) -> Option<What> {
         if !desk.forgets.is_empty() && self.forgets <= Instant::now() {
             self.last = Some(Instant::now());
+            self.forgets = Instant::now() + FORGETS_AT_MOST;
             return Some(Writes::forget(desk, now));
         }
         if self.due(desk) {

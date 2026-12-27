@@ -6,7 +6,8 @@
 //! is somebody new at the next table, and what they chose for their board isn't kept.
 //!
 //! **It isn't told which channel a table is in.** So a game goes on wherever in the community
-//! its two sit down together again.
+//! its two sit down together again. Another game that names this program is kept apart from it:
+//! nobody's game of chess goes on in another page.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,11 +15,11 @@ use std::time::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
 use yapp_bot::games::{self, AtTable, Happens, ProgramTableId, Says, To};
-use yapp_bot::{Bot, Client, Result};
-use yapp_domain::{ChannelId, GameTableId};
+use yapp_bot::{Bot, Client, Error, Result};
+use yapp_domain::{ChannelId, GameLabel, GameTableId};
 
 use super::desk::{Event, PlayerId, Someone, Word};
 use super::run::{Keeps, play};
@@ -30,24 +31,18 @@ pub const CHESS: OfficialBot = OfficialBot {
     build: bot,
 };
 
-/// Everywhere in the community, as the desk calls it.
-const EVERYWHERE: ChannelId = ChannelId::from_uuid(uuid::Uuid::nil());
 /// Before it goes to its tables again, once something ended that.
 const AGAIN: Duration = Duration::from_secs(15);
 /// What may wait between two parts of it.
 const ROOM: usize = 256;
-
-/// It stops with the bot.
-struct Runs(JoinHandle<()>);
-
-impl Drop for Runs {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+/// To keep what isn't kept yet, once the line is over: a little more than [`play`] gives itself.
+const TO_END: Duration = Duration::from_secs(12);
 
 fn bot(client: Client) -> Bot {
-    let runs = Arc::new(Runs(tokio::spawn(at_its_tables(client.clone()))));
+    // It goes with the bot, and that's how the task hears of it.
+    let (runs, stops) = watch::channel(());
+    tokio::spawn(at_its_tables(client.clone(), stops));
+    let runs = Arc::new(runs);
     Bot::new(client).on_event(move |_, _| {
         // Nothing it's told concerns it.
         let _runs = Arc::clone(&runs);
@@ -55,15 +50,29 @@ fn bot(client: Client) -> Bot {
     })
 }
 
-async fn at_its_tables(client: Client) {
+async fn at_its_tables(client: Client, mut stops: watch::Receiver<()>) {
+    let options = games::Options::default();
     loop {
-        sits(&client, &games::Options::default(), &client).await;
-        tokio::time::sleep(AGAIN).await;
+        let line = async |to_us, to_them| {
+            tokio::select! {
+                ended = games::run(&client, &options, to_us, to_them) => ended,
+                _ = stops.changed() => Ok(()),
+            }
+        };
+        sits(&client, line).await;
+        tokio::select! {
+            _ = stops.changed() => return,
+            () = tokio::time::sleep(AGAIN) => {}
+        }
     }
 }
 
-/// Until the line can't come again, or the games are a later program's.
-async fn sits(client: &Client, options: &games::Options, keeps: &impl Keeps) {
+/// Until `line` can't come again, or the games are a later program's. What isn't kept yet by
+/// then is kept before this returns.
+pub(super) async fn sits<L>(keeps: &impl Keeps, line: L)
+where
+    L: AsyncFnOnce(mpsc::Sender<Happens>, mpsc::Receiver<Says>) -> Result<()>,
+{
     let (to_us, mut happens) = mpsc::channel(ROOM);
     let (says, to_them) = mpsc::channel(ROOM);
     let (events, for_desk) = mpsc::channel(ROOM);
@@ -92,16 +101,43 @@ async fn sits(client: &Client, options: &games::Options, keeps: &impl Keeps) {
             }
         }
     };
-    tokio::select! {
-        ended = games::run(client, options, to_us, to_them) => {
-            if let Err(e) = ended {
-                tracing::warn!(error = %e, "chess has no line to its tables");
+    let mut plays = std::pin::pin!(play(keeps, for_desk, from_desk, lets_go));
+    let ended = tokio::select! {
+        ended = line(to_us, to_them) => ended,
+        () = &mut plays => return,
+        () = hears => Ok(()),
+        () = tells => Ok(()),
+    };
+    let ends = async {
+        if let Err(e) = ended {
+            tracing::warn!(error = %e, "chess has no line to its tables");
+            // The games are the other's to keep now.
+            if let Error::Replaced = e {
+                let _ = events.send(Event::Away).await;
             }
         }
-        () = play(keeps, for_desk, from_desk, lets_go) => {}
-        () = hears => {}
-        () = tells => {}
+        drop(events);
+    };
+    // Nobody hears it any more.
+    let nowhere = async { while words.recv().await.is_some() {} };
+    let all = async { tokio::join!(plays, ends, nowhere) };
+    if timeout(TO_END, all).await.is_err() {
+        tracing::warn!("chess stopped before all was kept");
     }
+}
+
+/// Where a game's tables are, as the desk calls it: everywhere in the community. Two games of
+/// one name don't exist, whatever its case.
+fn everywhere(game: &GameLabel) -> ChannelId {
+    // FNV-1a. It has to be the same after a restart.
+    let sign = |sum: u128, byte: u8| {
+        (sum ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+    };
+    let name = game.as_str().to_lowercase();
+    let sum = name
+        .bytes()
+        .fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d, sign);
+    ChannelId::from_uuid(uuid::Uuid::from_u128(sum))
 }
 
 /// What the desk is told of it.
@@ -113,25 +149,16 @@ pub(super) fn events_of(what: Happens) -> Vec<Event> {
         }
         Happens::Away => vec![Event::Away],
         Happens::Here(table) => vec![here(table)],
-        Happens::Gone(table) => vec![Event::Here {
+        Happens::Gone(table) => vec![Event::Gone {
             table: desks(table),
-            channel: EVERYWHERE,
-            people: Vec::new(),
         }],
         Happens::Said { table, seat, m } => {
             let table = desks(table);
             vec![Event::Said { table, seat, m }]
         }
-        // By their own choice, so it counts as leaving a game that goes on.
-        Happens::Forget(player) => {
-            let player = PlayerId::numbered(player);
-            let left = Event::Left {
-                channel: EVERYWHERE,
-                player: player.clone(),
-                own_choice: true,
-            };
-            vec![left, Event::Forgotten { player }]
-        }
+        Happens::Forget(player) => vec![Event::Forgotten {
+            player: PlayerId::numbered(player),
+        }],
     }
 }
 
@@ -147,7 +174,7 @@ fn here(table: AtTable) -> Event {
     };
     Event::Here {
         table: id,
-        channel: EVERYWHERE,
+        channel: everywhere(&table.game),
         people: table.people.into_iter().map(someone).collect(),
     }
 }

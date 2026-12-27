@@ -444,6 +444,45 @@ async fn it_waits_for_its_storage_and_writes_over_nothing_it_couldnt_read() {
     assert!(some(&runs.hears(60 * SECOND).await, "\"game\""));
 }
 
+/// Yes and no again and again, beside a game: the writes are enough for all of it.
+#[tokio::test(start_paused = true)]
+async fn whoever_is_forgotten_again_and_again_takes_the_writes_from_nobody() {
+    let keeps = Fake::new();
+    let theirs = (0..100).map(|n| (format!("ada{n}"), json!("q@20809")));
+    let theirs = theirs.collect::<serde_json::Map<_, _>>().into();
+    keeps.state().kept.insert(settings_key(0), theirs);
+    let mut runs = Runs::new(keeps, ChannelId::new()).await;
+    let others = GameTableId::new();
+    runs.sit(others, ["bo", "cy"]).await;
+    runs.move_at(others, "e4", 0).await;
+    runs.move_at(others, "e5", 1).await;
+    let table = GameTableId::new();
+    for n in 0..100 {
+        let name = format!("ada{n}");
+        runs.sit(table, [&name, "dee"]).await;
+        let m = json!({"settings": {"goals": false}}).to_string();
+        let said = Event::Said { table, seat: 1, m };
+        runs.events.send(said).await.unwrap();
+        runs.hears(SECOND).await;
+        let player = PlayerId::try_from(name).unwrap();
+        runs.events.send(Event::Forgotten { player }).await.unwrap();
+        runs.hears(2 * SECOND).await;
+    }
+    runs.hears(15 * SECOND).await;
+    assert_eq!(runs.keeps.state().not_stored, 0);
+    let mut let_go = 0;
+    while runs.forgotten.try_recv().is_ok() {
+        let_go += 1;
+    }
+    assert_eq!(let_go, 100);
+    let kept = serde_json::to_string(&runs.keeps.state().kept).unwrap();
+    // A name is "Guest 1" at the real tables.
+    assert!(
+        !kept.replace(r#""name":"ada"#, "").contains("ada"),
+        "{kept}"
+    );
+}
+
 /// They're let go when nothing names them any more, a game that just ended neither.
 #[tokio::test(start_paused = true)]
 async fn whoever_is_forgotten_is_let_go_once_nothing_names_them() {

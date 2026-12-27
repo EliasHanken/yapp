@@ -952,6 +952,28 @@ fn whoever_pressed_play_isnt_asked_again() {
     }
 }
 
+/// The server says first that Ada is forgotten, and only then who still sits there.
+#[test]
+fn whoever_is_forgotten_gets_no_new_game_under_the_old_number() {
+    let mut room = Room::two();
+    room.all("e4 e5");
+    room.sit(&[ADA, BO, CLEO]);
+    room.happens(Event::Forgotten { player: id("Ada") });
+    assert_eq!(room.last(BO)["game"]["over"], json!(true));
+    let live = serde_json::to_value(room.keep()).unwrap();
+    assert!(!live.to_string().contains("player-Ada"), "{live}");
+    assert_eq!(room.last(CLEO), "waiting");
+    assert!(!room.desk.has(&id("Ada")));
+    // Not even if the server were to name her once more, and it's said only once.
+    room.happens(Event::Forgotten { player: id("Ada") });
+    room.sit(&[ADA, BO, CLEO]);
+    assert!(!room.desk.has(&id("Ada")));
+    assert_eq!(room.desk.forgets, [id("Ada")]);
+    // A guest now, she plays with Cleo; Bo still looks at how it ended.
+    room.sit(&[BO, CLEO, (4, "guest")]);
+    assert_eq!(room.last((4, ""))["game"]["ply"], 0);
+}
+
 /// All of them, each one other than at first.
 fn others() -> Value {
     json!({
@@ -986,7 +1008,10 @@ fn settings_are_each_players_own_and_kept() {
     room.says(ADA, json!({"settings": {"queen": false}}));
     room.happens(Event::Forgotten { player: id("Ada") });
     room.settings.clear();
+    // Until it's told who sits there now, that's nobody.
     room.says(ADA, json!("hi"));
+    assert_eq!(room.settings, []);
+    room.sit(&[(1, "guest"), BO]);
     assert_eq!(room.settings, [(1, json!(null))]);
     let kept = room.desk.people.next().unwrap();
     assert_eq!(serde_json::to_value(kept).unwrap(), json!([0, {}]));
