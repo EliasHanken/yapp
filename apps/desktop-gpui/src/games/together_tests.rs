@@ -69,6 +69,7 @@ impl Evening<'_> {
                 kind: game.kind,
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
+            table: None,
         }
     }
 

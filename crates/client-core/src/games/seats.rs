@@ -540,6 +540,7 @@ async fn step(sh: &Shared) {
             let req = TakeGameSeatRequest {
                 channel_id: place.channel,
                 game_id: place.game,
+                table: None,
             };
             let answer = sh.api.ask_json(Method::PUT, SEAT, &req).await;
             let answer = answer.map(|r: GameSeatResponse| r.seat);

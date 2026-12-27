@@ -175,6 +175,11 @@ pub struct Config {
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
+    /// Connections to games' tables an account may open, over a window: each one tells
+    /// everybody at the table who is there.
+    pub game_tables_per_user: (usize, Duration),
+    /// Games' tables with more than one person, on the whole server.
+    pub most_game_tables: usize,
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -311,6 +316,8 @@ impl Default for Config {
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
             game_seats_per_user: (20, Duration::from_secs(60)),
+            game_tables_per_user: (20, Duration::from_secs(60)),
+            most_game_tables: crate::games::tables::MOST_TABLES,
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -388,6 +395,7 @@ pub struct AppState {
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub game_seat_limiter: Arc<LoginLimiter>,
+    pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -435,6 +443,9 @@ pub struct AppState {
     /// Gateway connections of each address not signed in yet
     /// ([`Config::gateways_waiting_per_address`]).
     pub gateway_waiting: Arc<Places<ClientKey>>,
+    /// Games' tables, and each account's connections to them.
+    pub tables: Arc<crate::games::tables::Tables>,
+    pub table_places: Arc<Places<yapp_domain::UserId>>,
     /// Who was last announced typing where (`typing.v1`).
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
@@ -476,6 +487,8 @@ impl AppState {
             hub: Arc::new(Hub::new(config.gateway_queue)),
             gateway_places: Places::new(config.gateways_per_account),
             gateway_waiting: Places::new(config.gateways_waiting_per_address),
+            tables: crate::games::tables::Tables::new(config.most_game_tables),
+            table_places: Places::new(crate::games::table_line::MOST_AN_ACCOUNT),
             login_limiter: Arc::new(LoginLimiter::new(
                 config.login_attempts.0,
                 config.login_attempts.1,
@@ -561,6 +574,10 @@ impl AppState {
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
+            )),
+            table_limiter: Arc::new(LoginLimiter::new(
+                config.game_tables_per_user.0,
+                config.game_tables_per_user.1,
             )),
             game_seat_limiter: Arc::new(LoginLimiter::new(
                 config.game_seats_per_user.0,
@@ -976,6 +993,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/games/seat",
             put(crate::games::http::sit).delete(crate::games::http::get_up),
         )
+        .route("/v1/games/table", get(crate::games::table_line::upgrade))
         .route("/v1/workspaces/{id}/games", put(crate::games::http::switch))
         .route(
             "/v1/games/{id}/packages/{digest}",

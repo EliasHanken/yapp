@@ -286,7 +286,8 @@ impl Allowance {
         Allowance::of(room, (words, words * ROUND_IT as f64))
     }
 
-    fn of(room: Duration, a_second: (f64, f64)) -> Allowance {
+    /// So many messages and bytes a second, for anything else.
+    pub fn of(room: Duration, a_second: (f64, f64)) -> Allowance {
         let room = room.as_secs_f64();
         Allowance {
             room,
@@ -299,6 +300,12 @@ impl Allowance {
 
     /// Whether one more of `bytes` may pass at `now`. One that may not takes nothing.
     pub fn take(&mut self, bytes: usize, now: Instant) -> bool {
+        self.wait_for(bytes, now).is_none()
+    }
+
+    /// As [`Self::take`], for whoever can wait: how long until this one may pass. `None`: it
+    /// just did.
+    pub fn wait_for(&mut self, bytes: usize, now: Instant) -> Option<Duration> {
         let since = self
             .at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
@@ -307,12 +314,19 @@ impl Allowance {
         let gathered = |had: f64, a_second: f64| (had + since * a_second).min(self.room * a_second);
         self.messages = gathered(self.messages, self.a_second.0);
         self.bytes = gathered(self.bytes, self.a_second.1);
-        let may = self.messages >= 1.0 && self.bytes >= bytes;
-        if may {
+        if self.messages >= 1.0 && self.bytes >= bytes {
             self.messages -= 1.0;
             self.bytes -= bytes;
+            return None;
         }
-        may
+        // Never for one that is larger than all the room there is: it waits for good, a little
+        // at a time.
+        let until = |has: f64, needs: f64, a_second: f64| ((needs - has) / a_second).max(0.0);
+        let messages = until(self.messages, 1.0, self.a_second.0);
+        let bytes = until(self.bytes, bytes, self.a_second.1);
+        Some(Duration::from_secs_f64(
+            messages.max(bytes).clamp(0.001, 1.0),
+        ))
     }
 }
 
@@ -603,6 +617,27 @@ mod tests {
         assert!(allowance.take(10, start));
         assert!(!allowance.take(LONGEST_SAY, start + Duration::from_millis(100)));
         assert!(allowance.take(LONGEST_SAY, start + Duration::from_millis(600)));
+    }
+
+    #[test]
+    fn whoever_can_wait_is_told_how_long() {
+        let start = Instant::now();
+        let mut allowance = Allowance::of(Duration::from_secs(1), (10.0, 1000.0));
+        for _ in 0..10 {
+            assert_eq!(allowance.wait_for(10, start), None);
+        }
+        // The next message in a tenth of a second, and not a moment earlier.
+        let wait = allowance.wait_for(10, start).unwrap();
+        assert!((99..=101).contains(&wait.as_millis()), "{wait:?}");
+        let early = start + wait - Duration::from_millis(5);
+        assert!(allowance.wait_for(10, early).is_some());
+        assert_eq!(allowance.wait_for(10, start + wait * 2), None);
+        // Bytes the same: 800 more than there are.
+        let later = start + Duration::from_secs(10);
+        assert_eq!(allowance.wait_for(1000, later), None);
+        let wait = allowance.wait_for(800, later).unwrap();
+        assert!((799..=801).contains(&wait.as_millis()), "{wait:?}");
+        assert_eq!(allowance.wait_for(800, later + wait * 2), None);
     }
 
     #[test]

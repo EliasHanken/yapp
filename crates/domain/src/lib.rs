@@ -64,7 +64,7 @@ pub use game::{
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
-    DeliveryId, FriendRequestId, GameId, HeldMessageId, IdParseError, InstallationId,
+    DeliveryId, FriendRequestId, GameId, GameTableId, HeldMessageId, IdParseError, InstallationId,
     InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId,
     RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
     StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,

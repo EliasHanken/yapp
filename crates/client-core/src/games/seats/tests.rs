@@ -34,6 +34,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
             kind: GameKind::Web,
         },
         since: at(second),
+        table: None,
     }
 }
 
