@@ -19,6 +19,7 @@ use crate::call_controls::shell_tests::{focused, in_call, to_the_bar};
 use crate::camera_view::shell_tests::OneCamera;
 use crate::lifecycle::PutAway;
 use crate::palette::Command;
+use crate::share::ShareAction;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, not_for_you, person};
 
@@ -615,4 +616,125 @@ fn your_screen_and_a_sound_have_one_line_and_a_stop_each(cx: &mut TestAppContext
     assert_eq!(s.catch_up(), OnlySound::Stopped(ShareStop::You));
     let share = s.o.shell(|s, _, _| s.client.screen_share());
     assert_eq!(share, ScreenShare::On(ShareTarget::Window(7)));
+}
+
+impl Sharer<'_> {
+    /// The app's own share picker, on its tab for only sound, by keyboard alone.
+    fn open_as_a_tab(&mut self) {
+        self.o.shell(|s, window, cx| {
+            s.press_share(ShareAction::OurPicker, window, cx);
+        });
+        self.o.run_jobs();
+        self.o.tab_to("What to share");
+        self.o.cx.simulate_keystrokes("end");
+        self.o.run_jobs();
+    }
+
+    fn tabs(&mut self) -> Vec<(String, bool)> {
+        let tree = self.tree();
+        let tabs = tree.with_role("Tab").into_iter();
+        tabs.map(|tab| (tab.label.clone().unwrap(), tab.selected == Some(true)))
+            .collect()
+    }
+}
+
+#[gpui::test]
+fn the_share_picker_has_only_sound_as_a_tab_and_looks_once_you_go_to_it(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Films", "Player"]);
+    s.o.shell(|s, window, cx| s.press_share(ShareAction::OurPicker, window, cx));
+    s.o.run_jobs();
+    let tab = |name: &str, chosen| (name.to_owned(), chosen);
+    let at_first = [
+        tab("Screens", true),
+        tab("Windows", false),
+        tab("Only sound", false),
+    ];
+    assert_eq!(s.tabs(), at_first);
+    // What came since is there: nothing was looked for before.
+    s.playing.lock().unwrap().push("Album");
+    s.o.tab_to("What to share");
+    s.o.cx.simulate_keystrokes("end");
+    s.o.run_jobs();
+    assert_eq!(s.tabs()[2], tab("Only sound", true));
+    assert_eq!(s.listed().0, ["Films", "Player", "Album"]);
+    assert!(s.says("goes to lounge, from all its windows and tabs"));
+    let along = s.says("Programs it starts are heard too.");
+    assert_eq!(along, cfg!(target_os = "windows"));
+    assert!(s.tree().has("Dialog", "Share only sound"));
+
+    // Arrows and Enter as in the dialog of its own, and the pick stays while you look elsewhere.
+    s.o.cx.simulate_keystrokes("down");
+    assert_eq!(s.listed().1.as_deref(), Some("Player"));
+    s.o.cx.simulate_keystrokes("shift-tab home");
+    assert_eq!(s.tabs(), at_first);
+    s.o.cx.simulate_keystrokes("end down");
+    assert_eq!(s.listed().1.as_deref(), Some("Album"));
+    s.o.cx.simulate_keystrokes("up");
+    s.o.press("enter");
+    assert!(!s.o.shell(|s, _, _| s.modal_is(ModalKind::SharePicker)));
+    let shared = s.catch_up();
+    assert_eq!(
+        shared.of().and_then(|of| of.name.as_deref()),
+        Some("Player")
+    );
+}
+
+#[gpui::test]
+fn the_tabs_buttons_share_or_close_it(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Films", "Player"]);
+    s.open_as_a_tab();
+    s.o.tab_to("Cancel");
+    s.o.press("enter");
+    assert!(!s.o.shell(|s, _, _| s.modal_is(ModalKind::SharePicker)));
+    assert_eq!(s.catch_up(), OnlySound::Off);
+    s.open_as_a_tab();
+    s.clicks("program-sound-1", 1);
+    s.clicks("sound-picker-share", 1);
+    let shared = s.catch_up();
+    assert_eq!(
+        shared.of().and_then(|of| of.name.as_deref()),
+        Some("Player")
+    );
+}
+
+#[gpui::test]
+fn the_tab_goes_to_the_call_you_read_and_to_no_other(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    s.open_as_a_tab();
+    s.moved(true);
+    assert!(!s.o.shell(|s, _, _| s.modal_is(ModalKind::SharePicker)));
+    assert_eq!(s.catch_up(), OnlySound::Off);
+    s.open_as_a_tab();
+    s.moved(false);
+    s.o.press("enter");
+    assert_eq!(s.catch_up(), OnlySound::Off);
+}
+
+#[gpui::test]
+fn without_the_right_to_speak_the_share_picker_has_no_tab_for_only_sound(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    s.o.shell(|s, window, cx| {
+        let (home, lounge) = (s.workspaces[0].id, s.channel.expect("the lounge"));
+        (s.client).pretend_access(home, lounge, not_for_you(ChannelUse::Speak));
+        s.press_share(ShareAction::OurPicker, window, cx);
+    });
+    s.o.run_jobs();
+    let tabs: Vec<_> = s.tabs().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(tabs, ["Screens", "Windows"]);
+}
+
+/// Every tab whole, and the buttons to press, in the smallest window there can be.
+#[gpui::test]
+fn the_tabs_and_the_buttons_are_in_the_narrowest_window(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Films", "Player"]);
+    let window = size(px(crate::NARROWEST_WINDOW), px(400.0));
+    s.o.cx.simulate_resize(window);
+    s.open_as_a_tab();
+    for what in ["share-tab-0", "share-tab-2", "program-sound-1"] {
+        let at = s.o.cx.debug_bounds(what).expect(what);
+        assert!(
+            at.left() >= px(0.0) && at.right() <= window.width,
+            "{what}: {at:?}"
+        );
+    }
 }

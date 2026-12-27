@@ -2,6 +2,9 @@
 //! picked. They're looked for as this opens and each time you ask again, never else, and the
 //! list stays on this computer. You read who will hear it and what name they see before
 //! anything is sent. Arrow keys move the pick, Enter shares, Escape closes.
+//!
+//! It's a dialog of its own, or the tab "Only sound" in the app's own share picker
+//! (`share_picker.rs`), which has the keys then and hands them on.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -22,7 +25,7 @@ use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
 use crate::watchers::{Doing, Watchers, name_of};
 
-const TITLE: &str = "Share only sound";
+pub(crate) const TITLE: &str = "Share only sound";
 const NAMELESS: &str = "A program without a name";
 /// Said where the list is of what plays now.
 const NOT_HERE: &str = "Not here? Start playing in it, then look again.";
@@ -86,7 +89,9 @@ pub(crate) struct SoundPickerDialog {
     /// The programs: the one the keys are on is the pick.
     grid: Grid,
     scroll: ScrollHandle,
+    /// The dialog's: its own, or that of the one it's a tab of.
     focus: FocusHandle,
+    in_a_tab: bool,
     _load: Option<Task<()>>,
 }
 
@@ -95,6 +100,7 @@ impl SoundPickerDialog {
         rt: crate::job::Jobs,
         client: ClientHandle,
         room: (Option<ChannelId>, String),
+        within: Option<FocusHandle>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -110,7 +116,8 @@ impl SoundPickerDialog {
             clicks_are_ours: false,
             grid: Grid::new(scroll.clone(), cx),
             scroll,
-            focus: cx.focus_handle(),
+            in_a_tab: within.is_some(),
+            focus: within.unwrap_or_else(|| cx.focus_handle()),
             _load: None,
         };
         dialog.look(cx);
@@ -183,7 +190,12 @@ impl SoundPickerDialog {
 
     /// Keys with nothing pressed first: the arrows go into the list, Enter shares the pick.
     /// On a button Enter is that button's.
-    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn key_down(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let on_the_list = self.focus.is_focused(window) || self.grid.has_keys(window);
         match e.keystroke.key.as_str() {
             // Not one still held from what opened this.
@@ -449,34 +461,43 @@ impl Render for SoundPickerDialog {
             ),
             false => buttons.child(close("sound-picker-done", "Close")),
         };
-        form::trap_focus(div().id("sound-picker"), &self.focus)
-            .role(Role::Dialog)
+        let picker = div().id("sound-picker");
+        let picker = match self.in_a_tab {
+            true => picker.role(Role::TabPanel),
+            false => form::trap_focus(picker, &self.focus)
+                .role(Role::Dialog)
+                .on_key_down(cx.listener(Self::key_down))
+                .w(px(420.0))
+                .p(Theme::space(5))
+                .rounded(px(t.radius.md))
+                .border_1()
+                .border_color(c.line)
+                .bg(c.bg)
+                .text_color(c.text)
+                .text_size(px(t.size.small)),
+        };
+        let header = match self.in_a_tab {
+            true => div().text_color(c.muted).children(about.clone()),
+            false => form::dialog_header(
+                TITLE,
+                about.clone().map(Into::into),
+                icon_button("sound-picker-close", Icon::Close, "Close (Esc)", &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SoundPickerEvent::Dismiss))),
+                &t,
+            ),
+        };
+        picker
             .aria_label(TITLE)
-            .when_some(about.clone(), |d, about| {
+            .when_some(about, |d, about| {
                 let never = if cfg!(target_os = "macos") { NEVER } else { "" };
                 let says = format!("{about} {NOT_HERE} {never}");
                 d.aria_description(SharedString::from(says.trim_end().to_owned()))
             })
             .capture_any_mouse_down(cx.listener(Self::pressed))
-            .on_key_down(cx.listener(Self::key_down))
-            .w(px(420.0))
-            .p(Theme::space(5))
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                TITLE,
-                about.map(Into::into),
-                icon_button("sound-picker-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SoundPickerEvent::Dismiss))),
-                &t,
-            ))
+            .child(header)
             .children(status)
             .children(list)
             .children(before)

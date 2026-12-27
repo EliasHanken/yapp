@@ -12,11 +12,12 @@ use yapp_domain::{ChannelId, ChannelUse};
 
 use crate::call_refusals::NO_SHARE;
 use crate::ended_unseen::{EndedUnseen, Shown};
+use crate::share_picker::SharePickerDialog;
 use crate::shell::{ModalKind, Shell};
 
 mod picker;
 
-use picker::{SoundPickerDialog, SoundPickerEvent};
+pub(crate) use picker::{SoundPickerDialog, SoundPickerEvent, TITLE};
 
 /// What it's called where it's offered.
 pub(crate) const LABEL: &str = "Share only sound…";
@@ -194,11 +195,10 @@ impl Shell {
         if self.modal_is(ModalKind::SoundPicker) {
             return self.close_modal(window, cx);
         }
-        let call = self.client.voice_here();
-        let name = call.map(|call| self.call_name(call));
-        let room = (call, name.unwrap_or_else(|| "your call".to_owned()));
+        let room = self.call_to_share_into();
+        let call = room.0;
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| SoundPickerDialog::new(rt, client, room, theme, cx));
+        let dialog = cx.new(|cx| SoundPickerDialog::new(rt, client, room, None, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
@@ -212,9 +212,19 @@ impl Shell {
         self.open_modal(ModalKind::SoundPicker, dialog, sub, window, cx);
     }
 
+    /// Your call, and what it's called.
+    pub(crate) fn call_to_share_into(&self) -> (Option<ChannelId>, String) {
+        let call = self.client.voice_here();
+        let name = call.map(|call| self.call_name(call));
+        (call, name.unwrap_or_else(|| "your call".to_owned()))
+    }
+
     /// Your call may have ended, or be another one: the list goes, as it names that call.
     pub(crate) fn sound_picker_follows_call(&mut self, cx: &mut Context<Self>) {
         if let Some(dialog) = self.modal_view::<SoundPickerDialog>(ModalKind::SoundPicker) {
+            dialog.update(cx, |dialog, cx| dialog.follow_call(cx));
+        }
+        if let Some(dialog) = self.modal_view::<SharePickerDialog>(ModalKind::SharePicker) {
             dialog.update(cx, |dialog, cx| dialog.follow_call(cx));
         }
     }
@@ -222,7 +232,12 @@ impl Shell {
     /// Share the sound of `program` into the call in `room`, and no other. How it goes arrives as
     /// [`yapp_client_core::ClientEvent::ShareChanged`]; only a refusal before it began is said
     /// here.
-    fn share_sound_of(&mut self, program: ProgramSound, room: ChannelId, cx: &mut Context<Self>) {
+    pub(crate) fn share_sound_of(
+        &mut self,
+        program: ProgramSound,
+        room: ChannelId,
+        cx: &mut Context<Self>,
+    ) {
         self.your_sound.note = None;
         let job = (self.rt).spawn(self.client.share_only_sound(program.clone(), room));
         cx.spawn(async move |this, cx| {

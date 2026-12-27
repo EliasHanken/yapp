@@ -170,15 +170,24 @@ impl Shell {
         if self.modal_is(ModalKind::SharePicker) {
             return self.close_modal(window, cx);
         }
+        let room = self.call_to_share_into();
+        let call = room.0;
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| SharePickerDialog::new(rt, client, theme, cx));
+        let dialog = cx.new(|cx| SharePickerDialog::new(rt, client, room, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
-            |this, _, event: &SharePickerEvent, window, cx| {
+            move |this, _, event: &SharePickerEvent, window, cx| {
                 this.close_modal(window, cx);
-                if let SharePickerEvent::Picked { source, with_sound } = event {
-                    this.start_share(source.target, Some(source.title.clone()), *with_sound, cx);
+                match (event, call) {
+                    (SharePickerEvent::Picked { source, with_sound }, _) => {
+                        let title = Some(source.title.clone());
+                        this.start_share(source.target, title, *with_sound, cx);
+                    }
+                    (SharePickerEvent::OnlySound(program), Some(call)) => {
+                        this.share_sound_of(program.clone(), call, cx);
+                    }
+                    (SharePickerEvent::OnlySound(_), None) | (SharePickerEvent::Dismiss, _) => {}
                 }
             },
         );
