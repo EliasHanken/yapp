@@ -57,8 +57,9 @@ pub struct Added {
     pub files: usize,
     pub size: usize,
     pub digest: String,
-    /// The app whose program serves it, and who registered that here.
-    pub program: Option<(String, String)>,
+    /// The app whose program serves it, and who registered that here. Nobody did if it's one of
+    /// YAPP's own, which come with the server.
+    pub program: Option<(String, Option<String>)>,
     /// Files that stayed out of the package.
     pub left_out: Vec<String>,
 }
@@ -116,15 +117,20 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
 
 /// The app registered here as `id`, to name with who registered it: whoever approves the game
 /// approves that this app's program hears what people do in it.
-async fn app_of(pool: &PgPool, id: &str) -> anyhow::Result<(Uuid, (String, String))> {
-    let app: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT a.id, u.username FROM apps a JOIN users u ON u.id = a.developer_id \
+async fn app_of(pool: &PgPool, id: &str) -> anyhow::Result<(Uuid, (String, Option<String>))> {
+    let app: Option<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT a.id, u.username FROM apps a LEFT JOIN users u ON u.id = a.developer_id \
          WHERE a.manifest_id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
     .await?;
     let (app, developer) = app.with_context(|| {
+        if id.starts_with(yapp_protocol::official::ID_PREFIX) {
+            return format!(
+                "no app {id:?} here: this server doesn't run the bots that come with it"
+            );
+        }
         format!("no app {id:?} here: its developer has to register it on this server first")
     })?;
     Ok((app, (id.to_owned(), developer)))
@@ -169,6 +175,23 @@ async fn record(
         );
     }
     let id = before.as_ref().map_or_else(Uuid::now_v7, |(id, ..)| *id);
+    // Its people would trust the other page as they do ours.
+    if let Some(official) =
+        (note.app.as_deref()).filter(|app| app.starts_with(yapp_protocol::official::ID_PREFIX))
+    {
+        let other: Option<String> =
+            sqlx::query_scalar("SELECT name FROM games WHERE app_id = $1 AND id <> $2")
+                .bind(app)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(other) = other {
+            anyhow::bail!(
+                "{official} comes with this server and already runs {other}, and it runs only one \
+                 game: remove {other} first, or take `app` out of this one's {NOTE}"
+            );
+        }
+    }
     sqlx::query(
         "INSERT INTO games \
              (id, name, maker, version, licence, kind, by_keyboard, package, size, digest, \
@@ -230,11 +253,18 @@ pub fn describe_added(added: &Added) -> String {
         let _ = writeln!(text, "instead of {version}; what people had saved stays");
     }
     if let Some((app, developer)) = &added.program {
-        let _ = writeln!(
-            text,
-            "its program is the app {app}, registered by {developer}. It runs on the computer of \
+        let _ = match developer {
+            None => writeln!(
+                text,
+                "its program is the app {app}, which comes with this server. It runs beside it, \
+                 and hears what people do in this game in a community that added it"
+            ),
+            Some(developer) => writeln!(
+                text,
+                "its program is the app {app}, registered by {developer}. It runs on the computer of \
              whoever adds that app to a community, and hears what people there do in this game"
-        );
+            ),
+        };
     }
     for file in &added.left_out {
         let _ = writeln!(text, "left out: {}", file.escape_debug());
