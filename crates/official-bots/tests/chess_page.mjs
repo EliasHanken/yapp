@@ -164,6 +164,12 @@ const tests = {
       it.state.hear("there");
       assert.deepEqual(it.state.news, [], "once");
     }
+    // Its bot wasn't there yet as the page came, and nobody was told.
+    const early = page();
+    early.state.hear("waiting");
+    early.state.program(false);
+    early.state.hear("waiting");
+    assert.deepEqual(early.state.news, []);
   },
   "the clock of whoever moves goes by itself, and stands while the bot is silent"() {
     const it = page();
