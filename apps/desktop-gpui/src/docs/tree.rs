@@ -108,18 +108,18 @@ pub(super) fn inside(docs: &[DocSummaryDto], doc: DocId) -> Vec<&DocSummaryDto> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use time::OffsetDateTime;
     use uuid::Uuid;
     use yapp_domain::{DocKind, WorkspaceId};
 
     use super::*;
 
-    fn id(n: u128) -> DocId {
+    pub(crate) fn id(n: u128) -> DocId {
         DocId::from_uuid(Uuid::from_u128(n))
     }
 
-    fn doc(n: u128, parent: Option<u128>) -> DocSummaryDto {
+    pub(crate) fn doc(n: u128, parent: Option<u128>) -> DocSummaryDto {
         DocSummaryDto {
             id: id(n),
             workspace_id: WorkspaceId::from_uuid(Uuid::nil()),

@@ -6,6 +6,7 @@ use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::editor::Subject;
+use super::super::moving::{self, Target};
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder};
@@ -19,6 +20,8 @@ pub(super) enum DocAction {
     NewPage,
     NewFolder,
     Rename,
+    /// Asks where to.
+    Move,
     /// With what's in it (asks first).
     Delete,
 }
@@ -163,6 +166,9 @@ impl DocsPage {
                 .separator();
         }
         menu = menu.item(MenuItem::new(Rename, "Rename").icon(Icon::Edit));
+        if take_out && self.client.server_has_doc_trees() {
+            menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
+        }
         if take_out {
             let delete = MenuItem::new(Delete, "Delete").icon(Icon::Delete).danger();
             menu = menu.separator().item(delete);
@@ -188,10 +194,43 @@ impl DocsPage {
                 DocAction::NewPage => self.write(Subject::New(inside), window, cx),
                 DocAction::NewFolder => cx.emit(DocsAsk::Name(Naming::Folder(inside))),
                 DocAction::Rename => cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc)))),
+                DocAction::Move => self.ask_where_to(doc, cx),
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
             }
         }
         cx.notify();
+    }
+
+    fn ask_where_to(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        let Some(place) = self.place(doc.workspace_id) else {
+            return;
+        };
+        let may_change = |to: Option<&DocSummaryDto>| match to {
+            Some(to) => self.may_change(to),
+            None => place.may_write(),
+        };
+        let targets = moving::targets(place.docs(), &doc, &place.name, may_change);
+        cx.emit(DocsAsk::Move(Box::new(doc), targets));
+    }
+
+    /// Put `doc` where someone chose, with what's in it.
+    pub(crate) fn move_to(&mut self, doc: &DocSummaryDto, to: &Target, cx: &mut Context<Self>) {
+        if self.asking.is_some() {
+            return;
+        }
+        let (client, id, into) = (self.client.clone(), doc.id, to.into);
+        let job = (self.rt).spawn(async move { client.move_doc(id, into).await });
+        let (workspace, name) = (doc.workspace_id, to.name.clone());
+        // Open all the way down to it, or it would seem gone.
+        let over = into.and_then(|to| self.find(to));
+        let over = over.map_or(Vec::new(), |to| self.way_to(to));
+        let way: Vec<DocId> = over.iter().map(|d| d.id).chain(into).collect();
+        self.carry_out(job, cx, move |this, (), cx| {
+            this.opened.extend(way);
+            this.cursor = Some(id);
+            this.reload(workspace, cx);
+            cx.emit(DocsAsk::Say(format!("Moved to {name}.").into()));
+        });
     }
 
     pub(super) fn ask_to_delete(&self, doc: &DocSummaryDto, cx: &mut Context<Self>) {

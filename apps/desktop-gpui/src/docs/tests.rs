@@ -9,7 +9,8 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelKind, DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
-    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
+    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
+    SaveDocRequest,
 };
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail};
 
@@ -143,6 +144,13 @@ impl Kept {
                     200,
                     versions.iter().find(|d| d.summary.version == n).unwrap(),
                 )
+            }
+            ("PUT", ["place"]) => {
+                let to: MoveDocRequest = serde_json::from_str(&asked.body).unwrap();
+                for version in &mut self.docs[at] {
+                    version.summary.parent = to.parent;
+                }
+                (204, String::new())
             }
             ("PUT", []) => {
                 let new: SaveDocRequest = serde_json::from_str(&asked.body).unwrap();
@@ -662,4 +670,23 @@ fn the_deepest_row_fits_the_narrowest_window(cx: &mut TestAppContext) {
     assert!(last.right() <= wide, "{last:?}");
     let more = f.o.cx.debug_bounds("doc-more-Level 6").expect("shown");
     assert!(more.right() <= last.right() && more.left() > last.left() + gpui::px(100.0));
+}
+
+#[gpui::test]
+fn a_page_is_moved_to_a_place_found_by_typing(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("shift-f10");
+    f.keys("down down down down enter");
+    assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
+    assert!(!f.has("ListItem", "The top of Gamers"), "it's there");
+    assert!(f.has("ListItem", "The first, in Raids › Bosses"));
+    f.types("raids bos");
+    f.keys("down enter");
+    f.sees("TreeItem", "The first. Ada, just now, 1 inside");
+    let kept = f.kept.lock().unwrap();
+    assert_eq!(
+        kept.docs[0][0].summary.parent,
+        Some(kept.docs[3][0].summary.id)
+    );
 }

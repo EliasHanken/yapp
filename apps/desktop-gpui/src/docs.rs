@@ -1,8 +1,8 @@
 //! Docs in the app (`docs.v1`, docs/plans/2026-12-27-docs.md): pages of Markdown that a
 //! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them as the tree
 //! they stand in ([`tree`]), shows one ([`reader`], from the blocks of [`markdown`]) with its
-//! history, and has the editor ([`editor`]). The shell opens links, names folders ([`naming`])
-//! and asks before something is lost.
+//! history, and has the editor ([`editor`]). The shell opens links, names folders ([`naming`]),
+//! asks where one goes ([`moving`]) and before something is lost.
 //!
 //! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
 //! the page aside with what's being written in it, until you're back.
@@ -11,6 +11,7 @@
 
 mod editor;
 mod markdown;
+mod moving;
 mod naming;
 mod page;
 mod reader;
@@ -28,6 +29,9 @@ use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
+pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
+#[cfg(test)]
+pub(crate) use self::moving::pretend_moving;
 #[cfg(test)]
 pub(crate) use self::naming::pretend_naming;
 pub(crate) use self::page::{
@@ -188,6 +192,9 @@ impl Shell {
                 self.ask(sure, window, cx);
             }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),
+            DocsAsk::Move(doc, targets) => {
+                self.move_doc((**doc).clone(), targets.clone(), page, window, cx)
+            }
             DocsAsk::Delete(doc, inside) => {
                 let place = self.workspaces.iter().find(|w| w.id == doc.workspace_id);
                 let place = place.map_or("the workspace", |w| &w.name);

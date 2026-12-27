@@ -46,6 +46,12 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
         ]
     );
 
+    alice.move_doc(page, None).await.unwrap();
+    let at = |docs: Vec<yapp_protocol::docs::DocSummaryDto>| docs[0].parent;
+    assert_eq!(at(bob.docs(ws).await.unwrap().docs), None);
+    alice.move_doc(page, Some(raids)).await.unwrap();
+    assert_eq!(at(bob.docs(ws).await.unwrap().docs), Some(raids));
+
     let refused = bob.new_doc(ws, Some(raids), "Mine", "").await;
     assert!(
         matches!(refused, Err(ClientError::Forbidden)),

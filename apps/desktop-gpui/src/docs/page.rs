@@ -23,6 +23,7 @@ use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use super::editor::{DocEditor, EditorEvent, Subject};
+use super::moving::Target;
 use super::naming::Naming;
 use super::reader::Reader;
 use crate::job::Answer;
@@ -53,6 +54,8 @@ pub(crate) enum DocsAsk {
     OpenLink(SharedString, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
     Delete(Box<DocSummaryDto>, usize),
+    /// Ask which of these it goes to, then [`DocsPage::move_to`].
+    Move(Box<DocSummaryDto>, Vec<Target>),
     /// Ask for a name, then [`DocsPage::named`].
     Name(Naming),
     /// Ask first, then [`DocsPage::stop_writing`].

@@ -22,6 +22,7 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Picker"],
     &["Form", "ConfirmDialog"],
     &["Form", "Forward"],
+    &["Form", "MoveDoc"],
     &["Form", "Search"],
     &["Form", "Paged"],
     &["Form", "SignIn"],

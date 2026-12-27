@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
-    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
+    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
+    SaveDocRequest,
 };
 use yapp_protocol::http::ErrorCode;
 
@@ -138,6 +139,14 @@ impl ClientHandle {
     pub async fn rename_doc(&self, doc: DocId, title: &str) -> Result<DocSaved, ClientError> {
         let now = self.doc(doc).await?;
         (self.save_doc(doc, now.summary.version, title, &now.text)).await
+    }
+
+    /// Put `doc`, with everything in it, into `to`, or to the top of its workspace.
+    pub async fn move_doc(&self, doc: DocId, to: Option<DocId>) -> Result<(), ClientError> {
+        let path = format!("/v1/docs/{doc}/place");
+        let to = MoveDocRequest { parent: to };
+        self.shared.api.send_json(Method::PUT, &path, &to).await?;
+        Ok(())
     }
 
     /// Delete `doc`, with its versions and everything in it, which whoever does this was told is
