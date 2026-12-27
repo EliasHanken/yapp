@@ -19,7 +19,7 @@ use yapp_app_manifest::Scope;
 use yapp_domain::{AppId, ProgramTableId, UserId};
 
 use super::players;
-use super::tables::{Program, ProgramOver};
+use super::tables::{Program, ProgramOver, Whose};
 use crate::app::AppState;
 use crate::apps::bot::{self, BotPrincipal};
 use crate::authz;
@@ -30,9 +30,26 @@ use crate::error::AppError;
 const FORGETS_AT_ONCE: usize = 100;
 
 /// Whether whoever runs the server named `app` as the program of any game.
-pub async fn has_a_game(pool: &PgPool, app: AppId) -> Result<bool, AppError> {
+async fn has_a_game(pool: &PgPool, app: AppId) -> Result<bool, AppError> {
     let named = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM games WHERE app_id = $1)");
     Ok(named.bind(app.as_uuid()).fetch_one(pool).await?)
+}
+
+/// Whose places the program of `bot`'s app takes. `None`: no game names it.
+pub async fn whose(pool: &PgPool, bot: &BotPrincipal) -> Result<Option<Whose>, AppError> {
+    let whose: Option<(bool, Uuid)> = sqlx::query_as(
+        "SELECT a.official, m.user_id FROM apps a \
+         JOIN memberships m ON m.workspace_id = $2 AND m.role = 'owner' \
+         WHERE a.id = $1 AND EXISTS (SELECT 1 FROM games g WHERE g.app_id = a.id) LIMIT 1",
+    )
+    .bind(bot.app.as_uuid())
+    .bind(bot.workspace.as_uuid())
+    .fetch_optional(pool)
+    .await?;
+    Ok(whose.map(|(official, owner)| Whose {
+        official,
+        owner: UserId::from_uuid(owner),
+    }))
 }
 
 /// Whether `program`, which has just connected, may be here at all. If not it goes, and whoever

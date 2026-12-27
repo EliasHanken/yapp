@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,9 +42,25 @@ const LEAVES_WAITING: usize = MOST_WAITS / 2;
 /// For how long it waits for one person whose line doesn't keep up. Then their connection is
 /// over: a program has one line for all its tables, and somebody could hold them all up.
 const WAITS_FOR_ONE: Duration = Duration::from_secs(10);
-/// How many connections there may be on the whole server, and of one app in one community: one
-/// is being replaced while the next comes. Each is looked at again every second.
-pub const MOST_PROGRAMS: usize = 50;
+/// How many connections programs may have, one of a kind.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub in_all: usize,
+    /// For all communities of one owner: nobody shuts out the others' games.
+    pub of_an_owner: usize,
+}
+
+/// Other people's programs. Each connection is looked at again every second.
+pub const OTHERS: Limits = Limits {
+    in_all: 50,
+    of_an_owner: 10,
+};
+/// YAPP's own, which the server runs itself: one for each community that added such a bot.
+pub const OURS: Limits = Limits {
+    in_all: 200,
+    of_an_owner: 20,
+};
+/// Of one app in one community: one is being replaced while the next comes.
 pub const MOST_OF_ONE: usize = 3;
 /// What may wait for a program whose line is slow, in bytes.
 pub const PROGRAM_WAITS: usize = 1024 * 1024;
@@ -56,6 +73,15 @@ const MAY_WAIT_FOR_ITS_TURN: usize = 256 * 1024;
 pub struct Served {
     pub app: AppId,
     pub workspace: WorkspaceId,
+}
+
+/// Whose places a program's connection takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Whose {
+    /// It's one of YAPP's own bots, which the server runs itself.
+    pub official: bool,
+    /// Who owns the community it's for.
+    pub owner: UserId,
 }
 
 /// Why a program's connection is over.
@@ -74,15 +100,32 @@ pub enum ProgramOver {
 /// The places there are for programs' connections.
 #[derive(Debug)]
 pub(super) struct ForPrograms {
-    in_all: Arc<Semaphore>,
+    others: OfAKind,
+    ours: OfAKind,
     of_one: Arc<Places<Served>>,
 }
 
 impl Default for ForPrograms {
     fn default() -> ForPrograms {
         ForPrograms {
-            in_all: Arc::new(Semaphore::new(MOST_PROGRAMS)),
+            others: OfAKind::with(OTHERS),
+            ours: OfAKind::with(OURS),
             of_one: Places::new(MOST_OF_ONE),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct OfAKind {
+    in_all: Arc<Semaphore>,
+    of_an_owner: Arc<Places<UserId>>,
+}
+
+impl OfAKind {
+    fn with(limits: Limits) -> OfAKind {
+        OfAKind {
+            in_all: Arc::new(Semaphore::new(limits.in_all)),
+            of_an_owner: Places::new(limits.of_an_owner),
         }
     }
 }
@@ -91,6 +134,7 @@ impl Default for ForPrograms {
 #[derive(Debug)]
 pub struct ProgramPlace {
     _in_all: OwnedSemaphorePermit,
+    _of_an_owner: Place<UserId>,
     _of_one: Place<Served>,
 }
 
@@ -119,6 +163,8 @@ pub struct Program {
     room: Arc<Semaphore>,
     /// The players it was told to forget, and hasn't said it did.
     forgets: Mutex<HashSet<GamePlayerId>>,
+    /// Somebody it's to forget is still at a table: it's told once they're gone.
+    forgets_later: AtomicBool,
     over: CancellationToken,
     why: OnceLock<ProgramOver>,
 }
@@ -188,11 +234,16 @@ pub(super) fn to_one_seat() -> Allowance {
 
 impl Tables {
     /// A place for one more connection of `served`'s program, if there's any.
-    pub fn place_for(&self, served: Served) -> Option<ProgramPlace> {
+    pub fn place_for(&self, served: Served, whose: Whose) -> Option<ProgramPlace> {
         let of_one = self.for_programs.of_one.take(served)?;
-        let in_all = self.for_programs.in_all.clone().try_acquire_owned().ok()?;
+        let kind = match whose.official {
+            true => &self.for_programs.ours,
+            false => &self.for_programs.others,
+        };
+        let of_an_owner = kind.of_an_owner.take(whose.owner)?;
         Some(ProgramPlace {
-            _in_all: in_all,
+            _in_all: kind.in_all.clone().try_acquire_owned().ok()?,
+            _of_an_owner: of_an_owner,
             _of_one: of_one,
         })
     }
@@ -230,6 +281,7 @@ impl Tables {
             )),
             room: Arc::new(Semaphore::new(MAY_WAIT_FOR_ITS_TURN)),
             forgets: Mutex::default(),
+            forgets_later: AtomicBool::new(false),
             over: CancellationToken::new(),
             why: OnceLock::new(),
         }))
@@ -357,12 +409,36 @@ impl Program {
     }
 
     /// Tell it to forget `players`, those it wasn't told of yet. No others are waited for.
+    ///
+    /// Whoever is still on their way out of a table comes later: it hears first that they left.
     pub fn is_to_forget(&self, players: Vec<GamePlayerId>) {
+        // Nobody comes or goes meanwhile.
+        let _held = lock(&self.tables.held);
+        let still_there = self.players();
+        let later = players.iter().any(|player| still_there.contains(player));
+        self.forgets_later.store(later, Ordering::Relaxed);
         lock(&self.forgets).retain(|player| players.contains(player));
         for player in players {
-            if lock(&self.forgets).insert(player) {
+            if !still_there.contains(&player) && lock(&self.forgets).insert(player) {
                 self.hears_later(line(&ProgramHears::Forget { player }));
             }
+        }
+    }
+
+    /// The players at its tables, as it last heard.
+    fn players(&self) -> HashSet<GamePlayerId> {
+        let at: Vec<_> = lock(&self.at).values().cloned().collect();
+        let mut players = HashSet::new();
+        for table in at {
+            players.extend(lock(&table.state).people.iter().filter_map(|p| p.player));
+        }
+        players
+    }
+
+    /// Somebody left one of its tables.
+    pub(super) fn somebody_left(&self) {
+        if self.forgets_later.load(Ordering::Relaxed) {
+            self.look_soon();
         }
     }
 
@@ -907,22 +983,71 @@ mod tests {
 
     #[test]
     fn there_are_so_many_places_for_programs() {
-        let tables = Tables::new(MOST_TABLES, ALL_SEND);
-        let served = || Served {
-            app: AppId::new(),
-            workspace: WorkspaceId::new(),
-        };
-        let one = served();
-        let mut places: Vec<_> = (0..MOST_OF_ONE)
-            .map(|_| tables.place_for(one).unwrap())
-            .collect();
-        assert!(tables.place_for(one).is_none(), "of one");
-        while places.len() < MOST_PROGRAMS {
-            places.push(tables.place_for(served()).unwrap());
+        for (official, limits) in [(false, OTHERS), (true, OURS)] {
+            let tables = Tables::new(MOST_TABLES, ALL_SEND);
+            let served = || Served {
+                app: AppId::new(),
+                workspace: WorkspaceId::new(),
+            };
+            let of = |owner| Whose { official, owner };
+            let (one, ada) = (served(), of(UserId::new()));
+            let mut places: Vec<_> = (0..MOST_OF_ONE)
+                .map(|_| tables.place_for(one, ada).unwrap())
+                .collect();
+            assert!(tables.place_for(one, ada).is_none(), "of one");
+            // However many communities somebody owns, there's room for those of others.
+            while places.len() < limits.of_an_owner {
+                places.push(tables.place_for(served(), ada).unwrap());
+            }
+            assert!(tables.place_for(served(), ada).is_none(), "of an owner");
+            while places.len() < limits.in_all {
+                places.push(tables.place_for(served(), of(UserId::new())).unwrap());
+            }
+            let another = of(UserId::new());
+            assert!(tables.place_for(served(), another).is_none(), "in all");
+            // YAPP's own and others' never take each other's.
+            let other_kind = Whose {
+                official: !official,
+                ..another
+            };
+            assert!(tables.place_for(served(), other_kind).is_some());
+            places.pop();
+            assert!(tables.place_for(served(), another).is_some());
         }
-        assert!(tables.place_for(served()).is_none(), "in all");
-        places.pop();
-        assert!(tables.place_for(served()).is_some());
+    }
+
+    /// Whoever took their yes back may still be on their way out. The program hears first that
+    /// they're gone, and then whom to forget: it never has a player at a table it has forgotten.
+    #[test]
+    fn it_hears_that_somebody_left_before_it_is_to_forget_them() {
+        let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let (table, [adas, other]) = (GameTableId::new(), [(); 2].map(|()| GamePlayerId::random()));
+        let mut who = who(1, UserId::new());
+        who.player = Some(adas);
+        let ada = comes_to(&night.tables, table, night.of.clone(), who);
+        let _bo = night.comes(table, 2);
+        night.serves_all();
+        night.program.tell_all_tables();
+        let hears = || {
+            let lines = night.program.take(usize::MAX);
+            lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(hears().iter().any(|line| line.contains(&adas.to_string())));
+
+        night.program.is_to_forget(vec![adas, other]);
+        assert_eq!(hears(), [format!(r#"{{"forget":{{"player":"{other}"}}}}"#)]);
+        assert!(!night.program.was_to_forget(adas));
+        drop(ada);
+        // It's looked at again at once, not only at the next second.
+        assert!(night.program.looks().now_or_never().is_some());
+        night.program.is_to_forget(vec![adas, other]);
+        let heard = hears();
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert!(heard[0].starts_with(r#"{"here""#) && !heard[0].contains(&adas.to_string()));
+        assert_eq!(heard[1], format!(r#"{{"forget":{{"player":"{adas}"}}}}"#));
     }
 
     /// One it's not asked for any more, after so long without an answer, makes room for others.

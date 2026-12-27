@@ -39,8 +39,8 @@ use crate::hub::TableSeat;
 mod program;
 
 pub use program::{
-    MOST_PROGRAMS, PROGRAM_SAYS, PROGRAM_SENDS, PROGRAM_WAITS, Program, ProgramHere, ProgramOver,
-    Served,
+    OTHERS, OURS, PROGRAM_SAYS, PROGRAM_SENDS, PROGRAM_WAITS, Program, ProgramHere, ProgramOver,
+    Served, Whose,
 };
 
 /// How many tables may have more than one person, on the whole server. One person alone says
@@ -446,6 +446,7 @@ impl Tables {
             if !state.remove(|p| p.id == id) {
                 return;
             }
+            let program = state.program.as_ref().map(|at| at.program.clone());
             if state.people.is_empty() {
                 state.closes();
                 held.tables.remove(&table);
@@ -455,6 +456,9 @@ impl Tables {
             // Of those who are alone with a program there may be more than new ones may become:
             // nobody's program goes because their friends did.
             held.traffic.changes(was, state.company());
+            if let Some(program) = program {
+                program.somebody_left();
+            }
             drop(state);
             there
         };

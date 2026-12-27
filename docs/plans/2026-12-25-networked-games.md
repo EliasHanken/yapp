@@ -224,7 +224,18 @@ A minute each, but for the hour, in which nobody was cut off and 6,001 chat line
 later than without a game.** The hour and what follows ran while others' builds kept the Mac busy, which slows everything in
 the container, so we took turns, four minutes each, twice. Nobody plays: 48 / 115 / 200 and 50 / 114 / 183 ms. Ten and their
 program: 43 / 117 / 521 and 34 / 91 / 460 ms. **The single slowest line of 401 took longer with a game, both times.** We don't
-know why, and on a quiet Mac it didn't. It's to be measured on the small server itself.
+know why, and on a quiet Mac it didn't. **So we measured again** the same day, with the limits as they are now and the Mac
+less busy: eight turns of four minutes, 401 chat lines in each.
+
+| Turn | A chat line is there: half / 95 % / 99 % / the slowest |
+|---|---|
+| Nobody plays | 7 / 13 / 19 / 43, 7 / 13 / 20 / 138, 8 / 22 / 57 / 154 and 7 / 14 / 62 / 285 ms |
+| **Ten and their program** | 8 / 14 / 20 / 45, 8 / 15 / 21 / 78, 7 / 11 / 15 / 17 and 6 / 9 / 11 / 13 ms |
+
+**A game made no line later, the slowest ones neither.** Whatever slowed single lines before was the Mac. With a game the
+server took 2.1 to 3.2 % of a core and up to 48 MB. **Twenty who play alone, each with the program,** a minute: 4.1 % and
+50 MB, chat 6 / 17 / 23 / 51 ms. Twenty tables of ten once more: 17.9 % and 103 MB, chat 12 / 25 / 53 / 56 ms. It's still
+to be measured on the small server itself.
 
 At 20 tables the program came to its own limit of 1 MB a second, so
 players heard it 8 times a second and not 15: at this pace one program has room for ten tables of ten. A program has to go
@@ -327,7 +338,7 @@ draws, how fast it computes and what fonts there are: no store has to do with th
 | A seat | 30 messages and 32 KB a second up, both kinds together. The window drops what's over; the server drops nothing, it reads that one connection more slowly |
 | A program to one seat / to all it serves | 256 KB a second, and no more at once / 1 MB a second, and 600 messages a second, whatever is in them (*added with #698*) |
 | A program and somebody whose line is slow (*added with #698*) | It fills at most 256 KB of the 512 KB that may wait for them. What's more waits at that table, and the other tables go on. After 10 s they're cut off and come in afresh, or one person could hold up all tables of a program |
-| Programs' connections (*added with #698*) | 50 on the server, 3 of one app in one community while they take turns. Each is looked at every second |
+| Programs' connections (*added with #698*) | Other people's: 50 on the server, 10 for all communities of one owner. YAPP's own bots have places of their own, as each has a connection for every community that added it: 200, and 20 for one owner. So nobody shuts out the games of others by themselves; several accounts together still can. 3 of one app in one community, while they take turns. Each is looked at every second, which costs the database a few small queries, also with nobody playing: what 200 of them cost isn't measured |
 | A program, beside that (*added with #698*) | What it says and hears counts in what the table and all tables send, and waits for its turn as one more player. 1 MB may wait for it, then its connection ends. 256 KB of what it said may wait for a turn, then nothing more is read from it. One connection for an app in a community: a later one takes its place |
 | A table | 16 people, watchers included |
 | Somebody alone with a program (*added with #698*) | 20 tables, counted apart: people who play alone never keep friends from playing. A table more than that has no program until there's room, and the page sees that it isn't there. When friends leave, whoever stays keeps the program |

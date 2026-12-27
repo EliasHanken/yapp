@@ -15,6 +15,7 @@ use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto, ProgramHears}
 use yapp_protocol::game_seats::SeatGameDto;
 use yapp_protocol::games::{GameKind, GameListResponse};
 use yapp_server::apps::panels::Whose;
+use yapp_server::games::tables::{OTHERS, OURS, Served, Whose as WhoseProgram};
 use yapp_server::hub::WantedTable;
 use yapp_web_game::link::talk::LONGEST_HEARD;
 
@@ -637,6 +638,59 @@ async fn a_later_connection_takes_the_place_of_the_first(pool: PgPool) {
     }
     bobs.sends(say(PROGRAM, "1")).await;
     assert_eq!(second.hears().await, heard(there[0].0, b, json!(1)));
+}
+
+/// Somebody owns many communities and adds a program to each. They get so many places, and
+/// another owner's program still connects. It's the same with YAPP's own bots, which have places
+/// of their own.
+#[sqlx::test(migrations = "./migrations")]
+async fn no_owner_takes_the_places_of_others(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let alice = e.player("alice").await;
+    let app = e.program_of(e.game, "com.example.pong", &alice).await;
+    let owner: Uuid = sqlx::query_scalar(
+        "SELECT user_id FROM memberships WHERE workspace_id = $1 AND role = 'owner'",
+    )
+    .bind(app.installation.workspace_id.as_uuid())
+    .fetch_one(&e.c.pool)
+    .await
+    .unwrap();
+    let tables = &e.c.srv.state().tables;
+    let fills = |official, owner| {
+        let whose = WhoseProgram { official, owner };
+        let another = || Served {
+            app: AppId::new(),
+            workspace: WorkspaceId::new(),
+        };
+        let places = std::iter::from_fn(|| tables.place_for(another(), whose));
+        places.take(1000).collect::<Vec<_>>()
+    };
+    let (owner, somebody) = (UserId::from_uuid(owner), UserId::new());
+    for (official, limits) in [(false, OTHERS), (true, OURS)] {
+        if official {
+            sqlx::query(
+                "UPDATE apps SET official = true, developer_id = NULL, \
+                     manifest_id = 'yapp.pong' WHERE id = $1",
+            )
+            .bind(app.installation.app_id.as_uuid())
+            .execute(&e.c.pool)
+            .await
+            .unwrap();
+        }
+        // The other kind is full, and somebody else has all they get of this one.
+        let mut others = Vec::new();
+        for _ in 0..100 {
+            others.extend(fills(!official, UserId::new()));
+        }
+        let theirs = fills(official, somebody);
+        assert_eq!(theirs.len(), limits.of_an_owner);
+        let program = e.program(&app.token).await;
+        // The community's own owner has all theirs now.
+        let mine = fills(official, owner);
+        assert_eq!(mine.len(), limits.of_an_owner - 1);
+        assert_eq!(e.try_program(&app.token).await.err(), Some(429));
+        drop((program, others, theirs, mine));
+    }
 }
 
 /// A program may take its time to be looked at. Whoever changes something about another app, or

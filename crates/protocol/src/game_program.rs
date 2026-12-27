@@ -29,7 +29,8 @@
 //! has a number of their own ([`GamePlayerId`]) only once they said yes to that. The number is
 //! random for each person, app and community. When they take it back, the program hears
 //! [`ProgramHears::Forget`], each time it connects, until it has said [`ProgramSays::Forgot`] or
-//! 30 days are over. From the first `Forget` on it never hears that number again. A yes counts
+//! 30 days are over. If they were at a table, the `Here` without them, or the table's `Gone`, comes
+//! before the `Forget`. From the first `Forget` on it never hears that number again. A yes counts
 //! from when they next sit down: who sits there as a guest stays one. `Forget` can come long after
 //! somebody was last seen, up to a week later, and says nothing about when they decided it.
 //!
@@ -47,7 +48,8 @@
 //! may not do this any more, with [`crate::bot_gateway::close`]'s codes and
 //! [`crate::game_tables::close::TOO_SLOW`]; also once no game names the app. The later one takes
 //! the place only when it's known that it may be there. An app that is no game's program is
-//! refused with `403`, and with `429` when the server has as many programs as it takes.
+//! refused with `403`, and with `429` when there are as many programs as the server takes, in all or
+//! for the communities of one owner.
 
 use serde::{Deserialize, Serialize};
 use yapp_domain::{AppId, GameLabel, GamePlayerId, ProgramTableId, WorkspaceId};
