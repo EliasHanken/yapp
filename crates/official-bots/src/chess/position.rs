@@ -158,6 +158,16 @@ impl Position {
         }
     }
 
+    pub fn in_check(&self) -> bool {
+        !self.0.checkers().is_empty()
+    }
+
+    /// Where the pieces are, as the first part of a FEN says it: `rnbqkbnr/pppppppp/8/…`.
+    pub fn pieces(&self) -> String {
+        let all = self.0.to_string();
+        all.split(' ').next().unwrap_or_default().to_owned()
+    }
+
     /// Half moves since the last capture or pawn move, 100 at most.
     pub fn quiet(&self) -> u8 {
         self.0.halfmove_clock()

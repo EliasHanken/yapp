@@ -9,9 +9,16 @@
 //! - [`saved`]: a game written down and read again.
 
 mod clock;
+mod desk;
 mod game;
+mod live;
 mod notation;
 mod position;
+mod run;
 mod saved;
 #[cfg(test)]
 mod tests;
+
+pub use desk::{Event, PlayerId, Someone, Word};
+pub use run::{Keeps, play};
+mod words;

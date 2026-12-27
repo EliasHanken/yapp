@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 
 use super::clock::{CLAIM, Clock, Limit};
 use super::notation::{self, Unclear};
-use super::position::{Move, Position, Side, Stuck};
+use super::position::{Move, Piece, Position, Side, Stuck};
 
 /// So many half moves without a capture or a pawn move are a draw: 50 of each side.
 const QUIET: u8 = 100;
@@ -67,6 +67,8 @@ pub struct Played {
     pub mv: Move,
     /// As people write it, like `Nf3`.
     pub said: String,
+    /// What it took from the other side.
+    pub took: Option<Piece>,
 }
 
 /// Why nothing was done.
@@ -134,6 +136,7 @@ impl Game {
         let before = Played {
             mv: game.position.moves()[0],
             said: "before".to_owned(),
+            took: None,
         };
         game.played = vec![before; 2 + game.turn() as usize];
         game
@@ -171,8 +174,12 @@ impl Game {
 
     /// Put `mv` on the board, and see if that ends the game.
     pub(super) fn put(&mut self, mv: Move) -> Option<()> {
+        let took = self.position.takes(mv).then(|| {
+            // En passant takes from beside the square.
+            self.position.piece(mv.to).unwrap_or(Piece::Pawn)
+        });
         let said = self.position.play(mv)?;
-        self.played.push(Played { mv, said });
+        self.played.push(Played { mv, said, took });
         if self.position.quiet() == 0 {
             self.lately.clear();
         }
@@ -370,6 +377,17 @@ impl Game {
     /// Whose offer of a draw stands.
     pub fn offered(&self) -> Option<Side> {
         self.offers.stands.filter(|_| self.end.is_none())
+    }
+
+    /// Whether `side` may offer one, or take the other's.
+    pub fn may_offer(&self, side: Side) -> bool {
+        self.end.is_none()
+            && (self.offers.stands == Some(side.other()) || !self.offers.made[side as usize])
+    }
+
+    /// Whether `side` isn't at the board, as far as it's known.
+    pub fn is_gone(&self, side: Side) -> bool {
+        self.clock.gone_for(side).is_some()
     }
 
     pub fn limit(&self) -> Limit {
