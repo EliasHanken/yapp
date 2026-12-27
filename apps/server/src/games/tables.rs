@@ -15,12 +15,12 @@
 //!
 //! What's said is in these queues and nowhere else: never read, stored or logged.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, oneshot};
-use tokio::time::sleep;
+use tokio::time::sleep_until;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{GameTableId, UserId};
 use yapp_protocol::game_tables::{TableHere, TablePersonDto};
@@ -45,6 +45,9 @@ pub const ALL_SEND: usize = 4 * 1024 * 1024;
 /// The least of it that works: the longest message to a full table has to fit in one second.
 pub const ALL_SEND_LEAST: usize = 256 * 1024;
 
+/// Less than this sooner isn't worth waking anybody for.
+const A_LITTLE: Duration = Duration::from_millis(1);
+
 /// All tables somebody is connected to.
 #[derive(Debug)]
 pub struct Tables {
@@ -52,24 +55,65 @@ pub struct Tables {
     a_table_sends: usize,
     held: Mutex<Held>,
     turns: Mutex<Turns>,
+    /// Something may go sooner than whoever keeps going thought ([`Tables::keep_going`]).
+    sooner: Notify,
 }
 
 /// Whose turn it is to have something passed on.
 ///
 /// Each table has a mark: how far it has got, in bytes sent. The turn is with whoever's mark
 /// would be lowest with the next line sent. One that has nothing waiting starts from where the
-/// others are, and has saved up nothing; from then on its mark stays, whoever goes meanwhile. The players at a table have such marks too.
+/// others are, and has saved up nothing; from then on its mark stays, whoever goes meanwhile.
+/// The players at a table have such marks too.
+///
+/// The tables are kept in order, so a message looks at its own table and at whoever is first,
+/// however many wait: the same processor carries people's calls.
 #[derive(Debug)]
 struct Turns {
-    /// The tables where something waits.
-    tables: Vec<Arc<Table>>,
+    /// The tables where something waits: those only the limit of all holds back, whoever goes
+    /// first in front. By the mark they'd have after it, and when that was said.
+    in_turn: BTreeMap<(u64, u64), Arc<Table>>,
+    /// Those that have sent all a table may, by when they may again.
+    held_back: BTreeMap<(Instant, u64), Arc<Table>>,
     sends: Allowance,
     /// The mark of whoever went last, before they did.
     reached: u64,
     /// Goes up with everything said: of two with the same mark, the first to come goes first.
     came: u64,
-    /// Somebody looks again once more may be sent ([`Tables::keep_going`]).
-    looks_again: bool,
+    /// Until when somebody sleeps before they look again ([`Tables::keep_going`]), if anybody.
+    sleeps_until: Option<Instant>,
+}
+
+/// Where a table is among the [`Turns`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    InTurn((u64, u64)),
+    HeldBack((Instant, u64)),
+}
+
+impl Turns {
+    /// Put `table` where it belongs with what's next there, or nowhere if nothing is.
+    fn put_in_order(&mut self, table: &Arc<Table>, there: &mut There) {
+        let next = there.next();
+        let place = next.map(|next| (there.mark + next.bytes as u64, next.came));
+        self.put_at(table, there, place.map(Place::InTurn));
+    }
+
+    fn put_at(&mut self, table: &Arc<Table>, there: &mut There, place: Option<Place>) {
+        if there.place == place {
+            return;
+        }
+        match std::mem::replace(&mut there.place, place) {
+            Some(Place::InTurn(at)) => self.in_turn.remove(&at),
+            Some(Place::HeldBack(at)) => self.held_back.remove(&at),
+            None => None,
+        };
+        match place {
+            Some(Place::InTurn(at)) => self.in_turn.insert(at, table.clone()),
+            Some(Place::HeldBack(at)) => self.held_back.insert(at, table.clone()),
+            None => None,
+        };
+    }
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +138,8 @@ struct There {
     mark: u64,
     /// As [`Turns::reached`], among those at this table.
     reached: u64,
+    /// Changed only by [`Turns`], under its lock.
+    place: Option<Place>,
 }
 
 /// Somebody connected to a table.
@@ -163,12 +209,14 @@ impl Tables {
             a_table_sends,
             held: Mutex::default(),
             turns: Mutex::new(Turns {
-                tables: Vec::new(),
+                in_turn: BTreeMap::new(),
+                held_back: BTreeMap::new(),
                 sends: sends(all_send),
                 reached: 0,
                 came: 0,
-                looks_again: false,
+                sleeps_until: None,
             }),
+            sooner: Notify::new(),
         })
     }
 
@@ -242,56 +290,65 @@ impl Tables {
         }
     }
 
-    /// Pass on all that may go at `now`. If something is left, how long until more may.
-    fn go(&self, turns: &mut Turns, now: Instant) -> Option<Duration> {
-        loop {
-            // What only its own table's limit holds back holds up no other table.
-            let mut wait: Option<Duration> = None;
-            let mut first: Option<((u64, u64), Arc<Table>, usize)> = None;
-            turns.tables.retain(|table| {
-                let mut there = lock(&table.state);
-                let Some(next) = there.next() else {
-                    return false;
-                };
-                if let Some(longer) = there.sends.until(next.bytes, now) {
-                    wait = Some(wait.map_or(longer, |wait| wait.min(longer)));
-                    return true;
-                }
-                let mark = (there.mark + next.bytes as u64, next.came);
-                if first.as_ref().is_none_or(|(lowest, ..)| mark < *lowest) {
-                    first = Some((mark, table.clone(), next.bytes));
-                }
-                true
-            });
-            let Some((_, table, bytes)) = first else {
-                return wait;
-            };
-            if let Some(longer) = turns.sends.wait_for(bytes, now) {
-                return Some(wait.map_or(longer, |wait| wait.min(longer)));
+    /// Pass on all that may go at `now`. If something is left, when more may.
+    fn go(&self, turns: &mut Turns, now: Instant) -> Option<Instant> {
+        while let Some((&(until, _), table)) = turns.held_back.first_key_value() {
+            if until > now {
+                break;
             }
-            let mut there = lock(&table.state);
-            turns.reached = there.mark.max(turns.reached);
-            there.mark += bytes as u64;
-            // Somebody may have come or gone in between, so it's looked at again.
-            if let Some(next) = there.next() {
-                there.pass_on(&next, now);
-            }
+            let table = table.clone();
+            turns.put_in_order(&table, &mut lock(&table.state));
         }
+        let all_wait_until = loop {
+            let Some((&at, table)) = turns.in_turn.first_key_value() else {
+                break None;
+            };
+            let table = table.clone();
+            let there = &mut *lock(&table.state);
+            // Somebody may have come or gone since it was put there.
+            let Some(next) = there.next() else {
+                turns.put_at(&table, there, None);
+                continue;
+            };
+            let place = (there.mark + next.bytes as u64, next.came);
+            if place != at {
+                turns.put_at(&table, there, Some(Place::InTurn(place)));
+                continue;
+            }
+            // What only its own table's limit holds back holds up no other table.
+            if let Some(wait) = there.sends.until(next.bytes, now) {
+                let until = Place::HeldBack((now + wait, next.came));
+                turns.put_at(&table, there, Some(until));
+                continue;
+            }
+            if let Some(wait) = turns.sends.wait_for(next.bytes, now) {
+                break Some(now + wait);
+            }
+            turns.reached = there.mark.max(turns.reached);
+            there.mark += next.bytes as u64;
+            there.pass_on(&next, now);
+            turns.put_in_order(&table, there);
+        };
+        let one_may_at = turns.held_back.keys().next().map(|(until, _)| *until);
+        all_wait_until.into_iter().chain(one_may_at).min()
     }
 
     /// Pass on what waits, as soon as it may go, until nothing does.
     async fn keep_going(self: Arc<Self>) {
         loop {
-            let wait = {
+            let until = {
                 let mut turns = lock(&self.turns);
-                let wait = self.go(&mut turns, Instant::now());
-                turns.looks_again = wait.is_some();
-                wait
+                let until = self.go(&mut turns, Instant::now());
+                turns.sleeps_until = until;
+                until
             };
-            let Some(wait) = wait else {
+            let Some(until) = until else {
                 return;
             };
-            sleep(wait).await;
+            tokio::select! {
+                () = sleep_until(until.into()) => {}
+                () = self.sooner.notified() => {}
+            }
         }
     }
 
@@ -316,6 +373,7 @@ impl Table {
                 sends: sends(sends_a_second),
                 mark: 0,
                 reached: 0,
+                place: None,
             }),
         }
     }
@@ -324,6 +382,8 @@ impl Table {
 impl Person {
     /// Whether they still are to hear, and to be heard. Their connection notices a moment later.
     fn is_here(&self) -> bool {
+        #[cfg(test)]
+        tests::LOOKS.with(|looks| looks.set(looks.get() + 1));
         !self.seat.over.is_cancelled() && !self.line.too_slow.is_cancelled()
     }
 
@@ -347,30 +407,35 @@ struct Next {
 }
 
 impl There {
-    /// Whether the one at `i` hears what the one at `from` says `to` somebody.
-    fn hears(&self, i: usize, from: usize, to: To) -> bool {
-        let person = &self.people[i];
-        self.people[from].is_here()
-            && person.is_here()
-            && match to {
-                To::All => i != from,
-                To::Lead => self.people.iter().position(Person::is_here) == Some(i),
-                To::Seat(seat) => person.seat.number == seat,
-                // None sits at a table yet.
-                To::Program => false,
-            }
+    /// Where those are who are here, among the people. The first of them leads.
+    fn here(&self) -> Vec<usize> {
+        let all = 0..self.people.len();
+        all.filter(|i| self.people[*i].is_here()).collect()
     }
 
-    fn who_hears(&self, from: usize, to: To) -> impl Iterator<Item = usize> {
-        (0..self.people.len()).filter(move |i| self.hears(*i, from, to))
+    /// Who of those `here` hears what the one at `from` says `to` somebody.
+    fn who_hears(&self, here: &[usize], from: usize, to: To) -> impl Iterator<Item = usize> {
+        let is_here = here.contains(&from);
+        let lead = here.first().copied();
+        here.iter().copied().filter(move |i| {
+            is_here
+                && match to {
+                    To::All => *i != from,
+                    To::Lead => Some(*i) == lead,
+                    To::Seat(seat) => self.people[*i].seat.number == seat,
+                    // None sits at a table yet.
+                    To::Program => false,
+                }
+        })
     }
 
     /// Whose turn it is. What nobody is to hear is let go.
     fn next(&mut self) -> Option<Next> {
+        let here = self.here();
         let mut first: Option<(u64, Next)> = None;
         for from in 0..self.people.len() {
             while let Some(said) = self.people[from].said.front() {
-                let bytes = self.who_hears(from, said.to).count() * said.line.len();
+                let bytes = self.who_hears(&here, from, said.to).count() * said.line.len();
                 let came = said.came;
                 if bytes == 0 {
                     self.people[from].said.pop_front();
@@ -393,7 +458,7 @@ impl There {
             return;
         };
         self.sends.take(next.bytes, now);
-        let who: Vec<_> = self.who_hears(next.from, said.to).collect();
+        let who: Vec<_> = self.who_hears(&self.here(), next.from, said.to).collect();
         let person = &mut self.people[next.from];
         self.reached = person.mark.max(self.reached);
         person.mark += next.bytes as u64;
@@ -459,11 +524,16 @@ impl AtTable {
     pub async fn pass(&self, said: Said) {
         let is_now = matches!(said, Said::Now { .. });
         let (done, passed) = oneshot::channel();
-        if self.put(&said, done, Instant::now()).is_some() {
-            let looks = std::mem::replace(&mut lock(&self.tables.turns).looks_again, true);
-            if !looks {
-                tokio::spawn(self.tables.clone().keep_going());
+        if let Some(until) = self.put(&said, done, Instant::now()) {
+            let mut turns = lock(&self.tables.turns);
+            match turns.sleeps_until {
+                Some(sleeps) if sleeps <= until + A_LITTLE => {}
+                Some(_) => self.tables.sooner.notify_one(),
+                None => drop(tokio::spawn(self.tables.clone().keep_going())),
             }
+            // Nobody else has to say so again.
+            let sleeps = turns.sleeps_until;
+            turns.sleeps_until = Some(sleeps.map_or(until, |sleeps| sleeps.min(until)));
         }
         if !is_now {
             let _ = passed.await;
@@ -475,9 +545,9 @@ impl AtTable {
         lock(&self.there.state).people.len() > 1
     }
 
-    /// `said` waits for its turn, and whatever may go at `now` goes. If something is left, how
-    /// long until more may.
-    fn put(&self, said: &Said, done: oneshot::Sender<()>, now: Instant) -> Option<Duration> {
+    /// `said` waits for its turn, and whatever may go at `now` goes. If something is left, when
+    /// more may.
+    fn put(&self, said: &Said, done: oneshot::Sender<()>, now: Instant) -> Option<Instant> {
         let from = Who::Seat(self.seat.number);
         let (to, is_now, heard) = match said {
             Said::Say { to, m } => (*to, false, Heard::Say { from, m: m.clone() }),
@@ -491,9 +561,9 @@ impl AtTable {
             line: heard.to_line().into(),
             _done: done,
         };
-        let mut turns = lock(&self.tables.turns);
+        let turns = &mut *lock(&self.tables.turns);
         {
-            let mut there = lock(&self.there.state);
+            let there = &mut *lock(&self.there.state);
             let reached = there.reached;
             let me = there.people.iter_mut().find(|p| p.id == self.id)?;
             waiting.came = turns.came;
@@ -504,14 +574,13 @@ impl AtTable {
                 Some(older) => older.line = waiting.line,
                 None => me.said.push_back(waiting),
             }
+            turns.came += 1;
+            if there.place.is_none() {
+                there.mark = there.mark.max(turns.reached);
+            }
+            turns.put_in_order(&self.there, there);
         }
-        turns.came += 1;
-        if !turns.tables.iter().any(|t| Arc::ptr_eq(t, &self.there)) {
-            let mut there = lock(&self.there.state);
-            there.mark = there.mark.max(turns.reached);
-            turns.tables.push(self.there.clone());
-        }
-        self.tables.go(&mut turns, now)
+        self.tables.go(turns, now)
     }
 
     /// Something waits for them, or did a moment ago.
@@ -550,9 +619,15 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use futures_util::FutureExt as _;
+    use tokio::time::sleep;
     use yapp_web_game::link::talk::{LONGEST_NOW, LONGEST_SAY, Message};
 
     use super::*;
+
+    thread_local! {
+        /// How often anybody was looked at, to see whether they're here.
+        pub(super) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// Somebody at a table, their seat, and what they've heard.
     struct Player {
@@ -590,7 +665,7 @@ mod tests {
             let me = there.people.iter_mut().find(|p| p.id == self.at.id);
             // Somebody whose connection was replaced is there no more.
             me.into_iter().for_each(|me| me.said.clear());
-            wait.map_or(Ok(()), Err)
+            wait.map_or(Ok(()), |until| Err(until - now))
         }
 
         /// What waits for them, without who is here.
@@ -1031,5 +1106,86 @@ mod tests {
         assert_eq!(heard.len(), 3);
         assert!(heard[1].contains("\"6xx"), "{}", heard[1]);
         assert!(heard[2].starts_with("{\"say"));
+    }
+
+    /// What one more message is looked at for, while everybody at so many full tables waits.
+    fn looks_with(full: usize) -> usize {
+        // So little that nothing ever goes.
+        let tables = Tables::that_send(MOST_TABLES, TABLE_SENDS, 1);
+        let m = Message::new(&format!("\"{}\"", "x".repeat(LONGEST_NOW - 2))).unwrap();
+        let said = Said::Now { m };
+        let tables: Vec<Vec<_>> = (0..full)
+            .map(|_| {
+                let table = GameTableId::new();
+                (1..=16).map(|n| comes(&tables, table, n)).collect()
+            })
+            .collect();
+        let now = Instant::now();
+        let put = |player: &Player| player.at.put(&said, oneshot::channel().0, now).is_some();
+        assert!(tables.iter().flatten().all(put), "all of them wait");
+        let before = LOOKS.get();
+        assert!(put(&tables[full - 1][15]));
+        LOOKS.get() - before
+    }
+
+    #[test]
+    fn a_message_costs_no_more_the_more_people_wait() {
+        let (one, all) = (looks_with(1), looks_with(MOST_TABLES));
+        assert!(
+            all <= one + 40,
+            "{all} looks with 320 who wait, {one} with 16"
+        );
+        assert!(one <= 100, "{one} looks with 16 who wait");
+    }
+
+    /// Whoever could go sooner than what waits already isn't kept until that goes.
+    #[tokio::test]
+    async fn a_small_one_that_may_go_sooner_does() {
+        let tables = Tables::new(2, ALL_SEND_LEAST);
+        let [one, other] = [(); 2].map(|()| GameTableId::new());
+        let full: Vec<_> = (1..=16).map(|n| comes(&tables, one, n)).collect();
+        let two: Vec<_> = (1..=2).map(|n| comes(&tables, other, n)).collect();
+        let message = |size: usize| Message::new(&format!("\"{}\"", "x".repeat(size - 2))).unwrap();
+        let says = |size| Said::Say {
+            to: To::All,
+            m: message(size),
+        };
+        // All that may go in the first second is gone.
+        full[0].at.pass(says(LONGEST_SAY)).await;
+        two[0].at.pass(says(14_000)).await;
+        let large = full[1].at.pass(says(LONGEST_SAY));
+        let small = async {
+            sleep(Duration::from_millis(20)).await;
+            let start = Instant::now();
+            two[0].at.pass(says(12_000)).await;
+            start.elapsed()
+        };
+        let (_, took) = tokio::join!(large, small);
+        assert!(took < Duration::from_millis(400), "{took:?}");
+    }
+
+    /// Messages come from many connections at once, and the moment one was said isn't always
+    /// after the one before it.
+    #[test]
+    fn the_limit_holds_when_moments_come_out_of_order() {
+        let tables = Tables::new(2, ALL_SEND_LEAST);
+        let table = GameTableId::new();
+        let [a, b] = [1, 2].map(|n| comes(&tables, table, n));
+        let m = Message::new(&format!("\"{}\"", "x".repeat(1022))).unwrap();
+        let said = Said::Say { to: To::All, m };
+        let start = Instant::now();
+        let mut heard = 0;
+        // Ten seconds, and every other one is said 20 ms before the last.
+        for n in 0..10_000_u64 {
+            let back = if n % 2 == 0 { 0 } else { 20 };
+            let at = Duration::from_millis(20 + n - back);
+            let _ = a.tries(&said, start + at);
+            heard += b.hears().iter().map(String::len).sum::<usize>();
+        }
+        let seconds = heard as f64 / ALL_SEND_LEAST as f64;
+        assert!(
+            (9.0..=11.1).contains(&seconds),
+            "what may go in {seconds} went in ten"
+        );
     }
 }

@@ -45,6 +45,11 @@ struct Args {
     walk: usize,
     #[arg(long, default_value_t = 10)]
     people: usize,
+    /// How long what a walker says of each step is, in bytes, and how often in milliseconds.
+    #[arg(long, default_value_t = 57)]
+    size: usize,
+    #[arg(long, default_value_t = 50)]
+    step: u64,
     /// Tables of sixteen who say 16 KB whenever they may.
     #[arg(long, default_value_t = 0)]
     full: usize,
@@ -53,8 +58,6 @@ struct Args {
 }
 
 const APP: &str = "resume.v1,directory.v1,games.together.v1,games.table.v1";
-/// How often somebody who walks says where they are.
-const STEP: Duration = Duration::from_millis(50);
 /// Two chat, a line this often: less than the server lets anyone send.
 const CHATS: Duration = Duration::from_millis(600);
 
@@ -264,9 +267,16 @@ async fn main() {
         pool,
         args,
     };
-    let walks = r#"{"now":{"m":{"x":103.25,"y":21.5,"z":-48.75,"r":1.57,"a":"walk"}}}"#;
+    let step = r#"{"x":103.25,"y":21.5,"z":-48.75,"r":1.57,"a":"walk""#;
+    let fill = "x".repeat(load.args.size.saturating_sub(step.len() + 7));
+    let walks = format!(r#"{{"now":{{"m":{step},"f":"{fill}"}}}}}}"#);
     for _ in 0..load.args.walk {
-        load.table(load.args.people, walks.to_owned(), STEP).await;
+        load.table(
+            load.args.people,
+            walks.clone(),
+            Duration::from_millis(load.args.step),
+        )
+        .await;
     }
     let large = "x".repeat(LONGEST_SAY - 2);
     let large = format!(r#"{{"say":{{"to":"all","m":"{large}"}}}}"#);
@@ -285,11 +295,13 @@ async fn main() {
     let a_second = |n: &AtomicU64| n.load(Relaxed) as f64 / seconds;
     let at = |part: f64| took[((took.len() - 1) as f64 * part) as usize].as_secs_f64() * 1000.0;
     println!(
-        "{} tables of {} who walk, {} full ones, {seconds:.0} s: {:.1} % of one core, {:.0} MB; \
+        "{} tables of {} who say {} bytes every {} ms, {} full ones, {seconds:.0} s: {:.1} % of one core, {:.0} MB; \
          said {:.0}, heard {:.0} lines and {:.0} KB a second, {} connections closed; \
          {} chat lines: half within {:.1} ms, 95 % within {:.1}, the slowest {:.1}",
         load.args.walk,
         load.args.people,
+        load.args.size,
+        load.args.step,
         load.args.full,
         (after.0 - before.0) / seconds * 100.0,
         after.1,

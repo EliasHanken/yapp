@@ -346,7 +346,8 @@ impl Allowance {
             .at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         let (since, bytes) = (since.as_secs_f64(), bytes as f64);
-        self.at = Some(now);
+        // Never back: whoever asks about a moment before the last would get that time twice.
+        self.at = Some(self.at.map_or(now, |at| at.max(now)));
         let gathered = |had: f64, a_second: f64| (had + since * a_second).min(self.room * a_second);
         self.messages = gathered(self.messages, self.a_second.0);
         self.bytes = gathered(self.bytes, self.a_second.1);
