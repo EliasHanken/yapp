@@ -110,12 +110,21 @@ impl KillSwitch {
     }
 }
 
+/// The newest status of each person that a connection was to be told of before its
+/// snapshot was taken. When everyone connects at once, after a restart, each is told of all
+/// the others while its own queue isn't emptied yet: queued, they would fill it, and the
+/// connection would be ended as too slow, which is news for all the others again. At most
+/// one entry for each person it shares something with.
+type Held = HashMap<UserId, PresenceEntry>;
+
 #[derive(Clone)]
 struct Conn {
     tx: mpsc::Sender<EncodedFrame>,
     kill: KillSwitch,
     /// Negotiated `presence.v1`.
     presence: bool,
+    /// Until it has had its `presence.snapshot`: see [`Held`].
+    held: Arc<std::sync::Mutex<Option<Held>>>,
     /// Negotiated `voice.v1`.
     voice: bool,
     /// Negotiated `typing.v1`.
@@ -406,11 +415,6 @@ impl Inner {
                 shown.entry(user, with_text, at)
             }
         };
-        let full = ServerFrame::PresenceUpdated(entry(true));
-        let bare = ServerFrame::PresenceUpdated(entry(false));
-        let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
-            return Default::default();
-        };
         let conns = || {
             self.by_user
                 .get(&to)
@@ -418,9 +422,25 @@ impl Inner {
                 .flatten()
                 .filter(|(_, c)| c.presence)
         };
-        let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
-        let without = deliver(conns().filter(|(_, c)| !c.profile_extras), &bare);
+        let with = tell_presence(conns().filter(|(_, c)| c.profile_extras), entry(true));
+        let without = tell_presence(conns().filter(|(_, c)| !c.profile_extras), entry(false));
         merge(with, without)
+    }
+
+    /// [`Hub::statuses`].
+    fn statuses(
+        &self,
+        viewer: UserId,
+        watchers: &Watchers,
+        with_text: bool,
+        now: OffsetDateTime,
+    ) -> Vec<PresenceEntry> {
+        self.friends
+            .correct(viewer, watchers)
+            .iter()
+            .filter(|u| !self.blocks.hidden(viewer, **u))
+            .filter_map(|u| self.shown.get(u).map(|s| s.entry(*u, with_text, now)))
+            .collect()
     }
 
     /// What others should see of `user` at `now`.
@@ -599,6 +619,7 @@ impl Hub {
             tx: tx.clone(),
             kill: kill.clone(),
             presence: wants_presence,
+            held: Arc::new(std::sync::Mutex::new(Some(Held::new()))),
             voice: wants_voice,
             typing: wants_typing,
             directory: wants_directory,
@@ -875,14 +896,10 @@ impl Hub {
                 return PublishStats::default();
             }
             let status_changed = now.status != before.status;
-            let full = ServerFrame::PresenceUpdated(now.entry(user, true, at));
-            let bare = ServerFrame::PresenceUpdated(now.entry(user, false, at));
+            let (full, bare) = (now.entry(user, true, at), now.entry(user, false, at));
             match now.status {
                 Status::Offline => inner.shown.remove(&user),
                 _ => inner.shown.insert(user, now),
-            };
-            let (Some(full), Some(bare)) = (encode(&full), encode(&bare)) else {
-                return PublishStats::default();
             };
             let watchers = inner.friends.correct(user, watchers);
             let conns = || {
@@ -893,9 +910,9 @@ impl Hub {
                     .flatten()
                     .filter(|(_, c)| c.presence)
             };
-            let with = deliver(conns().filter(|(_, c)| c.profile_extras), &full);
+            let with = tell_presence(conns().filter(|(_, c)| c.profile_extras), full);
             let without = if status_changed {
-                deliver(conns().filter(|(_, c)| !c.profile_extras), &bare)
+                tell_presence(conns().filter(|(_, c)| !c.profile_extras), bare)
             } else {
                 Default::default()
             };
@@ -915,14 +932,32 @@ impl Hub {
         with_text: bool,
     ) -> Vec<PresenceEntry> {
         let now = OffsetDateTime::now_utc();
+        self.read().statuses(viewer, watchers, with_text, now)
+    }
+
+    /// [`Hub::statuses`] for `conn`'s `presence.snapshot`. From here on, what changes is
+    /// queued behind it. What `conn` was to be told before is in it: as people show now,
+    /// and as it was last told of anyone who isn't on `watchers`, which may have been read
+    /// before they came to share something.
+    pub fn snapshot(
+        &self,
+        conn: ConnId,
+        viewer: UserId,
+        watchers: &Watchers,
+        with_text: bool,
+    ) -> Vec<PresenceEntry> {
+        let now = OffsetDateTime::now_utc();
+        // Presence changes only under the write lock, so none falls between the two.
         let inner = self.read();
-        inner
-            .friends
-            .correct(viewer, watchers)
-            .iter()
-            .filter(|u| !inner.blocks.hidden(viewer, **u))
-            .filter_map(|u| inner.shown.get(u).map(|s| s.entry(*u, with_text, now)))
-            .collect()
+        let mut statuses = inner.statuses(viewer, watchers, with_text, now);
+        let held = (inner.by_user.get(&viewer))
+            .and_then(|conns| conns.get(&conn))
+            .and_then(|c| c.held.lock().unwrap_or_else(|p| p.into_inner()).take());
+        let listed = inner.friends.correct(viewer, watchers);
+        statuses.extend(held.into_iter().flatten().filter_map(|(user, entry)| {
+            (entry.status != Status::Offline && !listed.contains(&user)).then_some(entry)
+        }));
+        statuses
     }
 
     /// Offer `text`, as it is, to every connection of `user`: how a test plays a newer
@@ -1112,6 +1147,28 @@ fn merge(
         killed_slow: a.killed_slow + b.killed_slow,
     };
     (stats, a_dead)
+}
+
+/// Tell each of `conns` how someone shows now: queued, or held until its snapshot
+/// ([`Held`]).
+fn tell_presence<'a>(
+    conns: impl Iterator<Item = (&'a ConnId, &'a Conn)>,
+    entry: PresenceEntry,
+) -> (PublishStats, Vec<ConnId>) {
+    let Some(text) = encode(&ServerFrame::PresenceUpdated(entry.clone())) else {
+        return Default::default();
+    };
+    let ready = conns.filter(|(_, conn)| {
+        let mut held = conn.held.lock().unwrap_or_else(|p| p.into_inner());
+        match held.as_mut() {
+            Some(held) => {
+                held.insert(entry.user_id, entry.clone());
+                false
+            }
+            None => true,
+        }
+    });
+    deliver(ready, &text)
 }
 
 /// Queue `text` on each of `conns`; a full queue kills its connection (slow consumer).
