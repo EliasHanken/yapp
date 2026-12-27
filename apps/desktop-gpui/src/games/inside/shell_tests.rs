@@ -855,11 +855,16 @@ fn only_escape_and_command_stay_ours_while_it_has_the_keys(cx: &mut TestAppConte
     assert!(t.o.shell(|s, _, _| s.has_modal()));
     t.o.press("escape");
     // With only the picture too.
-    t.o.press("cmd-shift-f");
+    let large = if ctrl_is_ours {
+        "ctrl-shift-f"
+    } else {
+        "cmd-shift-f"
+    };
+    t.o.press(large);
     assert!(shows(&mut t.o, "keys-to-game") && !shows(&mut t.o, "chat-beside"));
     t.o.press("shift-f10");
     assert!(!t.o.shell(|s, _, _| s.tile_menu.target().is_some()));
-    t.o.press("cmd-shift-f");
+    t.o.press(large);
     t.o.press("escape");
     assert!(t.large() && !shows(&mut t.o, "keys-to-game"));
     // They're YAPP's again.
