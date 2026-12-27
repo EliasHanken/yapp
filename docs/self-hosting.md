@@ -408,7 +408,7 @@ game that had none, what people had saved in that game goes:** the program could
 off until all three are done: the bots' process runs; you approve the page with `admin games add games/chess`, from this
 repository at your server's version (a bot of YAPP's own takes one game, and a second that
 names it is refused); and an admin of a community adds Chess under From YAPP. Each community that has it
-takes one of the 50 connections. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
+takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
 game outlives a restart of the bots, but not one of the server, nor getting up from the table.
 
 From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
