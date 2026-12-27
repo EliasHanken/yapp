@@ -493,7 +493,7 @@ impl Shell {
             return None;
         }
         let connection = self.call_figures.stage.as_ref()?.of(target.user.id)?;
-        Some(connection.figure.in_menu())
+        Some(connection.in_menu())
     }
 
     /// The open menu, if it hangs from `place` (a sidebar row must be `relative`).

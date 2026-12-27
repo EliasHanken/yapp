@@ -7,7 +7,9 @@
 //! how long their voice takes to reach you, network and buffer (client-core's
 //! [`VoiceDelays`]). Tiles have no numbers: two of three bars or one, on `CallQuality`'s
 //! lines, once it has been so for a while (`steady.rs`), and "weak connection" for screen
-//! readers. The number, and which part of the way is slow once that's sure
+//! readers. What gets lost of their voice counts as well ([`PersonDelay::connection`]). Of
+//! someone who is cut off, none of the bars is lit, at once and until they're heard again.
+//! The number, and which part of the way is slow once that's sure
 //! ([`PersonDelay::mostly`]), show on hover and as the last line of the tile's menu. Nothing
 //! shows on a server that doesn't pass round trips (`voice.ping.v1`).
 //!
@@ -33,7 +35,7 @@ use crate::theme::Theme;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::ui::tooltip::Tooltip;
-use crate::voice::{signal, signal_bars};
+use crate::voice::{Signal, signal, signal_bars};
 use steady::Steady;
 
 /// Whose figure a tile shows.
@@ -84,8 +86,8 @@ pub(crate) fn figure(
     })
 }
 
-/// `user`'s figure from `delays`, and what their tile says of it after what it said
-/// `before`. The figure behind a sign stays as long as the sign does.
+/// `user`'s figure from `delays`, and what their tile says of it and of how their connection
+/// is after what it said `before`. What's behind a sign stays as long as the sign does.
 fn on_tile(
     delays: &VoiceDelays,
     user: UserId,
@@ -96,13 +98,31 @@ fn on_tile(
     let before = before.and_then(|stage| stage.tile(user));
     let last = before.and_then(|tile| tile.figure);
     let measured = figure(delays, user, me, last);
+    let theirs = delays.people.iter().find(|p| p.user == user);
+    let (delay, connection) = (
+        measured.map(|figure| figure.quality),
+        theirs.and_then(|person| person.connection),
+    );
+    let lossy = worse(connection, delay);
     let steady = before.map_or_else(Steady::default, |tile| tile.steady);
-    let steady = steady.next(measured.map(|figure| figure.quality), now);
+    let steady = steady.next(if lossy { connection } else { delay }, now);
+    let bad_now = lossy || worse(delay, None);
     OnTile {
         user,
         figure: measured.or(last.filter(|_| steady.sign().is_some())),
+        lossy: match bad_now {
+            true => lossy,
+            false => before.is_some_and(|tile| tile.lossy) && steady.sign().is_some(),
+        },
+        cut_off: theirs.is_some_and(|person| person.cut_off),
         steady,
     }
+}
+
+/// Whether `a` is a worse connection than `b`. One nobody can tell of isn't bad.
+fn worse(a: Option<CallQuality>, b: Option<CallQuality>) -> bool {
+    let bars = |quality: Option<CallQuality>| signal(quality.unwrap_or(CallQuality::Good)).bars;
+    bars(a) < bars(b)
 }
 
 fn part_in_words(part: DelayPart) -> &'static str {
@@ -311,20 +331,80 @@ impl Waiting {
     }
 }
 
+/// What a tile says of a connection that isn't good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionSign {
+    Weak,
+    Poor,
+    /// Nothing comes from them at all.
+    Lost,
+}
+
+impl ConnectionSign {
+    fn of(quality: CallQuality) -> Option<ConnectionSign> {
+        match quality {
+            CallQuality::Good => None,
+            CallQuality::Fair => Some(ConnectionSign::Weak),
+            CallQuality::Poor => Some(ConnectionSign::Poor),
+        }
+    }
+
+    /// In words, on a tile and in its menu.
+    pub fn words(self) -> &'static str {
+        match self {
+            ConnectionSign::Weak => connection_words(CallQuality::Fair),
+            ConnectionSign::Poor => connection_words(CallQuality::Poor),
+            ConnectionSign::Lost => "connection lost",
+        }
+    }
+
+    /// Its bars: the voice bar's, and none lit for a lost one.
+    fn signal(self) -> Signal {
+        match self {
+            ConnectionSign::Weak => signal(CallQuality::Fair),
+            ConnectionSign::Poor => signal(CallQuality::Poor),
+            ConnectionSign::Lost => Signal {
+                bars: 0,
+                ..signal(CallQuality::Poor)
+            },
+        }
+    }
+}
+
 /// How someone's connection is, for their tile: what it says of it, the figure behind that,
 /// and the call's path, which the hover says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Connection {
     /// Not said of a good one.
-    pub sign: Option<CallQuality>,
-    pub figure: Figure,
+    pub sign: Option<ConnectionSign>,
+    /// `None` before their delay is measured.
+    pub figure: Option<Figure>,
+    /// The sign is there for what gets lost, not for the delay.
+    lossy: bool,
     path: Option<CallPath>,
 }
 
 impl Connection {
     /// What a rest of the pointer on its sign says.
     pub fn hover(&self) -> String {
-        self.figure.hover(self.path)
+        match (self.sign, self.figure) {
+            (Some(ConnectionSign::Lost), _) => "Nothing comes from them just now".to_owned(),
+            (_, Some(figure)) if !self.lossy => figure.hover(self.path),
+            _ => "Much of what they send or get is lost on the way".to_owned(),
+        }
+    }
+
+    /// The last line of the tile's menu.
+    pub fn in_menu(&self) -> String {
+        match (self.sign, self.figure) {
+            (Some(ConnectionSign::Lost), _) => "Connection lost".to_owned(),
+            (Some(sign), Some(figure)) if self.lossy => {
+                format!("{}, a {}", figure.text(), sign.words())
+            }
+            (_, Some(figure)) => figure.in_menu(),
+            (Some(sign), None) => format!("A {}", sign.words()),
+            (None, None) => String::new(),
+        }
     }
 }
 
@@ -333,6 +413,10 @@ impl Connection {
 struct OnTile {
     user: UserId,
     figure: Option<Figure>,
+    /// What gets lost is worse than the delay, or was as the sign came.
+    lossy: bool,
+    /// Nothing comes from them now, though it should.
+    cut_off: bool,
     steady: Steady,
 }
 
@@ -349,12 +433,17 @@ impl StageFigures {
         self.tiles.iter().find(|tile| tile.user == user)
     }
 
-    /// How `user`'s connection is, if it's measured.
+    /// How `user`'s connection is, if anything is known of it.
     pub fn of(&self, user: UserId) -> Option<Connection> {
         let tile = self.tile(user)?;
-        Some(Connection {
-            sign: tile.steady.sign(),
-            figure: tile.figure?,
+        let sign = match tile.cut_off {
+            true => Some(ConnectionSign::Lost),
+            false => tile.steady.sign().and_then(ConnectionSign::of),
+        };
+        (sign.is_some() || tile.figure.is_some()).then_some(Connection {
+            sign,
+            figure: tile.figure,
+            lossy: tile.lossy,
             path: self.path,
         })
     }
@@ -439,7 +528,7 @@ pub(crate) fn render_sign(
     high: f32,
     t: &Theme,
 ) -> Option<AnyElement> {
-    let (signal, c) = (signal(connection.sign?), t.colors);
+    let (signal, c) = (connection.sign?.signal(), t.colors);
     // Seen on the label too: how many are out is what tells a poor one from a weak one.
     let out = c.muted.opacity(0.4);
     let id = format!("{place}-{user}");
@@ -588,6 +677,8 @@ mod tests {
             their_round_trip: ms(theirs),
             jitter_buffer: ms(buffer),
             mostly: None,
+            cut_off: false,
+            connection: None,
         }
     }
 
@@ -629,6 +720,8 @@ mod tests {
                 their_round_trip: ms(40),
                 jitter_buffer: None,
                 mostly: None,
+                cut_off: false,
+                connection: None,
             }],
         };
         assert_eq!(figure(&delays, me, me, None), None);
@@ -713,14 +806,67 @@ mod tests {
             };
             let connection = next.of(mira);
             stage = Some(next);
-            connection.map(|c| (c.sign, c.figure.text()))
+            connection.map(|c| (c.sign, c.figure.expect("measured").text()))
         };
         let number = || "470 ms".to_owned();
         assert_eq!(after(0, &slow), Some((None, number())));
-        let poor = Some((Some(CallQuality::Poor), number()));
+        let poor = Some((Some(ConnectionSign::Poor), number()));
         assert_eq!(after(3, &slow), poor);
         assert_eq!(after(4, &silent), poor);
         assert_eq!(after(14, &silent), None);
+    }
+
+    /// The menu has the number and the worse of the two; the hover says what's wrong.
+    #[test]
+    fn whats_behind_a_sign_is_said_for_loss_and_for_delay() {
+        let (me, mira) = (UserId::new(), UserId::new());
+        let start = Instant::now();
+        let mut stage: Option<StageFigures> = None;
+        let mut after = |second, delay: Option<u64>, connection| {
+            let now = start + Duration::from_secs(second);
+            let mira_is = PersonDelay {
+                connection,
+                ..person(mira, 72, 40, 16)
+            };
+            let mira_is = PersonDelay {
+                delay: delay.and_then(ms),
+                ..mira_is
+            };
+            let delays = relay(12, vec![mira_is]);
+            let next = StageFigures {
+                path: delays.path,
+                tiles: vec![on_tile(&delays, mira, me, stage.as_ref(), now)],
+            };
+            let said = next
+                .of(mira)
+                .map(|c| (c.in_menu(), c.hover().contains("lost")));
+            stage = Some(next);
+            said
+        };
+        use CallQuality::{Fair, Good, Poor};
+        let says = |menu: &str, lost| Some((menu.to_owned(), lost));
+        assert_eq!(after(0, None, Some(Fair)), None);
+        assert_eq!(after(3, None, Some(Fair)), says("A weak connection", true));
+        assert_eq!(
+            after(4, Some(72), Some(Good)),
+            says("70 ms, a weak connection", true)
+        );
+        assert_eq!(
+            after(14, Some(72), Some(Good)),
+            says("70 ms, a good connection", false)
+        );
+        assert_eq!(
+            after(15, Some(472), Some(Fair)),
+            says("470 ms, a poor connection", false)
+        );
+        assert_eq!(
+            after(18, Some(472), Some(Fair)),
+            says("470 ms, a poor connection", false)
+        );
+        assert_eq!(
+            after(19, Some(472), Some(Poor)),
+            says("470 ms, a poor connection", false)
+        );
     }
 
     /// A steady network wavers a little every second.
@@ -865,6 +1011,8 @@ mod tests {
                     their_round_trip: theirs,
                     jitter_buffer: buffer,
                     mostly: None,
+                    cut_off: false,
+                    connection: None,
                 }],
             };
             let row = delay_row(&delays, &delays.people[0]);

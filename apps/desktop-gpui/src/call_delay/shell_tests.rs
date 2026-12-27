@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
-use yapp_client_core::call::{CallPath, CallState, CallStats, PersonStats, Reception, YourCamera};
+use yapp_client_core::call::{
+    CallPath, CallQuality, CallState, CallStats, HeardConnection, PersonStats, Reception,
+    YourCamera,
+};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
@@ -54,6 +57,8 @@ fn sample(round_trip: Option<u64>, buffers: &[(UserId, Option<u64>)]) -> CallSta
         people: (buffers.iter())
             .map(|(user, buffer)| PersonStats {
                 user: *user,
+                cut_off: false,
+                missed: false,
                 reception: Reception {
                     jitter_buffer: buffer.map(ms),
                     ..Reception::default()
@@ -226,6 +231,12 @@ impl Call<'_> {
             .debug_bounds(format!("connection-{user}").leak())
     }
 
+    /// What a rest of the pointer on the sign of `user`'s connection says.
+    fn hover_on(&mut self, user: UserId) -> String {
+        let stage = self.app.shell(|s, _, _| s.call_figures.stage.clone());
+        stage.and_then(|s| s.of(user)).expect("a sign").hover()
+    }
+
     /// Counts the shell's redraws from now on.
     fn count_redraws(&mut self) -> Rc<Cell<usize>> {
         let count = Rc::new(Cell::new(0));
@@ -261,6 +272,58 @@ fn a_tile_says_a_connection_that_stays_bad_and_nothing_of_a_good_one(cx: &mut Te
     call.for_seconds(4, true);
     assert_eq!(call.tiles()[0], "Mira");
     assert!(call.drawn(mira).is_none());
+}
+
+/// She is heard with no delay to speak of, and the media server says that much gets lost.
+#[gpui::test]
+fn a_tile_says_what_the_media_server_says_of_a_connection(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    let mira = call.mira.id;
+    let says = |call: &mut Call<'_>, quality| {
+        let identity = mira.to_string();
+        let theirs = vec![HeardConnection { identity, quality }];
+        call.app
+            .shell(|s, _, _| s.client.pretend_connections(theirs));
+    };
+    says(&mut call, CallQuality::Fair);
+    call.for_seconds(2, true);
+    assert_eq!(call.tiles()[0], "Mira", "it may be a hiccup");
+    call.for_seconds(2, true);
+    assert_eq!(call.tiles()[0], "Mira, weak connection");
+    assert_eq!(
+        call.hover_on(mira),
+        "Much of what they send or get is lost on the way"
+    );
+    says(&mut call, CallQuality::Good);
+    call.for_seconds(12, true);
+    assert_eq!(call.tiles()[0], "Mira");
+}
+
+/// It was three seconds before that was said at all, so it's shown at once, and goes at once.
+/// Tom was never measured: he has the sign all the same.
+#[gpui::test]
+fn a_tile_says_that_nothing_comes_of_someone_until_it_does(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    let (mira, tom) = (call.mira.id, call.tom.id);
+    let mut gone = sample(Some(12), &[(mira, None), (tom, None)]);
+    for person in &mut gone.people {
+        person.cut_off = true;
+    }
+    let redraws = call.count_redraws();
+    call.sampled(gone.clone());
+    assert!(redraws.get() > 0);
+    let lost = ["Mira, connection lost", "Offline", "Tom, connection lost"];
+    assert_eq!(call.tiles(), lost);
+    for user in [mira, tom] {
+        assert!(call.drawn(user).is_some());
+        assert_eq!(call.hover_on(user), "Nothing comes from them just now");
+    }
+    gone.people[1].cut_off = false;
+    call.sampled(gone);
+    assert_eq!(call.tiles(), ["Mira, connection lost", "Offline", "Tom"]);
+    assert!(call.drawn(tom).is_none());
 }
 
 #[gpui::test]

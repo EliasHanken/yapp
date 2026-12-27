@@ -26,7 +26,7 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
-use crate::call_delay::{self, Connection, StageFigures, connection_words};
+use crate::call_delay::{self, Connection, StageFigures};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::person_menu::MenuPlace;
@@ -813,8 +813,8 @@ impl Shell {
         let level = self.speaking_level(state.user_id, cx);
         let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
         let connection = figures.and_then(|f| f.of(state.user_id));
-        if let Some(quality) = connection.and_then(|connection| connection.sign) {
-            label.push_str(&format!(", {}", connection_words(quality)));
+        if let Some(sign) = connection.and_then(|connection| connection.sign) {
+            label.push_str(&format!(", {}", sign.words()));
         }
         let signs = self.signs_of(state, connection);
         let out = crate::pop_out::Target::Person(state.user_id);

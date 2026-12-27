@@ -539,6 +539,11 @@ impl Driver {
                                 self.recent.heard(others);
                             }
                         }
+                        Some(CallEvent::Connections(theirs)) => {
+                            delay::connections(&self.sh, theirs);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::YouSpeaking(level)) => {
                             if let Some(live) = self.live.as_mut() {
                                 // Unheard, you never show, whatever the engine says.

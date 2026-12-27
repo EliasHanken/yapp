@@ -27,6 +27,7 @@ mod sounds;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,9 +42,9 @@ use yapp_client_core::call::{
     Aside, AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
-    HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
-    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, ShutsTheRoom, SoundRoute,
-    SoundToPlay, Speaker, VoiceDelays,
+    HeardConnection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState,
+    NoiseFrames, PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, ShutsTheRoom,
+    SoundRoute, SoundToPlay, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -2308,10 +2309,12 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
         people: vec![
             MeasuredPerson {
                 identity: bob.to_string(),
+                voice: None,
                 reception,
             },
             MeasuredPerson {
                 identity: "a-bot-not-ours".into(),
+                voice: None,
                 reception: Reception {
                     bitrate: Some(8_000),
                     ..reception
@@ -2380,6 +2383,8 @@ async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPo
             noise_frames: mine.noise_frames,
             people: vec![PersonStats {
                 user: env.s.bob,
+                cut_off: false,
+                missed: false,
                 reception: mine.people[0].reception,
             }],
             ..CallStats::default()
@@ -2848,6 +2853,7 @@ fn relayed(round_trip: u64, heard: yapp_domain::UserId, buffer: Option<u64>) -> 
         path: Some(CallPath::Relay),
         people: vec![MeasuredPerson {
             identity: heard.to_string(),
+            voice: None,
             reception: Reception {
                 jitter_buffer: buffer.map(ms),
                 ..Reception::default()
@@ -2892,6 +2898,8 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         their_round_trip: Some(ms(60)),
         jitter_buffer: Some(ms(30)),
         mostly: None,
+        cut_off: false,
+        connection: None,
     };
     assert!(
         eventually(T, || async {
@@ -2940,6 +2948,53 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
     );
     alice.leave_voice().await.unwrap();
     assert!(eventually(T, || async { alice.voice_delays().is_none() }).await);
+}
+
+/// What the media server says of someone's connection, and that nothing comes of their voice
+/// any more, as long as either lasts.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someones_bad_connection_is_known_and_that_they_are_gone(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let bob = env.client("bob").await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    bob.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let bobs = || delay_for(&alice, env.s.bob).map(|p| (p.connection, p.cut_off));
+    assert!(eventually(T, || async { bobs() == Some((None, false)) }).await);
+
+    let mut events = alice.events();
+    let said = |identity: String, quality| HeardConnection { identity, quality };
+    let theirs = vec![
+        said("a-bot-not-ours".into(), CallQuality::Good),
+        said(env.s.bob.to_string(), CallQuality::Poor),
+    ];
+    engine.report(0, CallEvent::Connections(theirs));
+    told(&mut events, ClientEvent::VoiceDelaysChanged).await;
+    assert_eq!(bobs(), Some((Some(CallQuality::Poor), false)));
+
+    // More and more comes, and nothing of his voice.
+    let mut sample = relayed(40, env.s.bob, None);
+    sample.people[0].voice = Some(7);
+    let arrived = Cell::new(0);
+    let more_comes = || {
+        arrived.set(arrived.get() + 1);
+        let arrived = Some(arrived.get());
+        *engine.stats.now.lock().unwrap() = MeasuredStats {
+            arrived,
+            ..sample.clone()
+        };
+    };
+    let gone = eventually(T, || async {
+        more_comes();
+        bobs() == Some((None, true))
+    });
+    assert!(gone.await, "{:?}", bobs());
+    sample.people[0].voice = Some(8);
+    *engine.stats.now.lock().unwrap() = sample;
+    assert!(eventually(T, || async { bobs() == Some((None, false)) }).await);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -3090,6 +3145,8 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             their_round_trip: None,
             jitter_buffer: None,
             mostly: None,
+            cut_off: false,
+            connection: None,
         }),
         "a rejoiner starts without figures"
     );

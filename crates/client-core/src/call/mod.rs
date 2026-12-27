@@ -35,6 +35,7 @@ mod camera_preview;
 mod camera_settings;
 mod chat_place;
 pub(crate) mod company;
+mod cut_off;
 mod delay;
 mod devices;
 mod direct;
@@ -535,6 +536,9 @@ pub enum CallEvent {
     /// The others speaking now, by the media server's name for them. Not you: see
     /// [`CallEvent::YouSpeaking`].
     Speakers(Vec<HeardSpeaker>),
+    /// How the others' connections to the media server are, by its word: all of them, as that
+    /// changes. It comes some seconds late.
+    Connections(Vec<HeardConnection>),
     /// Whether you are speaking, measured on this device as you speak (the media
     /// server's word on it comes too late for your own ring): how loud, from 0 (silent)
     /// to 1 (loudest), or `None` when you aren't. Sent when it changes. Never `Some`
@@ -595,6 +599,14 @@ pub struct HeardSpeaker {
     pub identity: String,
     /// How loud, from 0 (silent) to 1 (loudest).
     pub level: f32,
+}
+
+/// How someone's connection is, as the engine names them: for our rooms the identity is a
+/// user id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeardConnection {
+    pub identity: String,
+    pub quality: CallQuality,
 }
 
 /// Where an engine reports a call's events. Cheap to clone; sending after the call is

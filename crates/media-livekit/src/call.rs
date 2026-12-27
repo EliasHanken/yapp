@@ -22,10 +22,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
-    CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, DirectWay,
-    HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames, PacketLine, PersonVolume, PersonVolumes,
-    PreviewSize, SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, SoundRoute,
-    SoundToPlay, TileSize,
+    CallQuality, CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection,
+    DirectWay, HeardConnection, HeardSpeaker, MeasuredStats, MediaPass, NoiseFrames, PacketLine,
+    PersonVolume, PersonVolumes, PreviewSize, SelfView, ShareFrames, ShareStarted, ShareTarget,
+    ShareVolume, SoundRoute, SoundToPlay, TileSize,
 };
 
 use crate::arriving::{keep_claimed, silenced, silent_once_gone, silent_until_ours, wanted};
@@ -524,6 +524,7 @@ impl Call for LiveKitCall {
         Box::pin(async move {
             let mut owners = owners(&room, &watchers);
             let camera_owners = camera_owners(&room);
+            let voices = voices_to_come(&room);
             let session = room
                 .get_stats()
                 .await
@@ -548,6 +549,10 @@ impl Call for LiveKitCall {
             *totals = now;
             if let Some(direct) = direct {
                 direct.correct(&mut measured);
+            }
+            let mut voices = stats::voice_packets(&lists, &voices);
+            for person in &mut measured.people {
+                person.voice = voices.remove(&person.identity);
             }
             measured.cameras = cameras;
             measured.noise_frames = noise_frames;
@@ -718,6 +723,25 @@ fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     owners
 }
 
+/// Whose voice each track is that should bring something now, by the track's id: not those
+/// of someone muted, or whom you've silenced, or whom you hear directly.
+fn voices_to_come(room: &Room) -> HashMap<String, String> {
+    let mut voices = HashMap::new();
+    for person in room.remote_participants().values() {
+        for publication in person.track_publications().values() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track()
+                && always_heard(publication)
+                && publication.is_desired()
+                && !publication.is_muted()
+                && track.is_enabled()
+            {
+                voices.insert(track.rtc_track().id(), person.identity().to_string());
+            }
+        }
+    }
+    voices
+}
+
 /// Who sends each camera this call is subscribed to, by the track's id: watched or
 /// paused, so a paused one measures as the nothing it costs.
 fn camera_owners(room: &Room) -> HashMap<String, String> {
@@ -785,6 +809,24 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
             level: p.audio_level(),
         })
         .collect()
+}
+
+/// How the others' connections are, by the server's last word on each. It judges by what is
+/// lost and late of all they send and receive, about every five seconds. "Good" is its second
+/// best, from about 8 % lost.
+fn others_connections(room: &Room) -> Vec<HeardConnection> {
+    let people = room.remote_participants().into_values();
+    let connections = people.map(|person| HeardConnection {
+        identity: person.identity().to_string(),
+        quality: match person.connection_quality() {
+            ConnectionQuality::Excellent => CallQuality::Good,
+            ConnectionQuality::Good => CallQuality::Fair,
+            ConnectionQuality::Poor | ConnectionQuality::Lost => CallQuality::Poor,
+        },
+    });
+    let mut connections: Vec<_> = connections.collect();
+    connections.sort_by(|a, b| a.identity.cmp(&b.identity));
+    connections
 }
 
 /// Whether `person` has a microphone in the room other than `publication`: a new one may
@@ -874,10 +916,26 @@ async fn follow(
     } = sending;
     let me = room.local_participant();
     let mut rights = HeldRights::new(May::by(|source| allowed(&me, source)), me.sid());
+    // As last told.
+    let mut connections = Vec::new();
     while let Some(event) = room_events.recv().await {
         if let Some(packet) = packets::received(&event) {
             events.send(packet);
             continue;
+        }
+        // One comes for each person, and the SDK keeps each one's. Someone who is back, or
+        // whom you find as you are, begins anew, with no word of it.
+        if matches!(
+            event,
+            RoomEvent::ConnectionQualityChanged { .. }
+                | RoomEvent::ParticipantConnected(_)
+                | RoomEvent::Reconnected
+        ) {
+            let now = others_connections(&room);
+            if now != connections {
+                connections = now.clone();
+                events.send(CallEvent::Connections(now));
+            }
         }
         match event {
             RoomEvent::TrackPublished {

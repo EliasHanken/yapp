@@ -238,8 +238,9 @@ microphone or speakers, and deletes its database afterwards.
 
 `scripts/lab/internet.sh` puts four made-up people in one call, two of them behind an internet that
 loses packets, is slow, or goes away for 2, 10 and 40 seconds; then the server is behind it. It
-prints what each person heard and what their app showed, and ends with an error if somebody muted
-was heard or a microphone opened by itself. It takes eleven minutes and installs nothing: what
+prints what each person heard, what their app showed and what the others' tiles said of their
+connection, and ends with an error if somebody muted
+was heard or a microphone opened by itself. It takes twelve minutes and installs nothing: what
 makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
 put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
 

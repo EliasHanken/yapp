@@ -23,7 +23,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::ping::{MAX_RTT_MS, REPORT_EVERY_S, VoicePingDto, VoicePingRequest};
 
-use super::{BoxFuture, CallQuality, CallState};
+use super::{BoxFuture, CallQuality, CallState, HeardConnection};
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
@@ -33,6 +33,11 @@ const REPORT_EVERY: Duration = Duration::from_secs(REPORT_EVERY_S);
 
 /// How long someone's jitter buffer still says something after it was last measured.
 const BUFFER_LASTS: Duration = Duration::from_secs(10);
+
+/// The media server's word on someone comes this long after they were gone, at most, and
+/// it was about that: it's bad once they're heard again, and gets better in steps of five
+/// seconds. 23 at most were measured (LiveKit 1.14).
+const LATE_WORD: Duration = Duration::from_secs(30);
 
 /// Which way a call's audio goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +74,12 @@ pub struct PersonDelay {
     /// say so: your round trip is a second old and theirs up to seven, so a moment's trouble
     /// at the media server looks like theirs at first.
     pub mostly: Option<DelayPart>,
+    /// Nothing of their voice comes any more, though it should: their connection is gone.
+    pub cut_off: bool,
+    /// How good their connection is, whatever the delay: the media server's word, or in a
+    /// direct call, where it knows nothing of how they're heard, what comes of their voice
+    /// here. `None` while nobody can tell.
+    pub connection: Option<CallQuality>,
 }
 
 /// The delays in your call: what [`ClientHandle::voice_delays`] gives.
@@ -140,6 +151,12 @@ struct Held {
     /// Each person's jitter buffer as last measured in this call, and when: kept a while
     /// ([`BUFFER_LASTS`]) when they're silent and there's nothing to measure.
     buffers: HashMap<UserId, (Duration, Instant)>,
+    /// How others' connections are, by the media server's last word.
+    connections: HashMap<UserId, CallQuality>,
+    /// What the last sample had of their voices.
+    seen: HashMap<UserId, Seen>,
+    /// When people were last gone, if only for a second or two.
+    unheard: HashMap<UserId, Instant>,
     /// As last announced.
     shown: Option<VoiceDelays>,
 }
@@ -151,6 +168,13 @@ struct Theirs {
     /// The largest part of their delay, and how many reports in a row said so.
     largest: Option<DelayPart>,
     reports: u8,
+}
+
+/// What a sample had of someone's voice.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    cut_off: bool,
+    quality: Option<CallQuality>,
 }
 
 /// Your own side of the delays: what a sample measured.
@@ -170,6 +194,51 @@ impl Yours {
 }
 
 impl Held {
+    /// The call was sampled: each person's jitter buffer is kept, a silent one's last a while,
+    /// and how their voices come.
+    fn measured(&mut self, stats: &super::CallStats, now: Instant) {
+        self.seen.clear();
+        for person in &stats.people {
+            if let Some(buffer) = person.reception.jitter_buffer {
+                self.buffers.insert(person.user, (buffer, now));
+            }
+            // One who was bad already isn't for having been gone.
+            let word = self.connection(person.user, None, now);
+            let was_good = word.is_none_or(|word| word == CallQuality::Good);
+            if person.cut_off || (person.missed && was_good) {
+                self.unheard.insert(person.user, now);
+            }
+            let seen = Seen {
+                cut_off: person.cut_off,
+                quality: person.reception.quality(),
+            };
+            self.seen.insert(person.user, seen);
+        }
+    }
+
+    /// Who left takes along what was held of them.
+    fn keep(&mut self, here: &[UserId]) {
+        self.theirs.retain(|user, _| here.contains(user));
+        self.buffers.retain(|user, _| here.contains(user));
+        self.connections.retain(|user, _| here.contains(user));
+        self.unheard.retain(|user, _| here.contains(user));
+    }
+
+    /// How good `user`'s connection is, over `path`.
+    fn connection(
+        &self,
+        user: UserId,
+        path: Option<CallPath>,
+        now: Instant,
+    ) -> Option<CallQuality> {
+        if matches!(path, Some(CallPath::Direct { .. })) {
+            return self.seen.get(&user)?.quality;
+        }
+        let late = |at: &Instant| now.saturating_duration_since(*at) < LATE_WORD;
+        let late = self.unheard.get(&user).is_some_and(late);
+        (self.connections.get(&user).copied()).filter(|_| !late)
+    }
+
     fn buffer(&self, user: UserId, now: Instant) -> Option<Duration> {
         let (buffer, at) = self.buffers.get(&user)?;
         (now.saturating_duration_since(*at) < BUFFER_LASTS).then_some(*buffer)
@@ -219,6 +288,8 @@ impl Held {
             their_round_trip: round_trip,
             jitter_buffer: buffer,
             mostly,
+            cut_off: self.seen.get(&user).is_some_and(|seen| seen.cut_off),
+            connection: self.connection(user, yours.path, now),
         }
     }
 }
@@ -253,7 +324,7 @@ pub(crate) fn received_pings(sh: &Shared, channel: ChannelId, pings: Vec<VoicePi
 pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
     let stats = sh.calls.stats();
     if let Some(stats) = &stats {
-        keep_buffers(sh, stats);
+        sh.calls.delays.lock().measured(stats, Instant::now());
     }
     let connected = sh.calls.lock().state == CallState::Connected;
     let round_trip = stats
@@ -268,15 +339,12 @@ pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
     refresh(sh);
 }
 
-/// Keep each person's jitter buffer from `stats`; someone silent keeps their last a while.
-fn keep_buffers(sh: &Shared, stats: &super::CallStats) {
-    let now = Instant::now();
-    let mut held = sh.calls.delays.lock();
-    for person in &stats.people {
-        if let Some(buffer) = person.reception.jitter_buffer {
-            held.buffers.insert(person.user, (buffer, now));
-        }
-    }
+/// The media server said how others' connections are.
+pub(super) fn connections(sh: &Shared, theirs: Vec<HeardConnection>) {
+    let theirs = theirs.into_iter();
+    let ours = theirs.filter_map(|one| Some((one.identity.parse().ok()?, one.quality)));
+    sh.calls.delays.lock().connections = ours.collect();
+    refresh(sh);
 }
 
 /// The call ended: nothing is held, and there are no delays.
@@ -322,8 +390,7 @@ fn current(sh: &Shared) -> Option<VoiceDelays> {
         .filter(|user| *user != sh.user.id)
         .collect();
     let mut held = sh.calls.delays.lock();
-    held.theirs.retain(|user, _| others.contains(user));
-    held.buffers.retain(|user, _| others.contains(user));
+    held.keep(&others);
     if held.room != Some(room) {
         held.theirs.clear();
     }
@@ -476,11 +543,16 @@ impl ClientHandle {
     /// if they changed).
     pub fn pretend_call_sample(&self, stats: super::CallStats) {
         let sh = &self.shared;
-        keep_buffers(sh, &stats);
+        sh.calls.delays.lock().measured(&stats, Instant::now());
         if sh.calls.set_stats(Some(stats)) {
             let _ = sh.events.send(ClientEvent::CallStatsChanged);
         }
         refresh(sh);
+    }
+
+    /// Pretend the media server said how others' connections are.
+    pub fn pretend_connections(&self, theirs: Vec<HeardConnection>) {
+        connections(&self.shared, theirs);
     }
 
     /// Pretend the server sent the round trips in `channel` (`voice.pings`).
@@ -498,6 +570,7 @@ impl ClientHandle {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{CallStats, PersonStats, Reception};
     use super::*;
 
     fn ms(ms: u64) -> Option<Duration> {
@@ -599,6 +672,90 @@ mod tests {
         assert_eq!(largest_part(direct, ms(900), ms(900), ms(16)), None);
         let buffer = Some(DelayPart::Buffer);
         assert_eq!(largest_part(direct, ms(12), None, ms(400)), buffer);
+    }
+
+    /// Whether `user` is cut off, and how their connection is, once `stats` came in.
+    fn connection(
+        held: &mut Held,
+        user: UserId,
+        stats: &CallStats,
+        now: Instant,
+    ) -> (bool, Option<CallQuality>) {
+        held.measured(stats, now);
+        let person = held.person(user, Yours::of(stats), now);
+        (person.cut_off, person.connection)
+    }
+
+    /// `user` in a call, by `path`, with so much of their voice `lost`.
+    fn heard(user: UserId, path: CallPath, cut_off: bool, lost: Option<f32>) -> CallStats {
+        CallStats {
+            path: Some(path),
+            people: vec![PersonStats {
+                user,
+                cut_off,
+                missed: false,
+                reception: Reception {
+                    loss: lost,
+                    ..Reception::default()
+                },
+            }],
+            ..CallStats::default()
+        }
+    }
+
+    /// Its word on someone who was gone for ten seconds comes after thirteen, and is good again
+    /// only twenty later (measured with LiveKit 1.14).
+    #[test]
+    fn the_media_servers_late_word_on_someone_who_was_cut_off_doesnt_count() {
+        let (mut held, user, start) = (Held::default(), UserId::new(), Instant::now());
+        let mut after = |secs: u64, cut_off, says| {
+            held.connections.insert(user, says);
+            let stats = heard(user, CallPath::Relay, cut_off, None);
+            let now = start + Duration::from_secs(secs);
+            connection(&mut held, user, &stats, now)
+        };
+        use CallQuality::{Fair, Good, Poor};
+        assert_eq!(after(0, false, Fair), (false, Some(Fair)));
+        assert_eq!(after(10, true, Good), (true, None));
+        assert_eq!(after(13, false, Poor), (false, None));
+        assert_eq!(after(39, false, Fair), (false, None));
+        assert_eq!(after(40, false, Fair), (false, Some(Fair)));
+    }
+
+    /// Gone for two seconds, someone had LiveKit's "poor" eight later. But its word on someone
+    /// it was bad with already stays.
+    #[test]
+    fn nor_does_it_after_a_second_without_them_unless_it_was_bad_before() {
+        let start = Instant::now();
+        let after = |before| {
+            let (mut held, user) = (Held::default(), UserId::new());
+            held.connections.insert(user, before);
+            let mut stats = heard(user, CallPath::Relay, false, None);
+            stats.people[0].missed = true;
+            connection(&mut held, user, &stats, start);
+            held.connections.insert(user, CallQuality::Poor);
+            stats.people[0].missed = false;
+            let now = start + Duration::from_secs(8);
+            connection(&mut held, user, &stats, now)
+        };
+        assert_eq!(after(CallQuality::Good), (false, None));
+        assert_eq!(after(CallQuality::Fair), (false, Some(CallQuality::Poor)));
+    }
+
+    #[test]
+    fn heard_directly_it_is_what_comes_of_their_voice_that_counts() {
+        let (mut held, user, now) = (Held::default(), UserId::new(), Instant::now());
+        held.connections.insert(user, CallQuality::Poor);
+        let direct = CallPath::Direct { same_network: true };
+        let mut lost = |lost| connection(&mut held, user, &heard(user, direct, false, lost), now).1;
+        assert_eq!(lost(Some(0.0)), Some(CallQuality::Good));
+        assert_eq!(lost(Some(0.03)), Some(CallQuality::Fair));
+        assert_eq!(lost(Some(0.2)), Some(CallQuality::Poor));
+        assert_eq!(lost(None), None, "nothing came to tell by");
+        // Your own connection loses the others' voices too: that's not theirs.
+        let relayed = heard(user, CallPath::Relay, false, Some(0.2));
+        held.connections.clear();
+        assert_eq!(connection(&mut held, user, &relayed, now).1, None);
     }
 
     #[test]

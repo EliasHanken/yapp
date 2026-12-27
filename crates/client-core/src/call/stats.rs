@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use yapp_domain::UserId;
 
+use super::cut_off::{CutOffs, Unheard};
 use super::{BoxFuture, Call, CallError, CallPath};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
@@ -61,6 +62,15 @@ pub struct Reception {
     /// buffer, on average (webrtc-stats' `jitterBufferDelay` over
     /// `jitterBufferEmittedCount`). `None` when nothing played since: someone muted.
     pub jitter_buffer: Option<Duration>,
+}
+
+impl Reception {
+    /// How well it arrives, by loss and jitter; `None` while neither is measured.
+    pub(super) fn quality(&self) -> Option<CallQuality> {
+        self.loss
+            .map(|v| rate(v, LOSS))
+            .max(self.jitter.map(|v| rate(v, JITTER)))
+    }
 }
 
 /// What became of the frames your microphone sent through a neural network noise
@@ -171,6 +181,9 @@ pub struct MeasuredShare {
 pub struct MeasuredPerson {
     /// For our rooms, a user id.
     pub identity: String,
+    /// The packets of their voice received so far, while there should be some: `None` while
+    /// they're muted, or you've silenced them, or it isn't known.
+    pub voice: Option<u64>,
     pub reception: Reception,
 }
 
@@ -219,6 +232,11 @@ pub struct ShareStats {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PersonStats {
     pub user: UserId,
+    /// Nothing of their voice comes any more, though it should and other things do.
+    pub cut_off: bool,
+    /// Nothing of it came since the last sample, though it should have. That may be your own
+    /// connection.
+    pub missed: bool,
     pub reception: Reception,
 }
 
@@ -298,24 +316,22 @@ impl CallStats {
         if self.contact == CallContact::Dead {
             return Some(CallQuality::Poor);
         }
-        [
-            self.round_trip.map(|v| rate(v, ROUND_TRIP)),
-            self.received.loss.map(|v| rate(v, LOSS)),
-            self.received.jitter.map(|v| rate(v, JITTER)),
-        ]
-        .into_iter()
-        .flatten()
-        .max()
+        self.round_trip
+            .map(CallQuality::of_delay)
+            .max(self.received.quality())
     }
 
-    /// Our rooms name people by user id; anyone else isn't someone we can show.
-    fn of(measured: MeasuredStats) -> CallStats {
+    /// Our rooms name people by user id; anyone else isn't someone we can show. `unheard` are
+    /// those who should have been heard.
+    fn of(measured: MeasuredStats, unheard: &Unheard) -> CallStats {
         let mut people: Vec<PersonStats> = measured
             .people
             .into_iter()
             .filter_map(|p| {
                 Some(PersonStats {
                     user: p.identity.parse().ok()?,
+                    cut_off: unheard.cut_off.contains(&p.identity),
+                    missed: unheard.missed.contains(&p.identity),
                     reception: p.reception,
                 })
             })
@@ -369,6 +385,7 @@ fn rate<T: PartialOrd>(value: T, (good, fair): (T, T)) -> CallQuality {
 pub(super) struct Sampler {
     contacts: Contacts,
     contact: CallContact,
+    cut_offs: CutOffs,
     next: Instant,
     pending: Option<BoxFuture<'static, Result<MeasuredStats, String>>>,
 }
@@ -386,6 +403,7 @@ impl Sampler {
         Sampler {
             contacts: Contacts::default(),
             contact: CallContact::Unknown,
+            cut_offs: CutOffs::default(),
             next: Instant::now() + SAMPLE_EVERY,
             pending: None,
         }
@@ -400,6 +418,7 @@ impl Sampler {
     pub(super) fn connected_anew(&mut self) {
         self.contacts = Contacts::default();
         self.contact = CallContact::Unknown;
+        self.cut_offs = CutOffs::default();
     }
 
     /// Resolves when a sample is due, or one under way is done. Cancel-safe: a sample
@@ -441,11 +460,20 @@ pub(super) fn ended(sh: &Shared) {
 /// the connection is alive.
 pub(super) fn sampled(sh: &Shared, sampler: &mut Sampler, sample: Result<MeasuredStats, String>) {
     match sample {
-        Ok(measured) => {
+        Ok(mut measured) => {
+            for person in &mut measured.people {
+                let id = person.identity.parse::<UserId>().ok();
+                let seat = id.and_then(|user| sh.voice.of(user));
+                // To others only: their voice is kept from you, and comes again after.
+                if seat.is_some_and(|seat| seat.aside.is_some_and(|aside| aside.talking)) {
+                    person.voice = None;
+                }
+            }
             sampler.contact = sampler.contacts.after(&measured);
+            let unheard = sampler.cut_offs.after(&measured);
             let stats = CallStats {
                 contact: sampler.contact,
-                ..CallStats::of(measured)
+                ..CallStats::of(measured, &unheard)
             };
             set(sh, Some(stats));
         }
@@ -478,6 +506,10 @@ mod tests {
 
     fn ms(ms: u64) -> Option<Duration> {
         Some(Duration::from_millis(ms))
+    }
+
+    fn ours(measured: MeasuredStats) -> CallStats {
+        CallStats::of(measured, &Unheard::default())
     }
 
     fn quality(
@@ -609,12 +641,13 @@ mod tests {
         let (first, second) = if a < b { (a, b) } else { (b, a) };
         let heard = |identity: String, bitrate| MeasuredPerson {
             identity,
+            voice: None,
             reception: Reception {
                 bitrate: Some(bitrate),
                 ..Reception::default()
             },
         };
-        let stats = CallStats::of(MeasuredStats {
+        let stats = ours(MeasuredStats {
             people: vec![
                 heard(second.to_string(), 2),
                 heard("egress-bot".into(), 3),
@@ -645,7 +678,7 @@ mod tests {
             bitrate: Some(1_000_000),
             ..ShareVideo::default()
         };
-        let stats = CallStats::of(MeasuredStats {
+        let stats = ours(MeasuredStats {
             share_sent: Some(sent),
             shares: vec![
                 share(second.to_string(), 2),

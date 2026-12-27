@@ -282,6 +282,8 @@ fn pretend_weak(shell: &Shell, channel: ChannelId, but: Option<UserId>) {
     client.pretend_voice_pings(channel, pings.collect());
     let heard = |user: &UserId| PersonStats {
         user: *user,
+        cut_off: false,
+        missed: false,
         reception: Reception {
             jitter_buffer: Some(Duration::from_millis(20)),
             ..Reception::default()
