@@ -102,6 +102,8 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         // is refused before it comes here (`call::aside`).
         (Method::PUT, "/v1/voice/aside"),
         (Method::PUT, "/v1/voice/aside/talking"),
+        // Watching a screen is looking, and the others are told that you do.
+        (Method::PUT, "/v1/voice/watching"),
     ];
     let your_own = [
         (Method::PATCH, "/v1/voice"),
@@ -110,6 +112,7 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/voice/share"),
         (Method::DELETE, "/v1/voice/only-sound"),
         (Method::DELETE, "/v1/voice/listening"),
+        (Method::DELETE, "/v1/voice/watching"),
         (Method::DELETE, "/v1/voice/aside"),
         (Method::DELETE, "/v1/voice/camera"),
         (Method::DELETE, "/v1/voice/terminal"),
@@ -135,18 +138,11 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         Some(rest) => *method == Method::DELETE && rest.ends_with("/watch"),
         None => false,
     };
-    // Watching a screen is looking, and the others are told that you do.
-    let of_a_share = || {
-        path.starts_with("/v1/voice/share/")
-            && path.ends_with("/watch")
-            && (*method == Method::PUT || *method == Method::DELETE)
-    };
     listed.any(|(m, p)| m == method && *p == path)
         || direct && *method == Method::POST
         || path.starts_with("/v1/channels/")
             && of_a_channel.any(|(m, end)| m == method && path.ends_with(end))
         || of_a_terminal()
-        || of_a_share()
 }
 
 impl ClientHandle {
@@ -195,11 +191,11 @@ mod tests {
             (Method::DELETE, "/v1/games/seat"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
-            (Method::PUT, "/v1/voice/share/01900000/watch"),
-            (Method::DELETE, "/v1/voice/share/01900000/watch"),
             (Method::DELETE, "/v1/voice/only-sound"),
             (Method::PUT, "/v1/voice/listening"),
             (Method::DELETE, "/v1/voice/listening"),
+            (Method::PUT, "/v1/voice/watching"),
+            (Method::DELETE, "/v1/voice/watching"),
             (Method::DELETE, "/v1/voice/terminal"),
             (Method::PUT, "/v1/voice/terminal/shares/01900000"),
             (Method::PUT, "/v1/voice/terminal/01900000/watch"),

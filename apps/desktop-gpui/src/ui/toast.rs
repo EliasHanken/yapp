@@ -120,6 +120,16 @@ impl<V> Toasts<V> {
         Some(undo)
     }
 
+    /// Which toast is showing, for [`Self::take_back`].
+    pub fn id(&self) -> Option<u64> {
+        self.current.as_ref().map(|t| t.id)
+    }
+
+    /// What the toast `id` says or offers isn't so any more: it goes, if it's still showing.
+    pub fn take_back(&mut self, id: u64) {
+        self.current.take_if(|t| t.id == id);
+    }
+
     /// The toast showing, as words and whether it offers Undo.
     pub fn showing(&self) -> Option<(SharedString, bool)> {
         let t = self.current.as_ref()?;

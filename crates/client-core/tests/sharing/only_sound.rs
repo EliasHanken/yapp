@@ -425,6 +425,35 @@ async fn a_sound_meant_for_another_call_isnt_shared_here(pool: PgPool) {
     assert!(alice.programs().is_empty());
 }
 
+/// A proxy in front of the server keeps the addresses that are asked for, beside where from.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_address_says_whose_sound_you_listen_to(pool: PgPool) {
+    let room = room(pool).await;
+    let (alice, bob) = (&room.alice, &room.bob);
+    let before = [alice, bob].map(|person| person.proxy.addresses().len());
+    room.alice_shares().await;
+    bob.app.listen(alice.id);
+    assert!(bob.comes_to_play(Some((alice.id, 70))).await);
+    bob.app.stop_listening();
+    assert!(bob.comes_to_play(None).await && bob.sees(alice.id, Some(&[])).await);
+    alice.app.stop_only_sound();
+    assert!(bob.sees(alice.id, None).await);
+    let [shared, listened] = [(alice, before[0]), (bob, before[1])]
+        .map(|(person, before)| person.proxy.addresses().split_off(before));
+    for (asked, path) in [(&shared, ONLY_SOUND), (&listened, LISTENING)] {
+        for method in ["PUT", "DELETE"] {
+            let told = format!("{method} {}", path.trim_end_matches(" HTTP"));
+            let times = asked.iter().filter(|line| line.ends_with(&told)).count();
+            assert_eq!(times, 1, "{told} in {asked:?}");
+        }
+        for who in [alice.id, bob.id] {
+            let who = who.to_string();
+            let named = asked.iter().find(|line| line.contains(&who));
+            assert_eq!(named, None);
+        }
+    }
+}
+
 /// The list is this device's own business: looked for when the person opens it, never else,
 /// and nothing of it is told to anyone.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -43,6 +43,7 @@ const QUIET: Duration = Duration::from_millis(300);
 
 const SOUND: &str = "/v1/voice/only-sound";
 const LISTENING: &str = "/v1/voice/listening";
+const WATCHING: &str = "/v1/voice/watching";
 
 struct Person {
     id: UserId,
@@ -156,8 +157,8 @@ impl Call {
     }
 
     async fn watch(&self, who: &Person, whose: &Person) -> Response {
-        let path = format!("/v1/voice/share/{}/watch", whose.id);
-        self.ask(who, Method::PUT, &path, json!({})).await
+        let body = json!({ "user_id": whose.id });
+        self.ask(who, Method::PUT, WATCHING, body).await
     }
 
     async fn watches(&self, who: &Person, whose: &Person) {
@@ -168,8 +169,8 @@ impl Call {
     }
 
     async fn unwatches(&self, who: &Person, whose: &Person) {
-        let path = format!("/v1/voice/share/{}/watch", whose.id);
-        self.does(who, Method::DELETE, &path, json!({})).await;
+        let body = json!({ "user_id": whose.id });
+        self.does(who, Method::DELETE, WATCHING, body).await;
     }
 
     async fn shares_screen(&self, who: &Person) {
@@ -320,10 +321,9 @@ async fn watching_takes_a_seat_and_a_share_there(pool: PgPool) {
         "another room"
     );
     // An app from before this.
-    let path = format!("/v1/voice/share/{}/watch", call.alice.id);
     for (method, path) in [
-        (Method::PUT, path.as_str()),
-        (Method::DELETE, &path),
+        (Method::PUT, WATCHING),
+        (Method::DELETE, WATCHING),
         (Method::PUT, SOUND),
         (Method::DELETE, SOUND),
         (Method::PUT, LISTENING),

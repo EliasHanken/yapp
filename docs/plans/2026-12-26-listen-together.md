@@ -35,9 +35,14 @@ YAPP's own list, a dialog of its own
 └───────────────────────────────────────┘
 ```
 On the Mac only what plays now is listed, and the first time ever the Mac asks whether YAPP may record its sound.
-- **It looks as it opens and when you press Look again,** never by itself. What you picked stays picked if it still plays.
-- **Safari isn't in the list, nor a player that isn't an app** (section 4), so on a Mac the dialog says so, and to try its window instead, with that window's
-  sound on. **To verify** on a real Mac that a Safari window's sound does come along.
+- **It looks as it opens and when you press Look again,** never by itself. What you picked stays picked if it still plays. If not,
+  nothing is picked, and it says so: it's never swapped for another.
+- **It goes to the call it names and to no other.** The list closes when you're moved or join another call, and a sound asked for
+  one call is refused in the next.
+- **What opened it shares nothing:** the second of two clicks and a key still held do nothing in it. A double-click on a row
+  shares only if both clicks were on that row.
+- **Safari isn't in the list, nor a player that isn't an app** (section 4), so on a Mac the dialog says that it can't be shared, and
+  nothing more: whether the sound of its window comes along isn't known.
 - **Where none can be shared** (Windows until slice 5, Linux, a Mac before 14.4) the row is there, says "Not from this
   computer", and opens why, and that you can still listen. On a server from before, it says that the server needs an update.
 - **It takes the right to share and to speak.** Without them there is no row.
@@ -69,7 +74,11 @@ At the top of YAPP, the one line for all you share
 - **Who listens** is said as who watches is (`watchers.rs`), also that it isn't known for all, or not yet.
 - **The side bar has two lines at most,** what you hear first, and "1 more…" opens the list.
 - **An app up to 0.0.8 can't say that it listens,** and with your screen open it plays this sound unasked. So if someone in the
-  call has one, you read before you start that they may hear it, and in your line and its menu after.
+  call has one, you read before you start that they may hear it, and in your line and its menu after. In the line that comes
+  before the names of who listens, which give way first. While it isn't known who is in the call, the dialog says that. It says
+  "The others choose whether to listen" only where that's so of everyone.
+- **Over a tile it's one line,** so that it covers no face, and a face without a camera moves down by as much. A tile at least
+  240 high has a second line: that the others see it, or who listens.
 - **Why the others may hear nothing** (section 4) is in the same line, in orange, and its menu has the way to System Settings.
 
 - **You're asked, it never plays by itself** (question 1). As it starts, the line in the side bar appears and is read aloud
@@ -87,6 +96,8 @@ The sharer: **Stop sharing** on the tile, in the line at the top and in the menu
 | The music is only paused | Goes on, silent. Nobody has to press Listen again |
 | You leave, are moved, or take the call on another device; the connection is lost for good | Ends, and never starts again by itself. A short break, or our server restarting, doesn't end it |
 | You lock, the computer sleeps, another user signs in | Ends, as every share does (question 5) |
+| You close the window | Ends, and you read why when you're back: nothing in sight would say that it goes on. A screen share goes on, as before, and minimizing ends nothing |
+| The server no longer lets you listen, as after a block | "Ada's Spotify can't be listened to now." Not why, and not that it ended |
 | A mute for everyone | Silent until it ends, as a share's sound. Your own mute and deafen don't touch it |
 
 ### Volume, right-click and keys
@@ -232,7 +243,7 @@ screen (#717), `voice.listen.v1` adds only sound and who listens (#713). The ser
 | Piece | What |
 |---|---|
 | `voice.company` (a frame) | All there is to say about one call: who watches whose share, who shares only sound (`from`, `since`) and who listens to it, and whose app can't say what it watches. `from` is the program's name, 1 to 60 characters, cleaned as display names are; may be missing |
-| `PUT`, `DELETE /v1/voice/share/{user_id}/watch` | You watch that share; said before the picture is received |
+| `PUT`, `DELETE /v1/voice/watching` | `{ user_id }`: you watch that share, or stopped; said before the picture is received. Whose it is stands in the body, as with listening, so in no log of addresses |
 | `PUT`, `DELETE /v1/voice/only-sound` | From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit. (`/v1/voice/sound` is the soundboard's) |
 | `PUT`, `DELETE /v1/voice/listening` | `{ user_id }`, in the same room, not with a block between you |
 | `ReclaimVoiceRequest.only_sound` | So it survives our server's restart. Who watches and listens says so again |
