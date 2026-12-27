@@ -51,6 +51,15 @@ const GOES_BACK: &[&str] = if cfg!(target_os = "macos") {
     &["alt-left", "mod-["]
 };
 
+/// Redo, as each system has it: ⇧⌘Z on macOS, Ctrl+Y on Windows. Linux has both.
+const REDOES: &[&str] = if cfg!(target_os = "macos") {
+    &["mod-shift-z"]
+} else if cfg!(target_os = "windows") {
+    &["mod-y", "mod-shift-z"]
+} else {
+    &["mod-shift-z", "mod-y"]
+};
+
 /// Quick capture's until you pick others, from any app: on macOS beside the system's own
 /// screenshots, ⇧⌘3 to 5. The system binds it (`quick_capture/shortcut.rs`), not we.
 pub const CAPTURE_UNTIL_PICKED: &str = if cfg!(target_os = "macos") {
@@ -752,6 +761,14 @@ const USUAL_IN_TEXT: &[Key] = &[
     .goes_on(),
     in_text(&["home"], "The start", || Box::new(text_input::Home)).goes_on(),
     in_text(&["end"], "The end", || Box::new(text_input::End)).goes_on(),
+    Key::new(&["mod-z"], "Undo", "TextInput && can_undo", || {
+        Box::new(text_input::Undo)
+    })
+    .goes_on(),
+    Key::new(REDOES, "Redo", "TextInput && can_redo", || {
+        Box::new(text_input::Redo)
+    })
+    .goes_on(),
     in_text(&["mod-a"], "Select all", || Box::new(text_input::SelectAll)),
     COPY,
     in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut)),

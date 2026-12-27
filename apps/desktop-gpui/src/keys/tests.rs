@@ -15,6 +15,8 @@ const TOGETHER: &[&[&str]] = &[
         "multiline",
         "reports_start",
         "takes_tab",
+        "can_undo",
+        "can_redo",
         "Composer",
         "formatting",
         "selected",

@@ -101,7 +101,11 @@ impl TextInput {
     ) {
         match (action, data) {
             (AccessibleAction::SetValue, Some(ActionData::Value(text))) => {
-                self.set_text(normalize_pasted(text, self.multiline), cx);
+                self.replace(
+                    0..self.content.len(),
+                    &normalize_pasted(text, self.multiline),
+                    cx,
+                );
                 window.notify_text_input_changed(&self.focus_handle);
             }
             // Setting `AXSelectedText` (how dictation tools insert) should arrive as this, but
@@ -125,6 +129,7 @@ impl TextInput {
                 };
                 let (anchor, focus) = (self.real(anchor), self.real(focus));
                 self.select(anchor.min(focus)..anchor.max(focus), focus < anchor);
+                self.history.close();
                 window.notify_text_selection_changed(&self.focus_handle);
                 cx.emit(CaretMoved);
                 cx.notify();
