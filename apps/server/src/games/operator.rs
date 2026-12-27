@@ -175,6 +175,23 @@ async fn record(
         );
     }
     let id = before.as_ref().map_or_else(Uuid::now_v7, |(id, ..)| *id);
+    // Its people would trust the other page as they do ours.
+    if let Some(official) =
+        (note.app.as_deref()).filter(|app| app.starts_with(yapp_protocol::official::ID_PREFIX))
+    {
+        let other: Option<String> =
+            sqlx::query_scalar("SELECT name FROM games WHERE app_id = $1 AND id <> $2")
+                .bind(app)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(other) = other {
+            anyhow::bail!(
+                "{official} comes with this server and already runs {other}, and it runs only one \
+                 game: remove {other} first, or take `app` out of this one's {NOTE}"
+            );
+        }
+    }
     sqlx::query(
         "INSERT INTO games \
              (id, name, maker, version, licence, kind, by_keyboard, package, size, digest, \

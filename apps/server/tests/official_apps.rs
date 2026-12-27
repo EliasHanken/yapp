@@ -941,6 +941,20 @@ async fn a_game_of_chess_goes_on_through_restarts_of_the_bot_and_the_server(pool
     let added = operator::add(&c.pool, &store, &folder).await.unwrap();
     assert_eq!(added.program, Some(("yapp.chess".to_owned(), None)));
     assert!(operator::describe_added(&added).contains("comes with this server"));
+    // Another page can't use the same bot. The same one again is a new version.
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("index.html"), "<!doctype html>").unwrap();
+    let note = "name = \"Chess 2\"\nmaker = \"Somebody\"\nversion = \"1\"\nlicence = \"MIT\"\napp = \"yapp.chess\"\n";
+    std::fs::write(other.path().join(operator::NOTE), note).unwrap();
+    let refused = operator::add(&c.pool, &store, other.path())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already runs Chess"),
+        "{refused:#}"
+    );
+    let again = operator::add(&c.pool, &store, &folder).await.unwrap();
+    assert!(again.instead_of.is_some());
     let game: uuid::Uuid = sqlx::query_scalar("SELECT id FROM games")
         .fetch_one(&c.pool)
         .await
