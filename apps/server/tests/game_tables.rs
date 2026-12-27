@@ -1164,7 +1164,7 @@ async fn a_session_revoked_on_the_way_in_doesnt_get_there(pool: PgPool) {
 async fn a_slow_line_that_takes_what_comes_is_not_being_gone(pool: PgPool) {
     let config = Config {
         game_table_ping: Duration::from_millis(100),
-        game_table_silent: Duration::from_millis(1000),
+        game_table_silent: Duration::from_millis(2000),
         ..Config::default()
     };
     let e = Evening::with(pool, config).await;
@@ -1186,9 +1186,14 @@ async fn a_slow_line_that_takes_what_comes_is_not_being_gone(pool: PgPool) {
             }
         };
         let down = async {
+            // By the clock: a short sleep takes half as long again on Windows, and longer still
+            // on a busy machine, and the line would be slower than it says.
+            let mut free = Instant::now();
             while let Some(some) = held.recv().await {
                 to_app.write_all(&some).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(some.len() as u64 / 100)).await;
+                free = free.max(Instant::now() - Duration::from_millis(500));
+                free += Duration::from_micros(some.len() as u64 * 10);
+                tokio::time::sleep_until(free.into()).await;
             }
             let _ = to_app.shutdown().await;
         };
