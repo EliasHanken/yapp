@@ -61,7 +61,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    taken back. A guest's page keeps nothing once its window closes, and starts afresh when it's played somewhere else. A
    game that gets a program later starts with an empty store. An app too old to do that isn't offered such a game. **What
    remains:** while one window stays open its page remembers, also when the seat was lost for a moment or given up while
-   nobody was at the computer; and a page can tell a computer by how it draws or computes, which no store has to do with.
+   nobody was at the computer, unless a yes was said or taken back since: then another page starts. And a page can tell a computer by how it draws or computes, which no store has to do with.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
 

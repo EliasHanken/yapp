@@ -615,6 +615,18 @@ impl Page {
         heard.lines().skip(self.read).map(str::to_owned).collect()
     }
 
+    /// Waits until it hears that it has a seat.
+    async fn sits(&mut self) {
+        let sits = |line: &String| line.starts_with(r#"{"here":{"me":"#) && line != NOBODY;
+        let at = || self.heard().iter().position(sits);
+        assert!(
+            eventually(T, || async { at().is_some() }).await,
+            "{:?}",
+            self.heard()
+        );
+        self.read += at().unwrap() + 1;
+    }
+
     /// Waits until it hears `line`: everything it heard up to that.
     async fn hears(&mut self, line: &str) -> Vec<String> {
         let at = |heard: Vec<String>| heard.iter().position(|l| l == line);
@@ -969,6 +981,80 @@ async fn whoever_a_games_program_knows_has_a_store_until_they_take_it_back(pool:
     assert_eq!(here.stores_now(), [second]);
     alice.forget_gone_games(&here.window).await.unwrap();
     here.no_store_is_left("deleted, and taken back").await;
+}
+
+/// Left alone for a while, the app gets up by itself and sits down again. If a yes was said or
+/// taken back meanwhile, on another device, the page that comes back with it could tell the
+/// program who this was: another one does. If not, it's the same page as before.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_page_doesnt_come_back_as_somebody_else(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    served.may_know_alice(&here, true).await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let mut page = Page::new(&here, "alice");
+    let (game, channel) = (the_game(&alice).await, here.env.s.a_general);
+    let place = GamePlace { game, channel };
+    let stores = page.window.data_dir.join("game-stores");
+    let mut before = names(&stores);
+    let mut opened = || {
+        let now = names(&stores);
+        let new = now.iter().filter(|name| !before.contains(name)).count();
+        before = now;
+        new
+    };
+    let plays = alice.play_game_in(place, page.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    let mine = [(game, vec![alice.user_id()])];
+    sees(&alice, channel, &mine).await;
+    page.says(r#""listens""#);
+    page.sits().await;
+    assert_eq!(opened(), 1);
+
+    let mut events = alice.events();
+    for (changes, comes_back) in [(&[][..], true), (&[false], false), (&[true, false], true)] {
+        alice.set_idle(true).await.unwrap();
+        sees(&alice, channel, &[]).await;
+        page.hears(NOBODY).await;
+        for may in changes {
+            served.may_know_alice(&here, *may).await;
+        }
+        alice.set_idle(false).await.unwrap();
+        if !comes_back {
+            // Nobody has to press anything: the new one is there, and she's seen there again.
+            let new = eventually(T, || async { names(&stores).len() == 2 });
+            assert!(new.await);
+            becomes(&alice, game, GameNow::Open).await;
+            assert_eq!(page.heard(), [""; 0], "the old page heard who is there");
+            page.says(r#""listens""#);
+        }
+        page.sits().await;
+        sees(&alice, channel, &mine).await;
+        assert_eq!(opened(), usize::from(!comes_back), "{changes:?}");
+    }
+    // It never closed for anybody who looked.
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::GameNotShown { .. }),
+            "{event:?}"
+        );
+    }
+
+    // As a guest, and then the program may know her.
+    alice.set_idle(true).await.unwrap();
+    sees(&alice, channel, &[]).await;
+    served.may_know_alice(&here, true).await;
+    alice.set_idle(false).await.unwrap();
+    assert!(eventually(T, || async { names(&stores).len() == 3 }).await);
+    becomes(&alice, game, GameNow::Open).await;
+    alice.stop_game(game);
+    becomes(&alice, game, GameNow::Closed).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(alice.game_now(game), GameNow::Closed, "and it stays closed");
 }
 
 /// What it kept until then may have been the same wherever it was played.

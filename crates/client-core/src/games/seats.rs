@@ -518,6 +518,11 @@ impl Seats {
         state.wishes
     }
 
+    /// Where you want to be seen playing.
+    pub(super) fn shown(&self) -> Option<GamePlace> {
+        self.lock().shown
+    }
+
     /// Show `place`, unless something else was wished for since `wish`. Whether it does.
     fn show_after(&self, wish: u64, place: GamePlace) -> bool {
         let mut state = self.lock();

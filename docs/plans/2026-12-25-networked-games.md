@@ -307,8 +307,8 @@ name the program can learn. So Ada sits at the table only after the question, an
   offered such a game.
 
 **What remains.** While a window stays open its page remembers, so a guest who loses the line for a minute, or comes back to
-the computer after a while, is somebody the *page* knows, though we give them a new seat. A yes said meanwhile, or taken back
-on another device while nobody sat there, can be tied to that same evening. What a page learned before its game got a
+the computer after a while, is somebody the *page* knows, though we give them a new seat. If a yes was said or taken back
+meanwhile, on any device, the page starts afresh before it's at the table again. What a page learned before its game got a
 program, and passed to others in that sitting, isn't taken back. And a page can tell one computer from another by how it
 draws, how fast it computes and what fonts there are: no store has to do with that.
 

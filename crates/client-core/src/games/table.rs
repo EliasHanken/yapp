@@ -8,6 +8,9 @@
 //! less could tell the others who blocked whom. While there's no table it's told that nobody is
 //! there, and what it says goes nowhere. After a line that dropped it hears that it missed
 //! something before it hears the rest: the server keeps nothing for anybody.
+//!
+//! In a game with a program, the page that comes back to a table has to be to the program who it
+//! was before. If a yes to being known was said or taken back since, another page starts.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -273,9 +276,25 @@ impl Line {
             }
         };
         let reads = async {
+            // The seat is taken now, and until it's known who sits there to the game's program,
+            // the page doesn't hear that it's there, and nothing it says goes out.
+            let mut asks_who = super::has_program(sh, at.game);
             loop {
                 match timeout(sh.link_check * 2, from.next()).await {
                     Ok(Some(Ok(Message::Text(text)))) => {
+                        if std::mem::take(&mut asks_who) {
+                            match super::is_who_it_was(sh, at.game).await {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    super::starts_afresh(sh, at.game);
+                                    return End::NotYours;
+                                }
+                                Err(e) => {
+                                    tracing::debug!(error = %e, "asking who knows you failed");
+                                    return End::Lost;
+                                }
+                            }
+                        }
                         text.split('\n')
                             .for_each(|line| self.heard(at.game, line, was_there));
                     }
