@@ -423,6 +423,8 @@ pub struct AppState {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// What this run of the server does about calls from before its start.
     pub voice_restart: Arc<crate::voice::restart::Restart>,
+    /// In which order people are told what they have scheduled.
+    pub scheduled_told: Arc<crate::scheduled::Told>,
     /// GIF search, when a provider is configured.
     pub gifs: Option<Arc<crate::gifs::Gifs>>,
     pub config: Arc<Config>,
@@ -632,6 +634,7 @@ impl AppState {
             looked: Arc::default(),
             media: config.media.clone(),
             voice_restart: Arc::default(),
+            scheduled_told: Arc::default(),
             gifs: config
                 .gifs
                 .clone()
