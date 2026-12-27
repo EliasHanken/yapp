@@ -758,9 +758,9 @@ mod tests {
             assert_eq!(goes(n, start), Ok(()), "just below");
             drop(two[n % 2][1].at.take(usize::MAX));
         }
-        for n in 0..2 {
+        for (n, table) in two.iter().enumerate() {
             assert!(goes(n, start).is_err(), "just above, at either table");
-            assert_eq!(two[n][1].hears(), [""; 0]);
+            assert_eq!(table[1].hears(), [""; 0]);
         }
         assert_eq!(goes(0, start + Duration::from_millis(50)), Ok(()));
     }
