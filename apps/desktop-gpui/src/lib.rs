@@ -77,6 +77,7 @@ mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
+mod double_click;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
