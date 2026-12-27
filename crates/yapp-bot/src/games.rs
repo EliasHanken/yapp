@@ -15,7 +15,10 @@
 //! - **Both ways at once.** While something can't be sent yet, what comes is read on. If the
 //!   program doesn't keep up with it, the line begins anew too: what it missed could have been
 //!   anything. What's said while there's no line goes nowhere.
+//! - **Not without end,** whatever the server is: what waits is counted, all its text too, also
+//!   the tables of a line that isn't at them all yet.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -26,6 +29,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Frame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use yapp_domain::GameLabel;
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::game_program::ProgramHears;
@@ -44,9 +48,11 @@ pub struct Options {
     pub min_backoff: Duration,
     /// The longest wait: people sit at a table meanwhile.
     pub max_backoff: Duration,
-    /// Between two tries while the server says that this app is no game's program.
+    /// Between two tries while the server says that this app is no game's program: up to a
+    /// quarter less or more, so that all a server's bots don't ask in the same moment.
     pub not_yet: Duration,
-    /// How long nothing may come before the line counts as dead. Connecting may take as long.
+    /// How long nothing may come before the line counts as dead. Connecting may take as long,
+    /// and hearing of all its tables after that.
     pub silent_for: Duration,
 }
 
@@ -133,6 +139,8 @@ impl Says {
 /// How much may wait for the program: words, and all their text.
 const MOST_WAIT: usize = 10_000;
 const MOST_WAITS_BYTES: usize = 4 << 20;
+/// The longest message. The server's are a quarter of that.
+const LONGEST: usize = 4 << 20;
 
 /// How a line ended.
 enum End {
@@ -167,8 +175,7 @@ pub async fn run(
         bytes: AtomicUsize::new(0),
     };
     let passes_on = async {
-        while let Some(what) = waiting.recv().await {
-            let size = size(&what);
+        while let Some((what, size)) = waiting.recv().await {
             if happens.send(what).await.is_err() {
                 return;
             }
@@ -185,25 +192,18 @@ pub async fn run(
 
 /// What came and isn't with the program yet.
 struct Waits {
-    to: mpsc::UnboundedSender<Happens>,
+    to: mpsc::UnboundedSender<(Happens, usize)>,
     count: AtomicUsize,
     bytes: AtomicUsize,
 }
 
-fn size(what: &Happens) -> usize {
-    match what {
-        Happens::Said { m, .. } => m.len(),
-        _ => 0,
-    }
-}
-
 impl Waits {
-    /// Whether there was room for it.
-    fn push(&self, what: Happens) -> bool {
+    /// Whether there was room for it. It came as so many bytes.
+    fn push(&self, what: Happens, size: usize) -> bool {
         let count = self.count.fetch_add(1, Ordering::Relaxed);
-        let bytes = self.bytes.fetch_add(size(&what), Ordering::Relaxed);
+        let bytes = self.bytes.fetch_add(size, Ordering::Relaxed);
         // The program is gone, and `run` ends with it.
-        let _ = self.to.send(what);
+        let _ = self.to.send((what, size));
         count < MOST_WAIT && bytes < MOST_WAITS_BYTES
     }
 }
@@ -218,13 +218,13 @@ async fn stay(
     loop {
         let (end, was_there) = line(client, options, waits, says).await;
         if was_there {
-            waits.push(Happens::Away);
+            waits.push(Happens::Away, 0);
         }
         let wait = match end {
             End::Fatal(e) => return e,
             End::NotYet => {
                 tracing::info!("games: this app isn't a game's program here yet");
-                options.not_yet
+                options.not_yet.mul_f64(0.75 + fastrand::f64() / 2.0)
             }
             End::Retry { good, why } => {
                 if good {
@@ -265,8 +265,15 @@ async fn line(
         Err(e) => return (End::Fatal(e), false),
     };
     let connector = tokio_tungstenite::Connector::Rustls(client.tls());
-    let connecting =
-        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector));
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(LONGEST))
+        .max_frame_size(Some(LONGEST));
+    let connecting = tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        Some(limits),
+        false,
+        Some(connector),
+    );
     let connected = nowhere(says, timeout(options.silent_for, connecting)).await;
     let end = match connected {
         Ok(Ok((ws, _))) => {
@@ -276,6 +283,7 @@ async fn line(
                 silent_for: options.silent_for,
                 there: false,
                 first: Vec::new(),
+                first_bytes: 0,
             };
             let end = tokio::select! {
                 end = reads.all(&mut from) => end,
@@ -324,8 +332,10 @@ struct Reads<'a> {
     silent_for: Duration,
     /// It was told all its tables.
     there: bool,
-    /// The tables it was told of before that.
-    first: Vec<AtTable>,
+    /// What it was told before that, and how much that was. The last word of a table counts;
+    /// `None`: it's gone.
+    first: Vec<(ProgramTableId, Option<AtTable>)>,
+    first_bytes: usize,
 }
 
 impl Reads<'_> {
@@ -334,8 +344,14 @@ impl Reads<'_> {
         S: Stream<Item = std::result::Result<Frame, WsError>> + Unpin,
         SplitStream<S>: Stream<Item = std::result::Result<Frame, WsError>> + Unpin,
     {
+        let first_by = Instant::now() + self.silent_for;
         loop {
-            let frame = match timeout_at(Instant::now() + self.silent_for, from.next()).await {
+            // Pings alone don't keep one that never says where it is.
+            let by = match self.there {
+                true => Instant::now() + self.silent_for,
+                false => first_by,
+            };
+            let frame = match timeout_at(by, from.next()).await {
                 Ok(Some(Ok(frame))) => frame,
                 Ok(Some(Err(e))) => return retry(true, format!("the line is lost: {e}")),
                 Ok(None) => return retry(true, "the line is closed"),
@@ -361,6 +377,13 @@ impl Reads<'_> {
         }
     }
 
+    /// Whether there was room for a word that came before it's at its tables.
+    fn before(&mut self, table: ProgramTableId, at: Option<AtTable>, size: usize) -> bool {
+        self.first.push((table, at));
+        self.first_bytes += size;
+        self.first.len() <= MOST_WAIT && self.first_bytes <= MOST_WAITS_BYTES
+    }
+
     /// Whether there was room for it.
     fn hears(&mut self, line: &str) -> bool {
         let heard = match serde_json::from_str::<ProgramHears<Box<RawValue>>>(line) {
@@ -371,6 +394,7 @@ impl Reads<'_> {
                 return true;
             }
         };
+        let mut size = line.len();
         let what = match heard {
             ProgramHears::Here {
                 table,
@@ -383,21 +407,24 @@ impl Reads<'_> {
                     people,
                 };
                 if !self.there {
-                    self.first.retain(|one| one.table != table);
-                    self.first.push(at);
-                    return true;
+                    return self.before(table, Some(at), line.len());
                 }
                 Happens::Here(at)
             }
             ProgramHears::Tables(all) => {
+                let mut all: HashSet<_> = all.into_iter().collect();
                 let mut tables = std::mem::take(&mut self.first);
-                tables.retain(|one| all.contains(&one.table));
+                // From the last to the first, as only the last word of each counts.
+                tables.reverse();
+                tables.retain(|(table, _)| all.remove(table));
+                tables.reverse();
+                let tables = tables.into_iter().filter_map(|(_, at)| at).collect();
                 self.there = true;
+                size += std::mem::take(&mut self.first_bytes);
                 Happens::There(tables)
             }
             ProgramHears::Gone { table } if !self.there => {
-                self.first.retain(|one| one.table != table);
-                return true;
+                return self.before(table, None, line.len());
             }
             ProgramHears::Gone { table } => Happens::Gone(table),
             ProgramHears::Say { table, from, m } => Happens::Said {
@@ -407,6 +434,6 @@ impl Reads<'_> {
             },
             ProgramHears::Forget { player } => Happens::Forget(player),
         };
-        self.waits.push(what)
+        self.waits.push(what, size)
     }
 }

@@ -315,3 +315,58 @@ async fn it_waits_to_be_named_and_ends_where_waiting_wouldnt_help() {
     timeout(SOON, runs).await.unwrap().unwrap().unwrap();
     drop((listener, says));
 }
+
+/// Whatever the server sends without end, the line begins anew instead of keeping it all.
+#[tokio::test]
+async fn what_waits_has_a_limit_whatever_it_is() {
+    let many: Vec<u8> = (0..250).cycle().take(40_000).collect();
+    let table = ProgramTableId::random();
+    // Who sits there, again and again, before and after it's at its tables. Nobody reads it.
+    for there in [false, true] {
+        let both = Both::new().await;
+        let mut ws = both.accepts().await;
+        if there {
+            tells(&mut ws, &[json!({"tables": []})]).await;
+        }
+        let word = Message::text(here(table, &many).to_string());
+        let mut sent = 0;
+        let full = async {
+            while ws.send(word.clone()).await.is_ok() {
+                sent += word.len();
+            }
+        };
+        timeout(4 * SOON, full).await.expect("it has to end");
+        assert!(sent < 16 << 20, "{sent} bytes, there: {there}");
+        both.accepts().await;
+    }
+    // Small ones: more tables than there can be.
+    let both = Both::new().await;
+    let mut ws = both.accepts().await;
+    for _ in 0..11 {
+        let some: Vec<Value> = (0..1_000)
+            .map(|_| here(ProgramTableId::random(), &[]))
+            .collect();
+        let lines: Vec<String> = some.iter().map(Value::to_string).collect();
+        let _ = ws.send(Message::text(lines.join("\n"))).await;
+    }
+    both.accepts().await;
+    // One message longer than any of the server's.
+    let both = Both::new().await;
+    let mut ws = both.accepts().await;
+    tells(&mut ws, &[json!({"tables": []})]).await;
+    let _ = ws.send(Message::text(" ".repeat(5 << 20))).await;
+    both.accepts().await;
+}
+
+#[tokio::test]
+async fn a_line_that_never_says_where_it_is_isnt_kept_by_its_pings() {
+    let both = Both::new().await;
+    let mut ws = both.accepts().await;
+    let pings = async {
+        while ws.send(Message::Ping(Default::default())).await.is_ok() {
+            tokio::time::sleep(50 * MS).await;
+        }
+    };
+    timeout(3000 * MS, pings).await.expect("a second is enough");
+    both.accepts().await;
+}
