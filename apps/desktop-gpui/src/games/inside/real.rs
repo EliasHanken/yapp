@@ -16,7 +16,7 @@ use gpui::{
     IntoElement as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, ScrollEvent, Styled as _, Task, Window, canvas, div,
 };
-use yapp_client_core::game_inside::{Place, Press, ToPage};
+use yapp_client_core::game_inside::{Place, ToPage};
 use yapp_client_core::{ClientHandle, GameNow};
 use yapp_domain::GameId;
 

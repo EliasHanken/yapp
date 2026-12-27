@@ -15,6 +15,7 @@
 //!   channel's chat ([`panel`]). [`LiveLines`]: a log on it that people follow as it's written.
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
 //!   keep small values between runs).
+//! - [`games`]: a game's own program, at the tables where people play it.
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
 //! - [`types`]: the event and widget types, from `yapp-protocol`.
@@ -35,6 +36,7 @@ pub mod bot;
 pub mod card;
 pub mod dedup;
 pub mod error;
+pub mod games;
 pub mod gateway;
 pub mod interaction;
 mod later;

@@ -693,12 +693,14 @@ impl AppState {
     }
 
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
-    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), and before a
-    /// panel's live lines ([`crate::apps::panels::recheck_lines`]).
+    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
+    /// program too ([`crate::games::programs::recheck`]), and before a panel's live lines
+    /// ([`crate::apps::panels::recheck_lines`]).
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
         crate::games::seats::recheck(self, users).await;
+        crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
     }
 
@@ -1007,6 +1009,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/games/seat",
             put(crate::games::http::sit).delete(crate::games::http::get_up),
+        )
+        .route("/v1/games/players", get(crate::games::players::list))
+        .route(
+            "/v1/workspaces/{id}/apps/{app}/player",
+            put(crate::games::players::say_yes).delete(crate::games::players::take_back),
         )
         .route("/v1/games/table", get(crate::games::table_line::upgrade))
         .route("/v1/workspaces/{id}/games", put(crate::games::http::switch))
@@ -1605,6 +1612,7 @@ fn bot_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
+        .route("/v1/bot/games", get(crate::games::program_line::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
         .route("/v1/bot/channels/{id}/readers", post(apps::bot_readers))
         .route(
@@ -1795,6 +1803,7 @@ async fn spawn_inner(
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
+    crate::games::players::spawn_sweeper(state.clone());
     crate::inbox::spawn_sweeper(state.clone());
     crate::channel_events::spawn_upkeep(state.clone());
     let drained = CancellationToken::new();

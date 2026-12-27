@@ -560,6 +560,7 @@ impl Here {
     fn game_is(&self, game: GameId, now: GameNow) {
         let (asks, _) = crate::games::window::asks();
         let playing = crate::games::Playing {
+            has_program: false,
             now,
             wanted_inside: false,
             picture: None,

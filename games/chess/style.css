@@ -1,4 +1,4 @@
-/* YAPP's own colours and measures (apps/desktop-gpui/src/theme), and the board Calm. */
+/* YAPP's own colours and measures (apps/desktop-gpui/src/theme). */
 :root {
   color-scheme: light dark;
   --bg: #f7f7f8;
@@ -13,6 +13,9 @@
   --danger: #c03530;
   --warning: #8f5d00;
   --focus: #5266dc;
+}
+/* The three boards: their colours, and how wide their lines are. */
+[data-board="calm"] {
   --light: #eef0f6;
   --dark: #aab3d2;
   --light-was: #bcc6f7;
@@ -27,6 +30,66 @@
   --ink: #26348f;
   --edge: #ffffff;
   --check: #941814;
+  --letters: #1b1c1f;
+  --next: #26348f;
+  --line-wide: 1.7;
+  --rim-wide: 3;
+  --last-wide: 2.2;
+  --picked-wide: 2.8;
+  --ring-wide: 3;
+  --check-wide: 3.6;
+  --next-wide: 2.9;
+}
+[data-board="strong"] {
+  --light: #ffffff;
+  --dark: #7b808b;
+  --light-was: #b4c1ff;
+  --dark-was: #6f84f0;
+  --around: #1b1c1f;
+  --letters: #1b1c1f;
+  --white: #ffffff;
+  --white-line: #000000;
+  --black: #000000;
+  --black-line: #000000;
+  --black-inner: #ffffff;
+  --rim: #ffffff;
+  --ink: #000000;
+  --edge: #ffffff;
+  --check: #c4001d;
+  --next: #1d2f9e;
+  --line-wide: 2.1;
+  --rim-wide: 4;
+  --last-wide: 2.6;
+  --picked-wide: 3.2;
+  --ring-wide: 3.6;
+  --check-wide: 4;
+  --next-wide: 3.4;
+}
+[data-board="warm"] {
+  --light: #f1dfbf;
+  --dark: #b98a5c;
+  --light-was: #f5d06f;
+  --dark-was: #d9a036;
+  --around: #7a5233;
+  --letters: #fff6e3;
+  --white: #fffaf0;
+  --white-line: #3a2013;
+  --black: #2f1a10;
+  --black-line: #1a0d07;
+  --black-inner: #efd9b6;
+  --rim: transparent;
+  --ink: #3a2013;
+  --edge: #fff6e3;
+  --check: #8f1210;
+  --next: #28388f;
+  --line-wide: 1.6;
+  --rim-wide: 2.8;
+  --last-wide: 2.03;
+  --picked-wide: 2.5;
+  --ring-wide: 2.8;
+  --check-wide: 3.12;
+  --next-wide: 2.65;
+  --tall: 386;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -41,6 +104,8 @@
     --danger: #f07a72;
     --warning: #e0a84a;
     --focus: #6d83f2;
+  }
+  [data-board="calm"] {
     --light: #a4acc6;
     --dark: #66708f;
     --light-was: #98a8f5;
@@ -50,6 +115,32 @@
     --ink: #141b4d;
     --edge: #f2f4ff;
     --check: #b01a16;
+    --letters: #e7e8ea;
+    --next: #141b4d;
+  }
+  [data-board="strong"] {
+    --light: #c9cdd5;
+    --dark: #626773;
+    --light-was: #a3b2ff;
+    --dark-was: #5266dc;
+    --around: #e7e8ea;
+    --letters: #e7e8ea;
+  }
+  [data-board="warm"] {
+    --light: #d3b48a;
+    --dark: #94683f;
+    --light-was: #e0b851;
+    --dark-was: #b98424;
+    --around: #4a2f1c;
+    --letters: #fff0d6;
+    --white: #fff6e6;
+    --white-line: #2a160c;
+    --black: #22120a;
+    --black-line: #120803;
+    --rim: #d9b98f;
+    --ink: #22120a;
+    --edge: #fff0d6;
+    --check: #850d0b;
   }
 }
 
@@ -65,9 +156,10 @@ body {
 }
 
 /* It takes the room it's given: a window, or a place beside the chat. */
-#game { container: game / size; width: 100%; height: 100%; position: relative; }
+#game { width: 100%; height: 100%; position: relative; display: grid; grid: minmax(0, 1fr) / minmax(0, 1fr); }
+#table { container: game / size; }
 #layout {
-  --room: min(100cqw - 28px, (100cqh - 156px) * 386 / 375);
+  --room: min(100cqw - 28px, (100cqh - 156px) * 386 / var(--tall, 375));
   /* With much room some of it stays empty. */
   --board: min(var(--room), max(508px, var(--room) - 60px), 960px);
   height: 100%;
@@ -103,6 +195,10 @@ body {
   content: "!"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px;
   border: 1.5px solid; border-radius: 50%; font-size: 10px; line-height: 1;
 }
+.beside.next { display: flex; align-items: center; gap: 6px; text-align: left; }
+.beside.next svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--focus); stroke-width: 2; stroke-linecap: round; }
+.beside.next b { color: var(--text); font-weight: 600; }
+.beside.asks { color: var(--text); font-weight: 600; }
 .beside.warn { color: var(--warning); }
 .beside.end { color: var(--text); font-weight: 600; }
 .beside.alone { width: 100%; text-align: center; color: var(--muted); }
@@ -126,11 +222,14 @@ body {
 }
 /* The latest at the right once they don't fit, the first at the left until then. */
 #moves span { flex: none; margin-right: auto; }
-#moves strong { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+#asks { flex: 1; }
+#foot [hidden] { display: none; }
 #moves b { font-weight: 500; padding: 0 3px; border-radius: 4px; }
 #moves i { font-style: normal; color: var(--muted); }
 #moves .now { background: var(--selected); font-weight: 650; }
+.buttons button { flex: none; }
 .buttons { display: flex; gap: 8px; flex: none; }
+.buttons .more { padding: 0 8px; }
 
 button {
   min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px;
@@ -145,35 +244,37 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 
 .board { display: block; width: 100%; cursor: pointer; touch-action: none; }
 .board:focus { outline: none; }
-.board text { font: 700 9px -apple-system, "Segoe UI", system-ui, sans-serif; text-anchor: middle; fill: var(--text); }
+.board text { font: 700 9px -apple-system, "Segoe UI", system-ui, sans-serif; text-anchor: middle; fill: var(--letters); }
 .around { fill: var(--around); }
 .light { fill: var(--light); }
 .dark { fill: var(--dark); }
 .light.was { fill: var(--light-was); }
 .dark.was { fill: var(--dark-was); }
-.piece { stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.7; }
+.piece { stroke-linejoin: round; stroke-linecap: round; stroke-width: var(--line-wide); }
 .w { fill: var(--white); stroke: var(--white-line); color: var(--white-line); }
 .b { fill: var(--black); stroke: var(--black-line); color: var(--black-inner); stroke-width: 1.3; }
-.rim { fill: var(--rim); stroke: var(--rim); stroke-width: 3; color: var(--rim); }
+.rim { fill: var(--rim); stroke: var(--rim); stroke-width: var(--rim-wide); color: var(--rim); }
 .n { fill: none; stroke: currentColor; stroke-width: 1.4; }
 .e { fill: currentColor; stroke: none; }
 .took .piece { stroke: var(--soft); stroke-width: 2; }
 .edge, .mark { fill: none; }
-.edge { stroke: var(--edge); stroke-width: 3.8; }
-.mark { stroke: var(--ink); stroke-width: 2.2; }
-.edge.picked { stroke-width: 4.4; }
-.mark.picked { stroke-width: 2.8; }
-.edge.ring { stroke-width: 5; }
-.mark.ring { stroke-width: 3; }
-.edge.check { stroke-width: 5.2; }
-.mark.check { stroke: var(--check); stroke-width: 3.6; }
+/* The edge is a little wider than the mark on it. */
+.mark, .edge { --wide: var(--last-wide); --more: 1.6; }
+.picked { --wide: var(--picked-wide); }
+.ring { --wide: var(--ring-wide); --more: 2; }
+.check { --wide: var(--check-wide); }
+.next { --wide: var(--next-wide); --more: 2; }
+.cursor { --wide: 1.8; }
+.mark { stroke: var(--ink); stroke-width: calc(var(--wide) * 1px); }
+.edge { stroke: var(--edge); stroke-width: calc((var(--wide) + var(--more)) * 1px); }
+.mark.check { stroke: var(--check); }
+.mark.next { stroke: var(--next); stroke-dasharray: 6.5 3.25; stroke-dashoffset: 3.25; }
 .dot { fill: var(--ink); stroke: var(--edge); stroke-width: 1.6; }
 .sign { fill: var(--check); stroke: var(--edge); stroke-width: 1.4; }
 .bang { stroke: #fff; stroke-width: 2; stroke-linecap: round; }
 .cursor { display: none; }
 .keys .board:focus .cursor { display: inline; }
-.edge.cursor { stroke-width: 3.4; }
-.mark.cursor { stroke: #1b1c1f; stroke-width: 1.8; }
+.mark.cursor { stroke: #1b1c1f; }
 .away .board { opacity: 0.55; }
 
 .choice {
@@ -189,40 +290,118 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 }
 .menu button { border: 0; background: none; text-align: left; }
 .menu button:hover, .menu button:focus { background: var(--selected); outline: none; }
+
+/* The settings, beside the game or under it: the board and both clocks stay in view. */
+.choosing #game { grid: minmax(0, 1fr) minmax(0, 46%) / minmax(0, 1fr); }
+#settings {
+  padding: 12px 14px; overflow: auto; background: var(--raised); border: 0 solid var(--line);
+  border-top-width: 1px; display: flex; flex-direction: column; align-items: stretch;
+}
+#settings[hidden] { display: none; }
+#settings > * { flex: none; }
+#settings header { display: flex; align-items: center; justify-content: space-between; }
+#settings h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.boards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 6px; }
+.boards button { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px; }
+.boards [aria-checked="true"] { border-color: var(--strong); box-shadow: inset 0 0 0 1px var(--strong); font-weight: 600; }
+.row small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; }
+.sample { width: 36px; height: 36px; border-radius: 5px; flex: none; }
+.row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px;
+  padding: 4px 6px; margin: 0 -6px; border: 0; background: none; text-align: left; white-space: normal;
+}
+.switch {
+  flex: none; width: 34px; height: 20px; padding: 2px; border: 1.5px solid var(--muted); border-radius: 10px;
+}
+.switch::before { content: ""; display: block; width: 13px; height: 13px; border-radius: 50%; background: var(--muted); }
+[aria-checked="true"] .switch { background: var(--strong); border-color: var(--strong); }
+[aria-checked="true"] .switch::before { background: #fff; transform: translateX(14px); }
+#settings .first { align-self: flex-start; margin-top: 8px; }
+#settings :focus-visible { outline-offset: -2px; }
+@media (min-width: 720px), (min-width: 560px) and (max-height: 440px) {
+  .choosing #game { grid: minmax(0, 1fr) / minmax(0, 1fr) clamp(240px, 38%, 320px); }
+  #settings { border-width: 0 0 0 1px; }
+  .boards button { flex-direction: column; gap: 4px; }
+}
+/* Too small for both. */
+@media (max-width: 559px) and (max-height: 440px) {
+  .choosing #game { grid: 0 minmax(0, 1fr) / minmax(0, 1fr); }
+  .choosing #table { overflow: hidden; }
+}
 #aloud { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 
 /* Narrow: the last moves above the buttons, and what's said on a line of its own, which is
    there also when nothing is. */
-@container game (max-width: 440px) and (min-height: 401px) {
-  #layout { --board: min(100cqw - 16px, (100cqh - 256px) * 386 / 375); width: calc(100cqw - 16px); }
-  #foot { flex-wrap: wrap; height: 60px; align-content: flex-start; }
-  #moves { flex: 0 0 100%; height: 20px; }
-  .buttons, .buttons button { flex: 1; }
+@container game (max-width: 500px) and (min-height: 401px) {
+  #layout { --board: min(100cqw - 16px, (100cqh - 268px) * 386 / var(--tall, 375)); width: calc(100cqw - 16px); }
+  #foot { flex-wrap: wrap; height: 72px; align-content: flex-start; }
+  #moves, #asks { flex: 0 0 100%; height: 32px; align-items: center; }
+  #actions { flex: 1; }
+  #actions button, #asks button { flex: 1; }
+  #actions .more { flex: none; margin-left: auto; }
   .player { flex-wrap: wrap; gap: 4px 10px; height: 78px; align-content: flex-start; }
-  .who { flex: 1; height: 42px; }
-  .says { order: 1; flex: 0 0 100%; height: 32px; justify-content: flex-start; }
+  .who { flex: 1; height: 42px; display: grid; align-content: center; }
+  .says { order: 1; flex: 0 0 100%; height: 32px; justify-content: space-between; }
   .says .beside { text-align: left; }
+  .says .buttons { margin-left: auto; }
 }
-/* Low: the board and the clocks, the rest beside it. */
-@container game (max-height: 480px) and (min-width: 441px), (max-height: 400px) {
+/* Low: the board and the clocks, the rest beside it. The buttons under the board stay in the
+   middle, whatever is said above and below them. */
+@container game (max-height: 480px) and (min-width: 501px), (max-height: 400px) {
   #layout {
-    --board: min((100cqh - 16px) * 386 / 375, 100cqw - 190px);
+    --board: min((100cqh - 16px) * 386 / var(--tall, 375), 100cqw - 190px);
     width: calc(100cqw - 16px);
     display: grid;
-    grid-template: "board them" auto "board foot" 1fr "board you" auto / var(--board) 1fr;
+    grid-template: "board them" minmax(0, 1fr) "board foot" auto "board you" minmax(0, 1fr) / var(--board) 1fr;
     gap: 8px 12px;
   }
   #middle { grid-area: board; }
-  #them { grid-area: them; }
-  #you { grid-area: you; }
-  #foot { grid-area: foot; flex-direction: column; justify-content: center; align-items: stretch; height: auto; }
-  #moves { flex: none; }
-  .buttons { flex-direction: column; }
-  .player { flex-wrap: wrap; align-content: start; height: auto; }
+  #them { grid-area: them; align-self: start; }
+  #you { grid-area: you; align-self: end; }
+  #foot { grid-area: foot; flex-direction: column; align-items: stretch; height: 152px; }
+  #moves, #asks { flex: none; height: 72px; align-items: flex-end; }
+  #asks { flex-direction: column; align-items: stretch; }
+  #actions { flex-wrap: wrap; margin-top: auto; }
+  #actions button { flex: 1 1 60px; }
+  #actions [data-act="offer"] { flex-basis: 100%; }
+  #actions .more { flex: none; margin-left: auto; }
+  .player { flex-wrap: wrap; align-content: start; height: auto; gap: 4px 10px; }
   .player .who { flex: 1; min-width: 0; }
-  .says { order: 1; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start; }
-  .says .beside { text-align: left; -webkit-line-clamp: 4; }
+  /* The buttons keep to the edge, and the words are between them and the middle. */
+  .says { order: 1; flex: 0 0 100%; flex-direction: column; align-items: flex-start; gap: 4px; }
+  #them .says { flex-direction: column-reverse; }
+  .says .buttons { width: 100%; gap: 4px; justify-content: flex-end; }
+  .says .buttons:empty { display: none; }
+  .says button { padding: 0 4px; }
+  #them .says button { flex: 1 1 auto; }
+  #you .says button { min-width: 70px; }
+  .says .beside { text-align: left; -webkit-line-clamp: 3; }
+  .explains #you .says .beside { -webkit-line-clamp: 4; }
+  .explains #you .says .buttons { display: none; }
+}
+/* Lower still: one line for the name, for what's said and for the answers to a question. */
+@container game (max-height: 380px) {
+  #foot { height: 112px; }
+  #moves, #asks { height: 32px; }
+  #asks { flex-direction: row; gap: 4px; align-items: center; }
+  #asks button { flex: 1 1 auto; padding: 0 4px; font-size: 12px; }
+  .took { display: none; }
+  .player .face { width: 24px; height: 24px; }
+  .player { row-gap: 2px; }
+  .says { gap: 2px; }
+  .says:has(button) .beside { -webkit-line-clamp: 1; }
+}
+@container game (max-height: 299px) {
+  #foot { height: 60px; gap: 4px; }
+  #moves, #asks { height: 28px; }
+  #layout button { min-height: 28px; padding: 0 4px; font-size: 11px; }
+  #actions { flex-wrap: nowrap; gap: 4px; }
+  #actions [data-act="offer"], #actions button { flex: 1 1 auto; }
+  #you .says button { min-width: 0; }
+  .beside { font-size: 11px; line-height: 13px; }
+  .clock { font-size: 15px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .board { transition: opacity 0.2s; }
+  .switch::before { transition: transform 0.12s; }
 }

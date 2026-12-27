@@ -154,6 +154,8 @@ struct State {
     /// Everyone's seat, as the server's frames say.
     all: HashMap<UserId, GameSeatDto>,
     shown: Option<GamePlace>,
+    /// How often that was said, by you or by a game that closed.
+    wishes: u64,
     seat: Seat,
     /// When this device last took a seat: what the frames say of an earlier one of yours is old.
     taken: Option<OffsetDateTime>,
@@ -199,6 +201,7 @@ impl State {
     /// Where you want to be seen playing from now on.
     fn wish(&mut self, place: Option<GamePlace>) {
         self.shown = place;
+        self.wishes += 1;
         self.overtaken = 0;
         self.hurry |= place.is_none();
         // Somebody waits for this one: not for as long as the server was in trouble before.
@@ -509,8 +512,21 @@ impl Seats {
         self.look_again();
     }
 
-    fn show(&self, place: Option<GamePlace>) {
-        self.lock().wish(place);
+    /// Returns which wish this was ([`Self::show_after`]).
+    fn show(&self, place: Option<GamePlace>) -> u64 {
+        let mut state = self.lock();
+        state.wish(place);
+        state.wishes
+    }
+
+    /// Show `place`, unless something else was wished for since `wish`. Whether it does.
+    fn show_after(&self, wish: u64, place: GamePlace) -> bool {
+        let mut state = self.lock();
+        let still = state.wishes == wish;
+        if still {
+            state.wish(Some(place));
+        }
+        still
     }
 }
 
@@ -673,7 +689,8 @@ impl ClientHandle {
     /// Play `place`'s game as [`Self::play_game`] does, and have those who read its channel see
     /// it once it's open. One game is shown at a time: another one stays open, only yours. If
     /// the server refuses, [`ClientEvent::GameNotShown`] says why. As with [`Self::play_game`],
-    /// the last call is what counts, whichever is awaited first.
+    /// the last call is what counts, whichever is awaited first. A game that has a program and is
+    /// open, but not seen in that channel, closes first and starts afresh.
     pub fn play_game_in(
         &self,
         place: GamePlace,
@@ -692,14 +709,16 @@ impl ClientHandle {
         inside: Option<Place>,
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
-        let ready = match seen_in {
+        let place = seen_in.map(|channel| GamePlace { game, channel });
+        let ready = match place {
             Some(_) => self.ready_to_show(game),
             None => Ok(()),
         };
-        match seen_in {
-            Some(channel) if ready.is_ok() => {
-                let place = GamePlace { game, channel };
-                self.shared.game_seats.show(Some(place));
+        let afresh = place.filter(|place| self.starts_afresh_at(*place));
+        let mut wish = 0;
+        match place {
+            Some(_) if ready.is_ok() => {
+                wish = (self.shared.game_seats).show(place.filter(|_| afresh.is_none()));
                 changed(&self.shared);
             }
             Some(_) => {}
@@ -708,8 +727,15 @@ impl ClientHandle {
         let client = self.clone();
         async move {
             ready?;
+            if let Some(place) = afresh {
+                client.shared.games.close(|id| *id == game).await;
+                if !client.shared.game_seats.show_after(wish, place) {
+                    return Ok(());
+                }
+                changed(&client.shared);
+            }
             let playing = client.open_game(game, window, inside);
-            if playing.is_err() && seen_in.is_some() {
+            if playing.is_err() && place.is_some() {
                 client.hide_game(game);
             }
             playing

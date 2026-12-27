@@ -1,0 +1,9 @@
+# Chess (docs/plans/2026-12-26-chess.md): the bot has the board, the clocks and the rules; the
+# page people see is the game `games/chess`. A change here needs a higher version.
+manifest = 1
+id = "yapp.chess"
+name = "Chess"
+version = "1.0.0"
+description = "Play chess with somebody in the community, with clocks."
+host_api = "^1"
+scopes = ["games"]
