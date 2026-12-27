@@ -233,6 +233,12 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **It doesn't answer:** the line under the game asks, with Wait and Close. Nothing of ours is in the game's place.
 - **In a call, put away,** its tile shows the game's sign: the picture is in one place at a time, and as large as that.
 
+**Measured in the app** (2026-12-27, macOS 27, a development build on a busy Mac): from a key to its change in the picture
+18.6 ms, 95 % under 33 ms, with the time it takes to look at the screen. A game that stands still costs under 1 % of a core,
+and so does any game put away. 200 moving squares cost as much for each frame as in a window of their own, but inside they
+drew 96 frames a second against 59. YAPP itself costs the same with a game as without. A game is there 0.5 to 1.2 s after it
+begins; once, right after a build, its picture didn't come in time and it had its own window.
+
 **The trial on a Mac** (2026-12-25, macOS 27, one sharp display): yes, build it, **for games only**. The page stays in
 `yapp-game`, behind the same walls (the attack run passed). macOS draws that program's picture in our place: it hands us a
 number, over the pipe alone.

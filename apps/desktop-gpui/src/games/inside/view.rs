@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::icon_button::IconButton;
 use crate::ui::keycap::keycap;
+use crate::ui::problem::alert;
 
 /// The line under the game keeps its height, whatever it says.
 const FOOT: f32 = 31.0;
@@ -406,10 +407,7 @@ impl Shell {
         let asks = SharedString::from(format!("{name} doesn't answer."));
         self.game_foot()
             .child(
-                div()
-                    .id("game-asks")
-                    .role(Role::Alert)
-                    .aria_label(asks.clone())
+                alert(asks.clone())
                     .min_w_0()
                     .flex_1()
                     .truncate()
