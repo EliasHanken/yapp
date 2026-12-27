@@ -16,7 +16,8 @@ use yapp_domain::{ChannelId, ChannelUse, GameId, Presence, UserId};
 use yapp_protocol::games::GameKind;
 
 use super::showing::Showing;
-use super::words::{Act, Button, Joining, Line, Player, Says, Yours, says};
+pub(super) use super::words::Act;
+use super::words::{Button, Joining, Line, Player, Says, Yours, says};
 use super::{Games, cant_play};
 use crate::errors;
 use crate::icons::{Icon, icon};
@@ -85,19 +86,39 @@ impl Shell {
         if let Some(place) = mine {
             self.add_yours(place, &mut lines);
         }
+        // Nobody else sees that one, so it's no part of what they play.
+        if let Some(game) = self.played_alone_in(channel)
+            && let (Some(yours), Some(name)) = (self.how_yours_goes(game), self.game_name(game))
+        {
+            lines.push(Line {
+                game,
+                name,
+                others: Vec::new(),
+                yours: Some(yours),
+                joining: Joining::Can,
+            });
+        }
         // Your seat here is on its way out: that's no more to say.
         lines.retain(|line| line.yours.is_some() || !line.others.is_empty());
         lines.sort_by_key(|line| line.yours.is_none());
         lines
     }
 
+    /// How it goes with `game`, which this device plays; `None` if there's no more to say.
+    fn how_yours_goes(&self, game: GameId) -> Option<Yours> {
+        let open = self.where_it_is(game)?;
+        match self.client.game_now(game) {
+            GameNow::Fetching | GameNow::Opening => Some(Yours::OnItsWay),
+            GameNow::Open => Some(open),
+            GameNow::Stopped(stop) => Some(Yours::Stopped(stop)),
+            GameNow::Closed => None,
+        }
+    }
+
     /// How it goes with the game this device shows there.
     fn add_yours(&self, place: GamePlace, lines: &mut Vec<Line>) {
-        let yours = match self.client.game_now(place.game) {
-            GameNow::Fetching | GameNow::Opening => Yours::OnItsWay,
-            GameNow::Open => Yours::Open,
-            GameNow::Stopped(stop) => Yours::Stopped(stop),
-            GameNow::Closed => return,
+        let Some(yours) = self.how_yours_goes(place.game) else {
+            return;
         };
         if let Some(line) = lines.iter_mut().find(|line| line.game == place.game) {
             line.yours = Some(yours);
@@ -131,7 +152,8 @@ impl Shell {
     pub(super) fn row_says_it_stopped(&self, game: GameId) -> bool {
         let place = self.client.shown_game();
         let here = place.is_some_and(|p| p.game == game && Some(p.channel) == self.channel);
-        here && !self.channel_covered()
+        let alone = self.channel.and_then(|here| self.played_alone_in(here));
+        (here || alone == Some(game)) && !self.channel_covered()
     }
 
     /// Who plays where changed.
@@ -229,7 +251,10 @@ impl Shell {
     /// The row, over the messages of the open channel; nothing where nobody plays.
     pub(crate) fn render_game_row(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.channel.filter(|_| !self.fixture)?;
-        let lines = self.game_lines(channel, cx);
+        let mut lines = self.game_lines(channel, cx);
+        // Large, the bar over it says the same.
+        let large = self.large_game_here();
+        lines.retain(|line| line.yours.is_none() || Some(line.game) != large);
         let Says {
             words,
             under,
@@ -390,6 +415,7 @@ impl Shell {
                 let item = MenuItem::new((line.game, *act), act.of(&line.name));
                 menu = menu.item(match n {
                     0 => item.icon(Icon::Game).detail(about.clone()),
+                    _ if *act == Act::PutBack => item.icon(Icon::PutBack),
                     _ => item.icon(Icon::Close),
                 });
             }
@@ -414,7 +440,7 @@ impl Shell {
         )
     }
 
-    fn do_with_game(
+    pub(super) fn do_with_game(
         &mut self,
         act: Act,
         place: GamePlace,
@@ -422,19 +448,25 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let game = place.game;
+        let yours = self.is_your_game(game);
         match act {
+            Act::PlayAgain if self.played_alone_in(place.channel) == Some(game) => {
+                self.play_unseen(place, cx)
+            }
             Act::PlayToo | Act::PlayHere | Act::PlayAgain => {
                 if self.client.my_presence() == Presence::Invisible {
                     return self.ask_before_showing(place, window, cx);
                 }
                 self.play_in_channel(place, cx);
             }
-            Act::Show => self.client.show_game(game),
+            Act::Show => self.show_game(game, window, cx),
+            Act::PutBack => self.put_game_back(window, cx),
+            Act::Stop | Act::Leave | Act::Close if yours => self.leave_your_game(window, cx),
             Act::Stop | Act::Leave => self.client.stop_game(game),
             Act::Close => self.client.keep_game_to_yourself(),
         }
         // The button goes with what it did, or becomes another: the keys go where you write.
-        if act != Act::Show {
+        if !matches!(act, Act::Show | Act::PutBack) {
             self.focus_composer(window, cx);
         }
         cx.notify();
@@ -459,7 +491,18 @@ impl Shell {
         let Some(Games(games)) = cx.try_global::<Games>() else {
             return;
         };
-        let job = (self.rt).spawn(self.client.play_game_in(place, games.clone()));
+        let playing = self.client.play_game_in(place, games.clone());
+        self.start_game(playing, cx);
+        self.game_begins(place, cx);
+    }
+
+    /// Run `playing`, which starts a game, and say why if it can't.
+    pub(super) fn start_game(
+        &self,
+        playing: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let job = self.rt.spawn(playing);
         cx.spawn(async move |this, cx| {
             let failed = match job.await {
                 Ok(Ok(())) => return,

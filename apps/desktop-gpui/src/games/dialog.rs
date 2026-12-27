@@ -29,7 +29,15 @@ const AROUND: f32 = 244.0;
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
-pub(super) struct Dismiss;
+/// What the list asks of the window it's over.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Asks {
+    Dismiss,
+    /// This game was started, to be seen in that channel or by nobody else.
+    Began(GameId, Option<ChannelId>),
+    /// Bring it to the front.
+    Show(GameId),
+}
 
 /// What can be done with the chosen game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,13 +85,15 @@ pub(super) struct GamesDialog {
     /// The game that was started here: once it's open the list has done its work.
     pressed: Option<GameId>,
     error: Option<String>,
+    /// The game that is in YAPP's own window.
+    inside: Option<GameId>,
     focus: FocusHandle,
     list: Grid,
     scroll: ScrollHandle,
     _look: Task<()>,
 }
 
-impl EventEmitter<Dismiss> for GamesDialog {}
+impl EventEmitter<Asks> for GamesDialog {}
 
 impl GamesDialog {
     pub fn new(
@@ -118,6 +128,7 @@ impl GamesDialog {
             chosen,
             pressed: None,
             error: None,
+            inside: None,
             focus: cx.focus_handle(),
             list: Grid::new(scroll.clone(), cx),
             scroll,
@@ -128,8 +139,14 @@ impl GamesDialog {
     /// The window of `game` is there.
     pub fn opened(&mut self, game: GameId, cx: &mut Context<Self>) {
         if self.pressed == Some(game) {
-            cx.emit(Dismiss);
+            cx.emit(Asks::Dismiss);
         }
+    }
+
+    /// `game` is in YAPP's own window, and no other.
+    pub fn is_inside(&mut self, game: Option<GameId>, cx: &mut Context<Self>) {
+        self.inside = game;
+        cx.notify();
     }
 
     /// The chosen game: the first until you choose, or when that one went.
@@ -166,15 +183,17 @@ impl GamesDialog {
             Act::JustMe => {
                 self.pressed = Some(game);
                 self.run(client.play_game(game, games), cx);
+                cx.emit(Asks::Began(game, None));
             }
             Act::Show => {
                 self.pressed = Some(game);
-                client.show_game(game);
+                cx.emit(Asks::Show(game));
             }
             Act::PlayIn(channel) => {
                 self.pressed = Some(game);
                 let place = GamePlace { game, channel };
                 self.run(client.play_game_in(place, games), cx);
+                cx.emit(Asks::Began(game, Some(channel)));
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
@@ -260,7 +279,11 @@ impl GamesDialog {
         let t = self.theme;
         let c = t.colors;
         let (id, name) = (game.id, SharedString::from(game.name.to_string()));
-        let about = about(game, self.client.game_now(id));
+        let now = self.client.game_now(id);
+        let about = match now == GameNow::Open && self.inside == Some(id) {
+            true => "Open in YAPP".to_owned(),
+            false => about(game, now),
+        };
         let row = div()
             .id(("game", ix))
             .debug_selector(|| format!("game-{name}"))
@@ -421,7 +444,7 @@ impl Render for GamesDialog {
                         .into(),
                 ),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))

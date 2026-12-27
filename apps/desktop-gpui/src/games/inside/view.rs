@@ -1,0 +1,360 @@
+//! How a game inside YAPP looks: our bar, where no game can draw, its place, and a line that
+//! says who has your keys. One surface with the chat beside it: a hairline between them, and
+//! no frame or title of its own.
+
+use gpui::{
+    AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    KeyDownEvent, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, canvas, div, fill, point,
+    prelude::FluentBuilder as _, px, size,
+};
+use yapp_client_core::{GameNow, GamePlace};
+use yapp_domain::GameId;
+use yapp_protocol::http::UserDto;
+
+use super::super::row::Act;
+use super::super::why;
+use crate::icons::{Icon, icon};
+use crate::keys;
+use crate::room_row::all_of;
+use crate::shell::{CloseTopmost, Shell};
+use crate::stage::{TileAction, TileId, named};
+use crate::theme::Theme;
+use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::icon_button::IconButton;
+use crate::ui::keycap::keycap;
+
+/// The line under the game keeps its height, whatever it says.
+const FOOT: f32 = 31.0;
+/// Round the stand-in.
+const AROUND: f32 = 16.0;
+
+/// How it goes with it, in its place, while there's no picture.
+fn in_its_place(now: GameNow) -> Option<String> {
+    match now {
+        GameNow::Fetching => Some("Getting it…".to_owned()),
+        GameNow::Opening => Some("Opening…".to_owned()),
+        GameNow::Stopped(stop) => Some(why(stop)),
+        GameNow::Open | GameNow::Closed => None,
+    }
+}
+
+/// Where the game's own picture will be: squares, the same on every system.
+fn stand_in(one: Hsla, other: Hsla) -> Div {
+    let squares = canvas(
+        |_, _, _| {},
+        move |room, _, window, _| {
+            let side = (room.size.width.min(room.size.height) / 8.0).floor();
+            let corner = room.center() - point(side, side) * 4.0;
+            for nth in 0..64 {
+                let (column, row) = (nth % 8, nth / 8);
+                let colour = if (column + row) % 2 == 0 { one } else { other };
+                let at = corner + point(side * column as f32, side * row as f32);
+                window.paint_quad(fill(Bounds::new(at, size(side, side)), colour));
+            }
+        },
+    );
+    div()
+        .debug_selector(|| "game-stand-in".into())
+        .size_full()
+        .child(squares.size_full())
+}
+
+impl Shell {
+    fn picture_of_the_game(&self) -> Div {
+        let c = self.theme.colors;
+        stand_in(c.selected, c.line)
+    }
+
+    /// Your game on its tile: small, or its sign when there's no picture of it.
+    pub(crate) fn render_small_game(&self) -> AnyElement {
+        let game = self.game_here().map(|it| it.place.game);
+        let now = game.map(|game| self.client.game_now(game));
+        match now {
+            Some(GameNow::Open) => (self.picture_of_the_game().p(px(6.0))).into_any_element(),
+            _ => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Game, 28.0, self.theme.colors.muted))
+                .into_any_element(),
+        }
+    }
+
+    /// Your game, filling the main area.
+    pub(crate) fn render_large_game(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let place = self.game_here()?.place;
+        let brings = self.brings(TileId::Game(self.client.user_id()))?;
+        let now = self.client.game_now(place.game);
+        let c = self.theme.colors;
+        let name = SharedString::from(brings.name.clone());
+        let players = self.players_at(place);
+        let names: Vec<String> = players.iter().map(|p| p.display_name.clone()).collect();
+        let view = div()
+            .id("large-game")
+            .debug_selector(|| "large-game".into())
+            .role(Role::Region)
+            .aria_label(SharedString::from(format!("{name}, the game")))
+            .when(!names.is_empty(), |d| {
+                d.aria_description(SharedString::from(format!("At it: {}", all_of(&names))))
+            });
+        let view = self
+            .large_with_menu(view, &brings, cx)
+            .on_action(
+                cx.listener(|this, _: &CloseTopmost, window, cx| this.escape_in_game(window, cx)),
+            )
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(c.sidebar)
+            .child(self.render_game_bar(&name, &players, now, cx))
+            .child(match in_its_place(now) {
+                Some(says) => self.render_no_game(place, &name, says, now, cx),
+                None => self.render_game_area(&name, cx).into_any_element(),
+            })
+            .child(self.render_game_foot(now));
+        Some(view.into_any_element())
+    }
+
+    /// Who sits at `place`'s game, as far as their names are known.
+    fn players_at(&self, place: GamePlace) -> Vec<UserDto> {
+        let games = self.client.games_played_in(place.channel).into_iter();
+        let players = games
+            .filter(|here| here.game.id == place.game)
+            .flat_map(|here| here.players);
+        players
+            .filter_map(|id| self.client.known_user(id))
+            .collect()
+    }
+
+    /// Escape in our bar or in the game: first the keys come back, then it's put away.
+    fn escape_in_game(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if std::mem::take(&mut self.game_inside.given) {
+            return self.keys_to_the_chat(window, cx);
+        }
+        self.escape_outside_composer(window, cx);
+        // From its tile, it's the tile that gets them back.
+        let goes_back = self.keys_before_enlarged.is_some();
+        if self.large_game_here().is_none() && !goes_back {
+            self.keys_to_the_chat(window, cx);
+        }
+    }
+
+    fn render_game_bar(
+        &mut self,
+        name: &SharedString,
+        players: &[UserDto],
+        now: GameNow,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = TileId::Game(self.client.user_id());
+        let alone = self.picture_alone();
+        let faces = (!players.is_empty()).then(|| self.render_faces(players, c.bg, cx));
+        // Nothing else says so while it has the window to itself.
+        let call = (alone && self.client.voice_here().is_some()).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .children(self.render_small_sign())
+        });
+        let microphone = call
+            .is_some()
+            .then(|| self.render_microphone("game-voice", cx));
+        let stop = self.stop_yours("game-stop", cx).filter(|_| alone);
+        let button = |at, glyph, action, keys: Option<&'static str>, cx: &mut Context<Self>| {
+            let (_, words) = named(action);
+            let button = IconButton::new(at, glyph, words);
+            let button = match keys {
+                Some(keys) => button.shortcut(keys),
+                None => button,
+            };
+            button.build(&t).on_click(
+                cx.listener(move |this, _, window, cx| this.tile_does(id, action, window, cx)),
+            )
+        };
+        let out = now.is_on().then(|| {
+            let (glyph, _) = named(TileAction::PopOut);
+            button("game-out", glyph, TileAction::PopOut, None, cx)
+        });
+        let (glyph, action) = match alone {
+            true => (Icon::Shrink, TileAction::TheRestToo),
+            false => (Icon::Enlarge, TileAction::OnlyThis),
+        };
+        let only = keys::ONLY_PICTURE.shown();
+        let only = button("game-only", glyph, action, Some(only), cx);
+        let leave = match now.is_on() {
+            true => "Leave",
+            false => "Close",
+        };
+        div()
+            .id("game-bar")
+            .debug_selector(|| "game-bar".into())
+            .role(Role::Toolbar)
+            .aria_label(SharedString::from(format!("{name}, what you can do")))
+            .flex_none()
+            .h(px(t.layout.header_height))
+            .pl(px(14.0))
+            .pr(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(9.0))
+            .border_b_1()
+            .border_color(c.line)
+            .bg(c.bg)
+            .child(icon(Icon::Game, t.layout.icon, c.accent_text))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.clone()),
+            )
+            .children(faces)
+            .children(call)
+            .child(div().flex_1())
+            .children(stop)
+            .children(microphone)
+            .children(out)
+            .child(only)
+            .child(
+                secondary_button("game-leave", leave, &t)
+                    .debug_selector(|| "game-leave".into())
+                    .aria_label(SharedString::from(format!("{leave} {name}")))
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_your_game(window, cx))),
+            )
+    }
+
+    /// The game's own place. A click or Enter on it gives the game your keys.
+    fn render_game_area(&self, name: &SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = self.theme.colors;
+        let hears = self.game_inside.hears;
+        div()
+            .id("game-area")
+            .debug_selector(|| "game-area".into())
+            .role(Role::Application)
+            .aria_label(SharedString::from(format!(
+                "{name}. A screen reader finds nothing in it"
+            )))
+            .aria_description("Enter gives it your keys, and Escape gives them back.")
+            .track_focus(&self.game_inside.area)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    // Every press there is the game's.
+                    cx.stop_propagation();
+                    window.focus(&this.game_inside.area, cx);
+                    this.game_inside.given = true;
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|this, press: &KeyDownEvent, _, cx| {
+                let keys = press.keystroke.modifiers;
+                let ours = keys.platform || keys.control || press.keystroke.key == "tab";
+                match this.game_inside.given {
+                    true if ours => {}
+                    true => cx.stop_propagation(),
+                    false if press.keystroke.key == "enter" && !keys.modified() => {
+                        this.game_inside.given = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    false => {}
+                }
+            }))
+            .flex_1()
+            .min_h_0()
+            .p(px(AROUND - 1.0))
+            // Only by Tab: once it has your keys, the line under it says so.
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(!hears, |d| {
+                d.focus_visible(|s| s.border_color(c.focus_ring))
+            })
+            .child(self.picture_of_the_game())
+    }
+
+    /// In its place while there's no picture: how it goes, and once it stopped, a way on.
+    fn render_no_game(
+        &self,
+        place: GamePlace,
+        name: &SharedString,
+        says: String,
+        now: GameNow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let again = (!now.is_on()).then(|| {
+            primary_button("game-again", "Play again", true, &t)
+                .aria_label(SharedString::from(format!("Play {name} again")))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.do_with_game(Act::PlayAgain, place, window, cx)
+                }))
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .px(Theme::space(4))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(Theme::space(3))
+            .text_center()
+            .text_color(t.colors.soft)
+            .child(
+                div()
+                    .id("game-says")
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(says.clone()))
+                    .max_w(px(420.0))
+                    .child(says),
+            )
+            .children(again)
+            .into_any_element()
+    }
+
+    /// Who has your keys.
+    fn render_game_foot(&self, now: GameNow) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let esc = || keycap(keys::CLOSE.shown(), &t).text_color(c.text);
+        let says = |words: &'static str| div().min_w_0().truncate().child(words);
+        let foot = div()
+            .id("game-foot")
+            .debug_selector(|| "game-foot".into())
+            .flex_none()
+            .h(px(FOOT))
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .border_t_1()
+            .border_color(c.line)
+            .bg(c.bg)
+            .text_size(px(t.size.small))
+            .text_color(c.muted);
+        match (now, self.game_inside.hears) {
+            (GameNow::Open, true) => foot
+                .role(Role::Status)
+                .aria_label("Your keys go to the game. Escape gives them back.")
+                .child(div().debug_selector(|| "keys-to-game".into()))
+                .child(says("Your keys go to the game."))
+                .child(esc())
+                .child(says("gives them back.")),
+            (GameNow::Open, false) => foot.child(says("Click the game to give it your keys.")),
+            _ => foot,
+        }
+    }
+
+    /// Whether `game` says in its own place how it ended.
+    pub(in crate::games) fn its_place_says_it(&self, game: GameId) -> bool {
+        self.large_game_here() == Some(game) && !self.page_open() && !self.window_covered()
+    }
+}

@@ -84,6 +84,9 @@ pub enum GameStop {
     NotOpened,
 }
 
+/// Whether a game opens in a window of its own though it could be in the app's.
+const GO_OUT: &str = "games.own_window";
+
 #[derive(Default)]
 pub(crate) struct Games(Mutex<Held>);
 
@@ -427,6 +430,20 @@ impl ClientHandle {
         drop(held);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game: id });
         Ok(())
+    }
+
+    /// Whether you like games in a window of their own, also where they could be in the
+    /// app's; on this device.
+    pub fn games_go_out(&self) -> bool {
+        let stored = self.shared.cache.pref(GO_OUT).ok().flatten();
+        stored.as_deref() == Some("true")
+    }
+
+    /// Keep that; on this device.
+    pub fn keep_games_out(&self, out: bool) {
+        if let Err(e) = (self.shared.cache).queue_pref(GO_OUT, &out.to_string()) {
+            tracing::warn!(error = %e, "couldn't keep where games open");
+        }
     }
 
     /// Bring `game`'s window to the front.

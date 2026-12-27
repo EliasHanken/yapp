@@ -259,6 +259,8 @@ pub struct Shell {
     pub(crate) soundboard: crate::soundboard::Soundboard,
     /// Who plays what, over the chat.
     pub(crate) game_row: crate::games::row::GameRow,
+    /// The game that stands in this window.
+    pub(crate) game_inside: crate::games::inside::GameInside,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
@@ -677,6 +679,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let game_inside = crate::games::inside::GameInside::new(&client, cx);
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_look = crate::stage::Standing::new(
             client.stage_share(),
@@ -734,6 +737,7 @@ impl Shell {
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
+            game_inside,
             call_figures: Default::default(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -1863,9 +1867,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// The keys go back to the page you were on, or the composer you were writing in.
+    /// The keys go back to the page you were on, the game you gave them to, or the composer you
+    /// were writing in.
     pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus_page(window, cx) {
+        if !self.focus_page(window, cx) && !self.focus_game(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
         }
     }
@@ -3605,6 +3610,7 @@ impl Render for Shell {
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
         self.settle_over_picture(window, cx);
+        self.settle_game_inside(window);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
@@ -3896,6 +3902,11 @@ impl Render for Shell {
                         (Some(chat.collect()), None)
                     }
                 };
+                // A game and its chat are one surface under the channel's header.
+                let (with_the_game, beside) = match !alone && self.large_game_here().is_some() {
+                    true => (beside, None),
+                    false => (None, beside),
+                };
                 let around = (!alone).then(|| {
                     [
                         place(&sections.rail, column(t.layout.rail_width), window),
@@ -3961,6 +3972,21 @@ impl Render for Shell {
                                             d.child(self.render_picture_alone(large, under_picture))
                                         }
                                         // The panels are where the chat is, if it's here.
+                                        false if with_the_game.is_some() => d.child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(large),
+                                                )
+                                                .children(with_the_game),
+                                        ),
                                         false => d
                                             .children(panel_tabs.filter(|_| chat.is_some()))
                                             .child(large)
