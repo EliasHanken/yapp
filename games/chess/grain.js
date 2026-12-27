@@ -47,13 +47,17 @@ function grainAt(along, across) {
 function grainPoints() {
   const wide = 360 * FINE;
   const points = new Uint8ClampedArray(wide * wide * 4);
+  let n = 0;
   for (let y = 0; y < wide; y += 1) {
+    const row = Math.floor(y / (45 * FINE));
     for (let x = 0; x < wide; x += 1) {
-      const dark = (Math.floor(x / (45 * FINE)) + Math.floor(y / (45 * FINE))) % 2;
+      const dark = (Math.floor(x / (45 * FINE)) + row) % 2;
       const deep = dark ? grainAt(y / FINE, x / FINE) : grainAt(x / FINE, y / FINE);
-      const n = (y * wide + x) * 4;
-      [points[n], points[n + 1], points[n + 2]] = GRAIN;
+      points[n] = GRAIN[0];
+      points[n + 1] = GRAIN[1];
+      points[n + 2] = GRAIN[2];
       points[n + 3] = 255 * DEEP[dark] * deep;
+      n += 4;
     }
   }
   return points;
