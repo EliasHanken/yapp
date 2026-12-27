@@ -1209,6 +1209,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::declines::recheck(sh);
         }
         ServerFrame::VoiceSeat { channel_id } => {
+            crate::call::company::seat_said(sh);
             crate::voice::seat_said(sh, channel_id);
             crate::voice::give_up_seat(sh);
             let _ = sh.events.send(ClientEvent::VoiceChanged);

@@ -66,6 +66,12 @@ pub(crate) fn received(sh: &std::sync::Arc<Shared>, now: VoiceCompanyDto) {
     }
 }
 
+/// The gateway says where your seat is, and next who is with whom there: what it said before may
+/// be of an earlier time in the same room.
+pub(crate) fn seat_said(sh: &Shared) {
+    *sh.calls.company.said() = None;
+}
+
 /// Out of every call, nothing of the last one is held.
 pub(crate) fn forget_the_past(sh: &Shared) {
     if sh.voice.here().is_none() && sh.voice.joining().is_none() {
@@ -75,7 +81,8 @@ pub(crate) fn forget_the_past(sh: &Shared) {
 
 /// `look` at what the server says of your call; `None` while that isn't known.
 fn here<R>(sh: &Shared, look: impl FnOnce(&VoiceCompanyDto) -> R) -> Option<R> {
-    let room = sh.voice.here().filter(|_| sh.voice.seats_known())?;
+    let known = sh.voice.seats_known() && !sh.voice.seat_word_due();
+    let room = sh.voice.here().filter(|_| known)?;
     let said = sh.calls.company.said();
     said.as_ref().filter(|s| s.channel_id == room).map(look)
 }

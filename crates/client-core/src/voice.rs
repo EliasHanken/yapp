@@ -124,6 +124,7 @@ impl ClientHandle {
         let ticket = self.shared.voice.begin_join_as(channel, false);
         let me = self.shared.user.id;
         (self.shared.voice).joined_room(me, channel, seats.clone(), None, ticket);
+        self.shared.voice.lock().seat_due_on = None;
         self.shared.voice.replace(me, seats);
         self.shared
             .calls
@@ -1636,6 +1637,13 @@ impl Voices {
     /// since the connection last dropped, from a server that knows where you are.
     pub(crate) fn seats_known(&self) -> bool {
         self.lock().seats_known()
+    }
+
+    /// A join was answered, and the gateway's word on that seat is still to come: what it says
+    /// until then, or said, is of before.
+    pub(crate) fn seat_word_due(&self) -> bool {
+        let state = self.lock();
+        state.seat_due_on == Some(state.connections)
     }
 
     /// The run of the server that was last heard from, if it names one.

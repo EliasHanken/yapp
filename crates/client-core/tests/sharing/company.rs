@@ -75,6 +75,13 @@ impl Shown {
         eventually(T, || async { self.receives() == on }).await
     }
 
+    /// Another room.
+    async fn studio(&self) -> ChannelId {
+        let (ws, kind) = (self.env.s.ws_a, ChannelKind::Public);
+        let made = (self.alice).create_channel(ws, "studio", kind, ChannelMedium::Voice);
+        made.await.unwrap()
+    }
+
     /// Both apps come to say that `watchers` see alice's share.
     async fn seen_by(&self, watchers: &[UserId]) -> bool {
         let said = |c: &ClientHandle| c.share_watchers(self.a()).as_deref() == Some(watchers);
@@ -170,19 +177,15 @@ async fn after_another_room_the_server_is_told_again_first(pool: PgPool) {
     call.bob.watch_share(a);
     assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
 
-    let studio = call
-        .alice
-        .create_channel(
-            call.env.s.ws_a,
-            "studio",
-            ChannelKind::Public,
-            ChannelMedium::Voice,
-        )
-        .await
-        .unwrap();
+    let studio = call.studio().await;
+    call.proxy.hold_gateway(true);
     join(&call.bob, studio).await;
     let nobody = || async { call.alice.share_watchers(a).as_deref() == Some(&[]) };
     assert!(eventually(T, nobody).await, "he left");
+    // He's in before he hears who watches there.
+    assert_eq!(call.bob.share_watchers(a), None);
+    call.proxy.hold_gateway(false);
+    assert!(eventually(T, || async { call.bob.company_known() }).await);
     assert_eq!(call.bob.share_watchers(a).as_deref(), Some(&[][..]));
 
     join(&call.bob, call.lounge).await;
@@ -197,6 +200,32 @@ async fn after_another_room_the_server_is_told_again_first(pool: PgPool) {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!receives(), "not before the server has answered");
     call.proxy.set_holding_downstream(false);
+    assert!(eventually(T, || async { receives() }).await);
+}
+
+/// In another room and back before the gateway has said any of it: who watched when he left says
+/// nothing of now, and he receives nothing before the server was told anew.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn back_in_the_room_what_was_said_of_it_before_is_over(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+    let studio = call.studio().await;
+
+    call.proxy.hold_gateway(true);
+    join(&call.bob, studio).await;
+    join(&call.bob, call.lounge).await;
+    let nobody = || async { call.alice.share_watchers(a).as_deref() == Some(&[]) };
+    assert!(eventually(T, nobody).await, "he left");
+    let receives = || call.on_bob.watches(call.on_bob.placed() - 1, a);
+    call.bob.watch_share(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!receives() || !nobody().await, "he watches unseen");
+    assert_eq!(call.bob.share_watchers(a), None, "what was so then");
+
+    call.proxy.hold_gateway(false);
+    assert!(call.seen_by(&[b]).await);
     assert!(eventually(T, || async { receives() }).await);
 }
 
