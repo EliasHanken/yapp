@@ -236,6 +236,7 @@ mod thread_also;
 mod thread_follows;
 mod thread_panel;
 mod thread_summary;
+mod thrown;
 mod toasting;
 mod tone;
 mod trying_out;

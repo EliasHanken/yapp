@@ -577,6 +577,7 @@ mod hub {
             wants_inbox: false,
             wants_voice_host: false,
             wants_soundboard: false,
+            wants_thrown: false,
             wants_terminals: false,
             wants_company: false,
             wants_asides: false,

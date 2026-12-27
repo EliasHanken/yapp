@@ -244,6 +244,14 @@ Opened by right-click, the Menu key or ⇧F10, and the tile's More button.
 | **The room's own look** | S to M | Not now. Teams retires its Together Mode; pretty rooms are looked at for a minute. Dimming round a film is the useful part and can come with Large |
 | **A friend over your game** | M on the Mac, more for all three systems | **Yes, moved up:** slice 4 |
 
+**Built, 2026-12-27** ([#739](https://github.com/EliasHanken/yapp/issues/739)): from the tile's menu, **Throw a reaction**, at the spot that was right-clicked, or in the middle by the
+keys. The menu stays open to throw more. It goes through the server (`POST /v1/voice/reaction`, `voice.reaction`,
+`yapp_protocol::thrown`), and not over the call's data channel as planned: media passes let only who shares a terminal send
+data, and there nothing but each app would hold anyone to five a second, a block, a mute by staff or a time-out. It works in
+a direct call too. The price is a request for each, at most five a second. "Point" sends far more, and stays on the data
+channel. Not on terminals, whose text is cut off differently for everyone, and a tile that is popped out shows them on its
+place in the call.
+
 120 frames: nothing here may redraw a tile's content for a moving effect. Glides are 180 ms (`glide.rs`). With less
 motion: no glide, a steady ring instead of the pulse, the reaction appears and goes.
 
@@ -484,7 +492,7 @@ you start to watch is bigger by itself while you watch; that isn't kept for the 
 
 ### Slice 7: light and reactions (S, then M)
 
-`lit_faces.rs`, `stage.rs`; then the data channel, shared with "Point".
+`lit_faces.rs`, `stage.rs`; then reactions, `thrown.rs` (section 8).
 
 ### Slice 8: outside YAPP (M)
 

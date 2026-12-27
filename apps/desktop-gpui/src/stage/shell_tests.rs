@@ -41,7 +41,7 @@ pub(super) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
 
 /// You in the lounge's call with `others` and nothing shared. The people come first, then
 /// you.
-pub(super) fn in_a_call_of(
+pub(crate) fn in_a_call_of(
     cx: &mut TestAppContext,
     people: usize,
 ) -> (Opened<'_>, Vec<UserId>, ChannelId) {
@@ -107,7 +107,7 @@ pub(super) fn resize(o: &mut Opened<'_>, [wide, high]: [f32; 2]) {
     o.cx.run_until_parked();
 }
 
-pub(super) fn bounds(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
+pub(crate) fn bounds(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
     // Its name is wanted for as long as the program runs.
     let what: &'static str = what.to_owned().leak();
     o.cx.debug_bounds(what)

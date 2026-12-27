@@ -96,6 +96,7 @@ pub mod spawning;
 mod stay_prefs;
 mod stickers;
 mod threads;
+mod thrown;
 mod tls;
 mod tone;
 mod trying_out;

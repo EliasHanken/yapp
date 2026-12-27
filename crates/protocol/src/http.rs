@@ -1692,6 +1692,8 @@ pub enum RateLimitKind {
     /// Sitting down at a game in a channel (`games.together.v1`). Getting up is never
     /// limited.
     Games,
+    /// Throwing reactions in a call (`voice.react.v1`).
+    CallReactions,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.

@@ -227,6 +227,11 @@ pub enum ServerFrame {
         by: UserId,
         sound_id: yapp_domain::SoundId,
     },
+    /// Someone in your call, maybe you, threw a reaction at a spot on someone's tile there
+    /// (`voice.react.v1`, see [`crate::thrown`]): show it there for a moment. Only to the
+    /// device in the call, never again later, and never between two people with a block.
+    #[serde(rename = "voice.reaction")]
+    VoiceReaction(crate::thrown::ReactionThrownDto),
     /// Sent after the voice snapshot (`games.together.v1`, see [`crate::game_seats`]), and
     /// again when you gain a channel: everyone who sits at a game in a channel you read. It
     /// replaces everything you held.
@@ -613,6 +618,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.disconnected",
     "voice.rights",
     "voice.sound",
+    "voice.reaction",
     "game.snapshot",
     "game.joined",
     "game.left",

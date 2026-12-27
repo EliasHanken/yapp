@@ -12,7 +12,7 @@ use yapp_protocol::version::{
     FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_TABLE, GAMES_TOGETHER, INBOX, LINES_LIVE,
     MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL,
     THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING,
-    VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
+    VOICE_REACT, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,6 +62,8 @@ pub struct ClientFeatures {
     pub channel_bans: bool,
     /// `soundboard.v1`: it lists and plays a workspace's sounds.
     pub soundboard: bool,
+    /// `voice.react.v1`: it throws reactions in a call, and shows others'.
+    pub thrown: bool,
     /// `games.v1`: it lists the server's games and plays them in a window of their own.
     pub games: bool,
     /// `games.together.v1`: it shows who plays in a channel, and may sit down there.
@@ -122,6 +124,7 @@ impl ClientFeatures {
             rooms: named(ROOMS),
             channel_bans: named(CHANNEL_BANS),
             soundboard: named(SOUNDBOARD),
+            thrown: named(VOICE_REACT),
             games: named(GAMES),
             games_together: named(GAMES_TOGETHER),
             games_table: named(GAMES_TABLE),

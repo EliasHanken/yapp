@@ -21,8 +21,8 @@ use yapp_protocol::version::{
     FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP,
     MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
     READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO,
-    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
-    WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING,
+    VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -130,6 +130,7 @@ pub(crate) struct Shared {
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// Sounds in your call.
     pub(crate) soundboard: crate::soundboard::Soundboard,
+    pub(crate) thrown: crate::thrown::Thrown,
     pub(crate) room_bells: crate::room_bells::RoomBells,
     /// The server's games, and those open here.
     pub(crate) games: crate::games::Games,
@@ -733,6 +734,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == SOUNDBOARD),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            let thrown = ready.features.iter().any(|f| f == VOICE_REACT);
+            sh.thrown.connected(thrown);
             // They may have changed while we weren't listening.
             crate::soundboard::look_again(sh, None);
             let games = ready.features.iter().any(|f| f == GAMES);
@@ -1109,6 +1112,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             by,
             sound_id,
         } => crate::soundboard::played(sh, channel_id, by, sound_id),
+        ServerFrame::VoiceReaction(thrown) => crate::thrown::came(sh, thrown),
         ServerFrame::GameSnapshot { seats } => Seats::hear(sh, Heard::Snapshot(seats)),
         ServerFrame::GameJoined(seat) => Seats::hear(sh, Heard::Joined(seat)),
         ServerFrame::GameLeft {

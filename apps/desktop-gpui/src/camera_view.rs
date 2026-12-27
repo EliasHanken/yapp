@@ -417,6 +417,7 @@ impl Shell {
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
+        let over = self.over_picture(TileId::Person(user), fit, cx);
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
@@ -449,6 +450,7 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
+            .child(over)
             .children(on_it)
             .children(sound);
         self.face_with_menu_key(tile, &for_keys, cx)
@@ -535,6 +537,7 @@ impl Shell {
                             .overflow_hidden()
                             .bg(c.rail)
                             .child(video)
+                            .child(self.over_picture(TileId::Person(user), Fit::Whole, cx))
                             .children(on_it.into_iter().flatten()),
                     ),
             )
