@@ -295,6 +295,8 @@ pub struct Shell {
     pub(crate) call_bar: crate::call_controls::CallBar,
     /// Talking aside in your call (`aside.rs`).
     pub(crate) aside: crate::aside::Asides,
+    /// The modifiers last heard of while a key to talk was held.
+    pub(crate) modifiers_heard: gpui::Modifiers,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
     /// The menu of a share's or a terminal's tile, small or large.
@@ -624,6 +626,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 // A key that comes up from here on isn't seen.
+                this.let_go_of_talk_key();
                 this.let_go_of_aside();
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
@@ -751,6 +754,7 @@ impl Shell {
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
+            modifiers_heard: Default::default(),
             stage_look,
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
             over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
@@ -899,6 +903,7 @@ impl Shell {
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
         cx.on_release(|shell, cx| {
+            shell.let_go_of_talk_key();
             shell.let_go_of_aside();
             shell.look_banners.let_go(cx)
         })
@@ -3628,6 +3633,11 @@ impl Render for Shell {
                 this.aside_key_up(ev, cx);
                 this.talk_key_up(ev, cx);
             }))
+            .on_modifiers_changed(
+                cx.listener(|this, ev: &gpui::ModifiersChangedEvent, _, cx| {
+                    this.modifiers_changed(ev.modifiers, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )
