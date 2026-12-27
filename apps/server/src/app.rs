@@ -1803,7 +1803,9 @@ async fn spawn_inner(
     crate::link_cards::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
+        // What a game or the chat says is small and can't wait for the last one's answer.
         None => tokio::spawn(async move {
+            let listener = listener.tap_io(|io| drop(io.set_nodelay(true)));
             axum::serve(listener, app)
                 .with_graceful_shutdown(stop)
                 .await

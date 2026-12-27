@@ -700,6 +700,7 @@ async fn a_message_is_only_so_long_and_one_of_two_words(pool: PgPool) {
         say(ALL, &long(1 << 20)),
         "[1]".into(),
         "\"afresh\"".into(),
+        "\"listens\"".into(),
         r#"{"say":{"to":"all","from":{"seat":1},"m":1}}"#.into(),
         r#"{"say":{"from":{"seat":1},"m":1}}"#.into(),
         r#"{"here":{"me":1,"lead":1,"people":[]}}"#.into(),
@@ -945,6 +946,8 @@ async fn what_is_said_at_a_table_is_in_no_log(pool: PgPool) {
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(move || writer.clone())
         .finish();
+    // With one log alone, a line another test writes first, without a log, stays off here too.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
     let _here = tracing::subscriber::set_default(subscriber);
     let playing = async {
         let e = Evening::new(pool).await;
@@ -959,9 +962,8 @@ async fn what_is_said_at_a_table_is_in_no_log(pool: PgPool) {
         (table, bob.token)
     };
     let (table, token) = playing.instrument(tracing::info_span!("a test")).await;
-    tracing::info!("the log is kept");
     let said = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
-    assert!(said.contains("the log is kept"));
+    assert!(said.contains("sqlx::query"), "it hears the server: {said}");
     let secrets = ["hunter", &table.to_string(), &token];
     for secret in secrets {
         assert!(!said.contains(secret), "{secret} is in the log");
