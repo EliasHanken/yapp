@@ -20,7 +20,8 @@
 //! AVFoundation, [`mac_camera`]; on Windows Media Foundation, `win_camera`), with [`TestCamera`] generating frames for tests; their
 //! frames go through the camera's stage, never straight to a track.
 //!
-//! Capturing never asks the OS for permission. A source that would need a permission
+//! Capturing never asks the OS for permission, but for the sound of one program on macOS
+//! (`mac_programs`), where only starting it does. A source that would need a permission
 //! not given fails with [`CaptureError::NotPermitted`]; asking is the app's job, with
 //! the person there (slice 3).
 
@@ -36,6 +37,9 @@ pub mod mac;
 pub mod mac_camera;
 #[cfg(all(target_os = "macos", not(any(test, feature = "testing"))))]
 mod mac_microphone;
+// All but Core Audio itself is tested on every platform.
+#[cfg(any(target_os = "macos", test))]
+mod mac_programs;
 #[cfg(target_os = "macos")]
 mod mac_sound;
 #[cfg(target_os = "macos")]
@@ -65,9 +69,13 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::{VideoBuffer, VideoFrame, VideoRotation};
 use livekit::webrtc::video_source::native::NativeVideoSource;
-use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget};
+use yapp_client_core::call::{
+    CaptureEnd, OnlySoundSupport, ProgramSound, ShareSource, ShareSupport, ShareTarget,
+};
 
 pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
+#[cfg(all(target_os = "macos", feature = "testing"))]
+pub use mac_programs::HeldTap;
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
 pub use sound::{ShareSound, SoundOut, SoundSource};
@@ -139,6 +147,28 @@ pub trait ScreenSource: Send + Sync + fmt::Debug {
         target: ShareTarget,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError>;
+
+    /// Whether the sound of one program can be shared without a picture
+    /// ([`Self::program_sound`]). Quick: no program is looked at.
+    fn programs_support(&self) -> OnlySoundSupport {
+        let why = "Sharing only a program's sound isn't available on this system yet.";
+        OnlySoundSupport::NotHere(why.into())
+    }
+
+    /// The programs that play a sound now, by name, never this app. Asked only when the person
+    /// opens the list. May block (call it off the async workers). Never captures anything and
+    /// never brings up a permission prompt.
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        Ok(Vec::new())
+    }
+
+    /// The sound of the program `id`, to share without a picture; the number is this source's
+    /// own ([`Self::programs`]). `None`: it can't be shared so here. Quick: whether the program is still there is
+    /// looked at as its sound starts ([`SoundSource::start`]).
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        let _ = id;
+        None
+    }
 }
 
 /// A window or screen found, not sending frames yet (on Windows and Linux its capturer

@@ -42,6 +42,8 @@ pub(crate) enum MenuPlace {
     ThreadAuthor,
     /// Their tile or face on a call's stage.
     Stage(UserId),
+    /// The line in the side bar that they share a sound (`listen_together.rs`).
+    Listening(UserId),
 }
 
 impl MenuPlace {
@@ -49,7 +51,9 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
+            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
+                Some(Part::Sidebar)
+            }
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) => Some(Part::Shell),
@@ -301,6 +305,9 @@ impl Shell {
                 let volume = self.client.person_volume(user.id).muted(mute);
                 self.client.set_person_volume(user.id, volume);
             }
+            PersonAction::Listen(on) => self.hear_sound_of(user.id, on, cx),
+            PersonAction::AnotherSound => self.open_sound_picker(window, cx),
+            PersonAction::StopSound => self.stop_only_sound(cx),
             PersonAction::QuieterShares(on) => self.client.set_quieter_shares(on),
             // Handled above.
             PersonAction::Volume(_) | PersonAction::ShareVolume(_) => {}
@@ -393,6 +400,9 @@ impl Shell {
                 root.is_none_or(|root| root.deleted)
             }
             Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
+            Some(MenuPlace::Listening(user)) => {
+                !self.sharers().iter().any(|sharer| sharer.user == user)
+            }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -511,10 +521,23 @@ impl Shell {
         if let Some(aside) = self.aside_action(user.id) {
             actions = with_aside(actions, aside);
         }
-        if self.client.watched_shares().contains(&user.id) {
-            let volume = self.client.share_volume(user.id);
-            let quieter = self.client.quieter_shares();
-            actions.extend(share_volume::actions(volume, quieter));
+        let volume = self.client.share_volume(user.id);
+        let quieter = self.client.quieter_shares();
+        let watched = self.client.watched_shares().contains(&user.id);
+        let sharer = self.sharers().into_iter().find(|s| s.user == user.id);
+        match sharer {
+            Some(sharer) => {
+                let hears = sharer.heard || watched;
+                actions.push(PersonAction::Listen(!sharer.heard));
+                if hears {
+                    actions.extend(share_volume::actions(volume, quieter));
+                }
+            }
+            None if watched => actions.extend(share_volume::actions(volume, quieter)),
+            None => {}
+        }
+        if user.id == me && self.shares_only_sound() {
+            actions.extend([PersonAction::AnotherSound, PersonAction::StopSound]);
         }
         actions.extend(self.sounds_action(user.id));
         let pop_out = self.pop_out_actions(user.id).iter().copied();
@@ -546,6 +569,9 @@ impl Shell {
             rooms: rooms.unwrap_or_default(),
         };
         let mut menu = person_menu(user, &actions, &places);
+        if let Some(line) = self.heard_by(user.id).map(|by| by.words(None)) {
+            menu = menu.separator().note(line, self.theme.colors.muted);
+        }
         // The number behind the sign on their tile.
         if let Some(line) = self.connection_line(target) {
             menu = menu.separator().note(line, self.theme.colors.muted);

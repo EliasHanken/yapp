@@ -482,6 +482,7 @@ openings! {
         s.open_channel_editor_for(channel, false, window, cx)
     },
     SharePicker => |s, window, cx| s.press_share(crate::share::ShareAction::OurPicker, window, cx),
+    SoundPicker => |s, window, cx| s.open_sound_picker(window, cx),
     Forward => |s, window, cx| {
         let row = s.newest_answerable(crate::composer::ComposeTarget::Channel);
         s.open_forward(&row.expect("a message"), window, cx)

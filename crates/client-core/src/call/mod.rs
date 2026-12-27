@@ -41,8 +41,10 @@ mod direct;
 mod driver;
 mod effects;
 mod even_voices;
+mod listening;
 mod microphone;
 mod noise;
+mod only_sound;
 mod own_share_sound;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
@@ -102,6 +104,8 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+use only_sound::OnlySoundAsk;
+pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
@@ -196,6 +200,20 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// ([`SharePicking::List`]); none where the system picks ([`SharePicking::System`]).
     /// Must never capture anything or ask for a permission.
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Whether the sound of one program can be shared here ([`Call::share_only_sound`]). Must
+    /// be quick, look at no program and never ask the OS for a permission. Engines that can't
+    /// say so (the default).
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        OnlySoundSupport::NotHere("This app can't share sound.".into())
+    }
+
+    /// The programs that play a sound now, never this app itself. Client-core asks only when
+    /// the person opens the list. Must never capture anything or ask for a permission. None by
+    /// default.
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -379,6 +397,26 @@ pub trait Call: Send {
         let _ = (identity, volume);
     }
 
+    /// Play the sound `to` shares without a picture (their name on the media server), now or
+    /// once it comes, this loud: nobody else's, and with `None` nobody's. Others' aren't
+    /// received at all.
+    fn listen(&self, to: Option<(&str, ShareVolume)>) {
+        let _ = to;
+    }
+
+    /// Capture the sound of the program `id` and send it into the call without a picture, in
+    /// place of any sent so before. Done once it's captured; the server was told first. How
+    /// it goes from there comes as [`CallEvent::OnlySound`]. Engines that can't say so here
+    /// (the default).
+    fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
+        let _ = id;
+        Box::pin(async { Err(CallError::Share("this app can't share sound".into())) })
+    }
+
+    /// Stop capturing it and take it out of the call. Fine if there's none, and safe while
+    /// [`Call::share_only_sound`] is still starting one (that one is stopped too).
+    fn stop_only_sound(&self) {}
+
     /// Open the camera `setup` says and publish it into the call. A picked camera that
     /// isn't there is an error; no other opens in its place. Done once it is captured and
     /// published; client-core has told the server first. If the camera later stops by
@@ -525,6 +563,8 @@ pub enum CallEvent {
     ShareEnded(CaptureEnd),
     /// Whether the sound of your share is sent, as that changes ([`Call::share_sound`]).
     ShareSound(ShareSoundState),
+    /// How the sound you share without a picture goes ([`Call::share_only_sound`]).
+    OnlySound(OnlySoundNews),
     /// Whether what your share captures includes this app's own windows, as that changes
     /// ([`ShareStarted::shows_this_app`] is how it began).
     ShareShowsThisApp(bool),
@@ -692,6 +732,8 @@ pub(crate) enum CallCommand {
     Stop(oneshot::Sender<()>),
     /// Send the sound of your share too, or not.
     ShareSound(bool),
+    OnlySoundOn(OnlySoundAsk),
+    OnlySoundOff,
     /// The shares you want to watch, how your own is shown, or how cameras are
     /// drawn, changed.
     Follow,
@@ -738,6 +780,12 @@ struct CallsInner {
     shares_taken_back: u64,
     /// Its sound, if it's on and can have any.
     own_share_sound: Option<OwnShareSound>,
+    /// The sound you share without a picture.
+    only_sound: OnlySound,
+    /// Since when others see it, as the server last said.
+    only_sound_since: Option<OffsetDateTime>,
+    /// The sound you asked to listen to.
+    listening: Option<listening::Listening>,
     /// The shares you asked to watch (see [`share::still_watchable`]).
     watching: share::Watching,
     /// How loud each person's shares play, once read or set.

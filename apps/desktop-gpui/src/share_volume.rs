@@ -56,7 +56,7 @@ pub(crate) fn quieter_item<A>(turn_on: bool, action: A) -> MenuItem<A> {
     MenuItem::new(action, QUIETER).checked(!turn_on)
 }
 
-fn glyph(volume: ShareVolume) -> Icon {
+pub(crate) fn glyph(volume: ShareVolume) -> Icon {
     match volume.percent() {
         0 => Icon::Silent,
         1..=50 => Icon::Quieter,

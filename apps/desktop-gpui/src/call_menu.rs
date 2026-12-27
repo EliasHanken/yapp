@@ -13,12 +13,13 @@ use gpui::{
 use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, Camera, CameraEffect, ChatPlace, ChosenCamera, DeviceChoice,
-    DeviceKind, YourCamera,
+    DeviceKind, OnlySoundSupport, YourCamera,
 };
 
 use crate::call_bar::{Button, Waiting};
 use crate::camera_choice;
 use crate::icons::Icon;
+use crate::only_sound;
 use crate::settings::{device_error, device_rows};
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
@@ -55,6 +56,8 @@ enum Act {
     Sounds,
     Games,
     ShareTerminal,
+    OnlySound,
+    StopOnlySound,
     StopEverything,
     Fold,
     Tidy,
@@ -110,7 +113,8 @@ impl Shell {
         match button {
             Button::Microphone | Button::Headphones => self.client.has_audio_devices(),
             Button::Camera => self.camera_offered(),
-            Button::Terminal | Button::Screen | Button::More => false,
+            Button::Screen => only_sound::offered(&self.client),
+            Button::Terminal | Button::More => false,
         }
     }
 
@@ -211,7 +215,8 @@ impl Shell {
             Button::Microphone => self.microphones(),
             Button::Headphones => self.speakers(),
             Button::Camera => self.cameras(),
-            Button::Terminal | Button::Screen | Button::More => return None,
+            Button::Screen => self.shares()?,
+            Button::Terminal | Button::More => return None,
         };
         Some(menu.width(WIDTH))
     }
@@ -248,6 +253,7 @@ impl Shell {
                         false => (item.enabled(false)).detail("Once the call is connected"),
                     }
                 }
+                Waiting::OnlySound => self.only_sound_item(),
                 Waiting::StopEverything => act(
                     Act::StopEverything,
                     Icon::StopSharing,
@@ -284,6 +290,38 @@ impl Shell {
             });
         }
         menu.width(WIDTH)
+    }
+
+    /// What the share button's menu has besides what a press on it does: a sound alone.
+    fn shares(&self) -> Option<Menu<Choice>> {
+        only_sound::offered(&self.client).then(|| {
+            let menu = Menu::new("call-share", "Share").item(self.only_sound_item());
+            match self.shares_only_sound() {
+                true => menu.separator().item(
+                    MenuItem::new(Choice::Do(Act::StopOnlySound), only_sound::STOP)
+                        .icon(Icon::StopSharing)
+                        .danger(),
+                ),
+                false => menu,
+            }
+        })
+    }
+
+    /// Share only the sound of a program, or of another one. Where none can be shared from
+    /// this computer it's there too, and opens why.
+    fn only_sound_item(&self) -> MenuItem<Choice> {
+        let label = match self.shares_only_sound() {
+            true => only_sound::ANOTHER,
+            false => only_sound::LABEL,
+        };
+        let item = MenuItem::new(Choice::Do(Act::OnlySound), label).icon(Icon::Sounds);
+        if !self.call_is_connected() {
+            return item.enabled(false).detail("Once the call is connected");
+        }
+        match self.client.only_sound_support() {
+            OnlySoundSupport::NotHere(_) => item.detail("Not from this computer"),
+            OnlySoundSupport::Here => item,
+        }
     }
 
     fn microphones(&self) -> Menu<Choice> {
@@ -390,6 +428,8 @@ impl Shell {
             Some(Act::Sounds) => self.open_sounds(window, cx),
             Some(Act::Games) => self.open_games_for(self.client.voice_here(), window, cx),
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
+            Some(Act::OnlySound) => self.open_sound_picker(window, cx),
+            Some(Act::StopOnlySound) => self.stop_only_sound(cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),
             Some(Act::Tidy) => self.tidy_tiles(cx),

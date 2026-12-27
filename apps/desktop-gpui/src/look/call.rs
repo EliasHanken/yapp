@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ScreenShare, ShareFrame,
-    ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
+    AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
+    ScreenShare, ShareFrame, ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside,
+    YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
-use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
+use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
@@ -47,6 +48,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         (last, before)
     });
     let chosen_too = chosen.clone();
+    let heard_by = chosen.clone();
     let people = others.clone();
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
@@ -128,21 +130,33 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         hands.live(2 * super::SETTLE);
         in_shell(hands, move |shell, cx| {
             let client = shell.client.clone();
-            client.pretend_cameras_received(with_camera.iter().copied());
-            for (nth, user) in with_camera.into_iter().enumerate() {
-                client.pretend_camera_frame(user, picture(nth));
-                shell.camera_frame_came(user, cx);
-            }
+            cameras_come(shell, &with_camera, cx);
             if call.share {
                 let me = client.user_id();
                 client.pretend_share_frame(me, desktop());
                 shell.share_frame_came(me, cx);
             }
             cx.notify();
+            Some(with_camera)
+        })
+    })
+    .and_then(|with_camera| {
+        if !(call.plays || call.yours_plays) {
+            return Ok(());
+        }
+        in_shell(hands, move |shell, cx| {
+            pretend_sounds(shell, call, &heard_by, cx)
+        })?;
+        // The app's own call hears of that, and takes them for unwanted once more.
+        hands.live(2 * super::SETTLE);
+        in_shell(hands, move |shell, cx| {
+            cameras_come(shell, &with_camera, cx);
             Some(())
         })
     })?;
-    if call.watched {
+    if call.plays || call.yours_plays {
+        // Who watches came with that.
+    } else if call.watched {
         in_shell(hands, move |shell, cx| {
             let me = shell.client.user_id();
             let user_id = first.filter(|_| call.theirs).unwrap_or(me);
@@ -191,6 +205,58 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// The cameras of `users` are received, and each has sent a picture.
+fn cameras_come(shell: &mut Shell, users: &[UserId], cx: &mut gpui::Context<Shell>) {
+    let client = shell.client.clone();
+    client.pretend_cameras_received(users.iter().copied());
+    for (nth, user) in users.iter().enumerate() {
+        client.pretend_camera_frame(*user, picture(nth));
+        shell.camera_frame_came(*user, cx);
+    }
+    cx.notify();
+}
+
+/// The first of `others` shares only the sound of a made-up program, which the second hears;
+/// or you do, for both.
+fn pretend_sounds(
+    shell: &mut Shell,
+    call: MadeUpCall,
+    others: &[UserId],
+    cx: &mut gpui::Context<Shell>,
+) -> Option<()> {
+    let me = shell.client.user_id();
+    let sound = |user_id, from: &str, listeners| OnlySoundDto {
+        user_id,
+        from: Some(from.to_owned()),
+        since: OffsetDateTime::UNIX_EPOCH,
+        listeners,
+    };
+    let mut sounds = Vec::new();
+    if let [first, rest @ ..] = others
+        && call.plays
+    {
+        sounds.push(sound(*first, "Test player", rest.to_vec()));
+    }
+    shell.client.pretend_only_sound(OnlySound::Off);
+    if call.yours_plays {
+        sounds.push(sound(me, "Test browser", others.to_vec()));
+        shell.client.pretend_only_sound(OnlySound::On {
+            of: ProgramSound::new(2, "Test browser"),
+            silenced: false,
+            unheard: None,
+        });
+    }
+    shell.client.pretend_server_says_who_watches(true);
+    shell.client.pretend_company(VoiceCompanyDto {
+        sounds,
+        ..VoiceCompanyDto::none(shell.channel?)
+    });
+    shell.your_sound_changed();
+    shell.hearing_changed(cx);
+    cx.notify();
+    Some(())
 }
 
 /// Of those with you in `channel`, some have a weak connection and some a poor one, but
@@ -319,7 +385,19 @@ fn desktop() -> ShareFrame {
     }
 }
 
-/// What the `nth` camera shows: one colour, lighter towards the top, each its own.
+/// Whether a camera's picture shows somebody at `(x, y)`, each from 0 to 1: their head as
+/// high as people sit before a computer, and their shoulders.
+fn somebody_at(x: f32, y: f32) -> bool {
+    // As wide as it's high, in a picture of 16 to 9.
+    let round = |middle: (f32, f32), wide: f32, high: f32| {
+        let (dx, dy) = ((x - middle.0) * 16.0 / 9.0 / wide, (y - middle.1) / high);
+        dx * dx + dy * dy <= 1.0
+    };
+    round((0.5, 0.43), 0.2, 0.26) || round((0.5, 1.12), 0.5, 0.38)
+}
+
+/// What the `nth` camera shows: somebody drawn in one colour before a wall in the same,
+/// lighter towards the top, each its own.
 fn picture(nth: usize) -> ShareFrame {
     let (width, height) = PICTURE;
     let tint = [
@@ -331,10 +409,11 @@ fn picture(nth: usize) -> ShareFrame {
     let mut bytes = Vec::with_capacity((width * height * 4) as usize);
     for row in 0..height {
         let light = 1.15 - 0.5 * row as f32 / height as f32;
-        let shade = |part: u8| (f32::from(part) * light).min(255.0) as u8;
-        let (red, green, blue) = (shade(tint.0), shade(tint.1), shade(tint.2));
-        for _ in 0..width {
-            bytes.extend([blue, green, red, 255]);
+        for column in 0..width {
+            let (x, y) = (column as f32 / width as f32, row as f32 / height as f32);
+            let light = if somebody_at(x, y) { 0.5 } else { light };
+            let shade = |part: u8| (f32::from(part) * light).min(255.0) as u8;
+            bytes.extend([shade(tint.2), shade(tint.1), shade(tint.0), 255]);
         }
     }
     ShareFrame {

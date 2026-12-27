@@ -75,6 +75,8 @@ pub(crate) enum Refusal {
     NotAllowed,
     /// The room has as many cameras on as it may.
     Full,
+    /// It was meant for a call you're no longer in (only sound).
+    Elsewhere,
 }
 
 /// What the driver has to do about an answer.

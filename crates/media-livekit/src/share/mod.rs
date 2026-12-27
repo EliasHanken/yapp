@@ -66,11 +66,28 @@ impl SentShare {
 struct Published {
     /// Dropping it stops capturing.
     _capture: Capture,
-    /// App Nap held off for as long as the share runs.
+    _awake: Awake,
+}
+
+/// Held for as long as you share something.
+pub(crate) struct Awake {
+    /// Holds App Nap off.
     #[cfg(target_os = "macos")]
-    _awake: crate::capture::mac::KeepAwake,
+    _app: crate::capture::mac::KeepAwake,
     /// Or the screen would go off while you only talk or watch, and that ends the share.
     _display: DisplayAwake,
+}
+
+impl Awake {
+    /// `doing` what, as in "You're sharing your screen": shown where the system lists what
+    /// keeps it awake.
+    fn new(doing: &str) -> Self {
+        Awake {
+            #[cfg(target_os = "macos")]
+            _app: crate::capture::mac::KeepAwake::new(doing),
+            _display: DisplayAwake::new(&format!("You're {doing}")),
+        }
+    }
 }
 
 impl Sharer {
@@ -185,6 +202,22 @@ impl Sharer {
         }
     }
 
+    /// Send the sound of the program `id` into `room`, without a picture.
+    pub(crate) fn share_program(
+        &self,
+        room: Arc<Room>,
+        id: u64,
+    ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
+        let source = self.screens.program_sound(id);
+        let starting = source.map(|source| self.sent.sound.share_program(room, source));
+        async move {
+            match starting {
+                Some(starting) => starting.await,
+                None => Err(CallError::Share("its sound can't be shared".into())),
+            }
+        }
+    }
+
     /// Stop capturing at once, without telling the room (it is closing).
     pub(crate) fn drop_share(&self) {
         self.shares.fetch_add(1, Ordering::SeqCst);
@@ -270,9 +303,7 @@ async fn publish(
     sent.sound.offer(sound.map(|sound| sound.source));
     let published = Published {
         _capture: capture,
-        #[cfg(target_os = "macos")]
-        _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
-        _display: DisplayAwake::new("You're sharing your screen in a call"),
+        _awake: Awake::new("sharing your screen in a call"),
     };
     Ok((published, started))
 }
