@@ -249,16 +249,21 @@ impl Shell {
     }
 
     fn keys_on_its_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.you_came_here();
         self.game_inside.keys = Keys::OnPlace;
         window.focus(&self.game_inside.area, cx);
         cx.notify();
     }
 
-    /// You click it, or press Enter on it: your keys are the game's. You're no longer where
-    /// you were writing, so nothing takes you back there but you.
-    fn give_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// You're at the game now and no longer where you were writing, so nothing takes you back
+    /// there but you. Its tile is still where you came from.
+    fn you_came_here(&mut self) {
         self.keys_before_enlarged
             .take_if(|before| !before.was_a_tile());
+    }
+
+    /// You click it, or press Enter on it: your keys are the game's.
+    fn give_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keys_on_its_place(window, cx);
         self.game_inside.keys = Keys::Given;
     }
@@ -454,6 +459,10 @@ impl Shell {
         let open = game.is_some_and(|game| self.client.game_now(game) == GameNow::Open);
         let on = self.game_inside.has_keys(window);
         let writing = self.writing_somewhere(window, cx);
+        if on && game.is_some() && self.game_inside.keys == Keys::Elsewhere {
+            // By Tab.
+            self.you_came_here();
+        }
         let inside = &mut self.game_inside;
         inside.keys = match inside.keys {
             _ if game.is_none() || writing => Keys::Elsewhere,

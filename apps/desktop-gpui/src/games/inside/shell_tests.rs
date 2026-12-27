@@ -931,3 +931,23 @@ fn the_keys_never_go_to_a_tile_that_isnt_drawn(cx: &mut TestAppContext) {
     });
     assert_eq!(on, None);
 }
+
+/// You went to its place by Tab, without giving it your keys: you're there all the same.
+#[gpui::test]
+fn a_wider_window_leaves_the_keys_on_its_place(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.write("draft");
+    t.o.cx.simulate_resize(size(px(720.0), px(600.0)));
+    t.begins();
+    t.o.tab_to(PLACE);
+    t.o.cx.simulate_resize(size(px(1200.0), px(800.0)));
+    t.o.cx.run_until_parked();
+    assert!(shows(&mut t.o, "chat-beside"));
+    assert!(t.keys_on_its_place() && !shows(&mut t.o, "keys-to-game"));
+    t.write("e5");
+    assert_eq!(t.written(), "draft");
+    t.o.press("escape");
+    assert!(!t.large());
+    t.write("!");
+    assert_eq!(t.written(), "draft!");
+}
