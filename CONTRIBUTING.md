@@ -70,15 +70,33 @@ instead of repeating it. Found a bug or have an idea? Open an issue.
 4. **Push and open a draft pull request** into `main` (`gh pr create --draft`). Drafts run
    no CI, and `scripts/check.sh` already ran. When it's done, fill in the template (what
    changed, why, how you tested it, a screenshot for anything you can see) and mark it
-   **Ready for review**: that runs the Linux and Windows checks.
-5. **Review.** Every pull request needs the founder's approval (`.github/CODEOWNERS`) and
-   green CI. New commits after an approval ask for it again. Resolve every conversation.
+   **Ready for review**: that runs the Linux and Windows checks. Have at most three open at
+   a time, so that reviews keep up.
+5. **Review.** Every pull request is reviewed by someone who didn't write it, and needs green
+   CI and an approval from the founder's account (`.github/CODEOWNERS`). Who decides depends
+   on [what it changes](#who-decides). New commits after an approval ask for it again.
+   Resolve every conversation.
 6. **Squash merge.** The pull request lands on `main` as one commit, titled by the pull
    request, and its branch is deleted.
 
 `main` takes no direct pushes, force-pushes or deletion. Keep your branch current with
 **Update branch** on the pull request (or `git merge origin/main`); don't rebase a branch
 someone has already reviewed.
+
+## Who decides
+
+- **Fixes, tests and docs:** the review. Whoever leads the work then merges it.
+- **A new feature, or a new look:** the founder agrees to the idea or the drawing *before*
+  it's built. After that it goes the same way as a fix.
+- **Signing in, permissions, updates, people's data, or money:** a security review as well,
+  and the founder's yes before it's merged.
+
+## Mac, Windows and Linux
+
+Some features need code of their own on each system. Such a feature isn't finished until the
+others have it too, or have an issue in
+[the list of what's missing where](https://github.com/EliasHanken/yapp/issues/876). Say under
+**Works on** in the pull request where you tried it by hand. Mac and Windows come first.
 
 ## Pull requests
 
