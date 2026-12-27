@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use time::OffsetDateTime;
+use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{
     AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
     ScreenShare, ShareFrame, ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside,
@@ -295,6 +296,21 @@ fn pretend_weak(shell: &Shell, channel: ChannelId, but: Option<UserId>) {
 }
 
 /// Does `change` to the chat, which must be there and say yes.
+/// You leave the call, which was long enough to be asked about.
+pub(super) fn over(hands: &mut Hands<Root>) -> Result<(), String> {
+    in_shell(hands, |shell, cx| {
+        shell.client.voice_here()?;
+        // The app was never told of the made-up call.
+        shell.on_event(Some(ClientEvent::VoiceChanged), cx);
+        shell.call_question.was_a_real_call();
+        shell.last_call.leaving();
+        shell.client.pretend_left_call();
+        shell.on_event(Some(ClientEvent::VoiceChanged), cx);
+        cx.notify();
+        Some(())
+    })
+}
+
 fn in_shell<T>(
     hands: &mut Hands<Root>,
     change: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> Option<T>,

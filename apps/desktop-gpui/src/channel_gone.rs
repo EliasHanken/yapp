@@ -157,6 +157,11 @@ impl LastCall {
         self.leaving = self.here;
     }
 
+    /// Whether you're leaving the call you were last seen in.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving.is_some() && self.leaving == self.here
+    }
+
     /// The channel whose call ended without you leaving it, just now or as its channel
     /// goes, if it's one that `went`.
     fn cut_off(&self, went: impl Fn(ChannelId) -> bool, now: Instant) -> Option<ChannelId> {

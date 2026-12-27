@@ -170,6 +170,7 @@ fn what_cant_be_read_says_which_line() {
         "yours Lantern",
         "yours Lantern soon",
         "no-games please",
+        "call-over now",
         "frames glide",
         "frames glide 8",
         "frames glide 0 key down",

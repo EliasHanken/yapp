@@ -41,6 +41,8 @@ pub(super) enum Step {
     Yours(String, Playing),
     /// `no-games`: as on a system that can't play them.
     NoGames,
+    /// `call-over`: you leave the made-up call, which took long enough to be asked about.
+    CallOver,
     /// `wait 500`, in milliseconds.
     Wait(Duration),
     /// `until some words`: until a screen reader would find them.
@@ -156,6 +158,8 @@ fn step(line: &str) -> Result<Step, String> {
         "yours" => yours(rest)?,
         "no-games" if rest.is_empty() => Step::NoGames,
         "no-games" => return Err("no-games takes nothing".into()),
+        "call-over" if rest.is_empty() => Step::CallOver,
+        "call-over" => return Err("call-over takes nothing".into()),
         "wait" => match rest.parse() {
             Ok(ms) => Step::Wait(Duration::from_millis(ms)),
             Err(_) => return Err("wait how many milliseconds?".into()),

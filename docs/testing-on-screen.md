@@ -280,6 +280,7 @@ key escape
 | `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
+| `call-over` | You leave the made-up call, as after some minutes. The app asks how it was, once in a data folder: delete `call-question.json` there to be asked again |
 | `no-games` | As on a system that can't play games |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |

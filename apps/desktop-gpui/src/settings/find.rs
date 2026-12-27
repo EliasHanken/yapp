@@ -26,6 +26,7 @@ pub(crate) type Found = crate::paged::find::Found<SettingsTab>;
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 /// As the menu of a share you watch says it too.
 pub(super) const QUIETER: &str = crate::share_volume::QUIETER;
+pub(super) const ASK_HOW_IT_WAS: &str = "Ask how a call was";
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
@@ -112,6 +113,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (
                 LEAVE_WHEN_ALONE,
                 "call empty room hang up disconnect automatic idle afk forgotten nobody stay",
+            ),
+            (
+                ASK_HOW_IT_WAS,
+                "question feedback rating survey quality bad sound after telemetry",
             ),
             (
                 SENSITIVITY,

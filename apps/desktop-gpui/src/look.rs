@@ -62,6 +62,7 @@ pub fn run(steps: &Path, out: &Path) -> Result<(), String> {
     let hands = Hands::on(text, size(px(1200.0), px(800.0)), |window, cx| {
         if let Source::Live { servers } = &source {
             crate::panel_helper::install(servers.data_dir().to_owned(), cx);
+            cx.set_global(crate::call_question::kept::Kept::in_dir(servers.data_dir()));
             if let Some(program) = std::env::var_os("YAPP_LOOK_GAMES") {
                 crate::games::stand_in(program.into(), servers.data_dir().to_owned(), cx);
             }
@@ -171,6 +172,7 @@ impl Looking<'_> {
                 crate::games::pretend_none(cx);
                 Ok(())
             })?,
+            Step::CallOver => call::over(hands)?,
             Step::Wait(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
                 unreachable!("nothing done to the app")
             }
