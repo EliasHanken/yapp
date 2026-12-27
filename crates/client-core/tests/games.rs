@@ -50,10 +50,14 @@ struct Here {
 
 impl Here {
     async fn new(pool: PgPool, script: &str) -> Here {
+        Here::with(pool, script, server_config()).await
+    }
+
+    async fn with(pool: PgPool, script: &str, config: Config) -> Here {
         let objects = tempfile::tempdir().unwrap().keep();
         let config = Config {
             objects_dir: objects.clone(),
-            ..server_config()
+            ..config
         };
         let env = Env::with_config(pool, config).await;
         let program = env.dir.path().join("window");
@@ -676,9 +680,12 @@ async fn two_pages_talk_to_each_other(pool: PgPool) {
     his.says(r#""afresh""#);
     his.hears(&here(2, 1, &both)).await;
 
-    // Of somebody you block your page hears no name, and it goes on.
+    // That you block somebody a page never hears: it could tell the others.
     bob.block(alice.user_id()).await.unwrap();
-    his.hears(&here(2, 1, &[(1, "Player 1"), (2, "Bob")])).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(his.heard(), [""; 0]);
+    his.says(r#""afresh""#);
+    his.hears(&here(2, 1, &both)).await;
 
     // Kept to herself, she's at no table, and what she says goes nowhere.
     alice.keep_game_to_yourself();
@@ -733,4 +740,33 @@ async fn after_the_server_was_away_the_pages_talk_again(pool: PgPool) {
             .is_some_and(|l| l.contains(r#""m":"back""#))
     });
     assert!(back.await, "{:?}", hers.heard());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn too_many_games_at_the_server_is_told_and_not_asked_again_at_once(pool: PgPool) {
+    let config = Config {
+        most_game_tables: 0,
+        ..server_config()
+    };
+    let env = Here::with(pool, WINDOW, config).await;
+    let ([alice, bob], [mut hers, his], place) = two_play(&env).await;
+    let game = place.game;
+    hers.says(r#""listens""#);
+    hers.hears(&here(1, 1, &[(1, "Alice")])).await;
+    assert!(!alice.game_waits_for_room(game));
+    let mut told = bob.events();
+    his.says(r#""listens""#);
+    let waits = eventually(T, || async { bob.game_waits_for_room(game) }).await;
+    assert!(waits, "one table with two is one too many here");
+    // A lost line would be opened anew three times by then, and the word would come and go.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut changes = 0;
+    while let Ok(event) = told.try_recv() {
+        changes += u32::from(event == ClientEvent::GameNowChanged { game });
+    }
+    assert_eq!((changes, bob.game_waits_for_room(game)), (1, true));
+    assert_eq!(his.heard(), [""; 0]);
+    bob.stop_game(game);
+    becomes(&bob, game, GameNow::Closed).await;
+    assert!(!bob.game_waits_for_room(game));
 }

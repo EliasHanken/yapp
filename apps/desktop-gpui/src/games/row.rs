@@ -79,6 +79,7 @@ impl Shell {
                 name: here.game.name.to_string(),
                 others: others.into_iter().map(player).collect(),
                 yours: (elsewhere && !you.is_empty()).then_some(Yours::Elsewhere),
+                no_room: false,
                 joining: self.joining(channel, here.game.kind, cx),
             });
         }
@@ -99,14 +100,17 @@ impl Shell {
             GameNow::Stopped(stop) => Yours::Stopped(stop),
             GameNow::Closed => return,
         };
+        let no_room = self.client.game_waits_for_room(place.game);
         if let Some(line) = lines.iter_mut().find(|line| line.game == place.game) {
             line.yours = Some(yours);
+            line.no_room = no_room;
         } else if let Some(name) = self.game_name(place.game) {
             lines.push(Line {
                 game: place.game,
                 name,
                 others: Vec::new(),
                 yours: Some(yours),
+                no_room,
                 joining: Joining::Can,
             });
         }

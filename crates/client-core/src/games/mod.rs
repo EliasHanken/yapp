@@ -127,6 +127,8 @@ struct Playing {
     picture: Option<PictureId>,
     /// Its page doesn't answer, and somebody is asked whether to wait or to close it.
     busy: bool,
+    /// It's to be at a table, and as many games go on as the server carries.
+    no_room: bool,
     asks: Asks,
     task: Option<JoinHandle<()>>,
 }
@@ -197,6 +199,7 @@ fn now(sh: &Shared, game: GameId, now: GameNow) {
         if !now.is_on() {
             playing.picture = None;
             playing.busy = false;
+            playing.no_room = false;
         }
     });
 }
@@ -218,13 +221,19 @@ fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
         let Some(playing) = held.plays.get_mut(&game) else {
             return;
         };
-        let before = (playing.now, playing.shown(), playing.busy);
+        let is = |p: &Playing| (p.now, p.shown(), p.busy, p.no_room);
+        let before = is(playing);
         to(playing);
-        before != (playing.now, playing.shown(), playing.busy)
+        before != is(playing)
     };
     if changed {
         let _ = sh.events.send(ClientEvent::GameNowChanged { game });
     }
+}
+
+/// Whether `game` waits for the server to have room for one more that people play together.
+fn waits_for_room(sh: &Shared, game: GameId, waits: bool) {
+    change(sh, game, |playing| playing.no_room = waits);
 }
 
 /// The package of `game`, fetched if it isn't here yet.
@@ -360,6 +369,13 @@ impl ClientHandle {
         held.plays.get(&game).is_some_and(|playing| playing.busy)
     }
 
+    /// Whether `game` can't talk to the others who play it, as too many games go on at the
+    /// server. It asks again by itself. [`ClientEvent::GameNowChanged`] says when that changes.
+    pub fn game_waits_for_room(&self, game: GameId) -> bool {
+        let held = self.shared.games.lock();
+        held.plays.get(&game).is_some_and(|playing| playing.no_room)
+    }
+
     /// The picture of `game`, while it's inside the app: for the system to show, and to be
     /// written down nowhere. `None` when the game has a window of its own, or isn't there.
     /// [`ClientEvent::GameNowChanged`] says when that changes.
@@ -422,6 +438,7 @@ impl ClientHandle {
                 wanted_inside: inside.is_some(),
                 picture: None,
                 busy: false,
+                no_room: false,
                 asks,
                 task: Some(task),
             },
@@ -504,6 +521,12 @@ impl ClientHandle {
         self.shared.games.lock().tables = Some(tables);
     }
 
+    /// Pretend the server said that too many games go on, or no longer does.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_waits_for_room(&self, game: GameId, waits: bool) {
+        waits_for_room(&self.shared, game, waits);
+    }
+
     /// Pretend it goes so with `game`, without a window.
     #[cfg(feature = "testing")]
     pub fn pretend_game_now(&self, game: GameId, now: GameNow) {
@@ -513,6 +536,7 @@ impl ClientHandle {
             wanted_inside: false,
             picture: None,
             busy: false,
+            no_room: false,
             asks,
             task: None,
         };

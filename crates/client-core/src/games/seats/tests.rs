@@ -564,6 +564,7 @@ impl Here {
             wanted_inside: false,
             picture: None,
             busy: false,
+            no_room: false,
             asks,
             task: None,
         };

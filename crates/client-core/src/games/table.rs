@@ -3,8 +3,9 @@
 //! long as this device holds a seat there ([`super::seats`]) and the page talks. One that never
 //! says or hears anything costs nobody a connection.
 //!
-//! The page is told seats and names ([`Heard::Here`]), and never an account: of whoever you
-//! blocked it hears no name either. While there's no table it's told that nobody is there, and
+//! The page is told seats and names ([`Heard::Here`]), and never an account. Everybody's page at
+//! a table is told the same names, and a block changes none of it: a page that knew one name
+//! less could tell the others who blocked whom. While there's no table it's told that nobody is there, and
 //! what it says goes nowhere. After a line that dropped it hears that it missed something
 //! before it hears the rest: the server keeps nothing for anybody.
 
@@ -12,12 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::{CancellationToken, DropGuard};
-use yapp_domain::{GameId, UserId};
+use yapp_domain::GameId;
 use yapp_protocol::game_tables::{TableHello, TableHere, close as table_close};
 use yapp_protocol::gateway::close;
 use yapp_protocol::version::PROTOCOL_VERSION;
@@ -26,7 +27,6 @@ use yapp_web_game::waits::Waits;
 
 use super::seats::Seated;
 use super::talk::{Ears, Heard, Said, Table, Tables};
-use crate::client::ClientEvent;
 use crate::engine::Shared;
 
 /// What may wait for a slow line. More than that, and it's opened anew.
@@ -40,6 +40,8 @@ const AT_ONCE: usize = 32 * 1024;
 const AGAIN_FIRST: Duration = Duration::from_millis(500);
 const AGAIN_LONGEST: Duration = Duration::from_secs(30);
 const HELD: Duration = Duration::from_secs(10);
+/// When as many games go on as the server carries, it's asked again after this.
+const NO_ROOM_AGAIN: Duration = Duration::from_secs(60);
 
 /// The server's tables.
 pub(super) struct AtTheServer(pub(super) Arc<Shared>);
@@ -97,6 +99,8 @@ struct Now {
 enum End {
     /// This device has no seat at that table, as far as the server knows.
     NotYours,
+    /// As many games go on as the server carries.
+    NoRoom,
     Lost,
 }
 
@@ -132,9 +136,8 @@ impl Line {
 
     /// Called with the lock held, so that what's told last is how it is.
     fn tell_who_is_here(&self, now: &Now) {
-        let blocked = |user| self.sh.blocks.contains(user);
         self.ears.hear(match &now.here {
-            Some(here) => without_accounts(here, blocked),
+            Some(here) => without_accounts(here),
             None => Heard::Here {
                 me: None,
                 lead: None,
@@ -154,10 +157,11 @@ impl Line {
                 return;
             };
             let began = Instant::now();
+            let moved = gone(seat.clone(), at);
             let end = tokio::select! {
                 end = self.talk(at, &mut was_there) => Some(end),
                 // Another answer about the same table changes nothing.
-                () = gone(seat.clone(), at) => None,
+                () = moved => None,
             };
             {
                 let mut now = self.lock();
@@ -169,19 +173,28 @@ impl Line {
             if began.elapsed() >= HELD {
                 again = AGAIN_FIRST;
             }
-            match end {
-                None => {}
+            super::waits_for_room(&self.sh, game, end == Some(End::NoRoom));
+            let wait = match end {
+                None => continue,
                 // Until the server says anew that there's a seat.
                 Some(End::NotYours) => {
                     if seat.wait_for(|now| *now != Some(at)).await.is_err() {
                         return;
                     }
+                    continue;
                 }
+                Some(End::NoRoom) => NO_ROOM_AGAIN,
                 Some(End::Lost) => {
-                    // Not all at the same moment, after a restart of the server.
-                    sleep(again.mul_f32(0.5 + fastrand::f32() / 2.0)).await;
+                    let wait = again;
                     again = (again * 2).min(AGAIN_LONGEST);
+                    wait
                 }
+            };
+            // Not all at the same moment, after a restart of the server.
+            let wait = sleep(wait.mul_f32(0.5 + fastrand::f32() / 2.0));
+            tokio::select! {
+                () = wait => {}
+                () = gone(seat.clone(), at) => {}
             }
         }
     }
@@ -245,20 +258,12 @@ impl Line {
                 }
             }
         };
-        let mut events = sh.events.subscribe();
         let reads = async {
             loop {
-                let next = tokio::select! {
-                    next = timeout(sh.link_check * 2, from.next()) => next,
-                    () = blocks_change(&mut events) => {
-                        self.tell_who_is_here(&self.lock());
-                        continue;
-                    }
-                };
-                match next {
+                match timeout(sh.link_check * 2, from.next()).await {
                     Ok(Some(Ok(Message::Text(text)))) => {
                         text.split('\n')
-                            .for_each(|line| self.heard(line, was_there));
+                            .for_each(|line| self.heard(at.game, line, was_there));
                     }
                     Ok(Some(Ok(Message::Close(frame)))) => {
                         return match frame.map(|f| u16::from(f.code)) {
@@ -267,6 +272,7 @@ impl Line {
                                 | close::AUTH_FAILED
                                 | close::SESSION_REVOKED,
                             ) => End::NotYours,
+                            Some(table_close::TOO_MANY_GAMES) => End::NoRoom,
                             code => {
                                 tracing::debug!(?code, "a game's table was closed");
                                 End::Lost
@@ -286,8 +292,9 @@ impl Line {
     }
 
     /// A line of the server's. One this app doesn't know is passed over.
-    fn heard(&self, line: &str, was_there: &mut bool) {
+    fn heard(&self, game: GameId, line: &str, was_there: &mut bool) {
         if let Some(here) = TableHere::read(line) {
+            super::waits_for_room(&self.sh, game, false);
             let mut now = self.lock();
             if now.here.is_none() {
                 now.waits = Some(Waits::new(MOST_WAITS));
@@ -315,25 +322,14 @@ async fn gone(mut seat: watch::Receiver<Option<Seated>>, at: Seated) {
     let _ = seat.wait_for(|now| !there(now)).await;
 }
 
-async fn blocks_change(events: &mut broadcast::Receiver<ClientEvent>) {
-    loop {
-        match events.recv().await {
-            Ok(ClientEvent::BlocksChanged) | Err(broadcast::error::RecvError::Lagged(_)) => return,
-            Ok(_) => {}
-            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
-        }
-    }
-}
-
-/// Who is here, as a page may know it: a seat and a name. Whoever is `blocked` has no name.
-fn without_accounts(here: &TableHere, blocked: impl Fn(UserId) -> bool) -> Heard {
+/// Who is here, as a page may know it: a seat and a name.
+fn without_accounts(here: &TableHere) -> Heard {
     let people = here.people.iter().map(|person| {
         // A name is one line on the way to the page.
         let name: String = person.name.chars().filter(|c| !c.is_control()).collect();
-        let hidden = name.is_empty() || blocked(person.user_id);
         Somebody {
             seat: person.seat,
-            name: match hidden {
+            name: match name.is_empty() {
                 true => format!("Player {}", person.seat),
                 false => name,
             },
@@ -348,6 +344,7 @@ fn without_accounts(here: &TableHere, blocked: impl Fn(UserId) -> bool) -> Heard
 
 #[cfg(test)]
 mod tests {
+    use yapp_domain::UserId;
     use yapp_protocol::game_tables::TablePersonDto;
 
     use super::*;
@@ -355,7 +352,7 @@ mod tests {
     #[test]
     fn a_page_is_told_seats_and_names_and_nothing_else() {
         let [ada, bo, cy] = [(); 3].map(|()| UserId::new());
-        let people = [(3, ada, "Ada"), (1, bo, "Bo"), (7, cy, "C\u{85}y\n")];
+        let people = [(3, ada, "\u{85}"), (1, bo, "Bo"), (7, cy, "C\u{85}y\n")];
         let here = TableHere {
             me: 1,
             lead: 3,
@@ -365,7 +362,7 @@ mod tests {
                 name: name.into(),
             })),
         };
-        let line = without_accounts(&here, |user| user == ada).to_line();
+        let line = without_accounts(&here).to_line();
         let right = r#"{"here":{"me":1,"lead":3,"people":[{"seat":3,"name":"Player 3"},{"seat":1,"name":"Bo"},{"seat":7,"name":"Cy"}]}}"#;
         assert_eq!(line, right);
         // The window reads it as strictly as anything else.
