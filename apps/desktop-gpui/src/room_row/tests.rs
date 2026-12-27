@@ -5,12 +5,14 @@ use gpui::{
     px, size,
 };
 use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelMedium, ChannelUse, Role as WorkspaceRole};
+use yapp_domain::Role as WorkspaceRole;
 use yapp_protocol::share::ShareDto;
 
 use super::*;
 use crate::a11y_tree;
 use crate::shell_fixture::{Opened, not_for_you, open, workspace};
+
+mod double_click;
 
 fn names(n: usize) -> Vec<String> {
     let known = ["Jonas", "Ida", "Ola", "Mira", "Tom"];

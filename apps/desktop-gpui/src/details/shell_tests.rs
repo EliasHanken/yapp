@@ -4,16 +4,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
+use yapp_client_core::cache::DirectView;
 use yapp_client_core::files_and_links::{Brought, Find, links};
 use yapp_client_core::{ClientEvent, ClientHandle};
-use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, UserId};
-use yapp_protocol::http::{ListChannelMembersResponse, MessageDto, VoiceStateDto};
+use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, Seq, UserId};
+use yapp_protocol::http::{
+    DirectDto, ListChannelMembersResponse, ListWorkspacesResponse, MessageDto, OpenDirectResponse,
+    UserDto, VoiceStateDto,
+};
 
 use super::ChannelMembers;
 use crate::a11y_tree;
 use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::room_row::tests::asked;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::watch_and_talk::tests::press;
 
 /// The buttons in the panel, as they're read out.
 fn buttons(o: &mut Opened<'_>) -> Vec<String> {
@@ -237,4 +242,109 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
     list.update(cx, |list, _| list.0.may_be_old());
     assert_eq!(names(cx), ["Alice", "Bob"], "until the answer is here");
     assert!(run_jobs_until(&rt, cx, |cx| names(cx) == ["Alice"]));
+}
+
+/// A conversation of `others` and you, open with its details beside it.
+fn conversation(o: &mut Opened<'_>, others: Vec<UserDto>) -> ChannelId {
+    let id = ChannelId::new();
+    o.shell(|s, _, cx| {
+        s.directs = vec![DirectView {
+            id,
+            others,
+            latest_seq: Seq::ZERO,
+            unread: 0,
+            muted: false,
+            muted_until: None,
+        }];
+        s.select_channel(id, cx);
+    });
+    id
+}
+
+/// Whose card is open.
+fn card_of(o: &mut Opened<'_>) -> Option<UserId> {
+    o.shell(|s, _, _| s.profile_card.whose())
+}
+
+/// A person's first click opens their card beside the panel, so the second finds them too.
+#[gpui::test]
+fn a_double_click_on_someone_opens_your_messages_with_them(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (ann, bob) = (person("Ann"), person("Bob"));
+    let group = conversation(&mut o, vec![ann.clone(), bob.clone()]);
+    let direct = DirectDto {
+        id: ChannelId::new(),
+        members: vec![ann.clone()],
+        latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
+        muted: false,
+        muted_until: None,
+    };
+    let with_ann = direct.id;
+    let made: Arc<Mutex<usize>> = Arc::default();
+    let count = made.clone();
+    let answer = move |asked: Asked| {
+        let direct = direct.clone();
+        let said = match asked.method == "POST" {
+            true => {
+                *count.lock().unwrap() += 1;
+                serde_json::to_string(&OpenDirectResponse { direct })
+            }
+            false => serde_json::to_string(&ListWorkspacesResponse {
+                workspaces: Vec::new(),
+                direct: vec![direct],
+            }),
+        };
+        async move { (200, said.unwrap()) }
+    };
+    let listener = o.rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+    let listener = listener.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    o.rt.spawn(serve(listener, answer));
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("c.sqlite3");
+    let served = ClientHandle::open_offline_at(&cache, UserId::new(), origin.parse().unwrap());
+    let served = served.unwrap();
+    let on = |o: &mut Opened<'_>, who: &'static str| o.cx.debug_bounds(who).expect(who).center();
+    let to_ann = on(&mut o, "details-person-ann");
+    let to_bob = on(&mut o, "details-person-bob");
+
+    // Two people: each click is a first one.
+    press(&mut o, to_bob, 1);
+    assert_eq!(card_of(&mut o), Some(bob.id));
+    press(&mut o, to_ann, 2);
+    assert_eq!(card_of(&mut o), Some(ann.id));
+    o.cx.simulate_keystrokes("escape");
+
+    press(&mut o, to_ann, 1);
+    assert_eq!(card_of(&mut o), Some(ann.id), "at once");
+    assert_eq!(on(&mut o, "details-person-ann"), to_ann);
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
+    o.shell(|s, _, _| s.client = served.clone());
+    press(&mut o, to_ann, 2);
+    assert_eq!(card_of(&mut o), None);
+    press(&mut o, to_ann, 1);
+    assert_eq!(card_of(&mut o), Some(ann.id), "a new click is one");
+    assert!(o.until(|s| s.channel == Some(with_ann)));
+    assert_eq!(*made.lock().unwrap(), 1, "asked once");
+}
+
+/// There's no writing to yourself: your own card opens and closes, as before.
+#[gpui::test]
+fn a_double_click_on_yourself_is_your_card(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let group = conversation(&mut o, vec![person("Ann"), person("Bob")]);
+    let you = o.shell(|s, _, _| s.client.user());
+    let at = format!("details-person-{}", you.username);
+    let at = o.cx.debug_bounds(at.leak()).expect("listed").center();
+    press(&mut o, at, 1);
+    assert_eq!(card_of(&mut o), Some(you.id));
+    press(&mut o, at, 2);
+    assert_eq!(card_of(&mut o), None);
+    o.run_jobs();
+    assert!(
+        o.shell(|s, _, _| s.composer_notice.is_none()),
+        "nothing was asked"
+    );
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
 }

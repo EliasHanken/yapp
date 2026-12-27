@@ -43,19 +43,36 @@ impl Layout {
         point(p.x, laid.y + p.y)
     }
 
-    /// The offset closest to a content-coordinate point.
-    pub fn index_for(&self, p: Point<Pixels>) -> usize {
-        let Some(laid) = self
-            .lines
-            .iter()
-            .rev()
-            .find(|l| l.y <= p.y)
-            .or(self.lines.first())
-        else {
+    /// The line at content-coordinate height `y`, and how far down in it that is.
+    fn line_at(&self, y: Pixels) -> Option<(&LaidLine, Pixels)> {
+        let above = self.lines.iter().rev().find(|l| l.y <= y);
+        let laid = above.or(self.lines.first())?;
+        let height = laid.line.size(self.line_height).height;
+        Some((laid, (y - laid.y).clamp(px(0.), height - px(1.))))
+    }
+
+    /// Where the character under a content-coordinate point starts, on its far half too;
+    /// right of a row, its last one. An empty line's own start.
+    pub fn character_at(&self, p: Point<Pixels>) -> usize {
+        let Some((laid, local_y)) = self.line_at(p.y) else {
             return 0;
         };
-        let local_y =
-            (p.y - laid.y).clamp(px(0.), laid.line.size(self.line_height).height - px(1.));
+        let at = point(p.x.max(px(0.)), local_y);
+        let local = match laid.line.index_for_position(at, self.line_height) {
+            Ok(i) => i,
+            Err(end) => {
+                let before = &laid.line.text[..end.min(laid.line.len())];
+                before.char_indices().next_back().map_or(0, |(i, _)| i)
+            }
+        };
+        laid.start + local
+    }
+
+    /// The offset closest to a content-coordinate point.
+    pub fn index_for(&self, p: Point<Pixels>) -> usize {
+        let Some((laid, local_y)) = self.line_at(p.y) else {
+            return 0;
+        };
         let local = match laid
             .line
             .closest_index_for_position(point(p.x.max(px(0.)), local_y), self.line_height)
