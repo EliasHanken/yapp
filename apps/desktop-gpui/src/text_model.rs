@@ -30,6 +30,18 @@ pub fn line_for_offset(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
 
+/// `offset`, or the place before it that's in `text` and between two characters as people see
+/// them: an emoji of several parts is one.
+pub fn whole(text: &str, offset: usize) -> usize {
+    use unicode_segmentation::GraphemeCursor;
+    let at = text.floor_char_boundary(offset);
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    match cursor.is_boundary(text, 0) {
+        Ok(false) => cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0),
+        _ => at,
+    }
+}
+
 /// The word (Unicode word boundaries), or whatever else, that the character at `offset` is in;
 /// at the end of the text, the last. Never a line break: there it's empty.
 pub fn word_range(text: &str, offset: usize) -> std::ops::Range<usize> {
@@ -166,6 +178,21 @@ mod tests {
         assert_eq!(word_range(text, 0), 0..5);
         assert_eq!(word_range(text, 16), 11..16); // end of text: the last word
         assert_eq!(word_range("", 0), 0..0);
+    }
+
+    #[test]
+    fn a_whole_place_is_in_the_text_and_between_characters() {
+        // A letter, a family of three joined into one, and an e with its accent apart.
+        let family = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f466}";
+        let text = format!("a{family}e\u{301}");
+        let after = 1 + family.len();
+        for at in 0..text.len() + 9 {
+            let place = whole(&text, at);
+            let known = [0, 1, after, text.len()];
+            let before = known.into_iter().rfind(|k| *k <= at);
+            assert_eq!(Some(place), before, "{at}");
+        }
+        assert_eq!(whole("", 3), 0);
     }
 
     #[test]

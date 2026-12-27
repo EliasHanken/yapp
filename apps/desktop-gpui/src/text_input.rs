@@ -50,7 +50,9 @@ mod word_tests;
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
 };
-use crate::text_model::{BULLET, Mask, line_for_offset, line_starts, normalize_pasted, word_range};
+use crate::text_model::{
+    BULLET, Mask, line_for_offset, line_starts, normalize_pasted, whole, word_range,
+};
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
@@ -451,12 +453,29 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
-        self.selected_range = offset..offset;
-        self.selection_reversed = false;
+        self.select(offset..offset, false);
         self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
         cx.notify()
+    }
+
+    /// The text is `content` from now on, with `selection` in it. All that changes the text
+    /// goes through here: a mouse button still down has nothing left to select from, as what it
+    /// held, and the places on screen, are those of the text before.
+    fn put(&mut self, content: SharedString, selection: Range<usize>) {
+        self.content = content;
+        self.drag_ends();
+        self.select(selection, false);
+    }
+
+    /// `range` is selected, with the caret at its start if `reversed`. All that selects goes
+    /// through here: whatever is asked for, what's selected is in the text and cuts no character.
+    fn select(&mut self, range: Range<usize>, reversed: bool) {
+        let start = self.content.floor_char_boundary(range.start);
+        let end = self.content.floor_char_boundary(range.end);
+        self.selected_range = start..end.max(start);
+        self.selection_reversed = reversed;
     }
 
     fn cursor_offset(&self) -> usize {
@@ -488,7 +507,8 @@ impl TextInput {
         if !self.multiline {
             // Above it or under it is the same row.
             let position = point(position.x, bounds.center().y);
-            return self.real(within(layout, self.to_content(position, bounds)));
+            let at = within(layout, self.to_content(position, bounds));
+            return whole(&self.content, self.real(at));
         }
         if position.y < bounds.top() && self.scroll.y <= px(0.) {
             return 0;
@@ -498,7 +518,9 @@ impl TextInput {
         {
             return self.content.len();
         }
-        self.real(within(layout, self.to_content(position, bounds)))
+        // The text may have changed since it was drawn.
+        let at = within(layout, self.to_content(position, bounds));
+        whole(&self.content, self.real(at))
     }
 
     /// Window coordinates to content coordinates (scrolling applied).
@@ -507,15 +529,12 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
-        if self.selection_reversed {
-            self.selected_range.start = offset
-        } else {
-            self.selected_range.end = offset
+        let from = match self.selection_reversed {
+            true => self.selected_range.end,
+            false => self.selected_range.start,
         };
-        if self.selected_range.end < self.selected_range.start {
-            self.selection_reversed = !self.selection_reversed;
-            self.selected_range = self.selected_range.end..self.selected_range.start;
-        }
+        let back = offset < from || offset == from && self.selection_reversed;
+        self.select(from.min(offset)..from.max(offset), back);
         self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
@@ -576,13 +595,10 @@ impl TextInput {
     }
 
     fn reset(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.content = "".into();
-        self.selected_range = 0..0;
-        self.selection_reversed = false;
+        self.put("".into(), 0..0);
         self.marked_range = None;
         self.last_layout = None;
         self.last_bounds = None;
-        self.drag_ends();
         self.scroll = Point::default();
         self.revealed = None;
         window.notify_text_input_changed(&self.focus_handle);
@@ -676,8 +692,9 @@ impl TextInput {
 
     /// Start with `text`, cursor at the end.
     pub fn with_text(mut self, text: impl Into<SharedString>) -> Self {
-        self.content = text.into();
-        self.selected_range = self.content.len()..self.content.len();
+        let text = text.into();
+        let end = text.len();
+        self.put(text, end..end);
         self
     }
 
@@ -690,9 +707,8 @@ impl TextInput {
         if text == self.content {
             return;
         }
-        self.content = text;
-        self.selected_range = self.content.len()..self.content.len();
-        self.selection_reversed = false;
+        let end = text.len();
+        self.put(text, end..end);
         cx.emit(Changed);
         cx.notify();
     }
@@ -799,9 +815,7 @@ impl TextInput {
         let Some(done) = change(&self.content) else {
             return;
         };
-        self.content = done.text.into();
-        self.selected_range = done.selection;
-        self.selection_reversed = false;
+        self.put(done.text.into(), done.selection);
         cx.emit(Changed);
         cx.notify();
     }
@@ -843,9 +857,7 @@ impl TextInput {
         let Some((content, _)) = crate::text_model::splice(&self.content, range, &wrapped) else {
             return;
         };
-        self.content = content.into();
-        self.selected_range = caret..caret;
-        self.selection_reversed = false;
+        self.put(content.into(), caret..caret);
         cx.emit(Changed);
         cx.notify();
     }
@@ -859,9 +871,7 @@ impl TextInput {
         let Some((content, cursor)) = crate::text_model::splice(&self.content, range, text) else {
             return;
         };
-        self.content = content.into();
-        self.selected_range = cursor..cursor;
-        self.selection_reversed = false;
+        self.put(content.into(), cursor..cursor);
         cx.emit(Changed);
         cx.notify();
     }
@@ -967,8 +977,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = self.range_from_utf16(&range_utf16);
-        self.selection_reversed = false;
+        self.select(self.range_from_utf16(&range_utf16), false);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -1010,11 +1019,10 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.selection_reversed = false;
+        let content = self.content[0..range.start].to_owned() + new_text;
+        let caret = content.len();
+        let content = content + &self.content[range.end..];
+        self.put(content.into(), caret..caret);
         self.marked_range.take();
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
@@ -1035,9 +1043,10 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        let content = self.content[0..range.start].to_owned() + new_text;
+        let caret = content.len();
+        let content = content + &self.content[range.end..];
+        self.put(content.into(), caret..caret);
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
@@ -1045,15 +1054,11 @@ impl EntityInputHandler for TextInput {
         }
         let insertion_start_utf16 = self.offset_to_utf16(range.start);
         let inserted_length_utf16 = new_text.encode_utf16().count();
-        self.selected_range = new_selected_range_utf16
-            .map(|selected| {
-                self.range_from_utf16(
-                    &(insertion_start_utf16 + selected.start.min(inserted_length_utf16)
-                        ..insertion_start_utf16 + selected.end.min(inserted_length_utf16)),
-                )
-            })
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
-        self.selection_reversed = false;
+        if let Some(selected) = new_selected_range_utf16 {
+            let within = |at: usize| insertion_start_utf16 + at.min(inserted_length_utf16);
+            let selected = self.range_from_utf16(&(within(selected.start)..within(selected.end)));
+            self.select(selected, false);
+        }
 
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
@@ -1681,7 +1686,7 @@ mod tests {
         input.read_with(cx, |i, _| assert_eq!(display(i).0, "Message"));
     }
 
-    fn rich() -> RichColors {
+    pub(super) fn rich() -> RichColors {
         RichColors {
             text: gpui::black(),
             marker: gpui::black(),
