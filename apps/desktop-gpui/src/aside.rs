@@ -16,6 +16,7 @@
 
 mod chip;
 mod key;
+pub(crate) use key::keeps_its_name;
 #[cfg(test)]
 mod tests;
 pub(crate) mod words;
