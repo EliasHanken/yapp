@@ -16,6 +16,8 @@ const TILES: usize = 100;
 pub enum TileKind {
     Person,
     Share,
+    /// The second of two they share.
+    SecondShare,
     Terminal,
 }
 

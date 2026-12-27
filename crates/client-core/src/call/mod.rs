@@ -71,7 +71,7 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
-use yapp_protocol::share::ShareDto;
+use yapp_protocol::share::{ShareDto, ShareSlot};
 
 pub use arranged::{ArrangedRooms, ArrangedTile, TileKind};
 pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
@@ -115,11 +115,11 @@ pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
-use share::ShareAsk;
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
-    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    ShareId, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
+use share::{ShareAsk, YourShare};
 pub use share_volume::ShareVolume;
 pub use sound::{SoundRoute, SoundToPlay, StopSound};
 pub use stats::{
@@ -314,22 +314,27 @@ pub trait Call: Send {
     /// any direct connection.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
 
-    /// Capture `target` and send it into the call as a screen share, in place of
-    /// anything shared now. Done once it is captured and published. If the capture
+    /// Capture `target` and send it into the call as the screen share in `slot`, in place of
+    /// anything shared there now; the other goes on. Only the first has sound. Done once it is captured and published. If the capture
     /// later stops by itself (the window closed), the engine says so with
     /// [`CallEvent::ShareEnded`]. Engines that can't share say so here (the default).
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
-        let _ = target;
+    fn share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+    ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
+        let _ = (slot, target);
         Box::pin(async { Err(CallError::Share("this app can't share a screen".into())) })
     }
 
-    /// Stop capturing and take the share out of the call. Fine if there's none, and
-    /// safe while [`Call::share`] is still starting one (that one is stopped too).
-    fn stop_sharing(&self) -> BoxFuture<'static, ()> {
+    /// Stop capturing and take the share in `slot` out of the call. Fine if there's none,
+    /// and safe while [`Call::share`] is still starting it (that one is stopped too).
+    fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
+        let _ = slot;
         Box::pin(async {})
     }
 
-    /// Capture the sound of the share that is on and send it beside the picture, or stop
+    /// Capture the sound of the first share, which is on, and send it beside the picture, or stop
     /// that. Every share starts without, and one that can have it says so
     /// ([`ShareStarted::sound`]). How it goes comes as [`CallEvent::ShareSound`]; the
     /// picture goes on either way.
@@ -370,17 +375,17 @@ pub trait Call: Send {
         let _ = held;
     }
 
-    /// Receive the screen share of `identity` (the media server's name for them), now
-    /// or whenever they share during this call, and hand its frames to `frames` until
-    /// [`Call::unwatch`]. Its sound, if it has any, plays meanwhile, unless you're
+    /// Receive the screen share of `identity` (the media server's name for them) in `slot`,
+    /// now or whenever they share there during this call, and hand its frames to `frames` until
+    /// [`Call::unwatch`]. The first's sound, if it has any, plays meanwhile, unless you're
     /// deafened. Others' shares are not received unless watched, nor heard.
-    fn watch(&self, identity: &str, frames: ShareFrames) {
-        let _ = (identity, frames);
+    fn watch(&self, identity: &str, slot: ShareSlot, frames: ShareFrames) {
+        let _ = (identity, slot, frames);
     }
 
-    /// Stop receiving the screen share of `identity`.
-    fn unwatch(&self, identity: &str) {
-        let _ = identity;
+    /// Stop receiving the screen share of `identity` in `slot`.
+    fn unwatch(&self, identity: &str, slot: ShareSlot) {
+        let _ = (identity, slot);
     }
 
     /// Play the voice of `identity` (the media server's name for them) at `volume`, now
@@ -466,11 +471,11 @@ pub trait Call: Send {
         let _ = look;
     }
 
-    /// Hand the frames of your own share, as captured, to `frames`, scaled to fit and
-    /// no more often than its [`PreviewSize`] says, now and for any share started later
-    /// in this call; `None`: stop. Never received back from the media server.
-    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
-        let _ = preview;
+    /// Hand the frames of your own share in `slot`, as captured, to `frames`, scaled to fit and
+    /// no more often than its [`PreviewSize`] says, now and for any started there
+    /// later in this call; `None`: stop. Never received back from the media server.
+    fn preview(&self, slot: ShareSlot, preview: Option<(PreviewSize, ShareFrames)>) {
+        let _ = (slot, preview);
     }
 }
 
@@ -558,16 +563,16 @@ pub enum CallEvent {
         running: NoiseSuppression,
         fallback: Option<NoiseFallback>,
     },
-    /// Your share stopped by itself: the window closed, or capture failed. Client-core
+    /// Your share there stopped by itself: the window closed, or capture failed. Client-core
     /// stops it ([`Call::stop_sharing`]) and tells the server.
-    ShareEnded(CaptureEnd),
+    ShareEnded(ShareSlot, CaptureEnd),
     /// Whether the sound of your share is sent, as that changes ([`Call::share_sound`]).
     ShareSound(ShareSoundState),
     /// How the sound you share without a picture goes ([`Call::share_only_sound`]).
     OnlySound(OnlySoundNews),
-    /// Whether what your share captures includes this app's own windows, as that changes
+    /// Whether what your share there captures includes this app's own windows, as that changes
     /// ([`ShareStarted::shows_this_app`] is how it began).
-    ShareShowsThisApp(bool),
+    ShareShowsThisApp(ShareSlot, bool),
     /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
     /// off ([`Call::stop_camera`]) and tells the server.
     CameraEnded(CaptureEnd),
@@ -698,9 +703,9 @@ pub(crate) struct Calls {
     /// Asks the driver to start or stop sharing; set with the engine.
     commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
-    pub(crate) frames: Arc<share::FrameSlots>,
+    pub(crate) frames: Arc<share::FrameSlots<ShareId>>,
     /// The newest frame of each camera received, yours included while shown.
-    pub(crate) camera_frames: Arc<share::FrameSlots>,
+    pub(crate) camera_frames: Arc<share::FrameSlots<UserId>>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
     /// Who watches whose share in it.
@@ -729,7 +734,7 @@ pub(crate) struct Calls {
 /// What the app asks of the driver.
 pub(crate) enum CallCommand {
     Start(ShareAsk, oneshot::Sender<Result<(), ShareError>>),
-    Stop(oneshot::Sender<()>),
+    Stop(ShareSlot, oneshot::Sender<()>),
     /// Send the sound of your share too, or not.
     ShareSound(bool),
     OnlySoundOn(OnlySoundAsk),
@@ -772,13 +777,9 @@ struct CallsInner {
     quieter_shares: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.
     person_volumes: Option<Arc<Choices>>,
-    /// Your own share.
-    share: ScreenShare,
-    /// Since when others last saw it on, as of the last lost connection.
-    share_since: Option<OffsetDateTime>,
-    /// Counts taking back what was asked of it ([`share::ShareAsk`]).
-    shares_taken_back: u64,
-    /// Its sound, if it's on and can have any.
+    /// Your own shares, by [`ShareSlot::index`].
+    your_shares: [YourShare; 2],
+    /// The sound of the first, if it's on and can have any.
     own_share_sound: Option<OwnShareSound>,
     /// The sound you share without a picture.
     only_sound: OnlySound,
@@ -791,10 +792,6 @@ struct CallsInner {
     watching_in: u64,
     /// How loud each person's shares play, once read or set.
     share_volumes: HashMap<UserId, ShareVolume>,
-    /// How the app shows your own share now; `None` while it doesn't.
-    preview: Option<PreviewSize>,
-    /// What your share captures of this app, while it's on.
-    share_started: ShareStarted,
     /// What of yours you hid from the stage, by its preference, once read or set.
     hidden: HashMap<&'static str, bool>,
     /// Your own camera.
@@ -817,6 +814,16 @@ struct CallsInner {
     effect_rev: u64,
     /// Why your camera's effect isn't running as chosen, as its engine says.
     effect_fallback: Option<CameraEffectFallback>,
+}
+
+impl CallsInner {
+    fn yours(&self, slot: ShareSlot) -> &YourShare {
+        &self.your_shares[slot.index()]
+    }
+
+    fn yours_mut(&mut self, slot: ShareSlot) -> &mut YourShare {
+        &mut self.your_shares[slot.index()]
+    }
 }
 
 impl Calls {
@@ -1040,61 +1047,73 @@ impl Calls {
     }
 
     /// Returns whether it changed. `started` says what a share that is on captures.
-    pub(crate) fn set_share(&self, share: ScreenShare, started: ShareStarted) -> bool {
+    pub(crate) fn set_share(
+        &self,
+        slot: ShareSlot,
+        share: ScreenShare,
+        started: ShareStarted,
+    ) -> bool {
         let mut inner = self.lock();
         let started = match share {
             ScreenShare::On(_) => started,
             _ => ShareStarted::default(),
         };
-        let sound = started.sound.clone().map(|of| OwnShareSound {
-            of,
-            state: ShareSoundState::Off,
-        });
-        let changed = inner.share != share
-            || inner.share_started != started
-            || inner.own_share_sound != sound;
-        if share.target().is_none() {
-            inner.share_since = None;
+        let mut changed = false;
+        // The second has none.
+        if slot == ShareSlot::First {
+            let sound = started.sound.clone().map(|of| OwnShareSound {
+                of,
+                state: ShareSoundState::Off,
+            });
+            changed = inner.own_share_sound != sound;
+            inner.own_share_sound = sound;
         }
-        inner.share = share;
-        inner.share_started = started;
-        inner.own_share_sound = sound;
+        let yours = inner.yours_mut(slot);
+        changed |= yours.share != share || yours.started != started;
+        if share.target().is_none() {
+            yours.since = None;
+        }
+        yours.share = share;
+        yours.started = started;
         changed
     }
 
-    /// Others last saw your share on since then, if it's on.
-    pub(crate) fn share_seen_since(&self, since: OffsetDateTime) {
+    /// Others last saw your share in `slot` on since then, if it's on.
+    pub(crate) fn share_seen_since(&self, slot: ShareSlot, since: OffsetDateTime) {
         let mut inner = self.lock();
-        if inner.share.target().is_some() {
-            inner.share_since = Some(since);
+        let yours = inner.yours_mut(slot);
+        if yours.share.target().is_some() {
+            yours.since = Some(since);
         }
     }
 
-    /// Your share as others saw it last, if it's still the same one: switching to another
+    /// Your share in `slot` as others saw it last, if it's still the same one: switching to another
     /// window doesn't make it a new one, stopping and starting does.
-    pub(crate) fn share_going_on(&self) -> Option<ShareDto> {
+    pub(crate) fn share_going_on(&self, slot: ShareSlot) -> Option<ShareDto> {
         let inner = self.lock();
-        let kind = inner.share.target()?.kind();
-        inner.share_since.map(|since| ShareDto { kind, since })
+        let yours = inner.yours(slot);
+        let kind = yours.share.target()?.kind();
+        yours.since.map(|since| ShareDto { kind, since })
     }
 
     /// As [`Self::set_share`], for the share that is on: its sound stays as it is.
-    pub(crate) fn set_share_shows_us(&self, shows: bool) -> bool {
-        let shown = &mut self.lock().share_started.shows_this_app;
+    pub(crate) fn set_share_shows_us(&self, slot: ShareSlot, shows: bool) -> bool {
+        let mut inner = self.lock();
+        let shown = &mut inner.yours_mut(slot).started.shows_this_app;
         std::mem::replace(shown, shows) != shows
     }
 
-    pub(crate) fn share_started(&self) -> ShareStarted {
-        self.lock().share_started.clone()
+    pub(crate) fn share_started(&self, slot: ShareSlot) -> ShareStarted {
+        self.lock().yours(slot).started.clone()
     }
 
-    pub(crate) fn preview(&self) -> Option<PreviewSize> {
-        self.lock().preview
+    pub(crate) fn preview(&self, slot: ShareSlot) -> Option<PreviewSize> {
+        self.lock().yours(slot).preview
     }
 
     /// Returns whether it changed.
-    fn set_preview(&self, preview: Option<PreviewSize>) -> bool {
-        std::mem::replace(&mut self.lock().preview, preview) != preview
+    fn set_preview(&self, slot: ShareSlot, preview: Option<PreviewSize>) -> bool {
+        std::mem::replace(&mut self.lock().yours_mut(slot).preview, preview) != preview
     }
 
     /// Returns whether it changed.
@@ -1125,12 +1144,12 @@ impl Calls {
         changed
     }
 
-    pub(crate) fn share(&self) -> ScreenShare {
-        self.lock().share.clone()
+    pub(crate) fn share(&self, slot: ShareSlot) -> ScreenShare {
+        self.lock().yours(slot).share.clone()
     }
 
     /// The shares you watch in this `stay`.
-    fn watching(&self, stay: u64) -> HashSet<UserId> {
+    fn watching(&self, stay: u64) -> HashSet<ShareId> {
         let state = self.lock();
         let watching = (state.watching_in == stay).then(|| state.watching.keys().copied());
         watching.into_iter().flatten().collect()
@@ -1231,21 +1250,40 @@ impl ClientHandle {
         &self,
         target: ShareTarget,
     ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
-        let asked = self.ask_to_share(target);
+        self.start_share(ShareSlot::First, target)
+    }
+
+    /// As [`Self::share_screen`], in `slot`: the share you have in the other goes on. A second
+    /// one needs a server that knows of it ([`Self::may_share_two`]), and goes without sound.
+    pub fn start_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+    ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
+        let asked = self.ask_to_share(slot, target);
         async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
+    }
+
+    /// Whether you can have two shares on at once here, as of the last connection.
+    pub fn may_share_two(&self) -> bool {
+        self.shared.calls.company.server_has_second_share()
     }
 
     fn ask_to_share(
         &self,
+        slot: ShareSlot,
         target: ShareTarget,
     ) -> Result<oneshot::Receiver<Result<(), ShareError>>, ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         if !self.may_here(ChannelUse::Share) {
             return Err(ShareError::NotAllowed);
         }
+        if slot.is_second() && !self.may_share_two() {
+            return Err(ShareError::OneOnly);
+        }
         let calls = &self.shared.calls;
         let (reply, answer) = oneshot::channel();
-        if !calls.command(CallCommand::Start(calls.share_ask(target), reply)) {
+        if !calls.command(CallCommand::Start(calls.share_ask(slot, target), reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
         Ok(answer)
@@ -1276,16 +1314,21 @@ impl ClientHandle {
     /// neither. No share starts any more from when this is called. The future returned is
     /// done once capture has stopped.
     pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
-        self.shared.calls.take_back_share();
+        self.stop_share(ShareSlot::First)
+    }
+
+    /// As [`Self::stop_screen_share`], the one in `slot`; the other goes on.
+    pub fn stop_share(&self, slot: ShareSlot) -> impl Future<Output = ()> + Send + use<> {
+        self.shared.calls.take_back_share(slot);
         let (reply, done) = oneshot::channel();
-        let told = self.shared.calls.command(CallCommand::Stop(reply));
+        let told = (self.shared.calls).command(CallCommand::Stop(slot, reply));
         let client = self.clone();
         async move {
             if told {
                 let _ = done.await;
             }
             client
-                .until(|c| c.screen_share() != ScreenShare::Stopping)
+                .until(|c| c.your_share(slot) != ScreenShare::Stopping)
                 .await;
         }
     }
@@ -1293,44 +1336,51 @@ impl ClientHandle {
     /// Your own share on this device: off (and why the last one stopped), starting,
     /// or on.
     pub fn screen_share(&self) -> ScreenShare {
-        self.shared.calls.share()
+        self.your_share(ShareSlot::First)
     }
 
-    /// Receive the share `user` has on now in your call. Watched shares send their frames
+    /// As [`Self::screen_share`], the one in `slot`.
+    pub fn your_share(&self, slot: ShareSlot) -> ScreenShare {
+        self.shared.calls.share(slot)
+    }
+
+    /// Receive the share `of` as it's on now in your call. Watched shares send their frames
     /// ([`Self::share_frame`]) and are heard ([`Self::share_volume`]); others aren't
     /// received at all. Forgotten when the share ends or they leave your call: their next
     /// one is another share, to open anew. Where the server can say it
     /// ([`Self::says_who_watches`]), everyone in the call reads that you watch, from before
     /// the first frame until you stop. Someone you've blocked isn't watched: blocking
     /// them closes it, and unblocking them doesn't open it again.
-    pub fn watch_share(&self, user: UserId) {
-        let sh = &self.shared;
-        if sh.blocks.contains(user) {
+    pub fn watch_share(&self, of: impl Into<ShareId>) {
+        let (sh, of) = (&self.shared, of.into());
+        if sh.blocks.contains(of.user) {
             return;
         }
         let (here, stay) = sh.voice.here_now();
         let shown = here.and_then(|room| {
             let people = sh.voice.in_channel(room);
-            people.into_iter().find(|seat| seat.user_id == user)
+            people.into_iter().find(|seat| seat.user_id == of.user)
         });
-        let since = shown.and_then(|seat| seat.sharing).map(|share| share.since);
-        let opened = |watching: &mut share::Watching| watching.insert(user, since) != Some(since);
+        let since = shown
+            .and_then(|seat| seat.share(of.slot))
+            .map(|share| share.since);
+        let opened = |watching: &mut share::Watching| watching.insert(of, since) != Some(since);
         if sh.calls.update_watching(stay, opened) {
             sh.calls.command(CallCommand::Follow);
         }
     }
 
-    /// Stop receiving `user`'s screen share.
-    pub fn unwatch_share(&self, user: UserId) {
-        let sh = &self.shared;
-        let closed = |watching: &mut share::Watching| watching.remove(&user).is_some();
+    /// Stop receiving the share `of`.
+    pub fn unwatch_share(&self, of: impl Into<ShareId>) {
+        let (sh, of) = (&self.shared, of.into());
+        let closed = |watching: &mut share::Watching| watching.remove(&of).is_some();
         if sh.calls.update_watching(sh.voice.stay(), closed) {
             sh.calls.command(CallCommand::Follow);
         }
     }
 
     /// The shares you watch now.
-    pub fn watched_shares(&self) -> HashSet<UserId> {
+    pub fn watched_shares(&self) -> HashSet<ShareId> {
         self.shared.calls.watching(self.shared.voice.stay())
     }
 
@@ -1338,7 +1388,12 @@ impl ClientHandle {
     /// captured, scaled to fit, as [`Self::share_frame`] of your own id. Kept for calls
     /// to come in this run; only frames of a share that is on come.
     pub fn show_your_share(&self, size: Option<PreviewSize>) {
-        if self.shared.calls.set_preview(size) {
+        self.show_share(ShareSlot::First, size);
+    }
+
+    /// As [`Self::show_your_share`], the one in `slot`.
+    pub fn show_share(&self, slot: ShareSlot, size: Option<PreviewSize>) {
+        if self.shared.calls.set_preview(slot, size) {
             self.shared.calls.command(CallCommand::Follow);
         }
     }
@@ -1440,23 +1495,25 @@ impl ClientHandle {
         }
     }
 
-    /// Whether what your share captures includes this app's own windows, so that,
+    /// Whether what your share in `slot` captures includes this app's own windows, so that,
     /// drawn here, it would show itself (false without a share).
-    pub fn your_share_shows_this_app(&self) -> bool {
-        self.shared.calls.share_started().shows_this_app
+    pub fn your_share_shows_this_app(&self, slot: ShareSlot) -> bool {
+        self.shared.calls.share_started(slot).shows_this_app
     }
 
-    /// Whether those watching your share may see a window this app opens now (false without
+    /// Whether those watching a share of yours may see a window this app opens now (false without
     /// a share).
     pub fn your_share_may_show_new_windows(&self) -> bool {
-        let started = self.shared.calls.share_started();
-        started.shows_this_app || started.may_show_new_windows
+        ShareSlot::BOTH.into_iter().any(|slot| {
+            let started = self.shared.calls.share_started(slot);
+            started.shows_this_app || started.may_show_new_windows
+        })
     }
 
-    /// The newest frame of `user`'s share, if one came since the last you took.
+    /// The newest frame of the share `of`, if one came since the last you took.
     /// [`crate::ClientEvent::ShareFrame`] says when one is waiting.
-    pub fn share_frame(&self, user: UserId) -> Option<ShareFrame> {
-        self.shared.calls.frames.take(user)
+    pub fn share_frame(&self, of: impl Into<ShareId>) -> Option<ShareFrame> {
+        self.shared.calls.frames.take(of.into())
     }
 
     /// Whether this app and this server can carry a camera (the server names
@@ -1674,7 +1731,7 @@ mod tests {
             })
         };
         for user in &users {
-            calls.update_watching(0, |watching| watching.insert(*user, None));
+            calls.update_watching(0, |watching| watching.insert((*user).into(), None));
         }
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         pruning.join().unwrap();

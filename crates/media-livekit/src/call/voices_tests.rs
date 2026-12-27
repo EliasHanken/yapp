@@ -130,7 +130,9 @@ async fn the_server_reads_an_apps_tracks_as_what_they_are() {
         return;
     };
     let call = &you.call;
-    call.share(ShareTarget::Screen(1)).await.unwrap();
+    call.share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     call.start_camera(CameraSetup::default()).await.unwrap();
     let all = [
         MediaSource::Microphone,
