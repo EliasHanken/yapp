@@ -5,9 +5,9 @@
 //!
 //! The page is told seats and names ([`Heard::Here`]), and never an account. Everybody's page at
 //! a table is told the same names, and a block changes none of it: a page that knew one name
-//! less could tell the others who blocked whom. While there's no table it's told that nobody is there, and
-//! what it says goes nowhere. After a line that dropped it hears that it missed something
-//! before it hears the rest: the server keeps nothing for anybody.
+//! less could tell the others who blocked whom. While there's no table it's told that nobody is
+//! there, and what it says goes nowhere. After a line that dropped it hears that it missed
+//! something before it hears the rest: the server keeps nothing for anybody.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
