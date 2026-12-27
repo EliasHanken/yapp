@@ -15,7 +15,7 @@ use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
-use crate::double_click::On;
+use crate::double_click::{Joins, On};
 use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -218,25 +218,40 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doubled = self.first_click.doubled_by(click, On::Row(channel));
+        let joins = self.double_click_joins(channel);
+        let first = (self.first_click).doubled_by(click, On::Row(channel), joins.clone());
         self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
             this.select_channel(channel, cx)
         });
-        if doubled && self.double_click_joins(channel) {
+        // It was there to be joined at the first click already, and is the same call.
+        if let Some(then) = first.and_then(|first| first.joins)
+            && joins.is_some_and(|now| then.is_still(&now))
+        {
             self.join_voice(channel, cx);
         }
     }
 
-    /// Whether there's a call in `channel` to join, or a voice room to be the first in. Not
-    /// one you're in, on another device either, and never one that would ring someone.
-    fn double_click_joins(&self, channel: ChannelId) -> bool {
+    /// What a double-click on `channel`'s row would join: a voice room, or a call going on in
+    /// a conversation. Not one you're in, on another device either, which isn't known while
+    /// reconnecting. Nothing that would ring someone or answer a call that rings you: those
+    /// have their buttons.
+    fn double_click_joins(&self, channel: ChannelId) -> Option<Joins> {
         let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
         let voice = channels.any(|c| c.id == channel && c.medium == ChannelMedium::Voice);
-        !self.fixture
-            && (voice || !self.client.voice_in(channel).is_empty())
+        let people = self.client.voice_in(channel);
+        let rings = (self.client.incoming_calls().iter()).any(|call| call.channel == channel);
+        let may = !self.fixture
+            && !rings
+            && self.client.voice_known()
             && self.client.voice_here() != Some(channel)
             && self.client.my_voice_channel() != Some(channel)
-            && self.client.may_use(channel, ChannelUse::Join)
+            && self.client.may_use(channel, ChannelUse::Join);
+        match voice {
+            _ if !may => None,
+            true => Some(Joins::Room),
+            false if people.is_empty() => None,
+            false => Some(Joins::Call(people.iter().map(|p| p.user_id).collect())),
+        }
     }
 
     /// Under a room's people: how many more there are, and the way to all of them.

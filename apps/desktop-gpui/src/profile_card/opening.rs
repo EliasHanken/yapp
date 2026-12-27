@@ -159,8 +159,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doubled = self.first_click.doubled_by(click, On::Person(user.id));
-        if !doubled || user.id == self.client.user_id() {
+        let first = (self.first_click).doubled_by(click, On::Person(user.id), None);
+        if first.is_none() || user.id == self.client.user_id() {
             return self.toggle_profile_card(user, opener, click, window, cx);
         }
         // The second press closed the card the first click opened: that's done with.

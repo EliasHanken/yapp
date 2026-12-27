@@ -18,22 +18,80 @@ pub(crate) enum On {
     Person(UserId),
 }
 
-/// What the last press clicked, if it was the first of what may be a double-click.
+/// What a double-click on a row would join.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Joins {
+    /// A voice room, whoever is there.
+    Room,
+    /// The call of those people in a conversation.
+    Call(Vec<UserId>),
+}
+
+impl Joins {
+    /// Whether it's still that one: a call is as long as someone of it is there.
+    pub(crate) fn is_still(&self, now: &Joins) -> bool {
+        match (self, now) {
+            (Joins::Room, Joins::Room) => true,
+            (Joins::Call(then), Joins::Call(now)) => then.iter().any(|p| now.contains(p)),
+            _ => false,
+        }
+    }
+}
+
+/// A click that may be the first of a double-click.
+pub(crate) struct First {
+    on: On,
+    /// What there was to join then.
+    pub(crate) joins: Option<Joins>,
+}
+
+/// The last press, if it was a click on something that can be double-clicked.
 #[derive(Default)]
-pub(crate) struct FirstClick(Option<On>);
+pub(crate) struct FirstClick(Option<First>);
+
+/// A press that goes further than this has slipped: from there GPUI makes it a drag of a row
+/// that can be carried.
+const STILL: f64 = 2.0;
 
 impl FirstClick {
-    /// `click` was on `on`: whether it makes a double-click with the one before. A third
-    /// does nothing more, and keys never make one.
-    pub(crate) fn doubled_by(&mut self, click: &ClickEvent, on: On) -> bool {
+    /// `click` was on `on`, with `joins` to join there: the first click, if this one makes a
+    /// double-click of it. A third does nothing more, and keys never make one. Neither does a
+    /// press that slipped, nor one that brought the window to the front.
+    pub(crate) fn doubled_by(
+        &mut self,
+        click: &ClickEvent,
+        on: On,
+        joins: Option<Joins>,
+    ) -> Option<First> {
         let ClickEvent::Mouse(press) = click else {
-            return false;
+            return None;
         };
         let first = self.0.take();
-        if press.down.click_count == 1 {
-            self.0 = Some(on);
+        let slipped = (press.up.position - press.down.position).magnitude() > STILL;
+        if slipped || press.down.first_mouse {
+            return None;
         }
-        press.down.click_count == 2 && first == Some(on)
+        match press.down.click_count {
+            1 => {
+                self.0 = Some(First { on, joins });
+                None
+            }
+            2 => first.filter(|first| first.on == on),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.0 = None;
+    }
+
+    /// The lists were read again: a row that isn't there any more is forgotten.
+    pub(crate) fn keep_only(&mut self, is_there: impl Fn(ChannelId) -> bool) {
+        if let Some(On::Row(channel)) = self.0.as_ref().map(|first| first.on)
+            && !is_there(channel)
+        {
+            self.forget();
+        }
     }
 }
 
@@ -47,7 +105,7 @@ impl Shell {
             move |_, _, window, _| {
                 window.on_mouse_event(move |press: &MouseDownEvent, phase, _, cx| {
                     if phase.capture() && press.click_count == 1 {
-                        let _ = shell.update(cx, |shell, _| shell.first_click.0 = None);
+                        let _ = shell.update(cx, |shell, _| shell.first_click.forget());
                     }
                 });
             },

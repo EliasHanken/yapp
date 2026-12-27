@@ -44,6 +44,8 @@ mod dragging;
 #[cfg(test)]
 mod one_line_tests;
 mod scrolling;
+#[cfg(test)]
+mod word_tests;
 
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
@@ -168,6 +170,8 @@ pub struct TextInput {
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// The word a double-click took, while it's held down: a drag goes on from all of it.
+    held_word: Option<Range<usize>>,
     /// A drag held past an edge (see `dragging.rs`).
     dragging_on: Option<Task<()>>,
     multiline: bool,
@@ -355,10 +359,11 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.request_virtual_keyboard();
+        self.is_selecting = true;
+        self.held_word = None;
         if event.click_count > 1 && !event.modifiers.shift {
             return self.select_around(event, window, cx);
         }
-        self.is_selecting = true;
 
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
@@ -375,13 +380,14 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A hand that moves a little keeps the word.
-        self.drag_ends();
-        let at = self.index_for_mouse_position(press.position);
         let around = match press.click_count == 2 && !self.masked {
-            true => word_range(&self.content, at),
+            true => {
+                let at = self.offset_at(press.position, Layout::character_at);
+                word_range(&self.content, at)
+            }
             false => 0..self.content.len(),
         };
+        self.held_word = Some(around.clone());
         self.move_to(around.start, window, cx);
         self.select_to(around.end, window, cx);
     }
@@ -398,7 +404,7 @@ impl TextInput {
     ) {
         // With one row it's heard in the whole window (`dragging.rs`).
         if self.is_selecting && self.multiline {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.drag_to(self.index_for_mouse_position(event.position), window, cx);
         }
     }
 
@@ -462,6 +468,15 @@ impl TextInput {
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+        self.offset_at(position, Layout::index_for)
+    }
+
+    /// The offset at `position` in the window, as `within` finds it in the layout.
+    fn offset_at(
+        &self,
+        position: Point<Pixels>,
+        within: fn(&Layout, Point<Pixels>) -> usize,
+    ) -> usize {
         if self.content.is_empty() {
             return 0;
         }
@@ -473,7 +488,7 @@ impl TextInput {
         if !self.multiline {
             // Above it or under it is the same row.
             let position = point(position.x, bounds.center().y);
-            return self.real(layout.index_for(self.to_content(position, bounds)));
+            return self.real(within(layout, self.to_content(position, bounds)));
         }
         if position.y < bounds.top() && self.scroll.y <= px(0.) {
             return 0;
@@ -483,7 +498,7 @@ impl TextInput {
         {
             return self.content.len();
         }
-        self.real(layout.index_for(self.to_content(position, bounds)))
+        self.real(within(layout, self.to_content(position, bounds)))
     }
 
     /// Window coordinates to content coordinates (scrolling applied).
@@ -593,6 +608,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            held_word: None,
             dragging_on: None,
             multiline: false,
             masked: false,
@@ -1556,7 +1572,7 @@ mod tests {
     }
 
     /// A window showing one input made by `build`.
-    fn show(
+    pub(super) fn show(
         cx: &mut TestAppContext,
         build: impl FnOnce(&mut Context<TextInput>) -> TextInput + 'static,
     ) -> (Entity<TextInput>, &mut gpui::VisualTestContext) {

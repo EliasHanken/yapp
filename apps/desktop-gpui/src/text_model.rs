@@ -30,22 +30,21 @@ pub fn line_for_offset(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
 
-/// The word (Unicode word boundaries) containing `offset`; right after a word, with no other
-/// beginning there, that one, as the far half of its last letter is told as `offset` too.
+/// The word (Unicode word boundaries), or whatever else, that the character at `offset` is in;
+/// at the end of the text, the last. Never a line break: there it's empty.
 pub fn word_range(text: &str, offset: usize) -> std::ops::Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut last = 0..0;
     for (start, word) in text.split_word_bound_indices() {
-        let range = start..start + word.len();
-        if range.contains(&offset) {
-            let is_word =
-                |r: &std::ops::Range<usize>| text[r.clone()].contains(char::is_alphanumeric);
-            let after_word = range.start == offset && is_word(&last) && !is_word(&range);
-            return if after_word { last } else { range };
+        last = start..start + word.len();
+        if last.contains(&offset) {
+            break;
         }
-        last = range;
     }
-    last
+    match text[last.clone()].contains(['\n', '\r']) {
+        true => offset..offset,
+        false => last,
+    }
 }
 
 /// New scroll position for a viewport of height `viewport` so that `top..bottom` (content
@@ -169,15 +168,13 @@ mod tests {
         assert_eq!(word_range("", 0), 0..0);
     }
 
-    /// A press on the far half of a word's last letter is told as the place after it.
     #[test]
-    fn word_range_right_after_a_word_is_that_word() {
-        assert_eq!(word_range("hello wide", 5), 0..5);
-        assert_eq!(word_range("one\ntwo", 3), 0..3); // the end of a line
-        assert_eq!(word_range("one, two", 3), 0..3);
-        assert_eq!(word_range("one, two", 4), 4..5); // after the comma: the space
-        assert_eq!(word_range("one  two", 4), 3..5); // among spaces
-        assert_eq!(word_range("one two", 4), 4..7);
+    fn word_range_never_takes_a_line_break() {
+        let text = "one\r\n\ntwo\n";
+        assert_eq!(word_range(text, 3), 3..3);
+        assert_eq!(word_range(text, 5), 5..5);
+        assert_eq!(word_range(text, 6), 6..9);
+        assert_eq!(word_range(text, 10), 10..10); // the end of the text
     }
 
     #[test]

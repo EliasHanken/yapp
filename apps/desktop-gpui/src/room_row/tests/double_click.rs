@@ -1,14 +1,32 @@
 //! A double-click on a row of the side bar joins its call, as its Join does.
 
 use gpui::{MouseDownEvent, MouseUpEvent};
+use yapp_client_core::IncomingCall;
 use yapp_client_core::cache::DirectView;
 use yapp_domain::{Seq, Standing};
-use yapp_protocol::http::ListWorkspacesResponse;
+use yapp_protocol::channel_access::ChannelAccessDto;
+use yapp_protocol::http::{ListWorkspacesResponse, WorkspaceDto};
 use yapp_protocol::rooms::RoomDto;
 
 use super::*;
 use crate::shell_fixture::person;
 use crate::watch_and_talk::tests::press;
+
+/// The tests' lounge, with the server there: who sits where is known.
+fn lounge(cx: &mut TestAppContext, sharing: Vec<Option<ShareKind>>) -> (Opened<'_>, ChannelId) {
+    let (o, [room, _]) = lounge_and_focus(cx, sharing, 0);
+    (o, room)
+}
+
+fn lounge_and_focus(
+    cx: &mut TestAppContext,
+    sharing: Vec<Option<ShareKind>>,
+    there: usize,
+) -> (Opened<'_>, [ChannelId; 2]) {
+    let (mut o, rooms) = super::lounge_and_focus(cx, sharing, there);
+    o.shell(|s, _, _| s.client.pretend_online());
+    (o, rooms)
+}
 
 fn twice(o: &mut Opened<'_>, at: Point<Pixels>) {
     press(o, at, 1);
@@ -76,6 +94,7 @@ fn a_double_click_joins_a_temporary_room(cx: &mut TestAppContext) {
     o.rt.block_on(listed).expect("listed");
     assert!(client.room(room).is_some());
     seated(&mut o, vec![seat(room, None)]);
+    client.pretend_online();
     let at = on_row(&mut o, "quick chat");
     twice(&mut o, at);
     assert_eq!(asked(&mut o), [(room, false)]);
@@ -267,4 +286,190 @@ fn a_double_click_joins_a_conversations_call_and_never_starts_one(cx: &mut TestA
     let at = drawn(&mut o, "row-Mira").center();
     twice(&mut o, at);
     assert_eq!(asked(&mut o), [(dm, false)]);
+}
+
+/// The click that brings the window to the front is for that, and opens the row as ever.
+#[gpui::test]
+fn the_click_that_raises_the_window_is_no_first_one(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None]);
+    let at = on_row(&mut o, "lounge");
+    o.cx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: true,
+    });
+    o.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert_eq!(shown(&mut o), Some(room));
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), []);
+}
+
+/// It has to be there to be joined at the first click, and be the same call at the second.
+#[gpui::test]
+fn a_call_that_starts_between_the_clicks_isnt_joined(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge(cx, vec![]);
+    let (dm, _) = with_mira(&mut o);
+    let at = |o: &mut Opened<'_>| drawn(o, "row-Mira").center();
+    let first = at(&mut o);
+    press(&mut o, first, 1);
+    seated(&mut o, vec![seat(dm, None)]);
+    let second = at(&mut o);
+    press(&mut o, second, 2);
+    assert_eq!(asked(&mut o), [], "nothing to join at the first click");
+
+    let first = at(&mut o);
+    press(&mut o, first, 1);
+    seated(&mut o, vec![]);
+    seated(&mut o, vec![seat(dm, None)]);
+    let second = at(&mut o);
+    press(&mut o, second, 2);
+    assert_eq!(asked(&mut o), [], "another call");
+
+    // Someone more came to the same one.
+    let there = o.shell(|s, _, _| s.client.voice_in(dm));
+    let first = at(&mut o);
+    press(&mut o, first, 1);
+    seated(&mut o, [there, vec![seat(dm, None)]].concat());
+    let second = at(&mut o);
+    press(&mut o, second, 2);
+    assert_eq!(asked(&mut o), [(dm, false)]);
+}
+
+/// It was closed to you at the first click.
+#[gpui::test]
+fn a_room_that_opens_to_you_between_the_clicks_isnt_joined(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None]);
+    let access = |o: &mut Opened<'_>, access: ChannelAccessDto| {
+        o.shell(|s, _, cx| {
+            let home = s.workspaces[0].id;
+            s.client.pretend_access(home, room, access);
+            cx.notify();
+        })
+    };
+    access(&mut o, not_for_you(ChannelUse::Join));
+    let at = on_row(&mut o, "lounge");
+    press(&mut o, at, 1);
+    access(&mut o, ChannelAccessDto::default());
+    assert!(o.shell(|s, _, _| s.client.may_use(room, ChannelUse::Join)));
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), []);
+}
+
+/// Answer has its button.
+#[gpui::test]
+fn a_double_click_never_answers_a_call_that_rings_you(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge(cx, vec![]);
+    let (dm, _) = with_mira(&mut o);
+    let from = seat(dm, None);
+    seated(&mut o, vec![from]);
+    let ring = IncomingCall {
+        channel: dm,
+        from: from.user_id,
+        since: time::OffsetDateTime::UNIX_EPOCH,
+    };
+    let rings = |o: &mut Opened<'_>, calls: Vec<IncomingCall>| {
+        o.shell(|s, _, cx| {
+            s.client.pretend_rings(calls);
+            cx.notify();
+        })
+    };
+    rings(&mut o, vec![ring]);
+    let at = drawn(&mut o, "row-Mira").center();
+    twice(&mut o, at);
+    assert_eq!(asked(&mut o), []);
+    assert_eq!(shown(&mut o), Some(dm), "it opens");
+    // It starts to ring at the second click.
+    rings(&mut o, vec![]);
+    let at = drawn(&mut o, "row-Mira").center();
+    press(&mut o, at, 1);
+    rings(&mut o, vec![ring]);
+    let at = drawn(&mut o, "row-Mira").center();
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), []);
+}
+
+/// Your other device may be in it, for all that's known now.
+#[gpui::test]
+fn a_double_click_only_opens_while_reconnecting(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None]);
+    let at = on_row(&mut o, "lounge");
+    o.shell(|s, _, _| s.client.pretend_voice_unknown());
+    twice(&mut o, at);
+    assert_eq!(asked(&mut o), []);
+    assert_eq!(shown(&mut o), Some(room));
+}
+
+/// The row of the first click isn't kept for later: not past another window, nor past its
+/// channel.
+#[gpui::test]
+fn the_first_click_is_forgotten_with_the_window_or_the_channel(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", WorkspaceRole::Member, &["general", "lounge"]);
+    home.channels[1].medium = ChannelMedium::Voice;
+    let mut o = open(cx, vec![home.clone()], Vec::new());
+    o.bring_to_front();
+    let client = o.shell(|s, _, _| s.client.clone());
+    client.pretend_online();
+    seated(&mut o, vec![seat(home.channels[1].id, None)]);
+    let at = on_row(&mut o, "lounge");
+    press(&mut o, at, 1);
+    o.cx.deactivate_window();
+    o.bring_to_front();
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), [], "you were elsewhere");
+
+    let list = |o: &mut Opened<'_>, home: &WorkspaceDto| {
+        let listed = client.list_for_tests(ListWorkspacesResponse {
+            workspaces: vec![home.clone()],
+            direct: Vec::new(),
+        });
+        o.rt.block_on(listed).expect("listed");
+        o.shell(|s, _, cx| {
+            s.reload_workspaces();
+            cx.notify();
+        });
+    };
+    // Only read again, it's the same row still.
+    press(&mut o, at, 1);
+    list(&mut o, &home);
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), [(home.channels[1].id, false)]);
+
+    let mut without = home.clone();
+    without.channels.pop();
+    press(&mut o, at, 1);
+    list(&mut o, &without);
+    list(&mut o, &home);
+    client.pretend_online();
+    seated(&mut o, vec![seat(home.channels[1].id, None)]);
+    let at = on_row(&mut o, "lounge");
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), [], "it went and came back");
+    twice(&mut o, at);
+    assert_eq!(
+        asked(&mut o),
+        [(home.channels[1].id, false)],
+        "it can be joined"
+    );
+}
+
+/// Rows a member can't carry hear a press that slips as a click.
+#[gpui::test]
+fn a_slip_on_a_row_that_stays_is_no_click_of_a_double_click(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None]);
+    assert!(!o.shell(|s, _, _| s.may_arrange_here()));
+    let at = on_row(&mut o, "lounge");
+    let off = at + point(px(12.0), px(0.0));
+    press(&mut o, at, 1);
+    slip(&mut o, at, off, 2);
+    assert_eq!(asked(&mut o), [], "the second slipped");
+    slip(&mut o, at, off, 1);
+    assert_eq!(shown(&mut o), Some(room), "it opens all the same");
+    press(&mut o, at, 2);
+    assert_eq!(asked(&mut o), [], "the first slipped");
+    // A hand is never quite still.
+    slip(&mut o, at, at + point(px(1.0), px(1.0)), 1);
+    slip(&mut o, at, at + point(px(1.0), px(0.0)), 2);
+    assert_eq!(asked(&mut o), [(room, false)]);
 }

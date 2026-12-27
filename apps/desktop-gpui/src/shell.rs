@@ -596,6 +596,7 @@ impl Shell {
                     this.ask_about_added_passkey(window, cx);
                 } else {
                     crate::keys::window_left(cx);
+                    this.first_click.forget();
                     this.let_go_of_talk_key();
                     this.let_go_of_aside();
                     this.note_mentions_seen();
@@ -1488,6 +1489,9 @@ impl Shell {
                 self.directs = directs;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
+                let there: HashSet<_> = self.known_channels().collect();
+                self.first_click
+                    .keep_only(|channel| there.contains(&channel));
             }
             Err(e) => self.load_error = Some(format!("Reading workspaces failed: {e}")),
         }

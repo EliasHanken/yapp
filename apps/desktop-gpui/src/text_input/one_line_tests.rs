@@ -162,10 +162,14 @@ impl Field<'_> {
 
     /// The `nth` press in a row at `x`.
     fn click(&mut self, x: Pixels, nth: usize) {
+        self.click_with(x, nth, Modifiers::none());
+    }
+
+    fn click_with(&mut self, x: Pixels, nth: usize, modifiers: Modifiers) {
         let position = self.origin() + point(x, px(5.));
         self.cx.simulate_event(MouseDownEvent {
             position,
-            modifiers: Modifiers::none(),
+            modifiers,
             button: MouseButton::Left,
             click_count: nth,
             first_mouse: false,
@@ -456,5 +460,50 @@ fn a_double_click_selects_the_word_and_a_third_everything(cx: &mut TestAppContex
         f.click(edge, 2);
         assert_eq!(f.selection(), word, "{kind:?}: its last letter");
         f.up(edge);
+    }
+}
+
+/// Held down at the second press, it goes on selecting from the word, a word at a time.
+#[gpui::test]
+fn a_drag_after_a_double_click_goes_on_from_the_word(cx: &mut TestAppContext) {
+    for kind in [Kind::Plain, Kind::InFront] {
+        let mut f = field(cx, kind, "ab cde fg");
+        let at = f.place(4);
+        let (ahead, behind) = (f.place(8), f.place(1));
+        f.click(at, 1);
+        f.up(at);
+        f.click(at, 2);
+        f.drag(ahead, px(5.));
+        assert_eq!(f.selection(), 3..9, "{kind:?}: ahead");
+        f.drag(behind, px(5.));
+        assert_eq!(
+            f.selection(),
+            0..6,
+            "{kind:?}: behind, the word still in it"
+        );
+        assert_eq!(f.cursor(), 0, "{kind:?}");
+        f.drag(at, px(5.));
+        assert_eq!(f.selection(), 3..6, "{kind:?}: and back");
+        f.up(at);
+        f.drag(ahead, px(5.));
+        assert_eq!(f.selection(), 3..6, "{kind:?}: let go");
+        // A new press selects by letters again.
+        f.click(at, 1);
+        f.drag(ahead, px(5.));
+        assert_eq!(f.selection(), 4..8, "{kind:?}");
+        f.up(ahead);
+    }
+}
+
+#[gpui::test]
+fn shift_with_a_double_click_stretches_what_is_selected(cx: &mut TestAppContext) {
+    let mut f = field(cx, Kind::Plain, "say hey now");
+    let (from, to) = (f.place(1), f.place(9));
+    f.click(from, 1);
+    f.up(from);
+    for nth in [1, 2] {
+        f.click_with(to, nth, Modifiers::shift());
+        assert_eq!(f.selection(), 1..9, "press {nth}");
+        f.up(to);
     }
 }

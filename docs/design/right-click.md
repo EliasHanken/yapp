@@ -69,7 +69,7 @@ Right-click on the voice channel in the sidebar ✅ or its name in the header �
 | | Disconnect everyone | admins | Asks |
 | | Delete the voice channel | admins | Asks; disconnects anyone in it. Waits for the server to delete channels |
 
-A double-click on its row in the sidebar joins it as Join does ✅; the first click opens it at once. The room you're in only opens.
+A double-click on its row in the sidebar joins it as Join does ✅; the first click opens it at once. The room you're in only opens. A conversation with a call going on is joined the same way, but one that is ringing you only opens: Answer has its button.
 
 A temporary room has the same menu, with Rename the room ✅ for Edit, and End the room ✅ (asks) last, for its maker and moderators. It has no invites of its own.
 
