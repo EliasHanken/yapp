@@ -70,6 +70,11 @@ struct FakeMediaServer {
     waiting: AtomicU32,
 }
 
+/// The one connection `who` has to the media server.
+fn connection(who: &Occupant) -> yapp_server::media::Connection {
+    yapp_server::media::Connection(who.identity.clone())
+}
+
 impl MediaBackend for FakeMediaServer {
     fn engine(&self) -> MediaEngine {
         MediaEngine::LiveKit
@@ -92,7 +97,7 @@ impl MediaBackend for FakeMediaServer {
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
         let present = self.present.lock().unwrap().clone();
         let present = present.into_iter().map(|who| yapp_server::media::Present {
-            connection: yapp_server::media::Connection(who.identity.clone()),
+            connection: connection(&who),
             who,
             may_send: None,
             sends: Vec::new(),
@@ -110,11 +115,14 @@ impl MediaBackend for FakeMediaServer {
 
     fn restrict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
         _: &'a yapp_server::media::MaySend,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
     {
-        Box::pin(async { Ok(None) })
+        // Told of nobody there, the server takes whoever turns up for someone with an older pass,
+        // and takes them out.
+        let there = self.present.lock().unwrap().contains(who);
+        Box::pin(async move { Ok(there.then(|| connection(who))) })
     }
 
     fn evict<'a>(

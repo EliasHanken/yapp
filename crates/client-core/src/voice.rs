@@ -1165,8 +1165,11 @@ impl Voices {
     pub(crate) fn connected(&self) {
         let mut state = self.lock();
         state.connections += 1;
-        // Said again if it still holds.
-        state.held_back_before = state.held_back.take();
+        // Said again if it still holds, before the seats come. A connection that dropped
+        // before they did said nothing: what the one before it said stands.
+        if state.held_back.is_some() || !state.snapshot_due {
+            state.held_back_before = state.held_back.take();
+        }
         // A louder press from before the connection dropped is over, though the server may
         // have taken it: it's told what you are.
         let choice = state.choice();
