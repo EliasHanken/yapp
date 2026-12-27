@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::ChannelId;
+use yapp_protocol::bot_storage::MAX_STORAGE_VALUE_BYTES;
 
 use super::desk::{Desk, Ended, Going, MOST_GAMES, MOST_READY, Player, Word};
 use super::game::Game;
@@ -207,7 +208,7 @@ impl Desk {
             games.push(serde_json::to_value(kept).unwrap_or_default());
         }
         let (unsure, lost) = self.has_lost();
-        let live = Live {
+        let mut live = Live {
             v: VERSION,
             // Away, the time doesn't start anew: it's how long nobody could play.
             at: self.away.unwrap_or(now),
@@ -216,6 +217,12 @@ impl Desk {
             unsure: unsure.iter().map(|one| json!(one)).collect(),
             ready: self.ready.iter().map(|ready| json!(ready)).collect(),
         };
+        // With twenty long games there's no room for them: then everybody is asked.
+        let size = serde_json::to_string(&live).map_or(0, |text| text.len());
+        if size > MAX_STORAGE_VALUE_BYTES && !live.unsure.is_empty() {
+            live.unsure = Vec::new();
+            live.lost = true;
+        }
         (live, Ends(ends))
     }
 

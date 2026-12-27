@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -40,6 +40,8 @@ pub trait Keeps: Send + Sync {
     ) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// Who has to be forgotten still, so that a stop in the middle doesn't end it.
+const FORGETS: &str = "chess:forgets";
 /// How often a value is asked for again that can't be read just now.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 /// Between two writes of the games, however much happens.
@@ -71,6 +73,11 @@ pub async fn play(
         settings.push(ask(keeps, &settings_key(n)).await);
     }
     desk.people = People::read(settings);
+    // Begun before a stop: all of it once more.
+    let forgets = ask(keeps, FORGETS).await.unwrap_or_default();
+    for player in Vec::deserialize(forgets).unwrap_or_default() {
+        desk.handle(Event::Forgotten { player }, keeps.now());
+    }
     let mut writes = Writes::new();
     let mut writing = None;
     loop {
@@ -214,8 +221,8 @@ enum What {
     Older(Older),
     /// One part of them.
     Settings(usize, Part),
-    /// They're taken out of all that's kept but [`LIVE`], which has only what goes on.
-    Forget(PlayerId),
+    /// They're taken out of all that's kept, and the games are written without them.
+    Forget(Vec<PlayerId>, Option<(Live, Ends)>),
 }
 
 async fn write(keeps: &impl Keeps, what: What) -> (What, Result<()>) {
@@ -223,22 +230,35 @@ async fn write(keeps: &impl Keeps, what: What) -> (What, Result<()>) {
         What::Live(live, _) => keeps.store(LIVE, live).await,
         What::Older(older) => keeps.store(&older_key(older.place), &older.moves).await,
         What::Settings(n, part) => keeps.store(&settings_key(*n), part).await,
-        What::Forget(player) => forget(keeps, player).await,
+        What::Forget(players, live) => {
+            let live = live.as_ref().map(|(live, _)| live);
+            forget(keeps, players, live).await
+        }
     };
     (what, done)
 }
 
 /// As it's kept now, not as this bot knows it: so it's right also for what can't be read, and
 /// while another bot is at the tables.
-async fn forget(keeps: &impl Keeps, player: &PlayerId) -> Result<()> {
+async fn forget(keeps: &impl Keeps, players: &[PlayerId], live: Option<&Live>) -> Result<()> {
+    keeps.store(FORGETS, &players).await?;
     let broken = [BROKEN, BROKEN_AGAIN].map(str::to_owned);
     for key in (0..KEYS).map(settings_key).chain(broken) {
-        let value = keeps.stored::<Value>(&key).await?;
-        if let Some(rest) = value.and_then(|value| without(&value, player)) {
+        let Some(value) = keeps.stored::<Value>(&key).await? else {
+            continue;
+        };
+        let mut rest = None;
+        for player in players {
+            rest = without(rest.as_ref().unwrap_or(&value), player).or(rest);
+        }
+        if let Some(rest) = rest {
             keeps.store(&key, &rest).await?;
         }
     }
-    Ok(())
+    if let Some(live) = live {
+        keeps.store(LIVE, live).await?;
+    }
+    keeps.store(FORGETS, &Vec::<PlayerId>::new()).await
 }
 
 /// When what is written.
@@ -298,6 +318,10 @@ impl Writes {
     }
 
     fn next(&mut self, desk: &mut Desk, now: OffsetDateTime) -> Option<What> {
+        if !desk.forgets.is_empty() && self.forgets <= Instant::now() {
+            self.last = Some(Instant::now());
+            return Some(Writes::forget(desk, now));
+        }
         if self.due(desk) {
             let early = self.last.is_some_and(|last| last.elapsed() < BEAT);
             if early {
@@ -306,11 +330,6 @@ impl Writes {
             self.last = Some(Instant::now());
             let (live, ends) = desk.live(now);
             return Some(What::Live(live, ends));
-        }
-        if self.forgets <= Instant::now()
-            && let Some(player) = desk.forgets.first()
-        {
-            return Some(What::Forget(player.clone()));
         }
         if let Some(older) = desk.older().filter(|_| self.older <= Instant::now()) {
             return Some(What::Older(older));
@@ -323,10 +342,16 @@ impl Writes {
         Some(What::Settings(n, part))
     }
 
+    /// Away, another bot may keep its games by now.
+    fn forget(desk: &mut Desk, now: OffsetDateTime) -> What {
+        let live = desk.away.is_none().then(|| desk.live(now));
+        What::Forget(desk.forgets.clone(), live)
+    }
+
     /// What's still open as the bot ends, whenever it would be due.
     fn last(&mut self, desk: &mut Desk, now: OffsetDateTime) -> Option<What> {
-        if let Some(player) = desk.forgets.first() {
-            return Some(What::Forget(player.clone()));
+        if !desk.forgets.is_empty() {
+            return Some(Writes::forget(desk, now));
         }
         // Away, another bot may keep the rest by now.
         if desk.away.is_some() {
@@ -362,8 +387,14 @@ impl Writes {
             (What::Live(_, ends), None) => return desk.kept(&ends, now),
             (What::Older(older), None) => desk.older_kept(&older),
             (What::Settings(..), None) => {}
-            (What::Forget(player), None) => desk.forgets.retain(|one| *one != player),
-            (What::Forget(_), Some(wait)) => self.forgets = Instant::now() + wait,
+            (What::Forget(done, live), None) => {
+                desk.forgets.retain(|one| !done.contains(one));
+                return live.map_or_else(Vec::new, |(_, ends)| desk.kept(&ends, now));
+            }
+            (What::Forget(..), Some(wait)) => {
+                desk.changed = true;
+                self.forgets = Instant::now() + wait;
+            }
             (What::Settings(n, _), Some(wait)) => {
                 desk.people.again(n);
                 self.settings = Instant::now() + wait.max(SETTINGS_AT_MOST);

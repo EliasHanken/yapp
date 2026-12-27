@@ -254,10 +254,8 @@ function tellWhatHappened(what) {
 }
 
 function act(id) {
-  if (id === "more") {
-    remember(byId("actions"));
-    return openMenu(byId("actions").querySelector(".more"));
-  }
+  // Its places aren't remembered: whoever opened the menu sees it before they press again.
+  if (id === "more") return openMenu(byId("actions").querySelector(".more"));
   closeMenu();
   if (chooses(id)) return;
   state.act(id);

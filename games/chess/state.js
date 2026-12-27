@@ -158,7 +158,7 @@ class State {
 
   stands(game) {
     const before = this.game;
-    const { premove, asksPremove: asked } = this;
+    const { asksPremove: asked } = this;
     // It's only played on a move that arrives as it happens.
     const next = !game.moves && before && game.ply === before.ply + 1;
     const same = !game.moves && before && game.ply === before.ply && game.board === before.board;
@@ -173,6 +173,9 @@ class State {
     this.news = this.changes(before, game);
     this.premoved = "";
     const moved = !before || before.ply !== game.ply || before.board !== game.board;
+    // While another is asked about, an older one waits for the answer, and goes with it.
+    if (asked && moved) this.dropPremove();
+    const { premove } = this;
     if (moved) {
       this.note = "";
       Object.assign(this, { sent: null, becomes: null, asksMove: null });
