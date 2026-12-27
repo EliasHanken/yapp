@@ -12,7 +12,8 @@ use super::CaptureError;
 /// A display to take a picture of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StillOf {
-    /// The system's number for it (macOS: its `CGDirectDisplayID`).
+    /// The system's number for it (macOS: its `CGDirectDisplayID`; Windows: its
+    /// `HMONITOR`).
     pub display: u64,
     /// Its size in points.
     pub width: f32,
@@ -80,18 +81,20 @@ pub(super) fn those_taken(
     }
 }
 
-/// This platform's stills; `None` where there are none yet (Windows and Linux), or this
-/// macOS is too old.
+/// This platform's stills; `None` where there are none yet (Linux), or this macOS or
+/// Windows is too old.
 pub fn platform_stills() -> Option<Arc<dyn StillSource>> {
     #[cfg(target_os = "macos")]
     return super::mac_still::ScreenshotManager::new().map(|s| Arc::new(s) as Arc<dyn StillSource>);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return super::win_still::DesktopStills::new().map(|s| Arc::new(s) as Arc<dyn StillSource>);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     None
 }
 
 /// `rows` of pixels as the system lays them out (`stride` bytes apart), without the gap
 /// after each; `None` if they don't hold a picture of `width` × `height`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(super) fn without_gaps(
     rows: &[u8],
     stride: usize,

@@ -315,6 +315,10 @@ numbered tiles, so a wrong crop is obvious.
   laid over its display once it's open (`quick_capture/windows.rs`).
 - **Our own windows** are kept out of every capture from the moment they open, so out of
   the next picture and out of what people watching see.
+- **The still** is one frame of each display from the SDK's capturer
+  (`media-livekit/src/capture/win_still.rs`). It counts the outputs of the graphics cards,
+  0, 1, 2, where GPUI has Windows' handle of the display; the display's name joins the two.
+  Windows 10 before 2004 has no quick capture, as our windows couldn't be left out there.
 
 [rhk]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
 [gs]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html

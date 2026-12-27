@@ -32,6 +32,14 @@ pub(in crate::capture) fn leave_out() -> Option<LeftOut<'static, ThisProcess>> {
     supported().then(|| LeftOut::new(&SHARES, ThisProcess))
 }
 
+/// Keep these windows of ours out of every capture from now on. One that closed is no
+/// error, and Windows refuses another program's.
+pub(in crate::capture) fn keep_out(windows: &[u64]) {
+    for window in windows {
+        let _ = set(*window as isize, WDA_EXCLUDEFROMCAPTURE);
+    }
+}
+
 /// The top-level windows of this process.
 pub(in crate::capture) struct ThisProcess;
 

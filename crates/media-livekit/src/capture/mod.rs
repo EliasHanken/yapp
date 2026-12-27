@@ -61,6 +61,8 @@ mod win_com;
 // So is whose sound it may be.
 #[cfg(any(target_os = "windows", test))]
 mod win_sound;
+#[cfg(target_os = "windows")]
+mod win_still;
 
 use std::fmt;
 use std::sync::Arc;
