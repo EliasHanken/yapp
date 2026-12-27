@@ -197,7 +197,7 @@ pub async fn start(state: &AppState) {
         return;
     }
     if let Some(listener) = opened {
-        shipped::ship_all(state).await;
+        shipped::ship_all(state, shipped::AT_MOST).await;
         serve(state.clone(), listener);
     }
 }

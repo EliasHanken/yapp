@@ -8,7 +8,7 @@
 //! server took away ([`super::operator::remove`]) until they put it back ([`switch_on`]). What
 //! goes wrong is logged: the server starts, with the page from before.
 //!
-//! Such a game is offered and played only in communities that added its bot
+//! Such a game is offered and played only in communities that added its bot and where that runs
 //! ([`super::list_for`], [`super::seats`]).
 
 use std::collections::HashMap;
@@ -24,10 +24,11 @@ use yapp_web_game::page::RULES;
 
 use super::operator::{Added, Note, Whence, put};
 use crate::app::AppState;
+use crate::apps::live::{app_live, installation_live};
 use crate::storage::ObjectStore;
 
 /// How long the server's start waits for one page.
-const AT_MOST: Duration = Duration::from_secs(30);
+pub const AT_MOST: Duration = Duration::from_secs(30);
 
 /// The digest of each page this program carries, by the id of its bot.
 #[derive(Debug, Default)]
@@ -45,37 +46,40 @@ impl Digests {
 
     /// Whether a game with the package `digest` is the page built into this program for the bot
     /// it has. `official` is the id of its program's app, from the database and only if the
-    /// server registered that app itself. Apps trust such a page with more (`comes_with_server`),
+    /// server registered that app itself and it runs. Apps trust such a page with more (`comes_with_server`),
     /// so neither a name nor anything else a note claims may count here.
     pub(super) fn is_ours(&self, official: Option<&str>, digest: &str) -> bool {
         official.and_then(|app| self.0.get(app)) == Some(&digest.to_owned())
     }
 }
 
-/// Whether the official `app` was added to the community of `channel`: its game is played only
-/// there, as nothing would answer elsewhere.
+/// Whether the official `app` was added to the community of `channel` and runs there: its game is
+/// played only there, as nothing would answer elsewhere.
 pub(super) async fn is_added(
     conn: &mut PgConnection,
     app: Uuid,
     channel: ChannelId,
 ) -> sqlx::Result<bool> {
-    let added = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM app_installations i \
-         JOIN channels c ON c.workspace_id = i.workspace_id WHERE i.app_id = $1 AND c.id = $2)",
-    );
+    let added = sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM app_installations i JOIN apps a ON a.id = i.app_id \
+         JOIN channels c ON c.workspace_id = i.workspace_id \
+         WHERE i.app_id = $1 AND c.id = $2 AND ",
+        installation_live!(),
+        ")",
+    ));
     let added = added.bind(app).bind(channel.as_uuid());
     added.fetch_one(conn).await
 }
 
 /// Put in the page of each official bot this program carries. Called at the start, once the bots
-/// are registered and if they run.
-pub async fn ship_all(state: &AppState) {
+/// are registered and if they run, with [`AT_MOST`] for each.
+pub async fn ship_all(state: &AppState, at_most: Duration) {
     let bots = &state.config.official_bots;
     let carried = |page: &&Page| bots.carried.iter().any(|m| m.id().as_str() == page.app);
     for page in bots.pages.iter().filter(carried) {
         let app = page.app;
         let shipping = ship(&state.pool, &state.objects, page);
-        match tokio::time::timeout(AT_MOST, shipping).await {
+        match tokio::time::timeout(at_most, shipping).await {
             Ok(Ok(Some(added))) => {
                 tracing::info!(%app, game = %added.name, version = %added.version, digest = %added.digest, "the game that comes with this server is put in");
             }
@@ -84,7 +88,7 @@ pub async fn ship_all(state: &AppState) {
                 tracing::error!(%app, error = %format!("{e:#}"), "the game that comes with this server isn't put in");
             }
             Err(_) => {
-                tracing::error!(%app, "putting in the game that comes with this server took too long");
+                tracing::error!(%app, "putting in the game that comes with this server takes too long: the start goes on, and it's offered once it's in");
             }
         }
     }
@@ -110,9 +114,10 @@ pub async fn ship(
         return Ok(None);
     }
     // Not somebody's own app that had the id first, nor one that was taken from everybody.
-    let app: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM apps WHERE manifest_id = $1 AND official AND killed_at IS NULL",
-    )
+    let app: Option<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT a.id FROM apps a WHERE a.manifest_id = $1 AND a.official AND ",
+        app_live!(),
+    ))
     .bind(page.app)
     .fetch_optional(pool)
     .await?;

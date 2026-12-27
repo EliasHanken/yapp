@@ -26,6 +26,7 @@ use yapp_domain::{AppId, GameDigest, GameId, GameLabel, UserId, WorkspaceId};
 use yapp_protocol::games::{GameDto, GameKind};
 
 use crate::app::AppState;
+use crate::apps::live::{app_live, installation_live};
 use crate::attachments::{OCTET_STREAM, served_file_headers};
 use crate::error::AppError;
 
@@ -42,7 +43,7 @@ struct Row {
     app_id: Option<Uuid>,
     /// Of the one who asks, for a game that isn't everywhere.
     only_in: Option<Vec<Uuid>>,
-    /// The id of its program's app, if that's an official one.
+    /// The id of its program's app, if that's an official one that runs.
     official: Option<String>,
 }
 
@@ -70,20 +71,30 @@ impl TryFrom<Row> for GameDto {
     }
 }
 
-/// The games `person` may play, by name: those that come with the server only where they're in a
-/// community that added them, and which those are.
+/// The games `person` may play, by name. Those that come with the server only where they're in a
+/// community that added its bot, and `only_in` is those where it runs. That may be none, while an
+/// instance admin or the community's switched it off: apps delete what a game kept once it isn't
+/// on their list, and it may come back.
 pub async fn list_for(state: &AppState, person: UserId) -> Result<Vec<GameDto>, AppError> {
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT * FROM ( \
-             SELECT g.id, g.name, g.maker, g.version, g.licence, g.by_keyboard, g.size, \
-                    g.digest, g.app_id, CASE WHEN a.official THEN ARRAY( \
-                        SELECT i.workspace_id FROM app_installations i \
-                        JOIN memberships m ON m.workspace_id = i.workspace_id AND m.user_id = $1 \
-                        WHERE i.app_id = g.app_id ORDER BY i.workspace_id) END AS only_in, \
-                    CASE WHEN a.official THEN a.manifest_id END AS official \
-             FROM games g LEFT JOIN apps a ON a.id = g.app_id \
-         ) offered WHERE only_in IS NULL OR cardinality(only_in) > 0 ORDER BY lower(name)",
-    )
+    let rows: Vec<Row> = sqlx::query_as(concat!(
+        "SELECT g.id, g.name, g.maker, g.version, g.licence, g.by_keyboard, g.size, g.digest, \
+                g.app_id, \
+                CASE WHEN a.official THEN ARRAY( \
+                    SELECT i.workspace_id FROM app_installations i \
+                    JOIN memberships m ON m.workspace_id = i.workspace_id AND m.user_id = $1 \
+                    WHERE i.app_id = a.id AND ",
+        installation_live!(),
+        " ORDER BY i.workspace_id) END AS only_in, \
+                CASE WHEN a.official AND ",
+        app_live!(),
+        " THEN a.manifest_id END AS official \
+         FROM games g LEFT JOIN apps a ON a.id = g.app_id \
+         WHERE a.official IS NOT TRUE OR EXISTS ( \
+             SELECT 1 FROM app_installations i \
+             JOIN memberships m ON m.workspace_id = i.workspace_id AND m.user_id = $1 \
+             WHERE i.app_id = a.id) \
+         ORDER BY lower(g.name)",
+    ))
     .bind(person.as_uuid())
     .fetch_all(&state.pool)
     .await?;

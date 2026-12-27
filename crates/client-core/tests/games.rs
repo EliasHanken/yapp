@@ -338,8 +338,8 @@ async fn a_game_that_was_taken_away_is_forgotten(pool: PgPool) {
     assert_eq!(names(&here.stores()), store, "it's still offered");
     assert_eq!(alice.game_now(game), GameNow::Open);
 
-    let removed = operator::remove(&here.env.pool, &here.store, "Snake").await;
-    assert_eq!(removed.unwrap(), Some(game));
+    let removed = operator::remove(&here.env.pool, &here.store, &[], "Snake").await;
+    assert_eq!(removed.unwrap().map(|gone| gone.id), Some(game));
     alice.fetch_games().await.unwrap();
     assert!(alice.games().is_empty());
     alice.forget_gone_games(&here.window).await.unwrap();

@@ -416,9 +416,11 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 ```
 
 The first takes it away, with what people saved in it, and no update brings it back; `admin games list` says that it's off.
-The second brings it back. `--no-official-bots` turns off all of YAPP's bots; the page then stays, and nobody answers in it.
-If you approved the page by hand before, the server takes that copy over. If you have another game called Chess, that
-one stays, and the server's log says why ours isn't there: `remove` yours to have it. A bot of YAPP's own takes one game,
+The second brings it back. While `--no-official-bots` turns off YAPP's bots, or an instance admin or a community's admin
+switches Chess off, nobody can play it there, and what people saved stays.
+If you approved the page by hand before, the server takes that copy over. If you have another game called Chess, or one
+that names our bot, that one stays, and the server's log says why ours isn't there: `remove` yours, and ours is there from
+the next start on. That doesn't switch ours off, but if it was off before, it stays off. `remove` prints which it is. A bot of YAPP's own takes one game,
 and a second that names it is refused. Each community that has chess
 takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
 game outlives a restart of the bots, but not one of the server, nor getting up from the table.

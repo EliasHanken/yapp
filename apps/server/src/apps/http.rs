@@ -362,6 +362,7 @@ pub async fn uninstall(
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         state.members_changed(workspace);
+        crate::games::seats::leave_gone(&state).await;
         panels::tell_gone(&state, panels, PanelGone::Stopped);
         Ok(StatusCode::NO_CONTENT)
     })
