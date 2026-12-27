@@ -13536,7 +13536,9 @@ dependencies = [
  "yapp-app-manifest",
  "yapp-bot",
  "yapp-domain",
+ "yapp-game-package",
  "yapp-protocol",
+ "yapp-web-game",
 ]
 
 [[package]]
