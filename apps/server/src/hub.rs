@@ -13,7 +13,7 @@
 //! And it knows who is in which voice channel ([`voice`]), which calls in
 //! conversations ring whom ([`calls`]), and between which two devices a one-to-one
 //! call's signals travel ([`direct`]). And who sits at a game in which channel
-//! ([`game_seats`]).
+//! ([`game_seats`]), and at which table ([`game_tables`]).
 
 mod asides;
 mod blocks;
@@ -22,6 +22,7 @@ mod company;
 mod direct;
 mod friends;
 mod game_seats;
+mod game_tables;
 mod moves;
 mod rooms;
 mod some;
@@ -54,7 +55,8 @@ pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
 pub use company::{CompanyRefused, OnlySound};
-pub use game_seats::{GameSeatRefused, HeldGameSeat};
+pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};

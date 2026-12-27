@@ -7,6 +7,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,10 +50,14 @@ struct Here {
 
 impl Here {
     async fn new(pool: PgPool, script: &str) -> Here {
+        Here::with(pool, script, server_config()).await
+    }
+
+    async fn with(pool: PgPool, script: &str, config: Config) -> Here {
         let objects = tempfile::tempdir().unwrap().keep();
         let config = Config {
             objects_dir: objects.clone(),
-            ..server_config()
+            ..config
         };
         let env = Env::with_config(pool, config).await;
         let program = env.dir.path().join("window");
@@ -551,4 +556,217 @@ async fn who_isnt_in_the_channel_sees_nothing_until_they_are(pool: PgPool) {
 
     alice.add_channel_member(den, bob.user_id()).await.unwrap();
     sees(&bob, den, &hers).await;
+}
+
+// ---- a table (`games.table.v1`) --------------------------------------------------------
+
+/// Its page listens. It says what is written to `$0.says`, and what it hears is in `$0.heard`.
+const TALKS: &str = r#"#!/bin/sh
+read -r start
+size=$(printf %s "$start" | sed 's/.*"size":\([0-9]*\).*/\1/')
+dd bs=1 count="$size" >/dev/null 2>&1
+echo opened
+exec 3<>"$0.says"
+while read -r line <&3; do printf '%s\n' "$line"; done &
+while read -r ask; do case "$ask" in
+  leave) kill $!; echo ended closed; exit;;
+  hear*) printf '%s\n' "${ask#hear }" >>"$0.heard";;
+esac; done
+kill $!
+"#;
+
+/// A player's game window that does what [`TALKS`] says.
+struct Page {
+    window: GameWindow,
+    read: usize,
+}
+
+impl Page {
+    fn new(here: &Here, name: &str) -> Page {
+        let program = here.env.dir.path().join(format!("window-{name}"));
+        std::fs::write(&program, TALKS).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let says = program.with_extension("says");
+        let made = std::process::Command::new("mkfifo").arg(says).status();
+        assert!(made.unwrap().success());
+        Page {
+            window: GameWindow {
+                program,
+                data_dir: here.env.dir.path().join(name),
+                web_views: Vec::new(),
+            },
+            read: 0,
+        }
+    }
+
+    fn says(&self, line: &str) {
+        let says = self.window.program.with_extension("says");
+        let mut says = std::fs::OpenOptions::new().write(true).open(says).unwrap();
+        writeln!(says, "talk {line}").unwrap();
+    }
+
+    fn heard(&self) -> Vec<String> {
+        let heard = std::fs::read_to_string(self.window.program.with_extension("heard"));
+        let heard = heard.unwrap_or_default();
+        heard.lines().skip(self.read).map(str::to_owned).collect()
+    }
+
+    /// Waits until it hears `line`: everything it heard up to that.
+    async fn hears(&mut self, line: &str) -> Vec<String> {
+        let at = |heard: Vec<String>| heard.iter().position(|l| l == line);
+        let there = eventually(T, || async { at(self.heard()).is_some() }).await;
+        let mut heard = self.heard();
+        assert!(there, "{line}: only {heard:?}");
+        heard.truncate(at(heard.clone()).unwrap() + 1);
+        self.read += heard.len();
+        heard
+    }
+}
+
+const NOBODY: &str = r#"{"here":{"me":null,"lead":null,"people":[]}}"#;
+
+fn here(me: u8, lead: u8, people: &[(u8, &str)]) -> String {
+    let people = people.iter();
+    let people = people.map(|(seat, name)| format!(r#"{{"seat":{seat},"name":"{name}"}}"#));
+    let people = people.collect::<Vec<_>>().join(",");
+    format!(r#"{{"here":{{"me":{me},"lead":{lead},"people":[{people}]}}}}"#)
+}
+
+/// Alice and Bob, who are seen playing in #general, with pages that haven't said a word yet.
+async fn two_play(here: &Here) -> ([ClientHandle; 2], [Page; 2], GamePlace) {
+    here.add("Pong", "<p>pong").await;
+    let two = [here.env.client("alice").await, here.env.client("bob").await];
+    back_online(&[&two[0], &two[1]]).await;
+    let pages = [Page::new(here, "alice"), Page::new(here, "bob")];
+    let channel = here.env.s.a_general;
+    let game = the_game(&two[0]).await;
+    the_game(&two[1]).await;
+    let place = GamePlace { game, channel };
+    let mut players = Vec::new();
+    for (client, page) in two.iter().zip(&pages) {
+        client
+            .play_game_in(place, page.window.clone())
+            .await
+            .unwrap();
+        players.push(client.user_id());
+        sees(&two[0], channel, &[(game, players.clone())]).await;
+        becomes(client, game, GameNow::Open).await;
+    }
+    (two, pages, place)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn two_pages_talk_to_each_other(pool: PgPool) {
+    let env = Here::new(pool, WINDOW).await;
+    let ([alice, bob], [mut hers, mut his], place) = two_play(&env).await;
+    let tables = || env.env.state.tables.count();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(tables(), (0, 0), "a page that doesn't talk takes no table");
+
+    hers.says(r#""listens""#);
+    let heard = hers.hears(&here(1, 1, &[(1, "Alice")])).await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    his.says(r#""listens""#);
+    let both = [(1, "Alice"), (2, "Bob")];
+    his.hears(&here(2, 1, &both)).await;
+    hers.hears(&here(1, 1, &both)).await;
+
+    his.says(r#"{"say":{"to":"lead","m":{"x":0.30000000000000004}}}"#);
+    let right = r#"{"say":{"from":{"seat":2},"m":{"x":0.30000000000000004}}}"#;
+    hers.hears(right).await;
+    hers.says(r#"{"now":{"m":[4,2]}}"#);
+    his.hears(r#"{"now":{"from":{"seat":1},"m":[4,2]}}"#).await;
+    // One that missed something is told again who is there.
+    his.says(r#""afresh""#);
+    his.hears(&here(2, 1, &both)).await;
+
+    // That you block somebody a page never hears: it could tell the others.
+    bob.block(alice.user_id()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(his.heard(), [""; 0]);
+    his.says(r#""afresh""#);
+    his.hears(&here(2, 1, &both)).await;
+
+    // Kept to herself, she's at no table, and what she says goes nowhere.
+    alice.keep_game_to_yourself();
+    hers.hears(NOBODY).await;
+    hers.says(r#"{"say":{"to":"all","m":"alone"}}"#);
+    his.hears(&here(2, 2, &[(2, "Bob")])).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(his.heard(), [""; 0]);
+
+    // Back: somebody new to the others, and told that she missed something.
+    let again = hers.window.clone();
+    alice.play_game_in(place, again).await.unwrap();
+    let back = here(3, 2, &[(2, "Bob"), (3, "Alice")]);
+    let heard = hers.hears(&back).await;
+    assert_eq!(heard, [r#""missed""#, &back]);
+    // Closed, his game is at no table any more.
+    bob.stop_game(place.game);
+    hers.hears(&here(3, 3, &[(3, "Alice")])).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_the_server_was_away_the_pages_talk_again(pool: PgPool) {
+    let mut env = Here::new(pool, WINDOW).await;
+    let ([alice, bob], [mut hers, mut his], _) = two_play(&env).await;
+    hers.says(r#""listens""#);
+    hers.hears(&here(1, 1, &[(1, "Alice")])).await;
+    his.says(r#""listens""#);
+    his.hears(&here(2, 1, &[(1, "Alice"), (2, "Bob")])).await;
+
+    env.env.stop_server().await;
+    gone_offline(&[&alice, &bob]).await;
+    hers.hears(NOBODY).await;
+    his.hears(NOBODY).await;
+    env.env.start_server().await;
+    back_online(&[&alice, &bob]).await;
+    let say = |m: &str| format!(r#"{{"say":{{"to":"all","m":{m}}}}}"#);
+    // Whoever is back first has seat 1 and leads.
+    let two = |heard: &[String]| {
+        heard
+            .iter()
+            .any(|l| l.contains(r#""name":"Alice"},{"#) || l.contains(r#""name":"Bob"},{"#))
+    };
+    let there = eventually(Duration::from_secs(30), || async {
+        two(&hers.heard()) && two(&his.heard())
+    });
+    assert!(there.await, "{:?} {:?}", hers.heard(), his.heard());
+    assert_eq!(hers.heard()[0], r#""missed""#);
+    his.says(&say("\"back\""));
+    let back = eventually(T, || async {
+        hers.heard()
+            .last()
+            .is_some_and(|l| l.contains(r#""m":"back""#))
+    });
+    assert!(back.await, "{:?}", hers.heard());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn too_many_games_at_the_server_is_told_and_not_asked_again_at_once(pool: PgPool) {
+    let config = Config {
+        most_game_tables: 0,
+        ..server_config()
+    };
+    let env = Here::with(pool, WINDOW, config).await;
+    let ([alice, bob], [mut hers, his], place) = two_play(&env).await;
+    let game = place.game;
+    hers.says(r#""listens""#);
+    hers.hears(&here(1, 1, &[(1, "Alice")])).await;
+    assert!(!alice.game_waits_for_room(game));
+    let mut told = bob.events();
+    his.says(r#""listens""#);
+    let waits = eventually(T, || async { bob.game_waits_for_room(game) }).await;
+    assert!(waits, "one table with two is one too many here");
+    // A lost line would be opened anew three times by then, and the word would come and go.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut changes = 0;
+    while let Ok(event) = told.try_recv() {
+        changes += u32::from(event == ClientEvent::GameNowChanged { game });
+    }
+    assert_eq!((changes, bob.game_waits_for_room(game)), (1, true));
+    assert_eq!(his.heard(), [""; 0]);
+    bob.stop_game(game);
+    becomes(&bob, game, GameNow::Closed).await;
+    assert!(!bob.game_waits_for_room(game));
 }
