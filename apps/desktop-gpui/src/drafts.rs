@@ -136,6 +136,36 @@ impl Shell {
         self.drafts.put(timeline, draft);
     }
 
+    /// Put `text` in the message box showing `timeline`, as its draft, if nothing at all is
+    /// in it and you may write there. Returns which box has it now.
+    pub(crate) fn put_in_empty_box(
+        &mut self,
+        timeline: Timeline,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<ComposeTarget> {
+        let target = self.composer_showing(timeline)?;
+        let composer = self.composer(target)?;
+        let model = composer.model();
+        let empty = composer.is_blank(cx)
+            && model.chip().is_none()
+            && model.form().is_none()
+            && model.attachments().is_empty()
+            && self.draft_gif(target).is_none()
+            && !self.has_voice_message(timeline)
+            && !self.is_sending(target);
+        if !empty || !self.may_write_here() {
+            return None;
+        }
+        // As one that's back: it isn't you typing.
+        self.restore_draft(target, text.to_owned(), cx);
+        if self.composer(target)?.input.read(cx).text() != text {
+            return None;
+        }
+        self.drafts.put(timeline, text.to_owned());
+        Some(target)
+    }
+
     /// `target`'s composer changed to `text`: keep it as the draft of what it writes in.
     /// Returns false if this change only put a restored draft in place (so it isn't
     /// typing).
@@ -244,6 +274,7 @@ impl Shell {
     /// Save what's typed in the composers now, without waiting for a pause in typing
     /// (before a restart).
     pub(crate) fn keep_drafts_now(&mut self, cx: &mut Context<Self>) {
+        self.keep_lost_edits(cx);
         if let Some(timeline) = self.timeline_of(ComposeTarget::Channel) {
             self.composer.draft_save = None;
             let typed = self.composer.draft_text(cx);
