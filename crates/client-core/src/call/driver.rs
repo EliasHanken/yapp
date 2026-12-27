@@ -83,6 +83,8 @@ fn start_timeout(target: ShareTarget) -> Duration {
 /// A call that is up, and what it was last told.
 struct Live {
     room: ChannelId,
+    /// Which stay there it's for ([`crate::voice::Voices::stay`]): the next gets a call of its own.
+    stay: u64,
     call: Box<dyn Call>,
     events: mpsc::UnboundedReceiver<CallEvent>,
     controls: CallControls,
@@ -189,7 +191,7 @@ pub(crate) async fn run(
         sh,
         engine,
         live: None,
-        wanted: None,
+        wanted: (None, 0),
         retry: Retry::default(),
         commands,
         announcer: Announcer::default(),
@@ -224,8 +226,8 @@ struct Driver {
     engine: Arc<dyn CallEngine>,
     wake: broadcast::Receiver<ClientEvent>,
     live: Option<Live>,
-    /// The room last wanted; a new one starts the attempts afresh.
-    wanted: Option<ChannelId>,
+    /// The room last wanted, and in which stay; a new one starts the attempts afresh.
+    wanted: (Option<ChannelId>, u64),
     retry: Retry,
     /// Start and stop sharing, and watching changes, from the app.
     commands: mpsc::UnboundedReceiver<CallCommand>,
@@ -272,7 +274,7 @@ impl Driver {
             self.follow_camera_preview();
             self.announce_camera();
             self.follow_direct();
-            crate::soundboard::follow(&self.sh, self.wanted);
+            crate::soundboard::follow(&self.sh, self.wanted.0);
         }
         next
     }
@@ -283,14 +285,14 @@ impl Driver {
             if sh.calls_end.is_cancelled() {
                 return Next::Stop;
             }
-            let want = sh.voice.here();
-            if want != self.wanted {
-                self.wanted = want;
+            let (want, stay) = sh.voice.here_now();
+            if (want, stay) != self.wanted {
+                self.wanted = (want, stay);
                 self.retry.reset();
                 // Before connecting, which may take a while.
                 crate::soundboard::follow(sh, want);
             }
-            if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
+            if self.live.as_ref().is_some_and(|l| l.stay != stay) {
                 self.direct.call_over();
                 self.only_sound.call_over(sh, ShareStop::Left);
                 hang_up(sh, self.live.take(), ShareStop::Left).await;
@@ -338,8 +340,8 @@ impl Driver {
                     // up, below.
                     let attempt = tokio::select! {
                         _ = sh.calls_end.cancelled() => return Next::Stop,
-                        () = seat_leaves(&mut self.wake, sh, room) => continue,
-                        attempt = connect(sh, self.engine.as_ref(), room, shut) => attempt,
+                        () = stay_ends(&mut self.wake, sh, stay) => continue,
+                        attempt = connect(sh, self.engine.as_ref(), (room, stay), shut) => attempt,
                     };
                     match attempt {
                         Ok(live) => {
@@ -423,7 +425,8 @@ impl Driver {
                 () = sleep_until(self.camera_announcer.wake_at()) => return Next::Continue,
                 refused = self.telling.answered() => {
                     if let Some(user) = refused {
-                        self.sh.calls.update_watching(|watching| watching.remove(&user));
+                        let stay = self.telling.stay();
+                        self.sh.calls.update_watching(stay, |watching| watching.remove(&user));
                     }
                     return Next::Continue;
                 },
@@ -840,11 +843,11 @@ impl Driver {
         let sh = &self.sh;
         company::forget_the_past(sh);
         let known = sh.voice.seats_known();
-        let here = sh.voice.here();
+        let (here, stay) = sh.voice.here_now();
         let room = here.map(|room| sh.voice.in_channel(room));
         let room = room.as_deref().unwrap_or(&[]);
         let coming_back = sh.voice.others_coming_back(std::time::Instant::now());
-        let watchable = sh.calls.update_watching(|watching| {
+        let watchable = sh.calls.update_watching(stay, |watching| {
             if known {
                 let blocked = |user| sh.blocks.contains(user);
                 *watching =
@@ -853,9 +856,10 @@ impl Driver {
             watching.clone()
         });
         if known || here.is_none() {
-            self.telling.follow(sh, here, room, &watchable);
+            self.telling.follow(sh, (here, stay), room, &watchable);
         }
-        let Some(live) = self.live.as_mut() else {
+        // One of an earlier stay is hung up next.
+        let Some(live) = self.live.as_mut().filter(|live| live.stay == stay) else {
             return;
         };
         let gone: Vec<UserId> = live
@@ -910,21 +914,21 @@ impl Driver {
     /// same one, and the server hears first that you do ([`listening`]).
     fn follow_listening(&mut self) {
         let sh = &self.sh;
-        let here = sh.voice.here();
+        let (here, stay) = sh.voice.here_now();
         let sounds = company::sounds(sh);
         if let Some(to) = sh.calls.listening() {
             let there = (sounds.as_ref()).map(|all| all.iter().any(|sound| to.is(sound)));
             let coming_back = sh.voice.others_coming_back(std::time::Instant::now());
             let ended = there == Some(false) && !coming_back;
-            if here.is_none() || ended || sh.blocks.contains(to.user) {
+            if to.stay != stay || ended || sh.blocks.contains(to.user) {
                 super::listening::over(sh, to);
             }
         }
         let want = sh.calls.listening();
         if sh.voice.seats_known() || here.is_none() {
-            self.telling_listening.follow(sh, here, want);
+            self.telling_listening.follow(sh, (here, stay), want);
         }
-        let Some(live) = self.live.as_mut() else {
+        let Some(live) = self.live.as_mut().filter(|live| live.stay == stay) else {
             return;
         };
         let before = live.listening;
@@ -1080,7 +1084,7 @@ fn close_share(
 async fn connect(
     sh: &Shared,
     engine: &dyn CallEngine,
-    room: ChannelId,
+    (room, stay): (ChannelId, u64),
     shut: bool,
 ) -> Result<Live, NoCall> {
     if sh.voice.joining() == Some(room) {
@@ -1137,6 +1141,7 @@ async fn connect(
             switch_failed(sh, DeviceKind::Output, output.err().map(|e| e.to_string()));
             Ok(Live {
                 room,
+                stay,
                 call,
                 events: receiver,
                 controls,
@@ -1266,13 +1271,13 @@ async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     }
 }
 
-/// Returns once the seat is no longer in `room` on this device.
-async fn seat_leaves(wake: &mut broadcast::Receiver<ClientEvent>, sh: &Shared, room: ChannelId) {
+/// Returns once this device's seat isn't that of `stay` any more.
+async fn stay_ends(wake: &mut broadcast::Receiver<ClientEvent>, sh: &Shared, stay: u64) {
     loop {
         match wake.recv().await {
             Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
             | Err(broadcast::error::RecvError::Lagged(_)) => {
-                if sh.voice.here() != Some(room) {
+                if sh.voice.stay() != stay {
                     return;
                 }
             }

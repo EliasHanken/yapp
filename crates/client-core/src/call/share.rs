@@ -413,8 +413,9 @@ pub(crate) fn still_watchable(
 /// [`ClientEvent::BlocksChanged`](crate::client::ClientEvent::BlocksChanged), so that an app
 /// drawing itself again sees them closed; a call that is up looks again then too.
 pub(crate) fn blocks_changed(sh: &Shared) {
-    sh.calls
-        .update_watching(|watching| watching.retain(|user, _| !sh.blocks.contains(*user)));
+    sh.calls.update_watching(sh.voice.stay(), |watching| {
+        watching.retain(|user, _| !sh.blocks.contains(*user))
+    });
 }
 
 #[cfg(test)]

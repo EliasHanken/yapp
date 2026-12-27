@@ -13,7 +13,7 @@ use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ClientMessageId, MessageBody};
 
-const T: Duration = Duration::from_secs(15);
+const T: Duration = support::PATIENCE;
 
 fn bodies(c: &ClientHandle, ch: ChannelId) -> Vec<(i64, String)> {
     let v = c.open_channel(ch).unwrap();
@@ -518,7 +518,7 @@ async fn a_link_that_goes_silent_is_noticed_and_reconnected(pool: PgPool) {
     // The server still hears alice, but nothing it says reaches her.
     proxy.set_blackhole_downstream(true);
     assert!(
-        eventually(Duration::from_secs(10), || async {
+        eventually(support::PATIENCE, || async {
             matches!(alice.connection(), ConnectionState::Offline { .. })
         })
         .await,

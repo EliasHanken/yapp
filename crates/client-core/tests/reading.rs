@@ -15,7 +15,7 @@ use url::Url;
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, Seq};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// Unread count of `ch` in `c`'s sidebar; `None` until the channel is known.
 fn unread(c: &ClientHandle, ch: ChannelId) -> Option<u32> {

@@ -159,6 +159,10 @@ pub fn http() -> reqwest::Client {
         .unwrap()
 }
 
+/// How long to wait for what is to happen, however slow the machine: a runner has stood still
+/// for 9 s. Nothing may take this long, and only a failing test does.
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
 /// How long a client may take to be back after the test server was down: past the
 /// client's reconnect cap (30 s), since each attempt that failed meanwhile doubled its
 /// wait (#33). Only a failing test waits this long.

@@ -35,6 +35,10 @@ deny = [
 
 [advisories]
 yanked = "warn"
+# One advisory at a time, each with its reason and the issue that ends it.
+ignore = [
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5, Linux only: a program on the same computer can cut the app off from D-Bus. Corrected in 6.9 alone, which GPUI's and secret-service's crates don't take yet (#834)" },
+]
 
 [sources]
 unknown-registry = "deny"

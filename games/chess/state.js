@@ -1,0 +1,372 @@
+// What the page knows of the game, and what may be done with it now. It draws nothing and
+// decides nothing: how the board stands is what the bot said last.
+"use strict";
+
+/** Nothing heard for so long: ask whether the bot is there. */
+const ASK_AFTER = 3_000;
+/** No answer to that: it isn't. */
+const SILENT_AFTER = 3_000;
+/** A move without an answer for so long may be lost. */
+const LOST_AFTER = 3_000;
+/** The bot away for so long: nobody has to go on. */
+const LONG_AWAY = 10 * 60_000;
+
+const other = (side) => (side === "w" ? "b" : "w");
+const at = (side) => (side === "w" ? 0 : 1);
+
+/** "rnbqkbnr/pppppppp/8/…" as 64 letters, a8 first, "." for nothing. */
+const squares = (board) =>
+  [...board.replaceAll("/", "").replace(/\d/g, (n) => ".".repeat(Number(n)))];
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+/** "a8" is 0, "h1" is 63. */
+const place = (name) => (8 - Number(name[1])) * 8 + "abcdefgh".indexOf(name[0]);
+const nameOf = (n) => "abcdefgh"[n % 8] + (8 - (n >> 3));
+
+class State {
+  /** `say(m)` reaches the bot. `now()` is in milliseconds, and never goes back. */
+  constructor(say, now) {
+    Object.assign(this, { say, now });
+    /** "coming", "waiting", "full", "busy", "over" or "game". */
+    this.where = "coming";
+    this.game = null;
+    this.moves = [];
+    /** A move on its way: {from, to, becomes}, or one that was typed. */
+    this.sent = null;
+    /** When it was sent, or asked about last. */
+    this.sentAt = 0;
+    /** What the bot says instead of the game whose end is still read. */
+    this.then = null;
+    /** Sentences for whoever listens, of the last word heard. */
+    this.news = [];
+    /** One sentence for the player, until something else happens. */
+    this.note = "";
+    this.typed = "";
+    /** A pawn gets to the other end: {from, to}, or {typed}. */
+    this.becomes = null;
+    /** Give up? */
+    this.asksToGiveUp = false;
+    /** "Wait" was pressed: the other is still gone, and that's fine. */
+    this.waits = false;
+    /** At a table, as YAPP says. */
+    this.there = false;
+    this.heardAt = this.now();
+    this.askedAt = null;
+    this.silentSince = null;
+    this.callsOff = false;
+  }
+
+  /** Who's at the table changed. */
+  here(me) {
+    const was = this.there;
+    this.there = Boolean(me);
+    if (this.there && !was) this.afresh();
+    if (!this.there) this.sent = null;
+  }
+
+  /** Ask for everything, as a page that has nothing. */
+  afresh() {
+    this.sent = null;
+    this.heardAt = this.now();
+    this.askedAt = this.now();
+    this.say("hi");
+  }
+
+  /** A word of the bot's. What was said about: "move", "end", or nothing. */
+  hear(m) {
+    const wasSilent = this.silentSince !== null;
+    this.heardAt = this.now();
+    this.askedAt = null;
+    this.silentSince = null;
+    this.news = [];
+    if (wasSilent) this.say("hi");
+    if (m === "there") return "";
+    if (m?.no) return this.refused(m.no);
+    if (m?.game) return this.stands(m.game);
+    if (["waiting", "full", "busy", "over"].includes(m)) {
+      // How it ended stays to be read, until the player has seen it.
+      if (this.game?.end && !this.seen) this.then = m;
+      else this.leaves(m);
+    }
+    return "";
+  }
+
+  /** No game any more, but `where`. */
+  leaves(where) {
+    Object.assign(this, { where, game: null, moves: [], sent: null, then: null });
+  }
+
+  stands(game) {
+    const before = this.game;
+    if (game.moves) this.moves = game.moves;
+    else if (game.ply === this.moves.length + 1) this.moves = [...this.moves, game.said];
+    else if (game.ply !== this.moves.length) return void this.afresh() ?? "";
+    this.game = game;
+    this.gameAt = this.now();
+    this.where = "game";
+    this.seen = false;
+    this.then = null;
+    this.news = this.changes(before, game);
+    const moved = !before || before.ply !== game.ply || before.board !== game.board;
+    if (moved) {
+      Object.assign(this, { sent: null, note: "", becomes: null });
+    }
+    // The whole game, and the move isn't in it: it was lost. If it's only late, the bot takes
+    // no second one for the same board.
+    if (game.moves) this.sent = null;
+    if (!game.gone) this.waits = false;
+    if (game.over) Object.assign(this, { sent: null, asksToGiveUp: false, becomes: null, typed: "" });
+    if (this.callsOff) {
+      this.callsOff = false;
+      if (game.may_call_off) this.say("call_off");
+    }
+    if (game.end && !before?.end) return "end";
+    return moved && before && game.ply === before.ply + 1 ? "move" : "";
+  }
+
+  /** What others see at a glance: an offer, and whether the other is there. */
+  changes(before, game) {
+    if (game.over) return [];
+    const theirs = other(game.you);
+    const name = game.names[at(theirs)];
+    const news = [];
+    if (game.offer === theirs && before?.offer !== theirs) news.push(`${name} offers a draw.`);
+    if (game.awaited && !before?.awaited) news.push(`${name} isn't back yet.`);
+    if (game.gone && !before?.gone) news.push(`${name} lost the connection.`);
+    const here = !game.gone && !game.awaited;
+    if (here && (before?.gone || before?.awaited)) news.push(`${name} is back.`);
+    if (game.claim && !before?.claim) {
+      news.push(`You may ${game.claim === "win" ? "claim the win" : "end it as a draw"} now.`);
+    }
+    return news;
+  }
+
+  refused({ why, which: moves }) {
+    const { sent } = this;
+    this.sent = null;
+    if (why === "becomes" && sent?.typed) this.becomes = { typed: sent.typed };
+    else if (why === "which") this.note = which(moves);
+    else this.note = NOT_DONE[why] ?? "";
+    if (this.note) this.news = [`${this.note}.`];
+    // The board has moved on, and this page doesn't know how.
+    if (why === "other_board" || why === "over") this.afresh();
+    return "";
+  }
+
+  /** Call it about every second. Whether the bot just fell silent. */
+  passes() {
+    if (!this.there || this.silentSince !== null) return false;
+    const now = this.now();
+    // The bot speaks, but not of the move: how is the game now?
+    if (this.sent && now - this.sentAt >= LOST_AFTER) {
+      this.sentAt = now;
+      this.askedAt ??= now;
+      this.say("hi");
+    }
+    if (this.askedAt !== null) {
+      if (now - this.askedAt < SILENT_AFTER) return false;
+      this.silentSince = now;
+      // The move goes back to the hand.
+      this.sent = null;
+      return true;
+    }
+    if (now - this.heardAt >= ASK_AFTER) {
+      this.askedAt = now;
+      this.say("there");
+    }
+    return false;
+  }
+
+  /** While it's silent it's asked again now and then. */
+  asksAgain() {
+    if (this.there && this.silentSince !== null) this.say("there");
+  }
+
+  get away() {
+    return !this.there || this.silentSince !== null;
+  }
+
+  get mayCallOffLater() {
+    const long = this.silentSince !== null && this.now() - this.silentSince >= LONG_AWAY;
+    return long && Boolean(this.game) && !this.game.over && !this.callsOff;
+  }
+
+  /** What `side` has left now, in milliseconds. */
+  left(side) {
+    const { game } = this;
+    const left = game.left[at(side)];
+    const goes = game.runs && game.first === null && game.turn === side;
+    return goes ? Math.max(0, left - this.gone()) : left;
+  }
+
+  /** What's left for a first move, if it's that. */
+  first() {
+    const { game } = this;
+    if (game.first === null) return null;
+    return game.runs ? Math.max(0, game.first - this.gone()) : game.first;
+  }
+
+  gone() {
+    // Silent, it may have stopped right after its last word.
+    const until = this.silentSince === null ? this.now() : this.heardAt;
+    return Math.max(0, until - this.gameAt);
+  }
+
+  get myTurn() {
+    const { game } = this;
+    return Boolean(game) && !game.over && !this.away && !this.sent && game.turn === game.you;
+  }
+
+  /** Where the piece on `from` may go. */
+  goals(from) {
+    if (!this.myTurn) return [];
+    const mine = this.game.may.filter((mv) => mv.startsWith(from));
+    return [...new Set(mine.map((mv) => mv.slice(2, 4)))];
+  }
+
+  /** The player puts the piece on `from` on `to`. Whether it goes. */
+  put(from, to) {
+    if (!this.goals(from).includes(to)) return false;
+    if (this.game.may.some((mv) => mv.startsWith(from + to) && mv.length === 5)) {
+      this.becomes = { from, to };
+      return true;
+    }
+    this.send(from + to, { from, to });
+    return true;
+  }
+
+  /** What the pawn becomes: "q", "r", "b" or "n". Nothing: it stays. */
+  choose(piece) {
+    const { becomes } = this;
+    this.becomes = null;
+    if (!becomes || !piece || !this.myTurn) return;
+    if (becomes.typed) this.send(`${becomes.typed}=${piece}`, { typed: becomes.typed });
+    else this.send(becomes.from + becomes.to + piece, { ...becomes, becomes: piece });
+  }
+
+  send(typed, sent) {
+    this.sent = sent;
+    this.sentAt = this.now();
+    this.note = "";
+    this.say({ move: { typed, ply: this.game.ply } });
+  }
+
+  /** A letter of a move somebody types. */
+  type(letter) {
+    if (this.typed.length < 8 && this.game && !this.game.over) this.typed += letter;
+    this.note = "";
+  }
+
+  takeBackLetter() {
+    this.typed = this.typed.slice(0, -1);
+  }
+
+  /** Enter after typing. */
+  playTyped() {
+    const { typed } = this;
+    this.typed = "";
+    if (!typed) return;
+    if (this.myTurn) this.send(typed, { typed });
+    else this.note = NOT_DONE.not_your_turn;
+  }
+
+  /** How the pieces stand for the player: a move on its way is on the board already. */
+  shown() {
+    const all = squares(this.game?.board ?? START);
+    if (this.sent?.from) {
+      const { from, to, becomes } = this.sent;
+      const piece = all[place(from)];
+      const white = piece === piece.toUpperCase();
+      all[place(to)] = !becomes ? piece : white ? becomes.toUpperCase() : becomes;
+      all[place(from)] = ".";
+    }
+    return all;
+  }
+
+  /**
+   * What can be done now, for the buttons and the right-click menu alike: {id, label, main}
+   * by where it stands. `them` is beside the other player, `you` beside yourself.
+   */
+  actions() {
+    const { game } = this;
+    const none = { them: [], you: [], foot: [] };
+    if (!game) {
+      const may = this.where === "over" && !this.away;
+      return may ? { ...none, foot: [{ id: "again", label: "Play", main: true }] } : none;
+    }
+    if (this.away) {
+      return this.mayCallOffLater ? { ...none, you: [{ id: "later", label: "Call it off" }] } : none;
+    }
+    if (game.over) {
+      return game.end ? { ...none, foot: [{ id: "again", label: "Play again", main: true }] } : none;
+    }
+    if (this.asksToGiveUp) {
+      const foot = [
+        { id: "go_on", label: "Go on", main: true },
+        { id: "give_up", label: "Give up" },
+      ];
+      return { ...none, foot };
+    }
+    const them = [];
+    const theirs = game.offer === other(game.you);
+    if (theirs) them.push({ id: "refuse", label: "No thanks" }, { id: "accept", label: "Agree" });
+    else if (game.claim && !this.waits) {
+      const label = game.claim === "win" ? "Claim the win" : "End it as a draw";
+      them.push({ id: "wait", label: "Wait" }, { id: "claim", label, main: true });
+    }
+    const you = game.may_call_off ? [{ id: "call_off", label: "Call it off" }] : [];
+    const foot = [
+      { id: "offer", label: "Offer a draw", off: !game.may_offer || theirs },
+      { id: "ask", label: "Give up" },
+    ];
+    return { them, you, foot };
+  }
+
+  /** One of [`actions`] was pressed. */
+  act(id) {
+    const all = Object.values(this.actions()).flat();
+    if (!all.some((action) => action.id === id && !action.off)) return;
+    this.note = "";
+    if (id === "ask") this.asksToGiveUp = true;
+    else if (id === "go_on") this.asksToGiveUp = false;
+    else if (id === "wait") this.waits = true;
+    else if (id === "later") this.callsOff = true;
+    else {
+      if (id === "again") this.seen = true;
+      this.asksToGiveUp = false;
+      this.say(id);
+      if (id === "again" && this.then) this.leaves(this.then);
+    }
+  }
+
+  /** The words beside a player: {text, mark}, where `mark` picks how it looks. */
+  beside(side) {
+    const { game } = this;
+    if (!game) return null;
+    const mine = side === game.you;
+    if (mine && this.away) {
+      if (!this.there) return { text: "Trying to reach YAPP…", mark: "warn" };
+      const text = this.callsOff
+        ? "It's called off as soon as Chess is back"
+        : "Chess isn't answering. The clocks stand still";
+      return { text, mark: "warn" };
+    }
+    if (game.end) {
+      if (mine) return { text: ending(game.end, game.names), mark: "end" };
+      return game.next ? { text: `${game.next} wants to play`, mark: "" } : null;
+    }
+    if (mine && this.typed) return { text: this.typed, mark: "typed" };
+    if (mine && this.note) return { text: this.note, mark: "warn" };
+    if (!mine && game.offer === side) return { text: "Offers a draw", mark: "" };
+    if (!mine && game.awaited) return { text: "Not back yet", mark: "warn" };
+    if (!mine && game.gone) return { text: "Lost the connection", mark: "warn" };
+    if (game.check && game.turn === side) return { text: "Check", mark: "check" };
+    if (game.over) return null;
+    const first = this.first();
+    if (first !== null && game.turn === side && game.runs) {
+      return { text: `First move within ${clock(first)}`, mark: "" };
+    }
+    if (game.waits && game.turn === side) return { text: "The clocks wait", mark: "" };
+    if (mine && game.offer === side) return { text: "You offered a draw", mark: "" };
+    return null;
+  }
+}
