@@ -40,6 +40,10 @@ impl Shared {
                     .remember_profile(profile, self.user.id, asked)
                     .await,
             );
+            // Blocked while it was being kept.
+            if self.blocks.contains(profile.user.id) {
+                self.forget_people([profile.user.id]);
+            }
         }
     }
 
@@ -112,6 +116,9 @@ impl ClientHandle {
         }
         if self.shared.remembers() && !self.is_blocked(user) {
             or_later(self.shared.cache.remember_in_common(user, &shared).await);
+            if self.is_blocked(user) {
+                self.shared.forget_people([user]);
+            }
         }
         Ok(shared)
     }

@@ -735,4 +735,17 @@ mod tests {
         assert_eq!(people.iter().filter(|id| kept(id)).count(), 500);
         assert!(!kept(&people[4]) && kept(&people[5]));
     }
+
+    #[tokio::test]
+    async fn an_answer_about_a_workspace_you_left_isnt_kept() {
+        let here = Here::new().await;
+        let (ida, left) = (person("Ida"), WorkspaceId::new());
+        here.saw(&ida).await;
+        let members = [a_member(&ida, &[])];
+        here.cache.remember_everyone(left, &members).await.unwrap();
+        (here.cache.remember_members(left, &[ida.id], &members).await).unwrap();
+        here.cache.remember_roles(left, &[a_role()]).await.unwrap();
+        assert_eq!(here.cache.remembered_people(left).unwrap(), None);
+        assert_eq!(here.cache.remembered_member(left, ida.id).unwrap(), None);
+    }
 }

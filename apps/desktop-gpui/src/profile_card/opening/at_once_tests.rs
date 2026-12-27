@@ -323,3 +323,15 @@ fn roles_seen_before_are_there_at_once_and_allow_nothing(cx: &mut TestAppContext
     show(&mut o, &ida.user);
     assert!(roles_said(&mut o).is_empty(), "also from what's remembered");
 }
+
+#[gpui::test]
+fn pressing_on_someone_asks_before_their_card_opens(cx: &mut TestAppContext) {
+    let (server, ida) = (Server::default(), ida());
+    server.has(&ida);
+    let mut o = window(cx, &server, home());
+    o.shell(|s, _, cx| s.card_ahead(&ida.user, cx));
+    o.run_jobs();
+    assert_eq!(server.asks_for(ida.user.id), 1);
+    show(&mut o, &ida.user);
+    assert!(drawn(&mut o, "banner-filled") && says(&mut o, "Paints boats."));
+}
