@@ -13,24 +13,39 @@
 //! player as much as any other at their table. Whoever needs less than that, such as people who
 //! walk, hardly waits, however much the others say.
 //!
+//! The game's own program may be at a table too ([`program`]).
+//!
 //! What's said is in these queues and nowhere else: never read, stored or logged.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, oneshot};
 use tokio::time::sleep_until;
 use tokio_util::sync::CancellationToken;
-use yapp_domain::{GameTableId, UserId};
-use yapp_protocol::game_tables::{TableHere, TablePersonDto};
-use yapp_web_game::link::talk::{Allowance, Heard, Said, To, Who};
+use yapp_domain::{
+    AppId, ChannelId, GameId, GameLabel, GamePlayerId, GameTableId, ProgramTableId, UserId,
+    WorkspaceId,
+};
+use yapp_protocol::game_program::ProgramHears;
+use yapp_protocol::game_tables::{MOST_AT_A_TABLE, TableHere, TablePersonDto};
+use yapp_web_game::link::talk::{Allowance, Heard, LONGEST_HEARD_LINE, Said, To, Who};
 use yapp_web_game::waits::{TooMuch, Waits};
 
+use self::program::{AtThisTable, ForPrograms};
 use crate::hub::TableSeat;
 
+mod program;
+
+pub use program::{
+    OTHERS, OURS, PROGRAM_SAYS, PROGRAM_SENDS, PROGRAM_WAITS, Program, ProgramHere, ProgramOver,
+    Served, Whose,
+};
+
 /// How many tables may have more than one person, on the whole server. One person alone says
-/// nothing to anybody, and doesn't count.
+/// nothing to anybody, and doesn't count. As many again may have one person and a program: people
+/// who play alone never keep friends from playing together.
 pub const MOST_TABLES: usize = 20;
 /// What may wait for one person whose line is slow, in bytes.
 pub const MOST_WAITS: usize = 512 * 1024;
@@ -42,8 +57,9 @@ pub const TABLE_SENDS: usize = 2 * 1024 * 1024;
 /// that do all they can, and 34 Mbit/s of a line that calls need too. Whoever runs the server
 /// can set another number.
 pub const ALL_SEND: usize = 4 * 1024 * 1024;
-/// The least of it that works: the longest message to a full table has to fit in one second.
-pub const ALL_SEND_LEAST: usize = 256 * 1024;
+/// The least of it that works: the longest message to a full table has to fit in one second. A
+/// program's is the longest.
+pub const ALL_SEND_LEAST: usize = MOST_AT_A_TABLE * LONGEST_HEARD_LINE;
 
 /// Less than this sooner isn't worth waking anybody for.
 const A_LITTLE: Duration = Duration::from_millis(1);
@@ -55,6 +71,12 @@ pub struct Tables {
     a_table_sends: usize,
     held: Mutex<Held>,
     turns: Mutex<Turns>,
+    for_programs: ForPrograms,
+    /// Held to read by whoever learns a person's number at a program from the database until
+    /// they're at the table by it, or until the program is told to forget it. And to write while
+    /// one is taken back, until its person has got up: a program never hears a number again
+    /// after it's to forget it.
+    pub numbers: tokio::sync::RwLock<()>,
     /// Something may go sooner than whoever keeps going thought ([`Tables::keep_going`]).
     sooner: Notify,
 }
@@ -119,9 +141,84 @@ impl Turns {
 #[derive(Debug, Default)]
 struct Held {
     tables: HashMap<GameTableId, Arc<Table>>,
-    /// How many have more than one person.
-    shared: usize,
+    /// The programs that are connected.
+    programs: HashMap<Served, Arc<Program>>,
+    traffic: Traffic,
     next: u64,
+}
+
+/// What goes on at a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Company {
+    /// One person, who says nothing to anybody.
+    None,
+    /// One person, and the program.
+    Program,
+    /// More than one person.
+    People,
+}
+
+/// How many tables there's traffic at.
+#[derive(Debug, Default)]
+struct Traffic {
+    /// Where one person has the program for company.
+    alone: usize,
+    /// Those with more than one person.
+    shared: usize,
+}
+
+impl Traffic {
+    fn count(&mut self, of: Company) -> Option<&mut usize> {
+        match of {
+            Company::None => None,
+            Company::Program => Some(&mut self.alone),
+            Company::People => Some(&mut self.shared),
+        }
+    }
+
+    /// Whether a table where `was` goes on may come to have `is`, with `most` of each.
+    fn has_room(&mut self, was: Company, is: Company, most: usize) -> bool {
+        was == is || self.count(is).is_none_or(|count| *count < most)
+    }
+
+    fn changes(&mut self, was: Company, is: Company) {
+        if let Some(count) = self.count(was) {
+            *count -= 1;
+        }
+        if let Some(count) = self.count(is) {
+            *count += 1;
+        }
+    }
+}
+
+/// Which game a table is of, and where. It stays that for as long as there is the table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableOf {
+    pub channel: ChannelId,
+    pub game: GameId,
+    pub name: GameLabel,
+    /// The app whose program serves this game, if it has one.
+    pub app: Option<AppId>,
+    /// `None`: a conversation, where there are no apps.
+    pub workspace: Option<WorkspaceId>,
+}
+
+impl TableOf {
+    /// Whose program may come to it.
+    fn served_by(&self) -> Option<Served> {
+        let (app, workspace) = self.app.zip(self.workspace)?;
+        Some(Served { app, workspace })
+    }
+}
+
+/// Somebody who comes to a table.
+#[derive(Debug)]
+pub struct Comes {
+    pub seat: TableSeat,
+    pub user: UserId,
+    pub name: String,
+    /// Their number at the game's program, if they said yes to one.
+    pub player: Option<GamePlayerId>,
 }
 
 #[derive(Debug)]
@@ -131,8 +228,12 @@ struct Table {
 
 #[derive(Debug)]
 struct There {
+    /// As its program knows it.
+    id: ProgramTableId,
+    of: TableOf,
     /// In the order they came: the first one leads.
     people: Vec<Person>,
+    program: Option<AtThisTable>,
     sends: Allowance,
     /// This table's mark among all tables ([`Turns`]).
     mark: u64,
@@ -149,13 +250,32 @@ struct Person {
     id: u64,
     seat: TableSeat,
     user: UserId,
+    /// As the others' pages know them.
     name: String,
-    waits: Waits<u8>,
-    /// What they said that waits for its turn, in order.
+    player: Option<GamePlayerId>,
+    waits: Waits<Who>,
+    voice: Voice,
+    /// What the program may send them.
+    from_program: Allowance,
+    /// Since when it waits for them, on and off: their line is slower than what it says.
+    holds_up: Option<Instant>,
+    line: Arc<Line>,
+}
+
+/// What somebody at a table says: a person, or the game's program.
+#[derive(Debug, Default)]
+struct Voice {
+    /// What waits for its turn, in order.
     said: VecDeque<Waiting>,
     /// Their mark among those at their table ([`Turns`]).
     mark: u64,
-    line: Arc<Line>,
+}
+
+/// Whose voice it is: that of the person at this place among the people, or the program's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Speaker {
+    Person(usize),
+    Program,
 }
 
 /// Something said that wasn't passed on yet.
@@ -165,8 +285,22 @@ struct Waiting {
     to: To,
     is_now: bool,
     line: Arc<str>,
-    /// Let go once it was passed on, or is to reach nobody any more: that's what is waited for.
-    _done: oneshot::Sender<()>,
+    _done: Done,
+}
+
+/// Let go once something was passed on, or is to reach nobody any more: that's what is waited
+/// for.
+#[derive(Debug)]
+enum Done {
+    /// The one who said it waits.
+    Tells {
+        _tells: oneshot::Sender<()>,
+    },
+    /// There's room for more of the program's.
+    Room {
+        _room: OwnedSemaphorePermit,
+    },
+    Nobody,
 }
 
 /// What a person's connection waits for.
@@ -197,8 +331,8 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Tables {
-    /// At most `most` tables with more than one person, which send `all_send` bytes a second
-    /// together.
+    /// At most `most` tables with more than one person, and as many with one and a program. All
+    /// send `all_send` bytes a second together.
     pub fn new(most: usize, all_send: usize) -> Arc<Tables> {
         Tables::that_send(most, TABLE_SENDS, all_send)
     }
@@ -216,23 +350,37 @@ impl Tables {
                 came: 0,
                 sleeps_until: None,
             }),
+            for_programs: ForPrograms::default(),
+            numbers: tokio::sync::RwLock::default(),
             sooner: Notify::new(),
         })
     }
 
-    /// `user`, called `name`, is at `table` with their `seat` until what's returned is
-    /// dropped. Everybody there is told.
+    /// Somebody is at `table`, which is one `of` a game, until what's returned is dropped.
+    /// Everybody there is told.
     pub fn come(
         self: &Arc<Tables>,
         table: GameTableId,
-        seat: TableSeat,
-        user: UserId,
-        name: String,
+        of: TableOf,
+        who: Comes,
     ) -> Result<AtTable, TooManyGames> {
+        let Comes {
+            seat,
+            user,
+            name,
+            player,
+        } = who;
         let mut held = lock(&self.held);
         let held = &mut *held;
+        // Its game has another program than when the table was opened, or has one now: everybody
+        // comes in afresh, and is known there as the program may know them.
+        if let Some(before) = held.tables.get(&table)
+            && lock(&before.state).of != of
+        {
+            held.close(table);
+        }
         let there = held.tables.get(&table).cloned();
-        let there = there.unwrap_or_else(|| Arc::new(Table::empty(self.a_table_sends)));
+        let there = there.unwrap_or_else(|| Arc::new(Table::empty(of, self.a_table_sends)));
         let line = Arc::<Line>::default();
         let id = held.next;
         {
@@ -241,24 +389,38 @@ impl Tables {
             let out = |p: &Person| {
                 p.user == user || p.seat.number == seat.number || p.seat.over.is_cancelled()
             };
-            let was_shared = state.people.len() > 1;
-            let shared = state.people.iter().any(|p| !out(p));
-            if shared && !was_shared && held.shared >= self.most {
+            let was = state.company();
+            let others = state.people.iter().filter(|p| !out(p)).count();
+            let is = state.company_of(others + 1);
+            if !held.traffic.has_room(was, is, self.most) {
                 return Err(TooManyGames);
             }
             state.remove(out);
+            // What one of the maker's pages knows, their program can learn.
+            let name = match state.of.app {
+                Some(_) => format!("Guest {}", seat.number),
+                None => name,
+            };
             state.people.push(Person {
                 id,
                 seat: seat.clone(),
                 user,
                 name,
+                player,
                 waits: Waits::new(MOST_WAITS),
-                said: VecDeque::new(),
-                mark: 0,
+                voice: Voice::default(),
+                from_program: program::to_one_seat(),
+                holds_up: None,
                 line: line.clone(),
             });
             state.tell_who_is_here();
-            held.shared = held.shared + usize::from(shared) - usize::from(was_shared);
+            held.traffic.changes(was, is);
+            if state.program.is_none()
+                && let Some(served) = state.of.served_by()
+                && let Some(program) = held.programs.get(&served)
+            {
+                program.look_soon();
+            }
         }
         held.next += 1;
         held.tables.insert(table, there.clone());
@@ -273,20 +435,54 @@ impl Tables {
     }
 
     /// The connection `id` is gone from `table`, if it was still there.
-    fn leave(&self, table: GameTableId, id: u64) {
-        let mut held = lock(&self.held);
-        let Some(there) = held.tables.get(&table).cloned() else {
-            return;
+    fn leave(self: &Arc<Self>, table: GameTableId, id: u64) {
+        let there = {
+            let mut held = lock(&self.held);
+            let Some(there) = held.tables.get(&table).cloned() else {
+                return;
+            };
+            let mut state = lock(&there.state);
+            let was = state.company();
+            if !state.remove(|p| p.id == id) {
+                return;
+            }
+            let program = state.program.as_ref().map(|at| at.program.clone());
+            if state.people.is_empty() {
+                state.closes();
+                held.tables.remove(&table);
+            } else {
+                state.tell_who_is_here();
+            }
+            // Of those who are alone with a program there may be more than new ones may become:
+            // nobody's program goes because their friends did.
+            held.traffic.changes(was, state.company());
+            if let Some(program) = program {
+                program.somebody_left();
+            }
+            drop(state);
+            there
         };
-        let mut state = lock(&there.state);
-        let was_shared = state.people.len() > 1;
-        if !state.remove(|p| p.id == id) {
-            return;
-        }
-        state.tell_who_is_here();
-        held.shared -= usize::from(was_shared && state.people.len() < 2);
-        if state.people.is_empty() {
-            held.tables.remove(&table);
+        self.goes_on(&there);
+    }
+
+    /// Somebody at `table` has room again, or is gone: what the program said to them, and what
+    /// it said after that, may have waited only for this.
+    fn goes_on(self: &Arc<Self>, table: &Arc<Table>) {
+        let until = {
+            let turns = &mut *lock(&self.turns);
+            {
+                let there = &mut *lock(&table.state);
+                let waits = (there.program.as_ref()).is_some_and(|at| !at.voice.said.is_empty());
+                if !waits || there.place.is_some() {
+                    return;
+                }
+                there.mark = there.mark.max(turns.reached);
+                turns.put_in_order(table, there);
+            }
+            self.go(turns, Instant::now())
+        };
+        if let Some(until) = until {
+            self.look_at(until);
         }
     }
 
@@ -352,11 +548,60 @@ impl Tables {
         }
     }
 
+    /// `said` waits for its turn at `table`, in the voice that is `whose`, and whatever may go at
+    /// `now` goes. If something is left, when more may.
+    fn put(
+        &self,
+        table: &Arc<Table>,
+        mut said: Waiting,
+        now: Instant,
+        whose: impl for<'a> FnOnce(&'a mut There) -> Option<&'a mut Voice>,
+    ) -> Option<Instant> {
+        let turns = &mut *lock(&self.turns);
+        {
+            let there = &mut *lock(&table.state);
+            let reached = there.reached;
+            let voice = whose(there)?;
+            said.came = turns.came;
+            if voice.said.is_empty() {
+                voice.mark = voice.mark.max(reached);
+            }
+            match (voice.said.iter_mut()).find(|w| said.is_now && w.is_now) {
+                Some(older) => older.line = said.line,
+                None => voice.said.push_back(said),
+            }
+            turns.came += 1;
+            if there.place.is_none() {
+                there.mark = there.mark.max(turns.reached);
+            }
+            turns.put_in_order(table, there);
+        }
+        self.go(turns, now)
+    }
+
+    /// Something may go at `until`: have whoever keeps going look then, if they'd sleep for longer.
+    fn look_at(self: &Arc<Self>, until: Instant) {
+        let mut turns = lock(&self.turns);
+        match turns.sleeps_until {
+            Some(sleeps) if sleeps <= until + A_LITTLE => return,
+            Some(_) => self.sooner.notify_one(),
+            None => drop(tokio::spawn(self.clone().keep_going())),
+        }
+        // Only now that they're told, so that nobody else has to: else many a little sooner
+        // would add up, with nobody awake at any of them.
+        turns.sleeps_until = Some(until);
+    }
+
     /// How many tables somebody is connected to, and how many of them have more than one
     /// person (tests and diagnostics).
     pub fn count(&self) -> (usize, usize) {
         let held = lock(&self.held);
-        (held.tables.len(), held.shared)
+        (held.tables.len(), held.traffic.shared)
+    }
+
+    /// How many have one person and a program (tests and diagnostics).
+    pub fn count_alone(&self) -> usize {
+        lock(&self.held).traffic.alone
     }
 }
 
@@ -365,11 +610,27 @@ fn sends(bytes: usize) -> Allowance {
     Allowance::of(Duration::from_secs(1), (1e9, bytes as f64))
 }
 
+impl Held {
+    /// Everybody at `table` is out, and there's no such table any more.
+    fn close(&mut self, table: GameTableId) {
+        let Some(there) = self.tables.remove(&table) else {
+            return;
+        };
+        let mut state = lock(&there.state);
+        self.traffic.changes(state.company(), Company::None);
+        state.remove(|_| true);
+        state.closes();
+    }
+}
+
 impl Table {
-    fn empty(sends_a_second: usize) -> Table {
+    fn empty(of: TableOf, sends_a_second: usize) -> Table {
         Table {
             state: Mutex::new(There {
+                id: ProgramTableId::random(),
+                of,
                 people: Vec::new(),
+                program: None,
                 sends: sends(sends_a_second),
                 mark: 0,
                 reached: 0,
@@ -389,7 +650,7 @@ impl Person {
 
     /// Something for them. If too much waits, their connection is over, and what waited is let
     /// go now.
-    fn hear(&mut self, put: impl FnOnce(&mut Waits<u8>) -> Result<(), TooMuch>) {
+    fn hear(&mut self, put: impl FnOnce(&mut Waits<Who>) -> Result<(), TooMuch>) {
         if put(&mut self.waits).is_err() {
             self.line.too_slow.cancel();
         }
@@ -399,8 +660,7 @@ impl Person {
 
 /// Whose turn it is at a table, and with what.
 struct Next {
-    /// Where they are among the people.
-    from: usize,
+    from: Speaker,
     came: u64,
     /// What it takes to pass it on to all who hear it.
     bytes: usize,
@@ -413,35 +673,84 @@ impl There {
         all.filter(|i| self.people[*i].is_here()).collect()
     }
 
-    /// Who of those `here` hears what the one at `from` says `to` somebody.
-    fn who_hears(&self, here: &[usize], from: usize, to: To) -> impl Iterator<Item = usize> {
-        let is_here = here.contains(&from);
+    fn company(&self) -> Company {
+        self.company_of(self.people.len())
+    }
+
+    /// What goes on here with so many `people`.
+    fn company_of(&self, people: usize) -> Company {
+        match people {
+            0 => Company::None,
+            1 if self.program.is_some() => Company::Program,
+            1 => Company::None,
+            _ => Company::People,
+        }
+    }
+
+    fn voice(&mut self, of: Speaker) -> Option<&mut Voice> {
+        match of {
+            Speaker::Person(i) => self.people.get_mut(i).map(|p| &mut p.voice),
+            Speaker::Program => self.program.as_mut().map(|at| &mut at.voice),
+        }
+    }
+
+    /// Whether `from` still is to be heard, with those `here`.
+    fn is_heard(&self, here: &[usize], from: Speaker) -> bool {
+        match from {
+            Speaker::Person(i) => here.contains(&i),
+            Speaker::Program => self.program_is_here(),
+        }
+    }
+
+    fn program_is_here(&self) -> bool {
+        self.program.as_ref().is_some_and(|at| at.program.is_here())
+    }
+
+    /// Who of those `here` hears what `from` says `to` somebody.
+    fn who_hears(&self, here: &[usize], from: Speaker, to: To) -> impl Iterator<Item = usize> {
+        let is_heard = self.is_heard(here, from);
         let lead = here.first().copied();
         here.iter().copied().filter(move |i| {
-            is_here
+            is_heard
                 && match to {
-                    To::All => *i != from,
+                    To::All => Speaker::Person(*i) != from,
                     To::Lead => Some(*i) == lead,
                     To::Seat(seat) => self.people[*i].seat.number == seat,
-                    // None sits at a table yet.
                     To::Program => false,
                 }
         })
     }
 
+    /// Whether the program hears it.
+    fn program_hears(&self, here: &[usize], from: Speaker, to: To) -> bool {
+        to == To::Program && self.program_is_here() && self.is_heard(here, from)
+    }
+
     /// Whose turn it is. What nobody is to hear is let go.
     fn next(&mut self) -> Option<Next> {
         let here = self.here();
+        let program = self.program.is_some().then_some(Speaker::Program);
+        let people = (0..self.people.len()).map(Speaker::Person);
         let mut first: Option<(u64, Next)> = None;
-        for from in 0..self.people.len() {
-            while let Some(said) = self.people[from].said.front() {
-                let bytes = self.who_hears(&here, from, said.to).count() * said.line.len();
-                let came = said.came;
+        for from in people.chain(program) {
+            loop {
+                let voice = self.voice(from);
+                let said = voice.and_then(|voice| Some((voice.said.front()?, voice.mark)));
+                let Some((said, mark)) = said else {
+                    break;
+                };
+                let (to, came, length) = (said.to, said.came, said.line.len());
+                if from == Speaker::Program && !self.have_room(&here, to, length) {
+                    break;
+                }
+                let hear = self.who_hears(&here, from, to).count();
+                let hear = hear + usize::from(self.program_hears(&here, from, to));
+                let bytes = hear * length;
                 if bytes == 0 {
-                    self.people[from].said.pop_front();
+                    self.voice(from).map(|voice| voice.said.pop_front());
                     continue;
                 }
-                let mark = self.people[from].mark + bytes as u64;
+                let mark = mark + bytes as u64;
                 let lowest = first.as_ref();
                 if lowest.is_none_or(|(lowest, next)| (mark, came) < (*lowest, next.came)) {
                     first = Some((mark, Next { from, came, bytes }));
@@ -454,19 +763,31 @@ impl There {
 
     /// Put it in the queue of everybody who is to hear it.
     fn pass_on(&mut self, next: &Next, now: Instant) {
-        let Some(said) = self.people[next.from].said.pop_front() else {
+        let Some(voice) = self.voice(next.from) else {
             return;
         };
+        let Some(said) = voice.said.pop_front() else {
+            return;
+        };
+        let mark = voice.mark;
+        voice.mark += next.bytes as u64;
+        self.reached = mark.max(self.reached);
         self.sends.take(next.bytes, now);
-        let who: Vec<_> = self.who_hears(&self.here(), next.from, said.to).collect();
-        let person = &mut self.people[next.from];
-        self.reached = person.mark.max(self.reached);
-        person.mark += next.bytes as u64;
-        let number = person.seat.number;
+        let here = self.here();
+        if self.program_hears(&here, next.from, said.to)
+            && let Some(at) = &self.program
+        {
+            return at.program.hears_later(said.line);
+        }
+        let from = match next.from {
+            Speaker::Person(i) => Who::Seat(self.people[i].seat.number),
+            Speaker::Program => Who::Program,
+        };
+        let who: Vec<_> = self.who_hears(&here, next.from, said.to).collect();
         for i in who {
             let line = said.line.clone();
             self.people[i].hear(|waits| match said.is_now {
-                true => waits.now(number, line),
+                true => waits.now(from, line),
                 false => waits.say(line),
             });
         }
@@ -479,13 +800,18 @@ impl There {
         for person in &gone {
             person.line.replaced.cancel();
             for other in &mut self.people {
-                other.waits.forget(&person.seat.number);
+                other.waits.forget(&Who::Seat(person.seat.number));
             }
         }
         !gone.is_empty()
     }
 
     fn tell_who_is_here(&mut self) {
+        self.tell_people();
+        self.tell_program();
+    }
+
+    fn tell_people(&mut self) {
         let Some(lead) = self.people.first().map(|p| p.seat.number) else {
             return;
         };
@@ -498,6 +824,7 @@ impl There {
             me: 0,
             lead,
             people: people.collect(),
+            program: self.program_is_here(),
         };
         for person in &mut self.people {
             here.me = person.seat.number;
@@ -524,63 +851,46 @@ impl AtTable {
     pub async fn pass(&self, said: Said) {
         let is_now = matches!(said, Said::Now { .. });
         let (done, passed) = oneshot::channel();
-        if let Some(until) = self.put(&said, done, Instant::now()) {
-            let mut turns = lock(&self.tables.turns);
-            match turns.sleeps_until {
-                Some(sleeps) if sleeps <= until + A_LITTLE => {}
-                Some(_) => self.tables.sooner.notify_one(),
-                None => drop(tokio::spawn(self.tables.clone().keep_going())),
-            }
-            // Nobody else has to say so again.
-            let sleeps = turns.sleeps_until;
-            turns.sleeps_until = Some(sleeps.map_or(until, |sleeps| sleeps.min(until)));
+        if let Some(until) = self.put(said, done, Instant::now()) {
+            self.tables.look_at(until);
         }
         if !is_now {
             let _ = passed.await;
         }
     }
 
-    /// Whether anybody else is at the table.
+    /// Whether anybody else is at the table, the program too.
     pub fn has_company(&self) -> bool {
-        lock(&self.there.state).people.len() > 1
+        lock(&self.there.state).company() != Company::None
     }
 
     /// `said` waits for its turn, and whatever may go at `now` goes. If something is left, when
     /// more may.
-    fn put(&self, said: &Said, done: oneshot::Sender<()>, now: Instant) -> Option<Instant> {
-        let from = Who::Seat(self.seat.number);
-        let (to, is_now, heard) = match said {
-            Said::Say { to, m } => (*to, false, Heard::Say { from, m: m.clone() }),
-            Said::Now { m } => (To::All, true, Heard::Now { from, m: m.clone() }),
-            _ => return None,
+    fn put(&self, said: Said, done: oneshot::Sender<()>, now: Instant) -> Option<Instant> {
+        let seat = self.seat.number;
+        let from = Who::Seat(seat);
+        let (to, is_now, line) = match said {
+            Said::Say { to: To::Program, m } => {
+                let table = lock(&self.there.state).id;
+                let from = seat;
+                let line = program::line(&ProgramHears::Say { table, from, m });
+                (To::Program, false, line)
+            }
+            Said::Say { to, m } => (to, false, Heard::Say { from, m }.to_line().into()),
+            Said::Now { m } => (To::All, true, Heard::Now { from, m }.to_line().into()),
+            Said::Afresh | Said::Listens => return None,
         };
-        let mut waiting = Waiting {
+        let said = Waiting {
             came: 0,
             to,
             is_now,
-            line: heard.to_line().into(),
-            _done: done,
+            line,
+            _done: Done::Tells { _tells: done },
         };
-        let turns = &mut *lock(&self.tables.turns);
-        {
-            let there = &mut *lock(&self.there.state);
-            let reached = there.reached;
-            let me = there.people.iter_mut().find(|p| p.id == self.id)?;
-            waiting.came = turns.came;
-            if me.said.is_empty() {
-                me.mark = me.mark.max(reached);
-            }
-            match me.said.iter_mut().find(|w| is_now && w.is_now) {
-                Some(older) => older.line = waiting.line,
-                None => me.said.push_back(waiting),
-            }
-            turns.came += 1;
-            if there.place.is_none() {
-                there.mark = there.mark.max(turns.reached);
-            }
-            turns.put_in_order(&self.there, there);
-        }
-        self.tables.go(turns, now)
+        self.tables.put(&self.there, said, now, |there| {
+            let mut people = there.people.iter_mut();
+            people.find(|p| p.id == self.id).map(|me| &mut me.voice)
+        })
     }
 
     /// Something waits for them, or did a moment ago.
@@ -593,8 +903,18 @@ impl AtTable {
     pub fn take(&self, most: usize) -> Vec<Arc<str>> {
         let mut there = lock(&self.there.state);
         let me = there.people.iter_mut().find(|p| p.id == self.id);
-        let me = me.filter(|me| me.is_here());
-        me.map(|me| me.waits.take(most)).unwrap_or_default()
+        let Some(me) = me.filter(|me| me.is_here()) else {
+            return Vec::new();
+        };
+        let taken = me.waits.take(most);
+        if me.holds_up.is_some() {
+            if me.waits.is_empty() {
+                me.holds_up = None;
+            }
+            drop(there);
+            self.tables.goes_on(&self.there);
+        }
+        taken
     }
 
     /// Returns once they aren't to be here any more.
@@ -624,14 +944,17 @@ mod tests {
 
     use super::*;
 
+    /// What all tables may send in a second, in tests of a small limit.
+    const LEAST: usize = 256 * 1024;
+
     thread_local! {
         /// How often anybody was looked at, to see whether they're here.
         pub(super) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// Somebody at a table, their seat, and what they've heard.
-    struct Player {
-        at: AtTable,
+    pub(super) struct Player {
+        pub(super) at: AtTable,
         seat: CancellationToken,
         user: UserId,
     }
@@ -639,16 +962,46 @@ mod tests {
     fn seat(number: u8) -> TableSeat {
         TableSeat {
             number,
+            channel: ChannelId::new(),
+            game: GameId::new(),
+            since: time::OffsetDateTime::now_utc(),
             over: CancellationToken::new(),
         }
     }
 
-    fn comes(tables: &Arc<Tables>, table: GameTableId, number: u8) -> Player {
-        let (seat, user) = (seat(number), UserId::new());
-        let over = seat.over.clone();
-        let at = tables
-            .come(table, seat, user, format!("P{number}"))
-            .unwrap();
+    /// A game that no program serves.
+    pub(super) fn pong() -> TableOf {
+        static PONG: std::sync::LazyLock<TableOf> = std::sync::LazyLock::new(|| TableOf {
+            channel: ChannelId::new(),
+            game: GameId::new(),
+            name: GameLabel::parse("Pong").unwrap(),
+            app: None,
+            workspace: None,
+        });
+        PONG.clone()
+    }
+
+    pub(super) fn who(number: u8, user: UserId) -> Comes {
+        Comes {
+            seat: seat(number),
+            user,
+            name: format!("P{number}"),
+            player: None,
+        }
+    }
+
+    pub(super) fn comes(tables: &Arc<Tables>, table: GameTableId, number: u8) -> Player {
+        comes_to(tables, table, pong(), who(number, UserId::new()))
+    }
+
+    pub(super) fn comes_to(
+        tables: &Arc<Tables>,
+        table: GameTableId,
+        of: TableOf,
+        who: Comes,
+    ) -> Player {
+        let (over, user) = (who.seat.over.clone(), who.user);
+        let at = tables.come(table, of, who).unwrap();
         Player {
             at,
             seat: over,
@@ -659,12 +1012,12 @@ mod tests {
     impl Player {
         /// They say it at `now`. If it may not go then, nobody hears it, and it's how long to
         /// wait.
-        fn tries(&self, said: &Said, now: Instant) -> Result<(), Duration> {
-            let wait = self.at.put(said, oneshot::channel().0, now);
+        pub(super) fn tries(&self, said: &Said, now: Instant) -> Result<(), Duration> {
+            let wait = self.at.put(said.clone(), oneshot::channel().0, now);
             let mut there = lock(&self.at.there.state);
             let me = there.people.iter_mut().find(|p| p.id == self.at.id);
             // Somebody whose connection was replaced is there no more.
-            me.into_iter().for_each(|me| me.said.clear());
+            me.into_iter().for_each(|me| me.voice.said.clear());
             wait.map_or(Ok(()), |until| Err(until - now))
         }
 
@@ -729,7 +1082,7 @@ mod tests {
         assert_eq!(a.hears(), [say(1, "3")]);
         a.says(To::Seat(3), "4");
         assert_eq!(c.hears(), [say(1, "4")]);
-        // Nobody's seat, and no program yet.
+        // Nobody's seat, and no program.
         a.says(To::Seat(9), "5");
         a.says(To::Program, "6");
         for player in [&a, &b, &c] {
@@ -749,6 +1102,21 @@ mod tests {
         assert_eq!(c.hears(), heard);
         assert_eq!(b.hears(), [say(1, "\"door\""), now(1, "[3]")]);
         assert_eq!(a.hears(), [now(2, "[7]")]);
+    }
+
+    #[test]
+    fn many_a_little_sooner_are_worth_waking_for() {
+        let tables = Tables::new(MOST_TABLES, ALL_SEND);
+        let sleeps = Instant::now() + Duration::from_secs(1);
+        lock(&tables.turns).sleeps_until = Some(sleeps);
+        tables.look_at(sleeps - A_LITTLE / 2);
+        assert!(tables.sooner.notified().now_or_never().is_none());
+        // Whoever sleeps wasn't told, so they still wake up when they would have.
+        assert_eq!(lock(&tables.turns).sleeps_until, Some(sleeps));
+        let sooner = sleeps - A_LITTLE * 3 / 2;
+        tables.look_at(sooner);
+        assert!(tables.sooner.notified().now_or_never().is_some());
+        assert_eq!(lock(&tables.turns).sleeps_until, Some(sooner));
     }
 
     #[test]
@@ -816,7 +1184,7 @@ mod tests {
     #[test]
     fn a_later_connection_of_the_same_person_takes_the_place() {
         let (tables, table, [a, b, c]) = three();
-        let again = tables.come(table, seat(2), b.user, "P2".into()).unwrap();
+        let again = tables.come(table, pong(), who(2, b.user)).unwrap();
         assert_eq!(b.over(), Some(Over::Replaced));
         assert_eq!(c.sees(), Some((1, vec![1, 3, 2])));
         a.says(To::Seat(2), "1");
@@ -894,12 +1262,12 @@ mod tests {
         let first = comes(&tables, ids[0], 2);
         let _second = comes(&tables, ids[1], 2);
         assert_eq!(tables.count(), (3, 2));
-        let more = || tables.come(ids[2], seat(2), UserId::new(), "P2".into());
+        let more = || tables.come(ids[2], pong(), who(2, UserId::new()));
         assert_eq!(more().unwrap_err(), TooManyGames);
         assert_eq!(tables.count(), (3, 2));
         // One more at a table that has two, and one who comes again, are no new table.
         let _third = comes(&tables, ids[1], 3);
-        let _again = tables.come(ids[0], seat(2), first.user, "P2".into());
+        let _again = tables.come(ids[0], pong(), who(2, first.user));
         assert!(_again.is_ok());
         assert_eq!(tables.count(), (3, 2));
         drop(first);
@@ -992,6 +1360,9 @@ mod tests {
     #[test]
     fn the_longest_message_to_a_full_table_fits_in_the_least_a_server_may_send() {
         const { assert!((LONGEST_SAY + 64) * 15 <= ALL_SEND_LEAST) };
+        const { assert!(LONGEST_HEARD_LINE * 16 <= ALL_SEND_LEAST) };
+        // As the server's own option has it, in KB.
+        assert_eq!(ALL_SEND_LEAST, 1025 * 1024);
     }
 
     /// `large` say 16 KB without end, and of ten who `walk` each says 20 times a second where
@@ -1121,7 +1492,12 @@ mod tests {
             })
             .collect();
         let now = Instant::now();
-        let put = |player: &Player| player.at.put(&said, oneshot::channel().0, now).is_some();
+        let put = |player: &Player| {
+            player
+                .at
+                .put(said.clone(), oneshot::channel().0, now)
+                .is_some()
+        };
         assert!(tables.iter().flatten().all(put), "all of them wait");
         let before = LOOKS.get();
         assert!(put(&tables[full - 1][15]));
@@ -1141,7 +1517,7 @@ mod tests {
     /// Whoever could go sooner than what waits already isn't kept until that goes.
     #[tokio::test]
     async fn a_small_one_that_may_go_sooner_does() {
-        let tables = Tables::new(2, ALL_SEND_LEAST);
+        let tables = Tables::new(2, LEAST);
         let [one, other] = [(); 2].map(|()| GameTableId::new());
         let full: Vec<_> = (1..=16).map(|n| comes(&tables, one, n)).collect();
         let two: Vec<_> = (1..=2).map(|n| comes(&tables, other, n)).collect();
@@ -1168,7 +1544,7 @@ mod tests {
     /// after the one before it.
     #[test]
     fn the_limit_holds_when_moments_come_out_of_order() {
-        let tables = Tables::new(2, ALL_SEND_LEAST);
+        let tables = Tables::new(2, LEAST);
         let table = GameTableId::new();
         let [a, b] = [1, 2].map(|n| comes(&tables, table, n));
         let m = Message::new(&format!("\"{}\"", "x".repeat(1022))).unwrap();
@@ -1182,7 +1558,7 @@ mod tests {
             let _ = a.tries(&said, start + at);
             heard += b.hears().iter().map(String::len).sum::<usize>();
         }
-        let seconds = heard as f64 / ALL_SEND_LEAST as f64;
+        let seconds = heard as f64 / LEAST as f64;
         assert!(
             (9.0..=11.1).contains(&seconds),
             "what may go in {seconds} went in ten"
