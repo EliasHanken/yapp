@@ -666,6 +666,22 @@ fn after_the_end_two_who_want_to_play_again_and_change_sides() {
 }
 
 #[test]
+fn sides_change_also_after_a_start_in_between() {
+    for seed in 0..8 {
+        let mut room = Room::after("e4 e5");
+        room.starts_again(MINUTE);
+        room.desk.chance_of(seed);
+        room.sit(&[ADA, BO]);
+        let [white, black] = room.sides();
+        room.says(white, json!("give_up"));
+        room.keep();
+        room.says(black, json!("again"));
+        room.says(white, json!("again"));
+        assert_eq!(room.sides(), [black, white]);
+    }
+}
+
+#[test]
 fn who_leaves_and_comes_back_after_the_end_begins_anew() {
     let mut room = Room::after("e4 e5");
     let [white, black] = room.sides();

@@ -200,6 +200,11 @@ impl Desk {
         }
     }
 
+    #[cfg(test)]
+    pub fn chance_of(&mut self, seed: u64) {
+        self.chance = fastrand::Rng::with_seed(seed);
+    }
+
     /// Something happened. What the pages hear of it.
     pub fn handle(&mut self, event: Event, now: OffsetDateTime) -> Vec<Word> {
         match event {
@@ -402,16 +407,24 @@ impl Desk {
             let Some(ended) = &mut going.ended else {
                 continue;
             };
+            let white = &going.players[0].id;
             for (player, looks) in going.players.iter().zip(&mut ended.looks) {
                 let sits = |t: &Table| {
                     t.channel == going.channel && t.people.iter().any(|p| p.player == player.id)
                 };
-                let there = self.tables.iter().find(|(_, t)| sits(t));
-                *looks = match (*looks, there) {
-                    (Looks::NotYet, Some((table, _))) => Looks::At(*table),
-                    (Looks::At(at), _) if !self.tables.get(&at).is_some_and(sits) => Looks::Seen,
-                    (looks, _) => looks,
-                };
+                match *looks {
+                    Looks::NotYet => {
+                        if let Some((at, table)) = self.tables.iter_mut().find(|(_, t)| sits(t)) {
+                            // For the next game there: sides change, also after a restart.
+                            table.white = Some(white.clone());
+                            *looks = Looks::At(*at);
+                        }
+                    }
+                    Looks::At(at) if !self.tables.get(&at).is_some_and(sits) => {
+                        *looks = Looks::Seen;
+                    }
+                    Looks::At(_) | Looks::Seen => {}
+                }
             }
             let waits = now - ended.at < WAITS_TO_BE_SEEN;
             let wanted = ended.looks.iter().any(|looks| match looks {
@@ -437,7 +450,7 @@ impl Desk {
                 continue;
             };
             let serial = self.next_serial();
-            let Some(table) = self.tables.get_mut(&at) else {
+            let Some(table) = self.tables.get(&at) else {
                 continue;
             };
             let swap = match &table.white {
@@ -449,7 +462,6 @@ impl Desk {
                 true => [black, white],
                 false => [white, black],
             };
-            table.white = Some(players[0].id.clone());
             self.games[place] = Some(Going {
                 game: Game::new(LIMIT, now),
                 channel: table.channel,

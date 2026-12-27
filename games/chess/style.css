@@ -1,0 +1,222 @@
+/* YAPP's own colours and measures (apps/desktop-gpui/src/theme), and the board Calm. */
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f8;
+  --raised: #ffffff;
+  --line: #e6e6e9;
+  --hover: #efeff1;
+  --selected: #e9e9ec;
+  --text: #1b1c1f;
+  --soft: #3f4249;
+  --muted: #61656d;
+  --strong: #5266dc;
+  --danger: #c03530;
+  --warning: #8f5d00;
+  --focus: #5266dc;
+  --light: #eef0f6;
+  --dark: #aab3d2;
+  --light-was: #bcc6f7;
+  --dark-was: #8595e8;
+  --around: #1b1c1f;
+  --white: #ffffff;
+  --white-line: #2b2e38;
+  --black: #262932;
+  --black-line: #0f1014;
+  --black-inner: #dfe2ec;
+  --rim: transparent;
+  --ink: #26348f;
+  --edge: #ffffff;
+  --check: #941814;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d0e10;
+    --raised: #111214;
+    --line: #24262b;
+    --hover: #1e2024;
+    --selected: #23252b;
+    --text: #e7e8ea;
+    --soft: #b9bcc3;
+    --muted: #8b9099;
+    --danger: #f07a72;
+    --warning: #e0a84a;
+    --focus: #6d83f2;
+    --light: #a4acc6;
+    --dark: #66708f;
+    --light-was: #98a8f5;
+    --dark-was: #5f74e0;
+    --around: #e7e8ea;
+    --rim: #d5daea;
+    --ink: #141b4d;
+    --edge: #f2f4ff;
+    --check: #b01a16;
+  }
+}
+
+* { box-sizing: border-box; min-width: 0; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* It takes the room it's given: a window, or a place beside the chat. */
+#game { container: game / size; width: 100%; height: 100%; position: relative; }
+#layout {
+  --room: min(100cqw - 28px, (100cqh - 156px) * 386 / 375);
+  /* With much room some of it stays empty. */
+  --board: min(var(--room), max(508px, var(--room) - 60px), 960px);
+  height: 100%;
+  width: max(var(--board), min(100cqw - 28px, 508px));
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.player { display: flex; align-items: center; gap: 10px; min-height: 42px; flex: none; }
+#middle { width: var(--board); margin: 0 auto; position: relative; flex: none; }
+.who { line-height: 1.3; flex: 0 1 auto; }
+.who b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.took { display: flex; height: 20px; }
+.took:empty { display: none; }
+.took .piece { width: 16px; height: 20px; flex: none; }
+.face {
+  width: 30px; height: 30px; border-radius: 9px; flex: none;
+  display: grid; place-items: center;
+  background: hsl(var(--hue) 50% 45%); color: #fff; font-size: 12px; font-weight: 600;
+}
+.says { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; }
+.beside { color: var(--soft); text-align: right; }
+.beside.check { color: var(--danger); font-weight: 600; }
+.beside.check::before {
+  content: "!"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px;
+  border: 1.5px solid; border-radius: 50%; font-size: 10px; line-height: 1;
+}
+.beside.warn { color: var(--warning); }
+.beside.end { color: var(--text); font-weight: 600; }
+.beside.alone { width: 100%; text-align: center; color: var(--muted); }
+.beside.typed {
+  color: var(--text); font-weight: 600; letter-spacing: 1px; padding: 2px 8px;
+  border: 1px solid var(--focus); border-radius: 6px; background: var(--raised);
+}
+.clock {
+  flex: none; padding: 3px 11px; border-radius: 8px; background: var(--hover); color: var(--muted);
+  font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.clock.on { background: var(--strong); color: #fff; }
+.clock.on.soon { background: #c03530; }
+.away .clock.on { background: var(--hover); color: var(--muted); }
+
+#foot { display: flex; align-items: center; gap: 8px; min-height: 32px; flex: none; }
+#moves { flex: 1; overflow: hidden; white-space: nowrap; display: flex; justify-content: flex-end; }
+#moves.more {
+  -webkit-mask: linear-gradient(90deg, transparent, #000 34px);
+  mask: linear-gradient(90deg, transparent, #000 34px);
+}
+/* The latest at the right once they don't fit, the first at the left until then. */
+#moves span { flex: none; margin-right: auto; }
+#moves strong { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+#moves b { font-weight: 500; padding: 0 3px; border-radius: 4px; }
+#moves i { font-style: normal; color: var(--muted); }
+#moves .now { background: var(--selected); font-weight: 650; }
+.buttons { display: flex; gap: 8px; flex: none; }
+
+button {
+  min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--raised); color: var(--text); font: inherit; font-weight: 500;
+  white-space: nowrap; cursor: pointer;
+}
+button:hover { background: var(--hover); }
+button.main { background: var(--strong); border-color: var(--strong); color: #fff; }
+button.main:hover { opacity: 0.9; }
+button:disabled { opacity: 0.45; cursor: default; background: none; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.board { display: block; width: 100%; cursor: pointer; touch-action: none; }
+.board:focus { outline: none; }
+.board text { font: 700 9px -apple-system, "Segoe UI", system-ui, sans-serif; text-anchor: middle; fill: var(--text); }
+.around { fill: var(--around); }
+.light { fill: var(--light); }
+.dark { fill: var(--dark); }
+.light.was { fill: var(--light-was); }
+.dark.was { fill: var(--dark-was); }
+.piece { stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.7; }
+.w { fill: var(--white); stroke: var(--white-line); color: var(--white-line); }
+.b { fill: var(--black); stroke: var(--black-line); color: var(--black-inner); stroke-width: 1.3; }
+.rim { fill: var(--rim); stroke: var(--rim); stroke-width: 3; color: var(--rim); }
+.n { fill: none; stroke: currentColor; stroke-width: 1.4; }
+.e { fill: currentColor; stroke: none; }
+.took .piece { stroke: var(--soft); stroke-width: 2; }
+.edge, .mark { fill: none; }
+.edge { stroke: var(--edge); stroke-width: 3.8; }
+.mark { stroke: var(--ink); stroke-width: 2.2; }
+.edge.picked { stroke-width: 4.4; }
+.mark.picked { stroke-width: 2.8; }
+.edge.ring { stroke-width: 5; }
+.mark.ring { stroke-width: 3; }
+.edge.check { stroke-width: 5.2; }
+.mark.check { stroke: var(--check); stroke-width: 3.6; }
+.dot { fill: var(--ink); stroke: var(--edge); stroke-width: 1.6; }
+.sign { fill: var(--check); stroke: var(--edge); stroke-width: 1.4; }
+.bang { stroke: #fff; stroke-width: 2; stroke-linecap: round; }
+.cursor { display: none; }
+.keys .board:focus .cursor { display: inline; }
+.edge.cursor { stroke-width: 3.4; }
+.mark.cursor { stroke: #1b1c1f; stroke-width: 1.8; }
+.away .board { opacity: 0.55; }
+
+.choice {
+  position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content;
+  display: flex; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--raised); box-shadow: 0 10px 28px #0006;
+}
+.choice button { width: 56px; height: 56px; padding: 4px; }
+.choice .piece { width: 100%; height: 100%; }
+.menu {
+  position: fixed; display: grid; min-width: 150px; padding: 4px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--raised); box-shadow: 0 10px 28px #0006;
+}
+.menu button { border: 0; background: none; text-align: left; }
+.menu button:hover, .menu button:focus { background: var(--selected); outline: none; }
+#aloud { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+
+/* Narrow: the last moves above the buttons, and what's said on a line of its own. */
+@container game (max-width: 440px) and (min-height: 401px) {
+  #layout { --board: min(100cqw - 16px, (100cqh - 232px) * 386 / 375); width: calc(100cqw - 16px); }
+  #foot { flex-wrap: wrap; }
+  #moves { flex-basis: 100%; }
+  .buttons, .buttons button { flex: 1; }
+  .player { flex-wrap: wrap; }
+  .says { order: 1; flex-basis: 100%; justify-content: flex-start; }
+  .says:empty { display: none; }
+  .clock { margin-left: auto; }
+}
+/* Low: the board and the clocks, the rest beside it. */
+@container game (max-height: 480px) and (min-width: 441px), (max-height: 400px) {
+  #layout {
+    --board: min((100cqh - 16px) * 386 / 375, 100cqw - 190px);
+    width: calc(100cqw - 16px);
+    display: grid;
+    grid-template: "board them" auto "board foot" 1fr "board you" auto / var(--board) 1fr;
+    gap: 8px 12px;
+  }
+  #middle { grid-area: board; }
+  #them { grid-area: them; }
+  #you { grid-area: you; }
+  #foot { grid-area: foot; flex-direction: column; justify-content: center; align-items: stretch; }
+  #moves { flex: none; }
+  .buttons { flex-direction: column; }
+  .player { flex-wrap: wrap; align-content: start; }
+  .player .who { flex: 1; }
+  .says { order: 1; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .says .beside { text-align: left; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .board { transition: opacity 0.2s; }
+}

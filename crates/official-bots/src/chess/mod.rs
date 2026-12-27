@@ -1,12 +1,18 @@
-//! Chess for two (docs/plans/2026-12-26-chess.md). So far only its rules: no bot, no page,
-//! nothing that people see. They know no server and no time of their own, so each test is
-//! over in a moment.
+//! Chess for two (docs/plans/2026-12-26-chess.md). The bot has the board, the clocks and
+//! the rules; its page (games/chess) draws and asks. Nothing gives it real tables yet, so
+//! nobody sees it: `examples/chess_table.rs` plays it without a server.
+//!
+//! All but [`run`] know no server and no time of their own, so each test is over in a moment.
 //!
 //! - [`position`]: one position, and what may be played in it.
 //! - [`notation`]: a move as somebody types it, or why it isn't one.
 //! - [`clock`]: both clocks, and what happens to them when somebody is away.
 //! - [`game`]: a game from the first move to any of its ends.
 //! - [`saved`]: a game written down and read again.
+//! - [`desk`]: who plays whom at which table, and what each of them hears.
+//! - [`words`]: what a page says and hears.
+//! - [`live`]: how the games are kept, so that they outlive a stop of the bot.
+//! - [`run`]: the desk with a clock and somewhere to keep things.
 
 mod clock;
 mod desk;
@@ -18,7 +24,7 @@ mod run;
 mod saved;
 #[cfg(test)]
 mod tests;
+mod words;
 
 pub use desk::{Event, PlayerId, Someone, Word};
 pub use run::{Keeps, play};
-mod words;

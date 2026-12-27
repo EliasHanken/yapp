@@ -1,0 +1,276 @@
+// The page of chess without a page: what it knows, what it says, and its colours. Run by
+// chess_page.rs. The files are plain scripts, so they're read as the page reads them.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const read = (name) =>
+  readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
+const names = "{ State, aloud, clock, ending, squares, place, nameOf }";
+const { State, aloud, clock, ending, squares, place, nameOf } = vm.runInThisContext(
+  `(() => {${read("words.js")}\n${read("state.js").replace('"use strict";', "")}\nreturn ${names};})()`,
+);
+
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+/** A word of the bot's to White, on White's first move. */
+const game = (more) => ({
+  game: {
+    you: "w", names: ["Ada", "Bo"], minutes: 10, ply: 0, said: null, last: null, board: START,
+    turn: "w", check: false, took: ["", ""], left: [600_000, 600_000], first: null, runs: true,
+    waits: false, offer: null, may_offer: true, gone: false, claim: null, may_call_off: false,
+    may: ["e2e4", "e2e3", "g1f3"], over: false, end: null, next: null, ...more,
+  },
+});
+
+/** A page at a table, with its game. */
+function page(more = {}) {
+  const it = { now: 1_000_000, said: [] };
+  it.state = new State((m) => it.said.push(m), () => it.now);
+  it.state.here({ seat: 1, name: "Ada" });
+  assert.deepEqual(it.said.splice(0), ["hi"]);
+  it.state.hear(game({ moves: [], ...more }));
+  return it;
+}
+const ids = (actions) => Object.values(actions).flat().map((a) => a.id);
+
+const tests = {
+  "a move goes out once, with the board it's meant for"() {
+    const { state, said } = page();
+    assert.deepEqual(state.goals("e2"), ["e4", "e3"]);
+    assert.equal(state.put("e2", "e5"), false);
+    assert.equal(state.put("e2", "e4"), true);
+    assert.equal(state.put("g1", "f3"), false, "one is on its way");
+    assert.deepEqual(said, [{ move: { typed: "e2e4", ply: 0 } }]);
+    // It's on the board already, and stays when the bot says so.
+    assert.equal(state.shown()[place("e4")], "P");
+    assert.equal(state.shown()[place("e2")], ".");
+    const next = { ply: 1, said: "e4", last: "e2e4", turn: "b", may: [] };
+    assert.equal(state.hear(game({ ...next, board: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR" })), "move");
+    assert.deepEqual([state.moves, state.sent, state.myTurn], [["e4"], null, false]);
+  },
+  "what the bot says no to goes back to the hand"() {
+    const { state } = page();
+    state.put("e2", "e4");
+    state.hear({ no: { why: "impossible" } });
+    assert.equal(state.shown()[place("e2")], "P");
+    assert.equal(state.beside("w").text, "That can't be played here");
+    assert.equal(state.put("g1", "f3"), true);
+  },
+  "a word that's missing is noticed, and everything asked for again"() {
+    const { state, said } = page();
+    state.hear(game({ ply: 2, said: "e5", turn: "w" }));
+    assert.deepEqual(said, ["hi"]);
+    state.hear(game({ ply: 2, said: "e5", moves: ["e4", "e5"] }));
+    assert.deepEqual(state.moves, ["e4", "e5"]);
+  },
+  "after a stop of the bot's a move may be gone again"() {
+    const { state } = page({ ply: 1, moves: ["e4"], turn: "b" });
+    state.hear(game({ ply: 0, moves: [] }));
+    assert.deepEqual([state.moves, state.myTurn], [[], true]);
+  },
+  "a pawn asks what it becomes, by mouse and typed"() {
+    const board = "8/4P2k/8/8/8/8/8/4K3";
+    const may = ["e7e8q", "e7e8r", "e7e8b", "e7e8n"];
+    const { state, said } = page({ board, may, ply: 90, moves: Array(90).fill("x") });
+    state.put("e7", "e8");
+    assert.deepEqual([said.length, state.becomes], [0, { from: "e7", to: "e8" }]);
+    state.choose(null);
+    assert.deepEqual([said.length, state.becomes], [0, null]);
+    state.put("e7", "e8");
+    state.choose("n");
+    assert.deepEqual(said.splice(0), [{ move: { typed: "e7e8n", ply: 90 } }]);
+    assert.equal(state.shown()[place("e8")], "N");
+    state.hear({ no: { why: "still" } });
+    for (const letter of "e8") state.type(letter);
+    state.playTyped();
+    state.hear({ no: { why: "becomes" } });
+    state.choose("q");
+    assert.deepEqual(said.at(-1), { move: { typed: "e8=q", ply: 90 } });
+  },
+  "typed letters are a move only at Enter, and which one is asked"() {
+    const { state, said } = page();
+    for (const letter of "Nd22") state.type(letter);
+    state.takeBackLetter();
+    assert.deepEqual([state.beside("w").text, said], ["Nd2", []]);
+    state.playTyped();
+    assert.deepEqual(said, [{ move: { typed: "Nd2", ply: 0 } }]);
+    state.hear({ no: { why: "which", which: ["b1d2", "f3d2"] } });
+    assert.equal(state.beside("w").text, "Which one? b1d2 or f3d2");
+  },
+  "the clock of whoever moves goes by itself, and stands while the bot is silent"() {
+    const it = page();
+    it.now += 2_500;
+    assert.deepEqual([it.state.left("w"), it.state.left("b")], [597_500, 600_000]);
+    assert.equal(it.state.passes(), false);
+    it.now += 500;
+    it.state.passes();
+    assert.deepEqual(it.said.splice(0), ["there"]);
+    it.state.hear("there");
+    it.now += 3_000;
+    it.state.passes();
+    it.state.put("e2", "e4");
+    it.now += 3_000;
+    assert.equal(it.state.passes(), true);
+    assert.equal(it.state.sent, null, "back in the hand");
+    assert.deepEqual([it.state.myTurn, ids(it.state.actions())], [false, []]);
+    // The bot was there for certain when it spoke last, three seconds in.
+    const then = it.state.left("w");
+    assert.equal(then, 597_000);
+    it.now += 60_000;
+    assert.equal(it.state.left("w"), then);
+    assert.match(it.state.beside("w").text, /isn't answering\. The clocks stand still/);
+    // Back: it asks how things are before anything is done.
+    it.said.length = 0;
+    it.state.hear("waiting");
+    assert.deepEqual(it.said, ["hi"]);
+  },
+  "after ten minutes of silence it can be called off, once the bot is back"() {
+    const it = page();
+    it.now += 3_000;
+    it.state.passes();
+    it.now += 3_000;
+    it.state.passes();
+    it.now += 9 * 60_000;
+    assert.deepEqual(ids(it.state.actions()), []);
+    it.now += 60_000;
+    assert.deepEqual(ids(it.state.actions()), ["later"]);
+    it.state.act("later");
+    it.said.length = 0;
+    it.state.hear(game({ moves: [], may_call_off: true }));
+    assert.ok(it.said.includes("call_off"));
+  },
+  "away from the table nothing can be done"() {
+    const { state } = page();
+    state.here(null);
+    assert.equal(state.beside("w").text, "Trying to reach YAPP…");
+    assert.deepEqual([state.put("e2", "e4"), ids(state.actions())], [false, []]);
+  },
+  "giving up is asked first, and Go on is the one that Enter presses"() {
+    const { state, said } = page();
+    state.act("give_up");
+    assert.deepEqual(said, [], "not without the question");
+    state.act("ask");
+    assert.deepEqual(ids(state.actions()), ["go_on", "give_up"]);
+    state.act("go_on");
+    assert.deepEqual([ids(state.actions()), said], [["offer", "ask"], []]);
+    state.act("ask");
+    state.act("give_up");
+    assert.deepEqual(said, ["give_up"]);
+  },
+  "a draw is offered once, and the other's is answered"() {
+    const { state, said } = page();
+    state.act("offer");
+    state.hear(game({ offer: "w", may_offer: false }));
+    state.act("offer");
+    assert.deepEqual(said, ["offer"]);
+    assert.equal(state.beside("w").text, "You offered a draw");
+    state.hear(game({ offer: "b" }));
+    assert.equal(state.beside("b").text, "Offers a draw");
+    assert.deepEqual(ids(state.actions()), ["refuse", "accept", "offer", "ask"]);
+    state.act("offer");
+    assert.equal(said.length, 1);
+  },
+  "whoever is gone can be claimed against, or waited for"() {
+    const { state } = page({ gone: true });
+    assert.equal(state.beside("b").text, "Lost the connection");
+    assert.deepEqual(ids(state.actions()), ["offer", "ask"]);
+    state.hear(game({ gone: true, claim: "draw" }));
+    assert.deepEqual(state.actions().them.map((a) => a.label), ["Wait", "End it as a draw"]);
+    state.act("wait");
+    assert.deepEqual(ids(state.actions()), ["offer", "ask"]);
+    // Gone another time, it's asked again.
+    state.hear(game({}));
+    state.hear(game({ gone: true, claim: "win" }));
+    assert.deepEqual(state.actions().them.map((a) => a.label), ["Wait", "Claim the win"]);
+  },
+  "how it ended stays until it was seen"() {
+    const end = { why: "mate", winner: "b", loser: "w" };
+    const { state, said } = page();
+    state.hear(game({ over: true, check: true }));
+    assert.deepEqual([state.beside("w").text, ids(state.actions())], ["Check", []]);
+    assert.equal(state.hear(game({ over: true, end })), "end");
+    assert.equal(state.beside("w").text, "Bo won by checkmate");
+    assert.equal(state.beside("b"), null);
+    state.hear(game({ over: true, end, next: "Cleo" }));
+    assert.equal(state.beside("b").text, "Cleo wants to play");
+    state.hear("waiting");
+    assert.equal(state.where, "game");
+    state.act("again");
+    assert.deepEqual(said, ["again"]);
+    state.hear("waiting");
+    assert.deepEqual([state.where, state.game], ["waiting", null]);
+  },
+  "every end has its words, and no word is left out"() {
+    const names = ["Ada", "Bo"];
+    const all = ["mate", "gave_up", "left", "time", "claimed", "agreed", "no_move",
+      "three_times", "fifty_moves", "too_few", "too_long", "called_off"];
+    const lost = new Set(["mate", "gave_up", "left", "time", "claimed"]);
+    const texts = all.map((why) =>
+      ending({ why, loser: lost.has(why) ? "w" : null, winner: lost.has(why) ? "b" : null }, names));
+    assert.equal(new Set(texts).size, all.length);
+    assert.ok(texts.every((text) => !text.includes("undefined")), texts.join("\n"));
+    for (const why of ["gave_up", "left", "time", "claimed"]) {
+      const text = ending({ why, loser: "w", winner: null }, names);
+      assert.match(text, /^A draw: Ada .* but Bo could never mate$/);
+      assert.ok(!text.includes("undefined"), text);
+    }
+  },
+  "a move in words"() {
+    const said = {
+      e4: "pawn to e4", "Nxe5+": "knight takes e5, check", "Nbd2": "knight from b to d2",
+      "exd6": "pawn from e takes d6", "O-O": "castles on the king's side",
+      "O-O-O#": "castles on the queen's side, checkmate", "e8=Q#": "pawn to e8, becomes a queen, checkmate",
+      "R1xa3": "rook from 1 takes a3",
+    };
+    for (const [short, long] of Object.entries(said)) assert.equal(aloud(short), long);
+    assert.deepEqual([600_000, 402_000, 59_001, 1, 0].map(clock), ["10:00", "6:42", "1:00", "0:01", "0:00"]);
+    assert.equal(squares(START).length, 64);
+    assert.deepEqual([place("a8"), place("h1"), nameOf(52)], [0, 63, "e2"]);
+  },
+  "pieces and marks stand out from every square, in dark and light"() {
+    const css = read("style.css");
+    const [light, night] = css.split("@media (prefers-color-scheme: dark)");
+    const colours = (part) =>
+      Object.fromEntries([...part.matchAll(/--([\w-]+): (#[0-9a-f]{6}|transparent);/g)].map((m) => [m[1], m[2]]));
+    const day = colours(light);
+    const luminance = (hex) => {
+      const part = (n) => {
+        const v = parseInt(hex.slice(n, n + 2), 16) / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5);
+    };
+    const ratio = (a, b) => {
+      const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+      return (high + 0.05) / (low + 0.05);
+    };
+    for (const [mode, c] of [["light", day], ["dark", { ...day, ...colours(night.split("\n}\n")[0]) }]]) {
+      const all = [c.light, c.dark, c["light-was"], c["dark-was"]];
+      const stands = (what, ...inks) => {
+        const seen = inks.filter((ink) => ink !== "transparent");
+        const worst = Math.min(...all.map((s) => Math.max(...seen.map((ink) => ratio(ink, s)))));
+        assert.ok(worst >= 3, `${mode}: ${what} is ${worst.toFixed(2)}`);
+      };
+      stands("a white piece", c.white, c["white-line"]);
+      stands("a black piece", c.black, c["black-line"], c.rim);
+      stands("a dot, a frame", c.ink, c.edge);
+      stands("check", c.check, c.edge);
+      assert.ok(ratio(c.light, c.dark) >= 1.6, `${mode}: the squares differ in brightness`);
+      for (const ink of ["text", "soft", "muted", "danger", "warning"]) {
+        assert.ok(ratio(c[ink], c.bg) >= 4.5, `${mode}: ${ink} as words`);
+      }
+    }
+  },
+};
+
+let failed = 0;
+for (const [name, test] of Object.entries(tests)) {
+  try {
+    test();
+  } catch (error) {
+    failed += 1;
+    console.error(`${name}:\n${error.message}\n${error.stack.split("\n").filter((l) => l.includes("chess_page")).join("\n")}\n`);
+  }
+}
+console.log(`${Object.keys(tests).length - failed} passed, ${failed} failed`);
+process.exitCode = failed ? 1 : 0;
