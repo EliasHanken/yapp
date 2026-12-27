@@ -300,7 +300,7 @@ impl Shell {
         let user = tile.id.whose();
         match tile.id {
             TileId::Terminal(_) => self.render_small_terminal(user, cx),
-            TileId::Game(_) => self.render_small_game(),
+            TileId::Game(_) => self.render_small_game(cx),
             TileId::Share(_) | TileId::Person(_) => {
                 self.render_share_video(user, tile.yours, &tile.name, cx)
             }

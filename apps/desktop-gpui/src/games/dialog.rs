@@ -7,7 +7,8 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientError, ClientHandle, GameNow, GamePlace, GameStop, GameWindow};
+use yapp_client_core::game_inside::Place;
+use yapp_client_core::{ClientError, ClientHandle, GameNow, GameStop, GameWindow};
 use yapp_domain::{ChannelId, GameId, Presence};
 use yapp_protocol::games::GameDto;
 
@@ -89,6 +90,8 @@ pub(super) struct GamesDialog {
     error: Option<String>,
     /// The game that is in YAPP's own window.
     inside: Option<GameId>,
+    /// Where a game started here goes in it, unless it gets a window of its own.
+    place: Option<Place>,
     focus: FocusHandle,
     list: Grid,
     scroll: ScrollHandle,
@@ -131,6 +134,7 @@ impl GamesDialog {
             pressed: None,
             error: None,
             inside: None,
+            place: None,
             focus: cx.focus_handle(),
             list: Grid::new(scroll.clone(), cx),
             scroll,
@@ -145,9 +149,14 @@ impl GamesDialog {
         }
     }
 
-    /// `game` is in YAPP's own window, and no other.
-    pub fn is_inside(&mut self, game: Option<GameId>, cx: &mut Context<Self>) {
-        self.inside = game;
+    /// `game` is in YAPP's own window, and no other; the next one gets `place` there.
+    pub fn is_inside(
+        &mut self,
+        game: Option<GameId>,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.inside, self.place) = (game, place);
         cx.notify();
     }
 
@@ -185,7 +194,8 @@ impl GamesDialog {
             Act::JustMe => {
                 self.pressed = Some(game);
                 cx.emit(Asks::Began(game, None));
-                self.run(client.play_game(game, games), Some(game), cx);
+                let playing = client.begin_game(game, None, self.place, games);
+                self.run(playing, Some(game), cx);
             }
             Act::Show => {
                 self.pressed = Some(game);
@@ -193,9 +203,9 @@ impl GamesDialog {
             }
             Act::PlayIn(channel) => {
                 self.pressed = Some(game);
-                let place = GamePlace { game, channel };
                 cx.emit(Asks::Began(game, Some(channel)));
-                self.run(client.play_game_in(place, games), Some(game), cx);
+                let playing = client.begin_game(game, Some(channel), self.place, games);
+                self.run(playing, Some(game), cx);
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),

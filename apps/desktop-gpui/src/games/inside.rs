@@ -3,8 +3,8 @@
 //! the channel you began it in. Elsewhere it's put away and not closed, and there again when
 //! you come back. How it looks is in [`view`].
 //!
-//! Nobody has it yet ([`Offered`]): its picture is a stand-in until the real one comes from
-//! the game's own program (#804), and that window is what everyone plays in.
+//! Its picture and its keys go to and from the game's own program: [`real`]. No release has it
+//! yet, and there every game has a window of its own (#804).
 
 use gpui::{App, Context, FocusHandle, Global, Window};
 use yapp_client_core::call::ChatPlace;
@@ -16,10 +16,22 @@ use super::{Games, GamesDialog};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{Brings, InGame, Kind, Shown, TileId};
 
+mod hands;
+pub(super) mod real;
 mod view;
 
-/// Games open inside YAPP. Nothing in a release sets it.
-pub(super) struct Offered;
+/// Games open inside YAPP, says a test or a picture of the app. Everyone else has a switch
+/// ([`real::offered`]).
+pub(super) struct Offered(pub(super) Shows);
+
+/// What a game's place shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shows {
+    /// Squares, the same on every system, and no program behind them.
+    StandIn,
+    /// The picture of the game's own program.
+    Real,
+}
 
 impl Global for Offered {}
 
@@ -32,6 +44,14 @@ enum Stand {
     Away,
     /// In a window of its own, as you like it.
     Out,
+    /// The same, as it couldn't be here.
+    Fell,
+}
+
+impl Stand {
+    fn is_inside(self) -> bool {
+        matches!(self, Stand::Large | Stand::Away)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +91,7 @@ pub(crate) struct GameInside {
     keys: Keys,
     /// The game has your keys now, as of this draw.
     hears: bool,
+    real: real::Real,
 }
 
 impl GameInside {
@@ -83,12 +104,13 @@ impl GameInside {
             area: cx.focus_handle().tab_stop(true),
             keys: Keys::Elsewhere,
             hears: false,
+            real: real::Real::default(),
         }
     }
 
     /// The game that stands inside, wherever that is.
     pub(super) fn game(&self) -> Option<GameId> {
-        let it = self.it.filter(|it| it.stand != Stand::Out)?;
+        let it = self.it.filter(|it| it.stand.is_inside())?;
         Some(it.place.game)
     }
 
@@ -103,6 +125,11 @@ impl GameInside {
         self.hears
     }
 
+    /// You pressed something, wherever that was.
+    pub(crate) fn you_did_something(&mut self) {
+        self.real.you_went_on();
+    }
+
     /// You go on by Tab.
     pub(crate) fn you_went_on(&mut self) {
         self.keys = Keys::Elsewhere;
@@ -115,8 +142,14 @@ impl Shell {
     /// in a window of its own, but only once this one is open. It may be refused, or come to
     /// nothing.
     pub(crate) fn game_begins(&mut self, place: GamePlace, cx: &mut Context<Self>) {
-        if !cx.has_global::<Offered>() {
+        if real::offered(&self.client, cx).is_none() {
             return;
+        }
+        self.game_inside.real.begins();
+        // Begun where others see it, say: it was open in a window of its own.
+        let open = self.client.game_now(place.game) == GameNow::Open;
+        if open && self.game_inside.game() != Some(place.game) && !self.game_inside.out {
+            self.wait_for_its_picture(place.game, cx);
         }
         self.game_inside.coming = Some(place);
         self.let_the_game_in(cx);
@@ -139,6 +172,12 @@ impl Shell {
             .game()
             .filter(|game| *game != place.game && self.client.game_now(*game).is_on());
         match standing {
+            Some(_) if self.fell_out(place.game, cx) => {
+                self.game_inside.coming = None;
+                return self.it_has_its_own_window(place.game, cx);
+            }
+            // It's on its way in.
+            Some(_) if now == GameNow::Open && !self.comes_in(place.game, cx) => return,
             Some(before) if now == GameNow::Open => self.client.take_game_out(before),
             Some(_) => {
                 if matches!(now, GameNow::Stopped(_)) {
@@ -194,7 +233,7 @@ impl Shell {
     /// Your game in the open channel, large or put away, if it's inside YAPP.
     fn game_here(&self) -> Option<Yourself> {
         let it = self.game_inside.it?;
-        let here = it.stand != Stand::Out && Some(it.place.channel) == self.channel;
+        let here = it.stand.is_inside() && Some(it.place.channel) == self.channel;
         let there = it.over || self.client.game_now(it.place.game) != GameNow::Closed;
         (here && there).then_some(it)
     }
@@ -315,6 +354,9 @@ impl Shell {
     /// From its own window back into YAPP, and so do games from now on.
     pub(super) fn put_game_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.like_games_out(false);
+        if let Some(it) = self.game_inside.it {
+            self.ask_it_in(it.place.game, cx);
+        }
         self.show_your_game(window, cx);
     }
 
@@ -385,21 +427,22 @@ impl Shell {
         let Some(Games(games)) = cx.try_global::<Games>() else {
             return;
         };
-        let playing = self.client.play_game(place.game, games.clone());
+        let inside = self.place_for_a_game(cx);
+        let playing = (self.client).begin_game(place.game, None, inside, games.clone());
         self.game_begins(place, cx);
         self.start_game(place.game, playing, cx);
     }
 
     /// What the row over the chat says of `game`, which is on; `None` once you left it.
-    pub(super) fn where_it_is(&self, game: GameId) -> Option<Yours> {
+    pub(super) fn where_it_is(&self, game: GameId, cx: &App) -> Option<Yours> {
         if self.game_inside.leaving == Some(game) {
             return None;
         }
         let it = self.game_inside.it.filter(|it| it.place.game == game);
         Some(match it.map(|it| it.stand) {
             Some(Stand::Large | Stand::Away) => Yours::PutAway,
-            Some(Stand::Out) => Yours::PoppedOut,
-            None => Yours::Open,
+            Some(Stand::Out) if real::offered(&self.client, cx).is_some() => Yours::PoppedOut,
+            Some(Stand::Out | Stand::Fell) | None => Yours::Open,
         })
     }
 
@@ -407,6 +450,10 @@ impl Shell {
     pub(super) fn game_inside_changed(&mut self, game: GameId, cx: &mut Context<Self>) {
         let now = self.client.game_now(game);
         let in_sight = self.large_game_here_or_closed();
+        self.its_picture_came(game);
+        if self.game_inside.game() == Some(game) && self.fell_out(game, cx) {
+            self.it_has_its_own_window(game, cx);
+        }
         let inside = &mut self.game_inside;
         if !now.is_on() && inside.leaving == Some(game) {
             inside.leaving = None;
@@ -429,8 +476,9 @@ impl Shell {
     /// The list of games says where yours is.
     pub(super) fn tell_games_dialog(&self, cx: &mut Context<Self>) {
         let inside = self.game_inside.game();
+        let place = self.place_for_a_game(cx);
         if let Some(dialog) = self.modal_view::<GamesDialog>(ModalKind::Games) {
-            dialog.update(cx, |dialog, cx| dialog.is_inside(inside, cx));
+            dialog.update(cx, |dialog, cx| dialog.is_inside(inside, place, cx));
         }
     }
 
@@ -443,7 +491,7 @@ impl Shell {
 
     /// Before each draw, once whatever closes by itself has closed: whose the keys are
     /// ([`Keys`]).
-    pub(crate) fn settle_game_inside(&mut self, window: &Window, cx: &App) {
+    pub(crate) fn settle_game_inside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let large = self.large_game_here();
         if large.is_none() {
             // You went on from what was over.
@@ -456,7 +504,9 @@ impl Shell {
             self.game_inside.it = Some(Yourself { seen, ..it });
         }
         let game = large.filter(|_| !self.page_open());
-        let open = game.is_some_and(|game| self.client.game_now(game) == GameNow::Open);
+        let open = game.is_some_and(|game| {
+            self.client.game_now(game) == GameNow::Open && self.has_a_picture(game, cx)
+        });
         let on = self.game_inside.has_keys(window);
         let writing = self.writing_somewhere(window, cx);
         if on && game.is_some() && self.game_inside.keys == Keys::Elsewhere {
@@ -471,6 +521,7 @@ impl Shell {
             keys => keys,
         };
         inside.hears = inside.keys == Keys::Given && on;
+        self.settle_real_game(window, cx);
     }
 
     /// What your game brings to its tile and its menu.
@@ -487,7 +538,7 @@ impl Shell {
             name: self.game_name(it.place.game)?,
             shown: match it.stand {
                 Stand::Large => Shown::Large,
-                Stand::Away | Stand::Out => Shown::Small,
+                Stand::Away | Stand::Out | Stand::Fell => Shown::Small,
             },
             pops_out: on,
             game: Some(InGame {

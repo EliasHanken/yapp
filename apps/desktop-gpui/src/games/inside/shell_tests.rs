@@ -10,6 +10,9 @@ use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::GameDto;
 use yapp_protocol::http::UserDto;
 
+#[path = "real_tests.rs"]
+mod real;
+
 use crate::a11y_tree::tree;
 use crate::games::shell_tests::game;
 use crate::palette::Command;

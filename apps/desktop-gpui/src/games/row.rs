@@ -84,11 +84,11 @@ impl Shell {
             });
         }
         if let Some(place) = mine {
-            self.add_yours(place, &mut lines);
+            self.add_yours(place, &mut lines, cx);
         }
         // Nobody else sees that one, so it's no part of what they play.
         if let Some(game) = self.played_alone_in(channel)
-            && let (Some(yours), Some(name)) = (self.how_yours_goes(game), self.game_name(game))
+            && let (Some(yours), Some(name)) = (self.how_yours_goes(game, cx), self.game_name(game))
         {
             lines.push(Line {
                 game,
@@ -105,8 +105,8 @@ impl Shell {
     }
 
     /// How it goes with `game`, which this device plays; `None` if there's no more to say.
-    fn how_yours_goes(&self, game: GameId) -> Option<Yours> {
-        let open = self.where_it_is(game)?;
+    fn how_yours_goes(&self, game: GameId, cx: &App) -> Option<Yours> {
+        let open = self.where_it_is(game, cx)?;
         match self.client.game_now(game) {
             GameNow::Fetching | GameNow::Opening => Some(Yours::OnItsWay),
             GameNow::Open => Some(open),
@@ -116,8 +116,8 @@ impl Shell {
     }
 
     /// How it goes with the game this device shows there.
-    fn add_yours(&self, place: GamePlace, lines: &mut Vec<Line>) {
-        let Some(yours) = self.how_yours_goes(place.game) else {
+    fn add_yours(&self, place: GamePlace, lines: &mut Vec<Line>, cx: &App) {
+        let Some(yours) = self.how_yours_goes(place.game, cx) else {
             return;
         };
         if let Some(line) = lines.iter_mut().find(|line| line.game == place.game) {
@@ -494,7 +494,9 @@ impl Shell {
         let Some(Games(games)) = cx.try_global::<Games>() else {
             return;
         };
-        let playing = self.client.play_game_in(place, games.clone());
+        let GamePlace { game, channel } = place;
+        let inside = self.place_for_a_game(cx);
+        let playing = (self.client).begin_game(game, Some(channel), inside, games.clone());
         self.game_begins(place, cx);
         self.start_game(place.game, playing, cx);
     }

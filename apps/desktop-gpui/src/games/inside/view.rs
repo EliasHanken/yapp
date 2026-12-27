@@ -3,9 +3,9 @@
 //! no frame or title of its own.
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, MouseButton, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, canvas, div, fill, point,
+    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement as _, KeyDownEvent, ModifiersChangedEvent, MouseButton, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, canvas, div, fill, point,
     prelude::FluentBuilder as _, px, size,
 };
 use yapp_client_core::{GameNow, GamePlace};
@@ -35,11 +35,13 @@ const FACE: f32 = 22.0;
 const RING: f32 = 2.0;
 const CLOSE_BY: f32 = 3.0;
 
-/// How it goes with it, in its place, while there's no picture.
-fn in_its_place(now: GameNow) -> Option<String> {
+/// How it goes with it, in its place, while there's no picture of it.
+fn in_its_place(now: GameNow, picture: bool) -> Option<String> {
     match now {
         GameNow::Fetching => Some("Getting it…".to_owned()),
         GameNow::Opening => Some("Opening…".to_owned()),
+        // From its own window back into YAPP.
+        GameNow::Open if !picture => Some("Opening…".to_owned()),
         GameNow::Stopped(stop) => Some(why(stop)),
         GameNow::Closed => Some("It closed".to_owned()),
         GameNow::Open => None,
@@ -74,11 +76,14 @@ impl Shell {
     }
 
     /// Your game on its tile: small, or its sign when there's no picture of it.
-    pub(crate) fn render_small_game(&self) -> AnyElement {
+    pub(crate) fn render_small_game(&self, cx: &App) -> AnyElement {
         let game = self.game_here().map(|it| it.place.game);
         let now = game.map(|game| self.client.game_now(game));
         match now {
-            Some(GameNow::Open) => (self.picture_of_the_game().p(px(6.0))).into_any_element(),
+            // The real one is as large as its place, and in one place at a time.
+            Some(GameNow::Open) if super::real::is_stand_in(cx) => {
+                (self.picture_of_the_game().p(px(6.0))).into_any_element()
+            }
             _ => div()
                 .size_full()
                 .flex()
@@ -94,6 +99,8 @@ impl Shell {
         let place = self.game_here()?.place;
         let brings = self.brings(TileId::Game(self.client.user_id()))?;
         let now = self.client.game_now(place.game);
+        let no_picture = !self.has_a_picture(place.game, cx);
+        let says = in_its_place(now, !no_picture);
         let c = self.theme.colors;
         let name = SharedString::from(brings.name.clone());
         let players = self.players_at(place);
@@ -117,11 +124,14 @@ impl Shell {
             .flex_col()
             .bg(c.sidebar)
             .child(self.render_game_bar(&name, &players, now, cx))
-            .child(match in_its_place(now) {
+            .child(match says {
                 Some(says) => self.render_no_game(place, &name, says, now, cx),
                 None => self.render_game_area(&name, cx).into_any_element(),
             })
-            .child(self.render_game_foot(now));
+            .child(match self.asks_about_your_game(place.game) {
+                true => self.render_game_question(place.game, &name, cx),
+                false => self.render_game_foot(now, no_picture),
+            });
         Some(view.into_any_element())
     }
 
@@ -254,9 +264,10 @@ impl Shell {
     }
 
     /// The game's own place. A click or Enter on it gives the game your keys.
-    fn render_game_area(&self, name: &SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_game_area(&mut self, name: &SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = self.theme.colors;
         let hears = self.game_inside.hears;
+        let real = self.render_real_game(cx);
         div()
             .id("game-area")
             .debug_selector(|| "game-area".into())
@@ -278,8 +289,11 @@ impl Shell {
                 let keys = press.keystroke.modifiers;
                 match this.game_inside.hears {
                     // Those YAPP keeps ([`crate::keys::GAME_HAS_THEM`]).
-                    true if keys.secondary(cx) => {}
-                    true => cx.stop_propagation(),
+                    true if keys.secondary(cx) => this.game_hears_key(press),
+                    true => {
+                        cx.stop_propagation();
+                        this.game_hears_key(press);
+                    }
                     false if press.keystroke.key == "enter" && !keys.modified() => {
                         cx.stop_propagation();
                         this.give_keys(window, cx);
@@ -287,16 +301,25 @@ impl Shell {
                     false => {}
                 }
             }))
+            .on_key_up(cx.listener(|this, _, _, _| this.game_hears_key_up()))
+            .on_modifiers_changed(cx.listener(|this, held: &ModifiersChangedEvent, _, _| {
+                this.game_hears_modifiers(held.modifiers)
+            }))
+            .relative()
             .flex_1()
             .min_h_0()
-            .p(px(AROUND - 1.0))
+            .when(real.is_none(), |d| d.p(px(AROUND - 1.0)))
             // Only by Tab: once it has your keys, the line under it says so.
             .border_1()
             .border_color(gpui::transparent_black())
             .when(!hears, |d| {
                 d.focus_visible(|s| s.border_color(c.focus_ring))
             })
-            .child(self.picture_of_the_game())
+            .child(match real {
+                Some(real) => real,
+                None => self.picture_of_the_game().into_any_element(),
+            })
+            .child(self.measure_its_place(cx))
     }
 
     /// In its place while there's no picture: how it goes, and once it stopped, a way on.
@@ -326,6 +349,7 @@ impl Shell {
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(|s| s.border_color(c.focus_ring))
+            .relative()
             .flex_1()
             .min_h_0()
             .px(Theme::space(4))
@@ -345,16 +369,15 @@ impl Shell {
                     .child(says),
             )
             .children(again)
+            .child(self.measure_its_place(cx))
             .into_any_element()
     }
 
-    /// Who has your keys.
-    fn render_game_foot(&self, now: GameNow) -> Stateful<Div> {
+    /// The line under the game: ours, whatever the game shows.
+    fn game_foot(&self) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
-        let esc = || keycap(keys::CLOSE.shown(), &t).text_color(c.text);
-        let says = |words: &'static str| div().min_w_0().truncate().child(words);
-        let foot = div()
+        div()
             .id("game-foot")
             .debug_selector(|| "game-foot".into())
             .flex_none()
@@ -367,7 +390,54 @@ impl Shell {
             .border_color(c.line)
             .bg(c.bg)
             .text_size(px(t.size.small))
-            .text_color(c.muted);
+            .text_color(c.muted)
+    }
+
+    /// It doesn't answer: whether to wait for it or to close it.
+    fn render_game_question(
+        &self,
+        game: GameId,
+        name: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let small =
+            |button: Stateful<Div>| button.flex_none().py(px(2.0)).text_size(px(t.size.small));
+        let asks = SharedString::from(format!("{name} doesn't answer."));
+        self.game_foot()
+            .child(
+                div()
+                    .id("game-asks")
+                    .role(Role::Alert)
+                    .aria_label(asks.clone())
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(t.colors.text)
+                    .child(asks),
+            )
+            .child(
+                small(secondary_button("game-wait", "Wait", &t))
+                    .aria_label(SharedString::from(format!("Wait for {name}")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.wait_for_your_game(game, cx))),
+            )
+            .child(
+                small(secondary_button("game-close", "Close it", &t))
+                    .aria_label(SharedString::from(format!("Close {name}")))
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_your_game(window, cx))),
+            )
+    }
+
+    /// Who has your keys.
+    fn render_game_foot(&self, now: GameNow, no_picture: bool) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let esc = || keycap(keys::CLOSE.shown(), &t).text_color(c.text);
+        let says = |words: &'static str| div().min_w_0().truncate().child(words);
+        let foot = self.game_foot();
+        if no_picture {
+            return foot;
+        }
         match (now, self.game_inside.hears) {
             (GameNow::Open, true) => foot
                 .role(Role::Status)

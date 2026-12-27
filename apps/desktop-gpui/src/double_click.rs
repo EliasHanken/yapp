@@ -104,8 +104,13 @@ impl Shell {
             |_, _, _| {},
             move |_, _, window, _| {
                 window.on_mouse_event(move |press: &MouseDownEvent, phase, _, cx| {
-                    if phase.capture() && press.click_count == 1 {
-                        let _ = shell.update(cx, |shell, _| shell.first_click.forget());
+                    if phase.capture() {
+                        let _ = shell.update(cx, |shell, _| {
+                            shell.game_inside.you_did_something();
+                            if press.click_count == 1 {
+                                shell.first_click.forget();
+                            }
+                        });
                     }
                 });
             },

@@ -600,11 +600,14 @@ impl Shell {
                 this.run_lost_call_notice(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
+                    this.game_out_of_sight(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
                     this.ask_about_added_passkey(window, cx);
                 } else {
                     crate::keys::window_left(cx);
                     this.first_click.forget();
+                    this.game_inside.you_did_something();
+                    this.tell_your_game(window, cx);
                     this.let_go_of_talk_key();
                     this.let_go_of_aside();
                     this.note_mentions_seen();
@@ -615,7 +618,11 @@ impl Shell {
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
             // Out of sight nothing is drawn, so this is said here: others' cameras and your
             // own share's picture pause, and come back with the redraw.
-            cx.observe_window_visibility(window, |this, _, window, cx| {
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                if visibility.is_visible() {
+                    this.game_out_of_sight(false, cx);
+                }
+                this.tell_your_game(window, cx);
                 this.follow_cameras(window);
                 this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
@@ -630,6 +637,7 @@ impl Shell {
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
+                this.game_out_of_sight(true, cx);
                 this.pause_video(cx);
                 this.sight_changed(true, cx);
             }),
@@ -3631,7 +3639,10 @@ impl Render for Shell {
                 false => crate::keys::SHELL,
             })
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
+            .capture_key_down(cx.listener(|this, ev, _, cx| {
+                this.game_inside.you_did_something();
+                this.talk_key_down(ev, cx);
+            }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
                 this.aside_key_up(ev, cx);
                 this.talk_key_up(ev, cx);

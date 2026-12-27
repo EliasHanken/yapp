@@ -1,8 +1,9 @@
 //! Games (`games.v1`, ADR-0021): "Play a game" with the server's list ([`dialog`]), and
 //! playing together (`games.together.v1`): the row over the chat that says who plays what
 //! there ([`row`]), and its small signs elsewhere ([`signs`]).
-//! A game opens in a window of a program of its own, `yapp-game`; YAPP never runs its page. Its
-//! place inside YAPP is made, and off until that program's picture comes into it ([`inside`]).
+//! A game opens in a window of a program of its own, `yapp-game`; YAPP never runs its page. On a
+//! Mac that program's picture can come into a place inside YAPP ([`inside`]), which only
+//! developers switch on so far.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -207,7 +208,19 @@ pub(crate) fn stand_in(program: PathBuf, data_dir: PathBuf, cx: &mut App) {
 #[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
 pub(crate) fn pretend_inside(cx: &mut App) {
     pretend_window(cx);
-    cx.set_global(inside::Offered);
+    cx.set_global(inside::Offered(inside::Shows::StandIn));
+}
+
+/// Whether games can be tried inside YAPP here: a switch for developers.
+pub(crate) fn try_inside() -> bool {
+    inside::real::can_be_tried()
+}
+
+/// They do, with the picture of their own program, as with the developers' switch on a Mac.
+#[cfg(test)]
+pub(crate) fn pretend_real_inside(cx: &mut App) {
+    pretend_window(cx);
+    cx.set_global(inside::Offered(inside::Shows::Real));
 }
 
 /// They don't, as for everyone now.
