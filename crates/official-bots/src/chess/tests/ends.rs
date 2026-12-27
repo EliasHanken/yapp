@@ -276,6 +276,32 @@ fn en_passant_makes_another_position_only_if_it_can_be_played() {
     assert_eq!(pinned.ended(), Some((Why::ThreeTimes, None, None)));
 }
 
+/// Something else than a pawn that may go to the square stepped over takes nothing there.
+#[test]
+fn only_a_pawn_takes_en_passant() {
+    let mut table = Table::new();
+    table.all("h3 e6 h4 Bb4 a4 Nf6 Nf3 Ng8 Ng1 Nf6 Nf3 Ng8");
+    assert_eq!(table.ended(), None);
+    table.all("Ng1");
+    assert_eq!(
+        table.ended(),
+        Some((Why::ThreeTimes, None, None)),
+        "a bishop"
+    );
+    for (black, fen, three_times) in [
+        ("a queen", "4k1n1/7p/8/8/1q6/7P/P7/6NK w - - 0 1", true),
+        ("a king", "6n1/7p/8/8/1k6/7P/P7/6NK w - - 0 1", true),
+        ("a pawn", "4k1n1/7p/8/8/1p6/7P/P7/6NK w - - 0 1", false),
+    ] {
+        let mut table = Table::at(fen);
+        table.all("a2a4 Nf6 Nf3 Ng8 Ng1 Nf6 Nf3 Ng8");
+        assert_eq!(table.ended(), None, "{black}");
+        table.all("Ng1");
+        let end = three_times.then_some((Why::ThreeTimes, None, None));
+        assert_eq!(table.ended(), end, "{black}");
+    }
+}
+
 #[test]
 fn fifty_moves_each_without_a_capture_or_a_pawn() {
     const NEARLY: &str = "4k3/7p/8/8/8/8/4P3/R3K3 w - - 98 80";

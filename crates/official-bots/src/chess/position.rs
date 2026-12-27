@@ -164,9 +164,32 @@ impl Position {
     }
 
     /// The same by the official rules: pieces, side to move, castling, and en passant only
-    /// if it can really be played.
+    /// if a pawn can really take. Not the library's `same_position`: for that, any piece
+    /// that may go to the square stepped over counts as en passant.
     pub fn same(&self, other: &Position) -> bool {
-        self.0.same_position(&other.0)
+        let (a, b) = (&self.0, &other.0);
+        a.side_to_move() == b.side_to_move()
+            && Color::ALL
+                .iter()
+                .all(|c| a.colors(*c) == b.colors(*c) && a.castle_rights(*c) == b.castle_rights(*c))
+            && Piece::ALL.iter().all(|p| a.pieces(*p) == b.pieces(*p))
+            && self.en_passant() == other.en_passant()
+    }
+
+    /// The square a pawn stepped over, if another can take it there.
+    fn en_passant(&self) -> Option<Square> {
+        let board = &self.0;
+        let side = board.side_to_move();
+        let to = Square::new(board.en_passant()?, Rank::Sixth.relative_to(side));
+        let mut pawns = board.colored_pieces(side, Piece::Pawn).iter();
+        let takes = pawns.any(|from| {
+            board.is_legal(cozy_chess::Move {
+                from,
+                to,
+                promotion: None,
+            })
+        });
+        takes.then_some(to)
     }
 
     /// Whether `side` could still mate, however badly the other plays: by the pieces left,

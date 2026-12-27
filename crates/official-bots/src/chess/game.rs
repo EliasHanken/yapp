@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::clock::{BEAT, CLAIM, Clock, Limit};
+use super::clock::{CLAIM, Clock, Limit};
 use super::notation::{self, Unclear};
 use super::position::{Move, Position, Side, Stuck};
 
@@ -353,11 +353,8 @@ impl Game {
 
     /// When to call [`Game::tick`] next, unless the game is over.
     pub fn next(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
-        let left = match self.ply() {
-            0 | 1 => self.clock.first(),
-            _ => self.clock.left(self.turn()),
-        };
-        self.end.is_none().then(|| now + left.min(BEAT))
+        let soon = self.clock.next(self.ply());
+        self.end.is_none().then(|| now + soon)
     }
 
     /// What `side` has left for the game, as of the last time told.

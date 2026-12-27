@@ -6,9 +6,14 @@
 //! most. **And nobody gets out of losing by going away:** a player's own clock goes on.
 //!
 //! - Time is counted in small steps, from one call to the next. A step longer than [`LULL`]
-//!   means that the bot itself stood still or the computer's clock was set, and one
-//!   backwards means nothing: neither takes anything off anyone. So somebody has to call
-//!   every [`BEAT`] while a game runs, as the bot does anyway to keep it.
+//!   means that the bot itself stood still or the computer's clock was set, and takes
+//!   nothing off anyone. So somebody has to call every [`BEAT`] while a game runs, as the
+//!   bot does anyway to keep it.
+//! - An older time counts for nothing, so no second is taken twice. Only if older ones go
+//!   on for more than [`LULL`], with none like the last between them, was the computer's
+//!   clock set back: time is counted from there, and what went by until then is free.
+//! - Times alone can't tell such a clock from a long run of old times read out again. So the
+//!   desk has to give the time at which it handles a thing, never one that came with it.
 //! - A player's clock starts with their own first move. For that move they have
 //!   [`FIRST_MOVE`] instead.
 
@@ -78,6 +83,8 @@ pub struct Clock {
     still: bool,
     /// The last time heard, but for the part of a millisecond not counted yet.
     heard: OffsetDateTime,
+    /// Times much older than that, as long as they go on by themselves: from when to when.
+    older: Option<(OffsetDateTime, OffsetDateTime)>,
 }
 
 impl Clock {
@@ -88,6 +95,7 @@ impl Clock {
             seats: [Seat::Here; 2],
             still: false,
             heard: now,
+            older: None,
         }
     }
 
@@ -99,13 +107,19 @@ impl Clock {
             seats: [Seat::Awaited(GRACE); 2],
             still: true,
             heard: now,
+            older: None,
         }
     }
 
     /// How long it is since the last call, if that can be believed.
     fn step(&mut self, now: OffsetDateTime) -> Duration {
         let step = now - self.heard;
-        if step.unsigned_abs() > LULL {
+        if self.heard - now > LULL {
+            self.set_back(now);
+            return Duration::ZERO;
+        }
+        self.older = None;
+        if step > LULL {
             self.heard = now;
             return Duration::ZERO;
         }
@@ -115,6 +129,21 @@ impl Clock {
         let step = Duration::from_millis(millis);
         self.heard += step;
         step
+    }
+
+    /// `now` is much older than the last time heard: go on from there once it's sure that
+    /// this wasn't only a time that came late.
+    fn set_back(&mut self, now: OffsetDateTime) {
+        let goes_on = |last: OffsetDateTime| (now - last).unsigned_abs() <= LULL;
+        let (first, last) = match self.older {
+            Some((first, last)) if goes_on(last) => (first, last.max(now)),
+            _ => (now, now),
+        };
+        self.older = Some((first, last));
+        if last - first > LULL {
+            self.heard = last;
+            self.older = None;
+        }
     }
 
     /// Let the time until `now` pass, with the half move after `ply` to be made. Whether
@@ -184,6 +213,18 @@ impl Clock {
     /// Whether the clock of the player to move counts.
     pub fn runs(&self, ply: usize) -> bool {
         !self.still && !matches!(self.seats[Side::after(ply) as usize], Seat::Awaited(_))
+    }
+
+    /// How long until something may happen by itself, a [`BEAT`] at most.
+    pub fn next(&self, ply: usize) -> Duration {
+        let side = Side::after(ply) as usize;
+        let until = match (self.still, self.seats[side], ply) {
+            (true, ..) => BEAT,
+            (false, Seat::Awaited(more), _) => more,
+            (false, _, 0 | 1) => self.first,
+            (false, ..) => self.left[side],
+        };
+        until.min(BEAT)
     }
 
     pub fn here(&mut self, side: Side) {

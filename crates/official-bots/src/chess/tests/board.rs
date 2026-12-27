@@ -154,12 +154,22 @@ fn en_passant_is_there_for_one_move() {
 }
 
 #[test]
-fn en_passant_never_uncovers_a_check() {
+fn en_passant_never_leaves_the_king_in_check() {
     // Both pawns leave the row, and the rook looks at the king.
     let mut table = Table::at("8/8/8/8/k2p3R/8/4P3/4K3 w - - 0 1");
     table.all("e2e4");
     assert!(!may(table.game.position(), "d4e3"));
-    // Along a diagonal: the pawn taken stood between.
+    // The pawn that would take is pinned to its king along the file.
+    let mut table = Table::at("3k4/8/8/8/3p4/8/4P3/3RK3 w - - 0 1");
+    table.all("e2e4");
+    assert!(!may(table.game.position(), "d4e3"));
+    assert!(may(table.game.position(), "d4d3"));
+    // Pinned along a diagonal, it stays on that by taking.
+    let mut table = Table::at("8/k7/8/8/3p4/8/4P3/4K1B1 w - - 0 1");
+    table.all("e2e4");
+    assert!(may(table.game.position(), "d4e3"));
+    assert!(!may(table.game.position(), "d4d3"));
+    // The pawn's step opened a check by the bishop, and taking doesn't answer it.
     let mut table = Table::at("8/8/8/1k6/3p4/8/4P3/4KB2 w - - 0 1");
     table.all("e2e4");
     assert!(!may(table.game.position(), "d4e3"));
