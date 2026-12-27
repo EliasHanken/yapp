@@ -55,6 +55,7 @@ impl ClientHandle {
         self.need_roles()?;
         let path = format!("/v1/workspaces/{workspace}/roles");
         let listed: ListRolesResponse = self.shared.api.get_json(&path).await?;
+        self.shared.keep_roles(workspace, &listed.roles).await;
         Ok(listed.roles)
     }
 

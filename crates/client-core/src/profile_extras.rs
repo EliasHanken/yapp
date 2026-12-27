@@ -22,6 +22,7 @@ use yapp_domain::{Presence, Status};
 use yapp_protocol::gateway::PresenceEntry;
 
 use crate::api::ApiError;
+use crate::cache::Cache;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
@@ -46,6 +47,16 @@ struct MineState {
 }
 
 impl Mine {
+    /// Your colour as last seen, so your name has it from the first frame.
+    pub(crate) fn restored(cache: &Cache, me: UserId) -> Mine {
+        let mine = Mine::default();
+        match cache.remembered_profile(me, me) {
+            Ok(profile) => mine.lock().colour = profile.and_then(|p| p.colour),
+            Err(e) => tracing::warn!(error = %e, "reading your colour failed"),
+        }
+        mine
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, MineState> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -229,6 +240,7 @@ impl ClientHandle {
 /// you share your local time.
 async fn remember_mine(sh: &Shared, profile: &ProfileDto, asked: Instant) {
     sh.learn_people([&profile.user], asked).await;
+    sh.keep_profile(profile, asked).await;
     {
         let mut mine = sh.extras.lock();
         mine.shared_offset = profile

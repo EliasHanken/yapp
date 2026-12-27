@@ -1,0 +1,732 @@
+//! What was last seen of things the app asks the server for when they're opened (#835):
+//! people's profiles, who is in a workspace with which roles, who reads a channel. A screen
+//! draws it at once, also right after a start, while the newest is on its way.
+//!
+//! It says what was, never what someone may do: levels and what roles turn on are left out,
+//! and nothing secret belongs here. Rows go with their workspace, channel or account (by the
+//! triggers in [`TABLE`]), and the ones seen longest ago make room for new ones.
+
+use std::time::Instant;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use yapp_domain::{ChannelId, Role, RoleId, UserId, WorkspaceId};
+use yapp_protocol::http::{MemberDto, ProfileDto, UserDto};
+use yapp_protocol::roles::RoleDto;
+
+use super::Cache;
+use super::codec::{blob, uuid_at};
+use super::people::user;
+use crate::error::{ClientError, Result};
+
+/// The table and what empties it, for a cache from before it too.
+pub(super) const TABLE: &str = include_str!("remembered.sql");
+
+/// Workspaces with more people than this are asked for each time.
+const LARGEST_WORKSPACE: usize = 1000;
+
+/// What a row is about.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Your own profile, which outlives any workspace.
+    Me,
+    Profile,
+    /// The workspaces you share with someone.
+    InCommon,
+    /// Someone in a workspace.
+    Member,
+    /// The rows of a workspace's members are all of them.
+    Everyone,
+    Roles,
+    /// Who reads a channel.
+    Readers,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Me => "me",
+            Kind::Profile => "profile",
+            Kind::InCommon => "in_common",
+            Kind::Member => "member",
+            Kind::Everyone => "everyone",
+            Kind::Roles => "roles",
+            Kind::Readers => "readers",
+        }
+    }
+
+    /// How many are kept.
+    fn most(self) -> i64 {
+        match self {
+            Kind::Me => 1,
+            Kind::Profile | Kind::InCommon => 500,
+            Kind::Member => 5000,
+            Kind::Everyone | Kind::Roles | Kind::Readers => 100,
+        }
+    }
+}
+
+/// No workspace or channel, or nobody.
+const NONE: Vec<u8> = Vec::new();
+
+/// Someone in a workspace, as remembered: who they are is in `users`.
+#[derive(Serialize, Deserialize)]
+struct Held {
+    role: Role,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roles: Vec<RoleId>,
+}
+
+/// People of a workspace as they were last seen, to be drawn and nothing else: what anyone
+/// may do is asked each time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RememberedPeople {
+    pub members: Vec<MemberDto>,
+    /// The workspace's roles, without what they turn on.
+    pub roles: Vec<RoleDto>,
+}
+
+impl Cache {
+    /// `who`'s profile as last seen, with the name and picture they have by now.
+    pub fn remembered_profile(&self, who: UserId, me: UserId) -> Result<Option<ProfileDto>> {
+        self.inner.reads.with(|conn| {
+            let (kind, id) = whose(who, me);
+            let found: Option<ProfileDto> = read(conn, kind, NONE, id)?;
+            Ok(match found {
+                Some(mut profile) => {
+                    if let Some(now) = user(conn, who)? {
+                        profile.user = now;
+                    }
+                    Some(profile)
+                }
+                None => None,
+            })
+        })
+    }
+
+    /// Remember `profile`, asked for at `asked`, unless they changed since. Their status
+    /// comes with their presence, so it isn't kept.
+    pub(crate) async fn remember_profile(
+        &self,
+        profile: &ProfileDto,
+        me: UserId,
+        asked: Instant,
+    ) -> Result<()> {
+        let who = profile.user.id;
+        let (kind, id) = whose(who, me);
+        let said = text(&ProfileDto {
+            status_text: None,
+            ..profile.clone()
+        })?;
+        let changed = self.inner.people_changed.clone();
+        self.remember(move |tx| {
+            if changed.since(who, asked) {
+                return Ok(());
+            }
+            write(tx, kind, NONE, id, &said)
+        })
+        .await
+    }
+
+    /// Forget `people`: you blocked them, or they can't be seen any more.
+    pub(crate) fn queue_forget_people(&self, people: Vec<UserId>) -> Result<()> {
+        self.inner.writer.queue(move |conn| {
+            for who in people {
+                forget_person(conn, who)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The workspaces you shared with `who` when last asked, of those you're in.
+    pub fn remembered_in_common(&self, who: UserId) -> Result<Option<Vec<WorkspaceId>>> {
+        (self.inner.reads).with(|conn| read(conn, Kind::InCommon, NONE, blob(who.as_uuid())))
+    }
+
+    pub(crate) async fn remember_in_common(
+        &self,
+        who: UserId,
+        workspaces: &[WorkspaceId],
+    ) -> Result<()> {
+        let said = text(workspaces)?;
+        self.remember(move |tx| write(tx, Kind::InCommon, NONE, blob(who.as_uuid()), &said))
+            .await
+    }
+
+    /// `who` in `workspace` as last seen, and its roles.
+    pub fn remembered_member(
+        &self,
+        workspace: WorkspaceId,
+        who: UserId,
+    ) -> Result<Option<(MemberDto, Vec<RoleDto>)>> {
+        self.inner.reads.with(|conn| {
+            let place = blob(workspace.as_uuid());
+            let held: Option<Held> = read(conn, Kind::Member, place.clone(), blob(who.as_uuid()))?;
+            let (Some(held), Some(user)) = (held, user(conn, who)?) else {
+                return Ok(None);
+            };
+            let roles = read(conn, Kind::Roles, place, NONE)?.unwrap_or_default();
+            Ok(Some((member(user, held), roles)))
+        })
+    }
+
+    /// Everyone in `workspace` as last seen, in the server's order, and its roles; `None`
+    /// if they were never all here.
+    pub fn remembered_people(&self, workspace: WorkspaceId) -> Result<Option<RememberedPeople>> {
+        self.inner.reads.with(|conn| {
+            let place = blob(workspace.as_uuid());
+            let order: Option<Vec<UserId>> = read(conn, Kind::Everyone, place.clone(), NONE)?;
+            let Some(order) = order else {
+                return Ok(None);
+            };
+            let mut members = Vec::with_capacity(order.len());
+            for who in order {
+                let held = read(conn, Kind::Member, place.clone(), blob(who.as_uuid()))?;
+                if let (Some(held), Some(user)) = (held, user(conn, who)?) {
+                    members.push(member(user, held));
+                }
+            }
+            let roles = read(conn, Kind::Roles, place, NONE)?.unwrap_or_default();
+            Ok(Some(RememberedPeople { members, roles }))
+        })
+    }
+
+    /// Everyone in `workspace` is `members`. Of whoever was there and isn't any more,
+    /// nothing is remembered.
+    pub(crate) async fn remember_everyone(
+        &self,
+        workspace: WorkspaceId,
+        members: &[MemberDto],
+    ) -> Result<()> {
+        let place = blob(workspace.as_uuid());
+        let few = members.len() <= LARGEST_WORKSPACE;
+        let order: Vec<UserId> = members.iter().map(|m| m.user.id).collect();
+        let (said, order_said) = (held(members)?, text(&order)?);
+        self.remember(move |tx| {
+            for gone in members_of(tx, &place)?
+                .iter()
+                .filter(|u| !order.contains(u))
+            {
+                forget_person(tx, *gone)?;
+            }
+            tx.execute(
+                "DELETE FROM remembered WHERE place = ?1 AND kind IN ('member', 'everyone')",
+                [&place],
+            )?;
+            if !few {
+                return Ok(());
+            }
+            write(tx, Kind::Everyone, place.clone(), NONE, &order_said)?;
+            write_members(tx, &place, said)
+        })
+        .await
+    }
+
+    /// Of `asked` in `workspace`, `found` are there and the others aren't.
+    pub(crate) async fn remember_members(
+        &self,
+        workspace: WorkspaceId,
+        asked: &[UserId],
+        found: &[MemberDto],
+    ) -> Result<()> {
+        let place = blob(workspace.as_uuid());
+        let gone: Vec<UserId> = (asked.iter().copied())
+            .filter(|u| found.iter().all(|m| m.user.id != *u))
+            .collect();
+        let said = held(found)?;
+        self.remember(move |tx| {
+            for who in gone {
+                tx.execute(
+                    "DELETE FROM remembered WHERE kind = 'member' AND place = ?1 AND id = ?2",
+                    params![place, blob(who.as_uuid())],
+                )?;
+            }
+            write_members(tx, &place, said)
+        })
+        .await
+    }
+
+    /// `workspace` has `roles`: how they look, not what they turn on.
+    pub(crate) async fn remember_roles(
+        &self,
+        workspace: WorkspaceId,
+        roles: &[RoleDto],
+    ) -> Result<()> {
+        let looks: Vec<RoleDto> = (roles.iter().cloned())
+            .map(|role| RoleDto {
+                switches: None,
+                opens_unseen: false,
+                ..role
+            })
+            .collect();
+        let said = text(&looks)?;
+        self.remember(move |tx| write(tx, Kind::Roles, blob(workspace.as_uuid()), NONE, &said))
+            .await
+    }
+
+    /// Who could read `channel` when last asked, with the names they have by now.
+    pub fn remembered_readers(&self, channel: ChannelId) -> Result<Option<Vec<UserDto>>> {
+        self.inner.reads.with(|conn| {
+            let ids: Option<Vec<UserId>> =
+                read(conn, Kind::Readers, blob(channel.as_uuid()), NONE)?;
+            let Some(ids) = ids else {
+                return Ok(None);
+            };
+            let mut people = Vec::with_capacity(ids.len());
+            for id in ids {
+                people.extend(user(conn, id)?);
+            }
+            Ok(Some(people))
+        })
+    }
+
+    pub(crate) async fn remember_readers(
+        &self,
+        channel: ChannelId,
+        people: &[UserDto],
+    ) -> Result<()> {
+        let place = blob(channel.as_uuid());
+        let ids: Vec<UserId> = people.iter().map(|u| u.id).collect();
+        let said = text(&ids)?;
+        let few = people.len() <= LARGEST_WORKSPACE;
+        self.remember(move |tx| {
+            // Lost while the answer was on its way.
+            let there = super::channel_exists(tx, channel)?;
+            match few && there {
+                true => write(tx, Kind::Readers, place, NONE, &said),
+                false => Ok(()),
+            }
+        })
+        .await
+    }
+
+    async fn remember(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let tx = conn.transaction()?;
+                f(&tx)?;
+                Ok(tx.commit()?)
+            })
+            .await
+    }
+}
+
+fn whose(who: UserId, me: UserId) -> (Kind, Vec<u8>) {
+    match who == me {
+        true => (Kind::Me, NONE),
+        false => (Kind::Profile, blob(who.as_uuid())),
+    }
+}
+
+fn member(user: UserDto, held: Held) -> MemberDto {
+    MemberDto {
+        user,
+        role: held.role,
+        roles: held.roles,
+        level: None,
+        given_by_you: Vec::new(),
+    }
+}
+
+fn held(members: &[MemberDto]) -> Result<Vec<(Vec<u8>, String)>> {
+    (members.iter())
+        .map(|m| {
+            let held = Held {
+                role: m.role,
+                roles: m.roles.clone(),
+            };
+            Ok((blob(m.user.id.as_uuid()), text(&held)?))
+        })
+        .collect()
+}
+
+fn write_members(tx: &Transaction<'_>, place: &[u8], said: Vec<(Vec<u8>, String)>) -> Result<()> {
+    // The workspace went while the answer was on its way.
+    let there = (tx.prepare("SELECT 1 FROM workspaces WHERE id = ?1")?).exists([place])?;
+    if !there {
+        return Ok(());
+    }
+    for (id, said) in said {
+        put(tx, Kind::Member, place, &id, &said)?;
+    }
+    trim(tx, Kind::Member)
+}
+
+fn members_of(tx: &Transaction<'_>, place: &[u8]) -> Result<Vec<UserId>> {
+    let mut rows = tx.prepare("SELECT id FROM remembered WHERE kind = 'member' AND place = ?1")?;
+    let ids = rows.query_map([place], |r| uuid_at(r, 0))?;
+    Ok(ids
+        .map(|id| id.map(UserId::from_uuid))
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn forget_person(conn: &Connection, who: UserId) -> Result<()> {
+    conn.execute(
+        "DELETE FROM remembered WHERE id = ?1 AND kind IN ('profile', 'in_common')",
+        [blob(who.as_uuid())],
+    )?;
+    Ok(())
+}
+
+fn text<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|e| ClientError::Corrupt(format!("remembering: {e}")))
+}
+
+/// What's remembered, if it is and this build can read it.
+fn read<T: DeserializeOwned>(
+    conn: &Connection,
+    kind: Kind,
+    place: Vec<u8>,
+    id: Vec<u8>,
+) -> Result<Option<T>> {
+    let mut row = conn
+        .prepare_cached("SELECT said FROM remembered WHERE kind = ?1 AND place = ?2 AND id = ?3")?;
+    let said: Option<String> = row
+        .query_row(params![kind.name(), place, id], |r| r.get(0))
+        .optional()?;
+    Ok(said.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+fn write(tx: &Transaction<'_>, kind: Kind, place: Vec<u8>, id: Vec<u8>, said: &str) -> Result<()> {
+    put(tx, kind, &place, &id, said)?;
+    trim(tx, kind)
+}
+
+fn put(tx: &Transaction<'_>, kind: Kind, place: &[u8], id: &[u8], said: &str) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO remembered (kind, place, id, said, turn)
+         VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(turn), 0) + 1 FROM remembered))
+         ON CONFLICT (kind, place, id) DO UPDATE SET said = excluded.said, turn = excluded.turn",
+    )?
+    .execute(params![kind.name(), place, id, said])?;
+    Ok(())
+}
+
+/// The ones seen longest ago go when there are too many. A workspace that loses some isn't
+/// everyone any more.
+fn trim(tx: &Transaction<'_>, kind: Kind) -> Result<()> {
+    let gone = tx.execute(
+        "DELETE FROM remembered WHERE kind = ?1 AND turn <=
+             (SELECT turn FROM remembered WHERE kind = ?1 ORDER BY turn DESC LIMIT 1 OFFSET ?2)",
+        params![kind.name(), kind.most()],
+    )?;
+    if gone > 0 && matches!(kind, Kind::Member) {
+        tx.execute("DELETE FROM remembered WHERE kind = 'everyone'", [])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(name: &str) -> UserDto {
+        UserDto {
+            id: UserId::new(),
+            username: name.to_lowercase(),
+            display_name: name.into(),
+            avatar: None,
+            bot: false,
+        }
+    }
+
+    fn a_member(user: &UserDto, roles: &[RoleId]) -> MemberDto {
+        MemberDto {
+            level: Some(yapp_domain::Level::Staff),
+            given_by_you: roles.to_vec(),
+            ..member(
+                user.clone(),
+                Held {
+                    role: Role::Member,
+                    roles: roles.to_vec(),
+                },
+            )
+        }
+    }
+
+    fn a_role() -> RoleDto {
+        RoleDto {
+            id: RoleId::new(),
+            built_in: None,
+            name: "Host".into(),
+            icon: yapp_domain::RoleIcon::Shield,
+            colour: Some(yapp_domain::ProfileColour::Teal),
+            mentionable: false,
+            version: 1,
+            switches: Some(vec![yapp_domain::Switch::ManageChannels]),
+            opens_unseen: true,
+        }
+    }
+
+    struct Here {
+        cache: Cache,
+        me: UserId,
+        workspace: WorkspaceId,
+        channel: ChannelId,
+        dir: tempfile::TempDir,
+    }
+
+    impl Here {
+        /// A workspace with one channel.
+        async fn new() -> Here {
+            let dir = tempfile::tempdir().unwrap();
+            let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+            let here = Here {
+                cache,
+                me: UserId::new(),
+                workspace: WorkspaceId::new(),
+                channel: ChannelId::new(),
+                dir,
+            };
+            here.list(true).await;
+            here
+        }
+
+        /// The server lists the workspace, or doesn't any more.
+        async fn list(&self, there: bool) {
+            let listed = serde_json::json!({
+                "id": self.workspace, "name": "Home", "role": "member",
+                "channels": [{
+                    "id": self.channel, "workspace_id": self.workspace, "name": "general",
+                    "kind": "public", "latest_seq": 0,
+                }],
+            });
+            let listed = serde_json::from_value(listed).unwrap();
+            let listed = if there { vec![listed] } else { Vec::new() };
+            self.cache
+                .upsert_directory(listed, Vec::new())
+                .await
+                .unwrap();
+        }
+
+        /// All there is of `who`: their profile and a workspace in common.
+        async fn saw(&self, who: &UserDto) {
+            let asked = Instant::now();
+            self.cache
+                .learn_users(vec![who.clone()], asked)
+                .await
+                .unwrap();
+            let profile = ProfileDto {
+                bio: "Hi".into(),
+                banner: Some(yapp_domain::ProfileImageId::new()),
+                ..ProfileDto::default_for(who.clone())
+            };
+            (self.cache.remember_profile(&profile, self.me, asked).await).unwrap();
+            (self
+                .cache
+                .remember_in_common(who.id, &[self.workspace])
+                .await)
+                .unwrap();
+        }
+
+        /// Whether the profile of `who`, and what you have in common, are remembered.
+        fn knows(&self, who: UserId) -> (bool, bool) {
+            (
+                self.cache
+                    .remembered_profile(who, self.me)
+                    .unwrap()
+                    .is_some(),
+                self.cache.remembered_in_common(who).unwrap().is_some(),
+            )
+        }
+    }
+
+    const ALL: (bool, bool) = (true, true);
+    const NOTHING: (bool, bool) = (false, false);
+
+    #[tokio::test]
+    async fn a_profile_is_there_after_a_restart_with_the_name_they_have_by_now() {
+        let mut here = Here::new().await;
+        let ida = person("Ida");
+        here.saw(&ida).await;
+        here.cache.close().await;
+        here.cache = Cache::open(&here.dir.path().join("c.sqlite3")).unwrap();
+        let renamed = UserDto {
+            display_name: "Ida B.".into(),
+            ..ida.clone()
+        };
+        here.cache.store_user(renamed.clone()).await.unwrap();
+        let profile = here
+            .cache
+            .remembered_profile(ida.id, here.me)
+            .unwrap()
+            .unwrap();
+        assert_eq!((profile.user, profile.bio.as_str()), (renamed, "Hi"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_asked_for_before_a_change_isnt_kept_over_it() {
+        let here = Here::new().await;
+        let ida = person("Ida");
+        let asked = Instant::now();
+        here.cache.store_user(ida.clone()).await.unwrap();
+        let old = ProfileDto::default_for(ida.clone());
+        (here.cache.remember_profile(&old, here.me, asked).await).unwrap();
+        assert!(!here.knows(ida.id).0);
+    }
+
+    #[tokio::test]
+    async fn whoever_you_may_not_see_any_more_is_forgotten() {
+        let here = Here::new().await;
+        let (ida, bo, me) = (
+            person("Ida"),
+            person("Bo"),
+            UserDto {
+                id: here.me,
+                ..person("Me")
+            },
+        );
+        let everyone = [a_member(&ida, &[]), a_member(&bo, &[]), a_member(&me, &[])];
+        for who in [&ida, &bo, &me] {
+            here.saw(who).await;
+        }
+        (here
+            .cache
+            .remember_everyone(here.workspace, &everyone)
+            .await)
+            .unwrap();
+
+        // Blocked.
+        here.cache.queue_forget_people(vec![bo.id]).unwrap();
+        // Any write comes after it.
+        (here
+            .cache
+            .remember_everyone(here.workspace, &everyone)
+            .await)
+            .unwrap();
+        assert_eq!((here.knows(bo.id), here.knows(ida.id)), (NOTHING, ALL));
+
+        // Not in the workspace any more.
+        here.saw(&bo).await;
+        (here
+            .cache
+            .remember_everyone(here.workspace, &everyone[1..])
+            .await)
+            .unwrap();
+        assert_eq!((here.knows(bo.id), here.knows(ida.id)), (ALL, NOTHING));
+
+        // The account was deleted: only then does a username change.
+        let gone = UserDto {
+            username: "deleted-1".into(),
+            ..bo.clone()
+        };
+        here.cache.store_user(gone).await.unwrap();
+        assert_eq!(here.knows(bo.id), NOTHING);
+
+        // You left the workspace; your own profile stays yours.
+        here.saw(&ida).await;
+        here.list(false).await;
+        assert_eq!(here.knows(ida.id), NOTHING);
+        assert!(here.knows(me.id).0);
+    }
+
+    #[tokio::test]
+    async fn people_and_roles_come_back_as_they_looked_and_not_what_they_may() {
+        let here = Here::new().await;
+        let (ida, bo, host) = (person("Ida"), person("Bo"), a_role());
+        let everyone = vec![a_member(&ida, &[host.id]), a_member(&bo, &[])];
+        let all = vec![ida.clone(), bo.clone()];
+        here.cache
+            .learn_users(all.clone(), Instant::now())
+            .await
+            .unwrap();
+        (here
+            .cache
+            .remember_everyone(here.workspace, &everyone)
+            .await)
+            .unwrap();
+        (here
+            .cache
+            .remember_roles(here.workspace, std::slice::from_ref(&host))
+            .await)
+            .unwrap();
+        (here.cache.remember_readers(here.channel, &all).await).unwrap();
+
+        let people = here
+            .cache
+            .remembered_people(here.workspace)
+            .unwrap()
+            .unwrap();
+        let names: Vec<_> = people
+            .members
+            .iter()
+            .map(|m| &m.user.display_name)
+            .collect();
+        assert_eq!(names, ["Ida", "Bo"], "in the server's order");
+        assert_eq!(people.members[0].roles, [host.id]);
+        assert_eq!(people.members[0].level, None);
+        assert!(people.members[0].given_by_you.is_empty());
+        let role = &people.roles[0];
+        assert_eq!((role.colour, &role.switches), (host.colour, &None));
+        assert!(!role.opens_unseen);
+        let readers = here.cache.remembered_readers(here.channel).unwrap();
+        assert_eq!(readers, Some(all));
+
+        // A role taken away goes from what's remembered, and so does someone who left.
+        let asked = [ida.id, bo.id];
+        let found = [a_member(&ida, &[])];
+        (here
+            .cache
+            .remember_members(here.workspace, &asked, &found)
+            .await)
+            .unwrap();
+        let member = |who| here.cache.remembered_member(here.workspace, who).unwrap();
+        assert!(member(ida.id).unwrap().0.roles.is_empty());
+        assert_eq!(member(bo.id), None);
+
+        here.list(false).await;
+        assert_eq!(here.cache.remembered_people(here.workspace).unwrap(), None);
+        assert_eq!(here.cache.remembered_readers(here.channel).unwrap(), None);
+    }
+
+    /// Only some were ever asked about: that's not everyone.
+    #[tokio::test]
+    async fn some_people_are_never_taken_for_everyone() {
+        let here = Here::new().await;
+        let ida = person("Ida");
+        here.cache
+            .learn_users(vec![ida.clone()], Instant::now())
+            .await
+            .unwrap();
+        let found = [a_member(&ida, &[])];
+        (here
+            .cache
+            .remember_members(here.workspace, &[ida.id], &found)
+            .await)
+            .unwrap();
+        assert!(
+            (here
+                .cache
+                .remembered_member(here.workspace, ida.id)
+                .unwrap())
+            .is_some()
+        );
+        assert_eq!(here.cache.remembered_people(here.workspace).unwrap(), None);
+    }
+
+    /// Whatever is asked for, no more is kept than there's room for, the latest of it.
+    #[tokio::test]
+    async fn the_ones_seen_longest_ago_make_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        let cache = Cache::open(&path).unwrap();
+        let me = UserId::new();
+        let people: Vec<UserId> = (0..505).map(|_| UserId::new()).collect();
+        for id in &people {
+            let user = UserDto {
+                id: *id,
+                ..person("Someone")
+            };
+            let profile = ProfileDto::default_for(user);
+            (cache.remember_profile(&profile, me, Instant::now()).await).unwrap();
+        }
+        let kept = |id: &UserId| cache.remembered_profile(*id, me).unwrap().is_some();
+        assert_eq!(people.iter().filter(|id| kept(id)).count(), 500);
+        assert!(!kept(&people[4]) && kept(&people[5]));
+    }
+}

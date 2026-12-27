@@ -977,6 +977,7 @@ impl ClientHandle {
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
+        let extras = crate::profile_extras::Mine::restored(&cache, user.id);
         Arc::new(Shared {
             open_here: Default::default(),
             cache_was_here: Default::default(),
@@ -1038,7 +1039,7 @@ impl ClientHandle {
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
             server_profile_extras: Default::default(),
-            extras: Default::default(),
+            extras,
             server_welcome: Default::default(),
             server_two_factor: Default::default(),
             passkeys,
@@ -2040,6 +2041,7 @@ impl ClientHandle {
         let members = self.shared.api.members(workspace).await?;
         let people = members.iter().map(|m| &m.user);
         self.shared.learn_people(people, asked).await;
+        self.shared.keep_everyone(workspace, &members).await;
         Ok(members)
     }
 
@@ -2057,6 +2059,7 @@ impl ClientHandle {
             self.shared.learn_people(people, asked).await;
             found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
         }
+        self.shared.keep_members(workspace, people, &found).await;
         Ok(found)
     }
 
@@ -2086,6 +2089,7 @@ impl ClientHandle {
         let asked = Instant::now();
         let people = self.shared.api.channel_members(channel).await?;
         self.shared.learn_people(&people, asked).await;
+        self.shared.keep_readers(channel, &people).await;
         Ok(people)
     }
 

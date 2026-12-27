@@ -18,6 +18,7 @@ mod polls;
 mod prefs;
 mod read;
 mod read_state;
+mod remembered;
 mod reminders;
 mod sections;
 mod threads;
@@ -50,13 +51,14 @@ pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
+pub use remembered::RememberedPeople;
 pub use sections::SectionView;
 pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 38;
+const SCHEMA_VERSION: i64 = 39;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -84,6 +86,7 @@ const DEVICE_TABLES: &[&str] = &[
     "channels",
     "workspaces",
     "users",
+    "remembered",
     "friends",
     "inbox_changes",
     "inbox_items",
@@ -457,6 +460,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
     match version {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
+            conn.execute_batch(remembered::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -477,6 +481,14 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             let tx = conn.unchecked_transaction()?;
             sections::add_tables(&tx)?;
             tx.pragma_update(None, "user_version", 38)?;
+            tx.commit()?;
+            Ok(())
+        }
+        38 => {
+            // v39: what was last seen of profiles, people and roles.
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(remembered::TABLE)?;
+            tx.pragma_update(None, "user_version", 39)?;
             tx.commit()?;
             Ok(())
         }
@@ -959,6 +971,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             // are no unsent messages worth keeping: start over.
             drop_all(conn)?;
             conn.execute_batch(include_str!("schema.sql"))?;
+            conn.execute_batch(remembered::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
