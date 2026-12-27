@@ -199,11 +199,12 @@ pub struct Present {
 type Needs = fn(MediaRights) -> bool;
 
 /// Which right each source needs, in the order a pass lists them.
-const SOURCES: [(MediaSource, Needs); 4] = [
+const SOURCES: [(MediaSource, Needs); 5] = [
     (MediaSource::Microphone, |r| r.speak),
     (MediaSource::ScreenShare, |r| r.share_screen),
     (MediaSource::ScreenShareAudio, |r| r.share_screen && r.speak),
     (MediaSource::Camera, |r| r.camera),
+    (MediaSource::SecondScreen, |r| r.share_screen),
 ];
 
 /// Every source there is: what someone may publish where nobody says otherwise.
@@ -703,12 +704,18 @@ mod tests {
             camera,
             ..MediaRights::default()
         };
-        let all = vec![Microphone, ScreenShare, ScreenShareAudio, Camera];
+        let all = vec![
+            Microphone,
+            ScreenShare,
+            ScreenShareAudio,
+            Camera,
+            SecondScreen,
+        ];
         assert_eq!(sources(rights(true, true, true)), all);
         assert_eq!(sources(rights(true, false, false)), vec![Microphone]);
         assert_eq!(
             sources(rights(false, true, false)),
-            vec![ScreenShare],
+            vec![ScreenShare, SecondScreen],
             "someone who may not speak isn't heard through a share either"
         );
         assert_eq!(sources(rights(false, false, true)), vec![Camera]);

@@ -35,6 +35,7 @@ pub(crate) fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 

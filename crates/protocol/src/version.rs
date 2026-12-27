@@ -367,6 +367,12 @@ pub const VOICE_COMPANY: &str = "voice.company.v1";
 /// without it has no such routes; an app without it is answered as on an unknown route.
 pub const VOICE_LISTEN: &str = "voice.listen.v1";
 
+/// A second window or screen shared beside the first ([`crate::share::ShareSlot`]): `PUT` and
+/// `DELETE /v1/voice/second-share`, `second_share` in a voice state, `second` in a
+/// [`crate::company::WatchRequest`], and `second_screen` among a pass's sources. An app without
+/// it goes on seeing the first; a server without it has no such routes.
+pub const SHARE_SECOND: &str = "share.second.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -434,6 +440,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_COMPANY,
     VOICE_LISTEN,
     GAMES_TABLE,
+    SHARE_SECOND,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

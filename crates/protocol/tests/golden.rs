@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::GAMES_TABLE),
+        Some(&yapp_protocol::version::SHARE_SECOND),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -1582,6 +1582,7 @@ fn voice_types() {
                 kind: Some(yapp_protocol::share::ShareKind::Window),
                 since: datetime!(2026-12-22 18:00:00 UTC),
             }),
+            second_share: None,
             only_sound: None,
         },
     );
@@ -1595,6 +1596,7 @@ fn voice_types() {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     };
     check(
         "join_voice_response",
@@ -1707,6 +1709,7 @@ fn share_types() {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }),
     );
     check(
@@ -1743,6 +1746,7 @@ fn camera_types() {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }),
     );
     check(
@@ -1792,6 +1796,7 @@ fn a_camera_that_is_off_is_left_out() {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1904,6 +1909,7 @@ fn voice_host_types() {
             muted_by_staff: true,
             terminal: None,
             aside: None,
+            second_share: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -1965,6 +1971,7 @@ fn terminal_types() {
         muted_by_staff: false,
         terminal: Some(share),
         aside: None,
+        second_share: None,
     };
     check(
         "frame_voice_joined_terminal",
@@ -5144,6 +5151,7 @@ fn aside_types() {
         muted_by_staff: false,
         terminal: None,
         aside,
+        second_share: None,
     };
     check(
         "frame_voice_joined_aside",
