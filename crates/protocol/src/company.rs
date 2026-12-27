@@ -3,13 +3,15 @@
 //! docs/plans/2026-12-26-listen-together.md). Everyone in the call sees all of it, by name,
 //! and nobody outside it any of it: it comes in a frame of its own ([`VoiceCompanyDto`]) to
 //! the devices in the call, and isn't in the voice states that whoever can read the channel
-//! gets. The server keeps it in memory only, and writes it nowhere.
+//! gets. The server keeps it in memory only, and writes it nowhere. Whose share or sound it is
+//! stands in a request's body and never in its address, which a proxy may log.
 //!
 //! Watching a screen share (`voice.company.v1`):
-//! - `PUT /v1/voice/share/{user_id}/watch`: you watch theirs from the device in the call.
-//!   Sent before the picture is received, so nobody watches unseen. `not_found` without a
+//! - `PUT /v1/voice/watching` ([`WatchRequest`]): you watch theirs from the device in the
+//!   call, beside any other you watch. Sent before the picture is received, so nobody watches unseen. `not_found` without a
 //!   seat on this device, or if they share nothing in that room.
-//! - `DELETE /v1/voice/share/{user_id}/watch`: you stopped, and your name goes at once.
+//! - `DELETE /v1/voice/watching` ([`WatchRequest`]): you stopped watching theirs, and your
+//!   name goes at once.
 //!
 //! Sharing only sound (`voice.listen.v1`, which goes with `voice.company.v1`):
 //! - `PUT /v1/voice/only-sound` ([`OnlySoundRequest`]): you share the sound of one program,
@@ -106,6 +108,12 @@ pub struct OnlySoundGoingOn {
     /// When it began, as the server said it before.
     #[serde(with = "time::serde::rfc3339")]
     pub since: OffsetDateTime,
+}
+
+/// `PUT` and `DELETE /v1/voice/watching`: whose screen you watch, or no longer do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchRequest {
+    pub user_id: UserId,
 }
 
 /// `PUT /v1/voice/listening`: whose sound you listen to.
