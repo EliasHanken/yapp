@@ -5,8 +5,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -47,13 +47,48 @@ const ENVIRONMENT: &[&str] = if cfg!(windows) {
 };
 
 /// The game window as this app has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GameWindow {
     pub program: PathBuf,
     /// This app's data folder: its clients'.
     pub data_dir: PathBuf,
-    /// On Windows, the web views the walls round a game have held in ([`super::word`]).
-    pub web_views: Vec<u32>,
+    pub may_open: MayOpen,
+}
+
+/// Whether a game may open, by what was heard last ([`super::word`]). All copies are one: what
+/// is said to one of them counts for each, also for those of a list that was open before.
+#[derive(Debug, Clone, Default)]
+pub struct MayOpen(Arc<Mutex<Opens>>);
+
+#[derive(Debug, Default)]
+struct Opens {
+    off: bool,
+    web_views: Vec<u32>,
+}
+
+impl MayOpen {
+    /// No game opens until [`Self::turn_on`]. One that's open stays.
+    pub fn turn_off(&self) {
+        self.lock().off = true;
+    }
+
+    /// Games open, on Windows only in `web_views`: those the walls round a game have held in.
+    pub fn turn_on(&self, web_views: Vec<u32>) {
+        *self.lock() = Opens {
+            off: false,
+            web_views,
+        };
+    }
+
+    /// The web views as of now, or `None` while games are turned off.
+    pub fn web_views(&self) -> Option<Vec<u32>> {
+        let opens = self.lock();
+        (!opens.off).then(|| opens.web_views.clone())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Opens> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl GameWindow {
@@ -177,6 +212,15 @@ impl Asked {
             Some(first) => Some(Waits::new(first, &self.waiting)),
             None => self.from.recv().await,
         }
+    }
+
+    /// What was asked and nobody read yet, as the window would hear it.
+    #[cfg(feature = "testing")]
+    pub(super) fn so_far(&mut self) -> Vec<String> {
+        let next = || self.from.try_recv().ok();
+        std::iter::from_fn(next)
+            .map(|waits| waits.ask.to_string())
+            .collect()
     }
 
     /// Returns once somebody asks it to leave, while there is no window yet. What else is said
@@ -410,7 +454,13 @@ mod tests {
     fn program(script: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("window");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        // Another program writes it, or it may be busy as it's to run: see `play_box`'s tests.
+        let text = dir.path().join("text");
+        std::fs::write(&text, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let copied = std::process::Command::new("/bin/cp")
+            .args([&text, &path])
+            .status();
+        assert!(copied.unwrap().success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         (dir, path)
     }

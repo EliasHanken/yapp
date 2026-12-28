@@ -1155,6 +1155,59 @@ async fn a_mute_for_everyone_holds_while_the_seat_is_long_in_coming(pool: PgPool
     env.stop_server().await;
 }
 
+/// The mute ends while the server is down. His seat is given back, but the connection drops
+/// before he hears of it, and the next one has his seat and nothing that holds him back.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_that_ended_in_a_restart_is_over_though_the_answer_was_lost(pool: PgPool) {
+    let media: Arc<FakeMediaServer> = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = env.client("alice").await;
+    let his = FaultProxy::start(env.addr).await;
+    let through = Url::parse(&format!("http://{}", his.addr())).unwrap();
+    let bob = device(&env, through, "bob", "bob", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&bob, lounge).await;
+    (alice.mute_in_voice(env.s.ws_a, env.s.bob, 15))
+        .await
+        .unwrap();
+    let held = || engine.with(0, |c| c.held_back.clone());
+    assert!(eventually(T, || async { held() == [true] }).await);
+
+    env.stop_server().await;
+    (sqlx::query("UPDATE voice_mutes SET until = now()").execute(&env.pool))
+        .await
+        .unwrap();
+    // It gives no seat back yet, so that he's sure to have heard who sits where before.
+    media.empty.store(true, Ordering::SeqCst);
+    let asks = format!("PUT /v1/channels/{lounge}/voice/reclaim");
+    his.hold_answers(Some(&asks));
+    env.start_server_with(config(&media)).await;
+    let answered = || his.holds_answer(&asks);
+    assert!(eventually(BACK, answered).await, "{}", bob.voice_debug());
+    his.hold_gateway(true);
+    media.empty.store(false, Ordering::SeqCst);
+    assert!(his.cut_unanswered(&asks).await);
+    let given = || async { answered().await && alice.voice_in(lounge).len() == 1 };
+    assert!(eventually(BACK, given).await, "{}", bob.voice_debug());
+    assert!(bob.microphone_held_back().is_some(), "he hasn't heard");
+
+    cut_off(&his, &bob).await;
+    his.hold_gateway(false);
+    his.hold_answers(None);
+    let asked = his.asked_for(&asks);
+    his.set_accepting(true);
+    assert!(eventually(BACK, || async { bob.voice_known() }).await);
+    assert_eq!(his.asked_for(&asks), asked, "his seat was there");
+    let free = || async { bob.microphone_held_back().is_none() && held() == [true, false] };
+    assert!(eventually(T, free).await, "{}", bob.voice_debug());
+    assert_eq!(engine.placed(), 1, "in the same call");
+    assert!(engine.with(0, |c| c.muted), "it takes a press");
+    bob.set_self_mute(false).await.unwrap();
+    assert!(eventually(T, || async { !engine.with(0, |c| c.muted) }).await);
+    env.stop_server().await;
+}
+
 /// The sharer isn't back after a restart: their share may go on, so it stays open, but
 /// it isn't on screen, and unheard until it's known to be the one you opened.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

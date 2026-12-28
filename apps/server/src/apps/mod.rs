@@ -37,11 +37,15 @@ pub mod widgets;
 pub use installs::is_bot;
 
 use crate::app::AppState;
-use crate::games::programs;
+use crate::games::{programs, seats};
 
-/// What `whose` apps may do, or where, has changed: their games' programs are held to it before
+/// What `whose` apps may do, or where, has changed: people at their games and the games'
+/// programs are held to it before
 /// this returns ([`programs`]), and those who see their panels are told.
 pub async fn changed(state: &AppState, whose: panels::Whose) {
+    if !matches!(whose, panels::Whose::Keeper(..)) {
+        seats::leave_gone(state).await;
+    }
     // Only those it's about: looking at one can take a while, and nobody waits for the others'.
     let kept = match whose {
         panels::Whose::Keeper(person, _) => programs::kept_by(state, person).await,

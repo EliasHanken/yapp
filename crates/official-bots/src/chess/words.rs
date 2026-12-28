@@ -110,7 +110,10 @@ impl From<Refused> for No {
 pub struct View {
     /// The reader's side.
     pub you: Side,
+    /// "Guest 3" for everybody: a name is never said to the bot.
     pub names: [String; 2],
+    /// Where they sit at the reader's table, if they're there. YAPP tells the page who that is.
+    pub seats: [Option<u8>; 2],
     pub minutes: u8,
     /// How many half moves were played.
     pub ply: usize,
@@ -147,6 +150,8 @@ pub struct View {
     pub end: Option<Ended>,
     /// After the end: who wants to play the reader next.
     pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_seat: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

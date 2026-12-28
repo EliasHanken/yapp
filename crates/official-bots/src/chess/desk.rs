@@ -878,8 +878,16 @@ impl Desk {
             && let Some(going) = &self.games[place]
         {
             let next = going.ended.and_then(|_| self.free_at(seat.0).next());
-            let next = next.map(|someone| short(&someone.name));
-            return Tells::Game(Box::new(going.view(side, next, now)));
+            let mut view = going.view(side, next.map(|someone| short(&someone.name)), now);
+            view.next_seat = next.map(|someone| someone.seat);
+            let people = self.tables.get(&seat.0).map(|t| t.people.as_slice());
+            let people = people.unwrap_or_default();
+            view.seats = Side::BOTH.map(|side| {
+                let player = &going.players[side as usize].id;
+                let sits = people.iter().find(|p| p.player == *player);
+                sits.map(|p| p.seat)
+            });
+            return Tells::Game(Box::new(view));
         }
         match () {
             () if self
@@ -993,6 +1001,7 @@ impl Going {
         View {
             you,
             names: Side::BOTH.map(|side| self.players[side as usize].name.clone()),
+            seats: [None; 2],
             minutes: game.limit().minutes(),
             ply: game.ply(),
             moves: None,
@@ -1024,6 +1033,7 @@ impl Going {
             over,
             end: end.and_then(|_| game.ended()).map(Into::into),
             next,
+            next_seat: None,
         }
     }
 }

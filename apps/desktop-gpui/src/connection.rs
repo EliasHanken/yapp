@@ -103,6 +103,8 @@ impl Shell {
         self.load_saved_ids(cx);
         self.profile_images.retry_pictures();
         self.look_banners.retry();
+        self.channel_members.readers_may_differ();
+        self.ahead.changed(None);
         // Settings opened before this knew what the server offers.
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.connected(cx));
