@@ -26,6 +26,7 @@ mod banner;
 mod cut;
 pub(crate) mod look_banner;
 mod picked;
+mod shared;
 
 pub use banner::{Banner, BannerFile, BannerRoom, Fit};
 pub use cut::{Cut, CutFor, cut_file, cut_pasted};
@@ -81,6 +82,13 @@ impl Paint {
             darken: 0.0,
         })
     }
+
+    /// Whatever colour they chose isn't known yet: grey, which nobody has.
+    pub const UNKNOWN: Paint = Paint {
+        hue: 0.0,
+        chroma: 0.0,
+        darken: 0.0,
+    };
 
     /// A shade of it: `saturation` (scaled by its chroma) and `lightness`, 0–1.
     pub fn shade(self, saturation: f32, lightness: f32, alpha: f32) -> Hsla {
@@ -247,7 +255,8 @@ impl From<LookPictureId> for PictureId {
 
 /// A picture or banner made for one size.
 enum Made<T> {
-    Loading,
+    /// On its way, and what's drawn until then: never what someone without one has.
+    Loading(T),
     Ready(T),
     /// It couldn't be, when it was last tried.
     Failed(Instant),
@@ -257,7 +266,15 @@ impl<T: Clone> Made<T> {
     fn ready(&self) -> Option<T> {
         match self {
             Made::Ready(made) => Some(made.clone()),
-            Made::Loading | Made::Failed(_) => None,
+            Made::Loading(_) | Made::Failed(_) => None,
+        }
+    }
+
+    /// What to draw: it, or its stand-in while it's on its way.
+    fn shown(&self) -> Option<T> {
+        match self {
+            Made::Ready(made) | Made::Loading(made) => Some(made.clone()),
+            Made::Failed(_) => None,
         }
     }
 }
@@ -288,10 +305,17 @@ impl ProfileImages {
         self.scale = scale;
     }
 
-    /// The picture made for `size` points if it's ready (never starts one: for
+    /// How many pictures and banners are on their way.
+    pub(crate) fn under_way(&self) -> usize {
+        let pictures = self.pictures.values();
+        let pictures = pictures.filter(|made| matches!(made, Made::Loading(_)));
+        pictures.count() + self.banners.under_way()
+    }
+
+    /// The picture made for `size` points, or its stand-in (never starts one: for
     /// rendering code whose view called [`picture`](Self::picture) earlier).
     pub fn ready_picture(&self, id: impl Into<PictureId>, size: f32) -> Option<Arc<RenderImage>> {
-        self.pictures.get(&(id.into(), self.side(size)))?.ready()
+        self.pictures.get(&(id.into(), self.side(size)))?.shown()
     }
 
     /// Ask again for the pictures that couldn't be had, when they're next drawn: there's a
@@ -300,8 +324,9 @@ impl ProfileImages {
         (self.pictures).retain(|_, made| !matches!(made, Made::Failed(_)));
     }
 
-    /// The picture made for `size` points if it's ready; otherwise fetch the original
-    /// (once) and make it, and redraw the view (whose cache `slot` finds) when done.
+    /// The picture made for `size` points; `None` if it couldn't be had. If it isn't ready,
+    /// fetch the original (once) and make it, and redraw the view (whose cache `slot`
+    /// finds) when done. Until then it's a stand-in ([`shared::stand_in`]).
     pub fn picture<V: 'static>(
         &mut self,
         id: impl Into<PictureId>,
@@ -313,9 +338,14 @@ impl ProfileImages {
     ) -> Option<Arc<RenderImage>> {
         let key = (id.into(), self.side(size));
         if let Some(made) = self.pictures.get(&key) {
-            return made.ready();
+            return made.shown();
         }
-        self.pictures.insert(key, Made::Loading);
+        if let Some(made) = shared::made(key) {
+            self.pictures.insert(key, Made::Ready(made.clone()));
+            return Some(made);
+        }
+        let stand_in = shared::stand_in(key);
+        self.pictures.insert(key, Made::Loading(stand_in.clone()));
         let job = rt.spawn(make_picture(client.clone(), key.0, key.1));
         cx.spawn(async move |this, cx| {
             let image = job.await.unwrap_or_else(|e| {
@@ -324,15 +354,23 @@ impl ProfileImages {
             });
             let _ = this.update(cx, |view, cx| {
                 let state = match image {
-                    Some(image) => Made::Ready(Arc::new(image)),
+                    Some(image) => {
+                        let image = Arc::new(image);
+                        shared::keep(key, &image);
+                        Made::Ready(image)
+                    }
                     None => Made::Failed(cx.background_executor().now()),
                 };
-                slot(view).pictures.insert(key, state);
+                let before = slot(view).pictures.insert(key, state);
+                if let Some(Made::Loading(stand_in)) = before {
+                    // Given back to GPUI, or the GPU keeps its copy.
+                    cx.drop_image(stand_in, None);
+                }
                 cx.notify();
             });
         })
         .detach();
-        None
+        Some(stand_in)
     }
 
     fn side(&self, size: f32) -> u32 {
@@ -413,6 +451,16 @@ pub fn avatar_in(
     size: f32,
     colour: Option<ProfileColour>,
 ) -> AnyElement {
+    avatar_on(user, picture, size, Paint::of(user.id, colour))
+}
+
+/// [`avatar`], the initials on `paint`.
+pub(crate) fn avatar_on(
+    user: &UserDto,
+    picture: Option<Arc<RenderImage>>,
+    size: f32,
+    paint: Paint,
+) -> AnyElement {
     let frame = div()
         .flex_none()
         .size(px(size))
@@ -427,7 +475,7 @@ pub fn avatar_in(
         &user.display_name
     };
     frame
-        .bg(Paint::of(user.id, colour).fill())
+        .bg(paint.fill())
         .flex()
         .items_center()
         .justify_center()

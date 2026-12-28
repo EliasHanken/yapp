@@ -40,9 +40,14 @@ pub fn banner(picture: Option<&Banner>, paint: Paint, t: &Theme) -> Div {
             .debug_selector(|| "banner-drawn".to_owned())
             .children(scene(paint));
     };
+    if *fit == Fit::Coming {
+        return ground
+            .bg(t.colors.hover)
+            .debug_selector(|| "banner-coming".to_owned());
+    }
     let picture = img(ImageSource::Render(picture.clone())).size_full();
     match fit {
-        Fit::Whole => ground
+        Fit::Coming | Fit::Whole => ground
             .p(px(MARGIN))
             .debug_selector(|| "banner-whole".to_owned())
             .child(picture.object_fit(ObjectFit::Contain)),

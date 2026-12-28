@@ -17,6 +17,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::cache::RememberedPeople;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{
     ChannelId, Level, Power, ProfileColour, Role, Standing, Status, UserId, WorkspaceId,
@@ -38,7 +39,7 @@ use crate::paged::find::Findable as _;
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, Tab as _, TabGroup};
 use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
-use crate::role_look::{self, RoleLook, held};
+use crate::role_look::{self, RoleLook, held, held_when_seen};
 use crate::status;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
@@ -47,6 +48,7 @@ use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::in_view::in_view;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
+use crate::ui::waiting::waiting;
 use crate::workspace_apps::WorkspaceApps;
 
 /// Said when the channel a link was to open in is gone.
@@ -158,6 +160,11 @@ pub struct RunPanel {
     /// by itself, likewise.
     loads: u64,
     members: Remote<Vec<MemberDto>>,
+    /// Who was here when this was last open, to show until `members` are: nothing is done to
+    /// anyone from it.
+    seen: Option<SeenPeople>,
+    /// Why the list couldn't be asked for again, while the one from before shows.
+    not_refreshed: Option<String>,
     channel_members: Option<Remote<Vec<UserDto>>>,
     channel_asks: u64,
     people_asks: u64,
@@ -219,6 +226,25 @@ pub struct RunPanel {
 const ROW_AVATAR: f32 = crate::ui::avatar::AvatarSize::Message.px();
 /// Roles shown in a row before the rest is counted.
 const ROW_ROLES: usize = 3;
+/// The place of the people when none were ever seen here.
+const PEOPLE_PLACE: (f32, f32) = (420.0, 160.0);
+
+/// People as they were last seen, and their roles to draw.
+struct SeenPeople {
+    members: Vec<MemberDto>,
+    looks: HashMap<UserId, Vec<RoleLook>>,
+}
+
+impl SeenPeople {
+    fn of(people: RememberedPeople) -> SeenPeople {
+        let RememberedPeople { members, roles } = people;
+        let looks = |m: &MemberDto| (m.user.id, held_when_seen(m, &roles));
+        SeenPeople {
+            looks: members.iter().map(looks).collect(),
+            members,
+        }
+    }
+}
 
 /// Everyone in `workspace`, and its roles; without those the built-in ones show as they
 /// always did.
@@ -241,7 +267,8 @@ impl RunPanel {
     /// Start fetching the pictures of everyone listed, so rows can show them.
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<_> = Vec::new();
-        if let Remote::Loaded(list) = &self.members {
+        let seen = self.seen.as_ref().map(|seen| &seen.members);
+        if let Some(list) = self.members.loaded().or(seen) {
             ids.extend(list.iter().filter_map(|m| m.user.avatar));
         }
         if let Some(Remote::Loaded(list)) = &self.channel_members {
@@ -283,6 +310,9 @@ impl RunPanel {
         .detach();
         let peace = peace::PeaceState::new(colors, cx);
         let finding = people::Finding::new(colors, theme, cx);
+        let seen = client
+            .remembered_people(target.workspace)
+            .map(SeenPeople::of);
         let mut panel = RunPanel {
             frame: Frame::new::<Self>(RunPage::People, &theme, window, cx),
             theme,
@@ -319,6 +349,8 @@ impl RunPanel {
             target,
             loads: 0,
             members: Remote::Loading,
+            seen,
+            not_refreshed: None,
             roles: Vec::new(),
             looks: HashMap::new(),
             finding,
@@ -449,8 +481,7 @@ impl RunPanel {
         roles: Vec<RoleDto>,
         cx: &mut Context<Self>,
     ) {
-        let better = members.loaded().is_some() || self.members.loaded().is_none();
-        if ask == self.people_asks && better {
+        if ask == self.people_asks {
             self.people_arrived(members, roles, cx);
             cx.notify();
         }
@@ -580,7 +611,10 @@ impl RunPanel {
                         standing::fill(&mut this.invites, invites);
                         standing::fill(&mut this.emoji, emoji);
                     }
-                    Err(e) => this.members = Remote::Failed(e.to_string()),
+                    Err(e) if this.members.loaded().is_some() => {
+                        this.not_refreshed = Some(e.to_string())
+                    }
+                    Err(e) => this.members.fail_if_loading(&e.to_string()),
                 }
                 cx.notify();
             });
@@ -596,6 +630,15 @@ impl RunPanel {
         roles: Vec<RoleDto>,
         cx: &mut Context<Self>,
     ) {
+        if members.loaded().is_some() {
+            (self.seen, self.not_refreshed) = (None, None);
+        } else if self.members.loaded().is_some() {
+            // Those from before stay, and it says so.
+            if let Remote::Failed(why) = members {
+                self.not_refreshed = Some(why);
+            }
+            return;
+        }
         let people = members.loaded().into_iter().flatten();
         self.looks = people.map(|m| (m.user.id, held(m, &roles))).collect();
         (self.members, self.roles) = (members, roles);
@@ -907,20 +950,36 @@ impl RunPanel {
     fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let body = match &self.members {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(list) => {
+        // Until they're here, as they were last seen.
+        let (here, seen) = (self.members.loaded(), self.seen.as_ref());
+        let shown = here.map(|list| (list, &self.looks));
+        let shown = shown.or(seen.map(|seen| (&seen.members, &seen.looks)));
+        let why = match &self.members {
+            Remote::Failed(e) => Some(problem(e.clone(), &t)),
+            _ => (self.not_refreshed.as_ref())
+                .map(|why| problem(format!("This list may be old. {why}"), &t)),
+        };
+        let body = match shown {
+            None if why.is_some() => div(),
+            None => div().child(waiting(
+                SharedString::from(format!("people-coming-{}", self.target.workspace)),
+                "Loading people…",
+                PEOPLE_PLACE,
+                &t,
+            )),
+            Some((list, looks_of)) => {
                 let people = people_and_apps(list).0;
                 let bar = self.finding.bar(people.len(), &t);
-                let looks =
-                    |m: &MemberDto| self.looks.get(&m.user.id).map_or(&[][..], Vec::as_slice);
+                let looks = |m: &MemberDto| looks_of.get(&m.user.id).map_or(&[][..], Vec::as_slice);
                 let asked_for =
                     |m: &MemberDto| bar.is_none() || self.finding.takes(m, looks(m), cx);
                 let shown: Vec<_> = people.into_iter().filter(|(_, m)| asked_for(m)).collect();
                 let none = shown.is_empty();
                 let rows: Vec<_> = (shown.into_iter())
-                    .map(|(i, m)| self.member_row(i, m, cx))
+                    .map(|(i, m)| match here {
+                        Some(_) => self.member_row(i, m, cx),
+                        None => self.seen_row(i, m, looks(m)),
+                    })
                     .collect();
                 div()
                     .flex()
@@ -935,6 +994,7 @@ impl RunPanel {
         };
         section(format!("People in {}", self.target.workspace_name), &t)
             .children(self.render_time_out(None, cx))
+            .children(why)
             .child(body)
             .when(self.target.standing.level() != Level::Owner, |d| {
                 let leave = form::link("leave-workspace", "Leave workspace", c.danger, &t)
@@ -966,6 +1026,20 @@ impl RunPanel {
         )
     }
 
+    /// Someone as they were last seen: what you may do to them comes with the newest, and
+    /// its button's place is kept.
+    fn seen_row(&self, i: usize, m: &MemberDto, looks: &[RoleLook]) -> gpui::AnyElement {
+        let (t, id) = (self.theme, m.user.id);
+        let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
+        let roles = roles.map(IntoElement::into_any_element);
+        let shown = (!m.user.bot).then(|| self.client.status_of(id));
+        let colour = avatar::chosen_colour(&self.client, id);
+        let official = self.apps.official(id);
+        person_row(&m.user, colour, roles, shown, &self.images, official, &t)
+            .child(div().flex_none().size(px(t.layout.icon_button)))
+            .into_any_element()
+    }
+
     /// One member's row with what you may do to them; an app's bot has no status (bots
     /// aren't online or away) and is managed on Apps.
     fn member_row(&self, i: usize, m: &MemberDto, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -973,7 +1047,7 @@ impl RunPanel {
         let id = m.user.id;
         let (for_click, for_button, for_keys) = (m.clone(), m.clone(), m.clone());
         let label = format!("Actions for {}", shown_name(&m.user));
-        let shown = (!m.user.bot).then(|| self.client.status_of(id));
+        let shown = Some(self.client.status_of(id));
         let official = self.apps.official(id);
         let looks = self.looks.get(&id).map_or(&[][..], Vec::as_slice);
         let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
@@ -1033,9 +1107,10 @@ impl RunPanel {
                     .map(|u| {
                         let (id, me) = (u.id, u.id == self.me);
                         let (glyph, label) = if me {
-                            (Icon::SignOut, "Leave the channel")
+                            (Icon::SignOut, "Leave the channel".to_owned())
                         } else {
-                            (Icon::RemovePerson, "Remove from the channel")
+                            let label = format!("Remove {} from #{name}", shown_name(u));
+                            (Icon::RemovePerson, label)
                         };
                         let (user, name) = (u.clone(), name.clone());
                         let row = person_row(
@@ -1091,9 +1166,11 @@ impl RunPanel {
                     &t,
                 )
                 .child(
-                    form::link(entry_id("channel-add", id), "Add", c.accent_text, &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
-                    ),
+                    form::link(entry_id("channel-add", id), "Add", c.accent_text, &t)
+                        .aria_label(format!("Add {} to #{name}", shown_name(u)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
+                        ),
                 );
                 in_view(entry_id("channel-add-part", id), row).into_any_element()
             })
@@ -1213,7 +1290,7 @@ fn section(title: String, t: &Theme) -> gpui::Div {
 }
 
 /// A person or bot (`official`: one of YAPP's own), on the `colour` they chose if that's
-/// known, with their roles if shown and their status if they have one; actions are added as further children.
+/// known, with their roles if shown and their status, which bots have none of; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
     colour: Option<ProfileColour>,
@@ -1224,6 +1301,7 @@ pub(crate) fn person_row(
     t: &Theme,
 ) -> gpui::Div {
     let c = t.colors;
+    let shown = shown.filter(|_| !user.bot);
     let picture = user
         .avatar
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
