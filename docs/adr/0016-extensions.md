@@ -4,7 +4,9 @@
 - Amended: 2026-12-20, registration open to everyone, private and shared apps, Pause
   ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause));
   2026-12-22, bot storage and official apps
-  ([below](#amendment-2026-12-22-bot-storage-and-official-apps))
+  ([below](#amendment-2026-12-22-bot-storage-and-official-apps));
+  2026-12-28, a bot asks and a person says yes, **proposed, not built**
+  ([below](#amendment-2026-12-28-a-bot-asks-a-person-says-yes))
 - Date: 2026-12-16
 - Deciders: founder, founding engineer
 - Supersedes: [ADR-0010](0010-extension-model.md) (the direction it recorded)
@@ -758,3 +760,162 @@ let people follow a log as it's written, on a sheet of a panel's page.
 - **A person says who may look**, never the bot or its manifest: those who may manage channels, until one of them opens
   that sheet to everyone who reads the channel.
 - **Those who look see each other**, and are told so before they do.
+
+## Amendment 2026-12-28: a bot asks, a person says yes
+
+**Proposed. Nothing here is built.** From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
+2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
+with the rows T148 to T155 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
+approved plan or changes it: those are the founder's to decide.
+
+A bot shows one exact thing it wants to do. Someone who may says Yes or No. A Yes counts once, for exactly what was
+shown, and not after its time. The server keeps the ask and the answer. The bot does the thing, and YAPP can't check
+that it did.
+
+### What a bot may ask, and where
+
+- **A scope, `asks`** ("Ask people for a yes"), beside `messages:write`, since the card is a message. The host API
+  goes from 1.1 to 1.2. An installed bot gets the scope only when an admin approves it (section 1.8).
+- **Actions are in the manifest**: `[[actions]]` with an `id` and a `title`, shown when the app is installed. An ask
+  names one of the approved version's. A version that adds an action or changes one's title waits for an admin, as one
+  that asks for a new scope does **(new: the plan has this in slice 4)**. Otherwise the list an admin approved could
+  change unseen.
+- **Where the bot may post**, in a channel of its workspace, and not in a forum. If nobody who may answer reads that
+  channel, the ask is refused and says so.
+- **At most** 3 open and 20 a day for each app and channel, and 10 open for each app in a workspace. They're counted
+  with the installation's row held, so asks at once can't pass a bound together. Deleted ones count too.
+- **The same `client_ask_id` gives the same ask**, for one installation, and only if everything in it is the same.
+  Otherwise it's refused: a bot must not believe that a new text was asked.
+
+### What is frozen
+
+- **Everything the bot wrote, and its name.** No route changes it: not the bot's edit of its own message, and not new
+  buttons or a card on it. A bot that wants other words takes the ask back and asks anew.
+- **Refused, never mended.** Each line holds nothing hidden (`has_hidden_characters`) and nothing that draws nothing
+  (`only_whats_drawn` leaves it as it is). Line breaks are only in the exact text. So the bot's own copy, ours and the
+  one on the screen are the same, letter for letter. The end is in whole seconds, as a database rounds finer ones.
+- **The fingerprint** is SHA-256 over the bytes below, made by one function that the server, the app and the bot kit
+  share. It isn't made from JSON, which can be written in more than one way.
+
+```
+"yapp-ask" and a zero byte, then for each field that is there, by rising number:
+number (1 byte) · length of the value in bytes (4 bytes, big-endian) · value
+```
+
+| | Field | Value |
+|---|---|---|
+| 1 | The format, `1` | 4 bytes, big-endian |
+| 2, 3, 4 | The ask, its channel, the bot | The 16 bytes of each id |
+| 5 | The bot's name on the card | Text |
+| 6 | Who does it: `bot` | Text |
+| 7, 8 | The title; where it goes | Text |
+| 9, 10 | The kind of the exact thing: `text`; the thing | Text |
+| 11 | The bot's words on the button, after "Yes, " | Text |
+| 12, 13 | Can it be undone: `no`, `yes` or `unknown`; how | Text |
+| 14 | Why | Text |
+| 15 | Until when | Seconds since 1970, 8 bytes, big-endian |
+| 16, 17 | Who may answer: `admins`; how many yeses it takes: `1` | Text; 4 bytes, big-endian |
+| 18, 19, 20 | Who used the app before it; `command` or `press`; the command's name | 16 bytes; text; text |
+
+Text is its UTF-8 bytes as they are. A field that isn't there is left out, and none is there and empty. Whatever else
+a card comes to show that decides what a yes means gets a field and a new format number. An app that doesn't know the
+number shows no buttons.
+
+- **The app makes it from what it drew**, and sends it with the answer. The server doesn't put it in the message
+  **(new)**, or an app could send back what it was given without looking. The bot gets it with the yes, to compare
+  with its own.
+- **People's names aren't in it**, as they change. The ids are.
+
+### Who may answer
+
+One function decides, for the answer and again when the yes is fetched. It asks all of this:
+
+1. A person's own session. A bot's token and an AI token are other kinds, on other routes. The server can't tell the
+   app from another program that holds the person's session, so `yapp-cli` gets no command for it, and T150 says
+   what's left.
+2. They read the channel now, aren't timed out, and the workspace isn't locked down. This looks at the lockdown
+   itself: `peace::Gate` never holds back an owner or admin.
+3. They're the owner, or have been admin for 24 hours. It goes by the built-in role. A custom role gives it to nobody,
+   whatever it turns on. `memberships` gets `role_since`, which the database sets by a trigger (our first) whenever
+   the role changes, so no path can forget it. Lowered and raised again, the day starts anew. A workspace's first
+   owner has never to wait. Handing a workspace over has no route today; whoever gets one that way waits the day too.
+4. The app runs, is approved for `asks`, and its bot may still post there.
+5. The fingerprint is the frozen one.
+
+To someone who can't read the channel there is no such ask (`404`). Someone who reads it and may not answer is told
+why.
+
+**Locks, then questions.** The answer holds the workspace (`FOR SHARE`, which a change of role, a removal, a ban and a
+time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then. Being
+kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just before,
+and the question at the take finds it. Time is `clock_timestamp()`. `now()` is when the transaction began, and one that
+waited for a lock would say yes after the end.
+
+### Once
+
+`open` → `yes` → `begun` → `done` or `failed`. From `open` also `no`, `ran out`, `taken back` and `stopped`. From
+`yes` also `void`.
+
+- **The first answer recorded wins.** Whoever comes second sees what was answered. The same answer again from the same
+  person is no error, since a reply can be lost.
+- **The event is a hint.** `ask.answered` and `ask.over` come without a subscription, as `panel.added` does, and may
+  come late, twice or never. They don't wait behind the channel's other events: one that fails can hold those up for
+  longer than a yes lasts. This holds for webhooks and the gateway alike. A forged or replayed webhook gets nobody a
+  yes.
+- **The bot takes the yes** with its token and a `run`, a new random number for each try. It gets the frozen text and
+  the fingerprint, once. The same `run` gets them again for one minute, for a reply that was lost, and never after a
+  result **(new)**. A bot that starts again makes a new one and hears "taken already".
+- **At the take it's all asked again (new)**: the app, the bot, and whoever said yes, by the function above. If they
+  may no longer answer, the yes is void. The message is still there. The hour since the yes isn't over.
+- **An answer counts until the time shown. A yes given then can be taken for an hour after it**, so the thing itself
+  can happen later than the card's time.
+- **Taking, taking back and the result aren't held to a bot's writes** a minute and a day. Else a busy bot couldn't
+  fetch its yes. They have a limit of their own, as bare acknowledgements do.
+
+### What ends an ask
+
+| What happens | Open | A yes not taken |
+|---|---|---|
+| Its time or its hour is over. A job writes it down; every question looks at the clock itself, so a late job changes nothing | Ran out | Void |
+| The app is disabled, paused, killed or uninstalled. In the same step, and enabling it brings none back | Stopped | Void |
+| A new version without `asks`, without that action, or under another name | Stopped | Void |
+| Somebody makes a new token for the bot **(new)**: whoever held the old one may have asked | Stopped | Void |
+| The message is deleted: by a moderator, or by the bot while nobody has answered | Gone, with its text | Void |
+| A backup is restored: `scripts/restore.sh` does it before the server starts | Stopped | Void |
+
+- **An uninstalled app's asks stay on their cards**, as its messages do. Installed again, it's a new bot and can't
+  take a yes given to the old one.
+- **A bot can take back an open ask, and can't delete an answered one (new)**, or it could ask, act and wipe the card.
+- **After a restore admins wait a day (new)**: a role that was taken away since is back, so `role_since` starts anew.
+
+### Who learns what
+
+- **The card is for whoever reads the channel**, and so are the names of who answered and the line they wrote.
+- **The message's own text is always the same: "Asks for a yes. Update YAPP to see it and answer." (new: the plan has
+  the title in it.)** That's what older apps, notifications, search, other bots and AI tools get. A title there would
+  show on a locked screen, and could hold a link or an `@name`.
+- **The bot hears yes or no and the line, not who said it (new).** It may not have `members:read`. A field can be
+  added later.
+- **"After Lena used /order" (new: the plan says "Lena started it").** The server knows that Lena used it, not that
+  the ask came of it. The use must be of this bot, in this channel and at most 15 minutes old, by someone who still
+  reads the channel. It counts for one ask. A press on a panel that someone is only trying doesn't count, as nobody
+  else knows of it.
+- **The audit log** has who answered what, the app, the action's title and the fingerprint, for those who may read an
+  entry of that channel. It has neither the text nor the ask's id: with the id, a short text could be guessed from the
+  fingerprint.
+- **Server logs** hold ids and states. The types that carry a card's text don't write it out.
+- **A report** keeps the card's words, as the message has none. A card can't be forwarded.
+- **An export** has your answers and your lines, not the bot's text. When an account is deleted its lines go, and the
+  card says "Deleted account".
+
+### Consequences
+
+- A yes is trust in whoever made the bot. We can show the exact words, and that a yes was given out once. We can't
+  show that the bot did it, did only that, or did it once.
+- `does` and `exactly` are types with one kind each, so that a machine's card, or something the server does itself,
+  can come later. Each gets a look of its own.
+- An older server refuses a manifest with `asks` or `[[actions]]`. A bot looks in `features` of `GET /v1/bot/me`
+  first, and never does the thing without a yes. The server doesn't list `asks.v1` there before an app can show the
+  card.
+- Agents ([ADR-0022](https://github.com/EliasHanken/yapp/pull/910), not merged yet) are bots, so none can say yes.
+  Whether one may ask is decided there.
