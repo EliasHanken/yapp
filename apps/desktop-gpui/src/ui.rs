@@ -22,6 +22,7 @@
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
+//! - [`waiting`]: the empty place of what's on its way, which says nothing if it comes soon.
 //! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
@@ -63,4 +64,5 @@ pub mod tabs;
 pub mod toast;
 pub mod toolbar;
 pub mod tooltip;
+pub mod waiting;
 pub(crate) mod way_back;

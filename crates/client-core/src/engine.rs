@@ -943,6 +943,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         ServerFrame::UserUpdated { user } => {
             let user_id = user.id;
+            if user_id == sh.user.id {
+                sh.extras.changed();
+            }
             match sh.cache.store_user(user).await {
                 Ok(()) => {
                     let _ = sh.events.send(ClientEvent::UserChanged { user_id });
