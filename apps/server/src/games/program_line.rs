@@ -31,8 +31,6 @@ use crate::gateway::TaskGauge;
 
 /// The longest message of a program's, with what stands round it: the word, the table, the seat.
 const LONGEST: usize = LONGEST_HEARD + 128;
-/// How often it's looked at again whether it may be where it is, whatever nobody told us of.
-const LOOKS_EVERY: Duration = Duration::from_secs(1);
 /// When one that finds no place is to try again, in seconds.
 const COMES_AGAIN_IN: u64 = 15;
 
@@ -86,12 +84,9 @@ async fn talk(socket: WebSocket, state: &AppState, program: ProgramHere) {
         // From now on it can hear of a table at any moment, and this says which it heard of.
         programs::look(state, &program).await;
         program.tell_all_tables();
-        let mut again = tokio::time::interval(LOOKS_EVERY);
-        again.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        again.tick().await;
         loop {
             tokio::select! {
-                _ = again.tick() => {}
+                () = sleep(program.looks_again_in()) => {}
                 () = program.looks() => {}
             }
             programs::look(state, &program).await;

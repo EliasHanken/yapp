@@ -37,6 +37,7 @@ pub(crate) use toolbar::{
 };
 use yapp_protocol::http::AttachmentDto;
 
+use crate::ahead::opens_card;
 use crate::composer::ComposeTarget;
 use crate::files_said::files_said;
 use crate::form;
@@ -459,6 +460,7 @@ impl Shell {
             .flex_none()
             .h(px(size))
             .cursor_pointer()
+            .map(|d| opens_card(d, &row.author, cx))
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
                 this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
@@ -491,6 +493,8 @@ impl Shell {
         let author = row.author.clone();
         let menu_for = row.author.clone();
         let place = MenuPlace::Author(pane, row.local_id);
+        // Its app card needs no profile.
+        let app_card = official && self.workspace_apps.of_bot(author.id).is_some();
         let colour = author_colour(self.chosen_paint(row.author.id), &t);
         div()
             .flex()
@@ -508,6 +512,7 @@ impl Shell {
                     .when_some(colour, |d, colour| d.text_color(colour))
                     .cursor_pointer()
                     .hover(|s| s.underline())
+                    .when(!app_card, |d| opens_card(d, &row.author, cx))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
                         // What the badge means, and what the bot can do, is on its app card.

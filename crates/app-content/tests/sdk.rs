@@ -8,16 +8,45 @@ use std::time::Duration;
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
+use serde_json::Value;
 use time::OffsetDateTime;
+use yapp_app_content::blocks::{self, Field, Holds};
 use yapp_app_content::page;
 use yapp_app_content::tree::{Live, MAX_PROBLEMS};
 use yapp_bot::types::{ChannelId, Ink, LineMark, PageProblem, RowIcon, RowTone, UserId};
 use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 
 fn servers(page: &PanelPage) -> Vec<PageProblem> {
-    let body = serde_json::to_value(page.clone().into_request()).unwrap();
+    // As it gets there: written out, and read again.
+    let sent = serde_json::to_string(&page.clone().into_request()).unwrap();
+    let body = serde_json::from_str(&sent).unwrap();
     // As for a bot that stays connected: its lines may come live.
     page::read_with(&body, Live::Can).err().unwrap_or_default()
+}
+
+/// Whether a block has a number the server can't read. Asked of the page: where much else is
+/// wrong, nobody is told of it.
+fn any_unread(page: &Value) -> bool {
+    fn each(all: &Value, unread: impl Fn(&Value) -> bool) -> bool {
+        all.as_array().is_some_and(|all| all.iter().any(unread))
+    }
+    fn block(block: &Value) -> bool {
+        let kind = block["type"].as_str().and_then(blocks::block);
+        kind.is_some_and(|kind| fields(block, kind.fields))
+    }
+    fn fields(of: &Value, fields_there: &[Field]) -> bool {
+        fields_there.iter().any(|field| match field.holds {
+            Holds::Number(least, most) => {
+                let fits = |n| (u64::from(least)..=u64::from(most)).contains(&n);
+                of[field.name].as_u64().is_some_and(|n| !fits(n))
+            }
+            Holds::Each(its) | Holds::Lines(its) => each(&of[field.name], |one| fields(one, its)),
+            Holds::One(its) => fields(&of[field.name], its),
+            Holds::Blocks => each(&of[field.name], block),
+            _ => false,
+        })
+    }
+    each(&page["content"], block)
 }
 
 fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
@@ -32,8 +61,9 @@ fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
     }
     // A block whose numbers can't be read weighs nothing for the server, which refuses the
     // page for them. The SDK tells of its weight too.
-    let unread = |p: &PageProblem| p.at != "fresh_for" && p.what.contains("a whole number");
-    if servers.iter().any(unread) && sdks.len() >= servers.len() {
+    if any_unread(&serde_json::to_value(page.clone().into_request()).unwrap())
+        && sdks.len() >= servers.len()
+    {
         sdks.retain(|p| p.at != "content");
         servers.retain(|p| p.at != "content");
         servers.truncate(sdks.len());
@@ -391,6 +421,44 @@ fn both_allow_the_same_number_of_charts() {
         }
     }
     assert_eq!(refused.len(), 4, "{refused:?}");
+}
+
+/// Around the heaviest page there may be, with numbers as long as they get. Read again a little
+/// off, some are a digit longer or shorter, and one side would refuse what the other takes.
+#[test]
+fn both_weigh_numbers_as_they_were_sent() {
+    let from = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let mut n = 0.0_f64;
+    let mut numbers = || {
+        let next = std::iter::repeat_with(|| {
+            n += 0.7310585786300049;
+            (n * 1.1).sin() * 100.0
+        });
+        next.take(120).collect::<Vec<_>>()
+    };
+    let chart = Chart::line("Soil", from, Duration::from_secs(60));
+    let chart = chart.series("Bed 1", numbers()).series("Bed 2", numbers());
+    let heavy = (0..4).fold(PanelPage::new(), |page, _| page.chart(chart.clone()));
+    let page = |size: &usize| {
+        let texts = (0..size / 1_000).map(|_| 1_000).chain([size % 1_000 + 1]);
+        texts.fold(heavy.clone(), |page, n| page.text("x".repeat(n)))
+    };
+    let sizes: Vec<usize> = (0..8_000).collect();
+    let first = sizes.partition_point(|size| page(size).problems().is_empty());
+    assert!(first > 100 && first < 7_900, "{first}");
+    for size in &sizes[first - 100..first + 100] {
+        both_say_the_same(&page(size)).unwrap();
+    }
+}
+
+/// The server weighs a page without the numbers it can't read, and tells of twenty things at
+/// most: those numbers needn't be among them.
+#[test]
+fn a_number_nobody_is_told_of_weighs_nothing_for_the_server() {
+    let empty = (0..20).fold(PanelPage::new(), |page, _| page.text(" "));
+    let lines = std::iter::repeat_n(Line::new("x".repeat(110)).number(10_000_001), 190);
+    let page = empty.lines([Sheet::new("a", "A").lines(lines)]);
+    both_say_the_same(&page).unwrap();
 }
 
 /// A page with everything on it, and nothing wrong.

@@ -1,7 +1,9 @@
 //! Games (`games.v1`, ADR-0021): "Play a game" with the server's list ([`dialog`]), and
 //! playing together (`games.together.v1`): the row over the chat that says who plays what
 //! there ([`row`]), and its small signs elsewhere ([`signs`]).
-//! A game opens in a window of a program of its own, `yapp-game`; YAPP never shows its page.
+//! A game opens in a window of a program of its own, `yapp-game`; YAPP never runs its page. On a
+//! Mac that program's picture can come into a place inside YAPP ([`inside`]), which only
+//! developers switch on so far.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,15 +12,19 @@ use gpui::{App, AppContext as _, Context, Global, Window};
 use tokio::sync::watch;
 use yapp_client_core::games_held::{System, Word};
 use yapp_client_core::updater::this_build_source;
-use yapp_client_core::{ClientHandle, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS};
-use yapp_domain::{ChannelId, GameId};
+use yapp_client_core::{
+    ClientHandle, GameNow, GamePlace, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS,
+};
+use yapp_domain::{ChannelId, GameId, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
 use crate::shell::{ModalKind, Shell};
-use dialog::{Dismiss, GamesDialog};
+use dialog::{Asks, GamesDialog};
 use showing::Showing;
 
 mod dialog;
+pub(crate) mod inside;
+pub(crate) mod knowing;
 pub(crate) mod row;
 mod showing;
 pub(crate) mod signs;
@@ -33,6 +39,14 @@ const PROGRAM: &str = if cfg!(windows) {
 } else {
     "yapp-game"
 };
+
+/// Said wherever a game would open while games are turned off, by [`ClientError::GamesOff`] too.
+const OFF: &str = "Games are turned off for now. They come back by themselves";
+
+/// Whether `game` is played only at a table: its program sits there, and by yourself there's none.
+fn needs_table(game: &GameDto) -> bool {
+    game.program.is_some()
+}
 
 /// The game window this app has. Where it isn't set, nothing of games is shown.
 struct Games(GameWindow);
@@ -72,7 +86,7 @@ impl NoGames {
                 "Games are being tried with this version of Windows. They come by themselves"
                     .to_owned()
             }
-            NoGames::Off => "Games are turned off for now. They come back by themselves".to_owned(),
+            NoGames::Off => OFF.to_owned(),
         }
     }
 }
@@ -88,7 +102,7 @@ fn cant_play(cx: &App) -> Option<String> {
 
 /// Whether this app has games on Windows at all. With this, our server says in which web views
 /// (ADR-0021, "When a system gets games"); without it, nothing it says turns them on.
-const ON_WINDOWS: bool = false;
+const ON_WINDOWS: bool = true;
 
 /// The system, if games are built in for it. On Linux there are no walls.
 fn built_in() -> Result<System, NoGames> {
@@ -134,7 +148,7 @@ pub(crate) fn install(rt: &crate::job::Jobs, data_dir: PathBuf, cx: &mut App) {
     let window = GameWindow {
         program,
         data_dir: data_dir.clone(),
-        web_views: Vec::new(),
+        may_open: MayOpen::default(),
     };
     let file = data_dir.join("games-word.json");
     // What's off is off from the first moment, not only once somebody has answered.
@@ -165,13 +179,15 @@ fn heard(system: System, window: &GameWindow, word: Option<&Word>, cx: &mut App)
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     match allowed(system, word, now.unwrap_or_default()) {
         Ok(web_views) => {
-            let window = GameWindow {
-                web_views,
-                ..window.clone()
-            };
-            cx.set_global(Games(window));
+            window.may_open.turn_on(web_views);
+            cx.set_global(Games(window.clone()));
         }
         Err(why) => {
+            match why {
+                NoGames::Off => window.may_open.turn_off(),
+                // Its window says so itself: it opens in none.
+                _ => window.may_open.turn_on(Vec::new()),
+            }
             if cx.has_global::<Games>() {
                 cx.remove_global::<Games>();
             }
@@ -195,8 +211,33 @@ pub(crate) fn stand_in(program: PathBuf, data_dir: PathBuf, cx: &mut App) {
     cx.set_global(Games(GameWindow {
         program,
         data_dir,
-        web_views: Vec::new(),
+        may_open: MayOpen::default(),
     }));
+}
+
+/// Games stand inside YAPP, with a stand-in for their picture.
+#[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
+pub(crate) fn pretend_inside(cx: &mut App) {
+    pretend_window(cx);
+    cx.set_global(inside::Offered(inside::Shows::StandIn));
+}
+
+/// Whether games can be inside YAPP here, so that there's a switch that keeps them out.
+pub(crate) fn can_be_inside(cx: &App) -> bool {
+    inside::real::can_be(cx)
+}
+
+/// They do, with the picture of their own program, as on a Mac.
+#[cfg(test)]
+pub(crate) fn pretend_real_inside(cx: &mut App) {
+    pretend_window(cx);
+    cx.set_global(inside::Offered(inside::Shows::Real));
+}
+
+/// They don't, as on Windows.
+#[cfg(test)]
+pub(crate) fn pretend_not_inside(cx: &mut App) {
+    cx.remove_global::<inside::Offered>();
 }
 
 /// This system can't play games.
@@ -208,9 +249,9 @@ pub(crate) fn pretend_none(cx: &mut App) {
     cx.set_global(NoGames::System);
 }
 
-/// Whether there's a game to play.
-pub(crate) fn offered(client: &ClientHandle, cx: &App) -> bool {
-    cx.has_global::<Games>() && client.server_has_games() && !client.games().is_empty()
+/// Whether there's a game to play in `community`, or in a conversation for `None`.
+pub(crate) fn offered(client: &ClientHandle, community: Option<WorkspaceId>, cx: &App) -> bool {
+    cx.has_global::<Games>() && client.server_has_games() && !client.games_in(community).is_empty()
 }
 
 /// Delete what games kept for accounts that aren't here any more: when the app starts, and
@@ -250,6 +291,7 @@ fn why(stop: GameStop) -> String {
             "Games haven't been tried with this computer's newest web view yet. \
              They come back by themselves"
         }
+        GameStop::TurnedOff => OFF,
         GameStop::NotFetched => "Couldn't get it from the server",
         GameStop::NotOpened => "Couldn't open its window",
     };
@@ -311,7 +353,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !offered(&self.client, cx) {
+        let community = channel.and_then(|channel| self.workspace_of(channel));
+        if !offered(&self.client, community, cx) {
             return;
         }
         let showing = channel.map_or(Showing::Unknown, |channel| self.showing_in(channel));
@@ -319,12 +362,34 @@ impl Shell {
         let Games(games) = cx.global::<Games>();
         let games = games.clone();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let places = (showing, shown);
+        let places = (showing, shown, community);
         let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
-        let sub = cx.subscribe_in(&dialog, window, |this, _, _: &Dismiss, window, cx| {
-            this.close_modal(window, cx)
+        let sub = cx.subscribe_in(&dialog, window, |this, _, asks: &Asks, window, cx| {
+            this.games_dialog_asks(*asks, window, cx)
         });
         self.open_modal(ModalKind::Games, dialog, sub, window, cx);
+        self.tell_games_dialog(cx);
+    }
+
+    fn games_dialog_asks(&mut self, asks: Asks, window: &mut Window, cx: &mut Context<Self>) {
+        match asks {
+            Asks::Dismiss => self.close_modal(window, cx),
+            Asks::PlayIn(place) => self.play_in_channel(place, window, cx),
+            Asks::Began(game, channel) => {
+                // By yourself, it stands where you are.
+                let channel = channel.or(self.channel.filter(|_| !self.page_open()));
+                if let Some(channel) = channel {
+                    self.game_begins(GamePlace { game, channel }, cx);
+                }
+            }
+            Asks::Refused(game) => self.game_refused(game),
+            Asks::Show(game) => {
+                if self.game_inside.game() == Some(game) {
+                    self.close_modal(window, cx);
+                }
+                self.show_game(game, window, cx);
+            }
+        }
     }
 
     /// The server's list changed: what this computer has of games that are gone goes.
@@ -344,12 +409,15 @@ impl Shell {
     /// How it goes with `game` changed. Its window is there: the list is out of the way when
     /// you come back. It stopped by itself: that's said, in the list or without it.
     pub(crate) fn game_now_changed(&mut self, game: GameId, cx: &mut Context<Self>) {
+        self.game_inside_changed(game, cx);
         let dialog = self.modal_view::<GamesDialog>(ModalKind::Games);
         match (self.client.game_now(game), dialog) {
             (GameNow::Open, Some(dialog)) => {
                 dialog.update(cx, |dialog, cx| dialog.opened(game, cx))
             }
-            (GameNow::Stopped(stop), None) if !self.row_says_it_stopped(game) => {
+            (GameNow::Stopped(stop), None)
+                if !self.its_place_says_it(game) && !self.row_says_it_stopped(game) =>
+            {
                 if let Some(name) = self.game_name(game) {
                     self.show_toast(ended(&name, stop), None, cx);
                 }
@@ -372,12 +440,52 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::errors;
+
+    /// The list says a refusal of the client's, the rest what's here.
+    #[test]
+    fn off_is_said_in_the_same_words_everywhere() {
+        let refused = errors::user_message(&yapp_client_core::ClientError::GamesOff, "");
+        assert_eq!(refused, errors::sentence(OFF));
+        assert_eq!(why(GameStop::TurnedOff), OFF);
+    }
+
+    /// A list that's open and a game that goes on have a copy of the window from before.
+    #[gpui::test]
+    fn a_new_word_reaches_the_windows_handed_out_before(cx: &mut gpui::TestAppContext) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let window = GameWindow {
+            program: "/nowhere/yapp-game".into(),
+            data_dir: "/nowhere".into(),
+            may_open: MayOpen::default(),
+        };
+        let copy = window.clone();
+        let hears = |off, held| {
+            cx.update(|cx| {
+                heard(System::Windows, &window, Some(&word_of(now, off, held)), cx);
+                copy.may_open.web_views()
+            })
+        };
+        for (off, held, may) in [
+            ("", "158,159", Some(vec![158, 159])),
+            ("", "159", Some(vec![159])),
+            (r#""windows""#, "159", None),
+            ("", "", Some(vec![])),
+            ("", "159", Some(vec![159])),
+        ] {
+            assert_eq!(hears(off, held), may, "{off} {held}");
+        }
+    }
 
     const NOW: Duration = Duration::from_secs(1_800_000_000);
 
     fn word(off: &str, held: &str) -> Word {
+        word_of(NOW, off, held)
+    }
+
+    fn word_of(made: Duration, off: &str, held: &str) -> Word {
         let walls = yapp_client_core::games_held::WALLS;
-        let made = NOW.as_secs();
+        let made = made.as_secs();
         let text =
             format!(r#"{{"v":1,"made":{made},"off":[{off}],"windows":{{"{walls}":[{held}]}}}}"#);
         Word::read(text.as_bytes()).unwrap()

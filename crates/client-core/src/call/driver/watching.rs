@@ -79,6 +79,7 @@ impl Telling {
             if let Some(want) = told.announcer.next(want, server, Instant::now()) {
                 let sh = sh.clone();
                 let req = WatchRequest {
+                    second: false,
                     channel_id: room,
                     user_id: user,
                 };

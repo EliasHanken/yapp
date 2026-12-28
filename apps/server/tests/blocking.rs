@@ -547,8 +547,9 @@ mod hub {
 
     fn connect(hub: &Hub, user: UserId, blocks: Blocks, as_of: Instant) -> Receiver<EncodedFrame> {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let conn = hub.next_conn_id();
         hub.register(Registration {
-            conn: hub.next_conn_id(),
+            conn,
             user,
             session: yapp_domain::SessionId::new(),
             channels: vec![],
@@ -587,6 +588,8 @@ mod hub {
             wants_games_together: false,
             wants_live_lines: false,
         });
+        // It has its list: from here on it's told of changes as they happen.
+        hub.snapshot(conn, user, &Watchers::now(vec![]), true);
         rx
     }
 

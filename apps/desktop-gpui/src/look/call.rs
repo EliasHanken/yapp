@@ -90,6 +90,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                     talking: true,
                 }),
                 terminal: None,
+                second_share: None,
             })
             .collect();
         let with_camera: Vec<UserId> = (seats.iter().filter(|seat| seat.camera))
