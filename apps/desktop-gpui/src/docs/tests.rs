@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod mentioned;
 mod typing_together;
 
 use std::sync::{Arc, Mutex};
@@ -14,7 +15,12 @@ use yapp_protocol::docs::{
     DocAccessResponse, DocDto, DocPictureDto, DocSummaryDto, DocVersionsResponse, DocsResponse,
     MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest, picture_address,
 };
-use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse};
+use yapp_protocol::docs_comments::{
+    CantSeeResponse, DocCommentDto, DocCommentsResponse, DocMentionDto, DocMentionsResponse,
+    DocThreadDoneRequest, DocThreadDto, NewDocCommentRequest, NewDocCommentResponse,
+};
+use yapp_protocol::docs_live::DocSelection;
+use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse, UserDto};
 use yapp_protocol::roles::ListRolesResponse;
 
 use crate::a11y_tree;
@@ -47,6 +53,16 @@ struct Kept {
     typing: bool,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
+    /// What's said about each doc.
+    threads: Vec<DocThreadDto>,
+    /// Those who are asked about and can’t see any.
+    blind: Vec<UserDto>,
+    /// How often that was asked.
+    looked: usize,
+    /// Who writes the comments that are sent.
+    you: Option<UserDto>,
+    /// Where you're mentioned.
+    mentions: Vec<DocMentionDto>,
 }
 
 fn json(status: u16, body: &impl Serialize) -> (u16, String) {
@@ -175,6 +191,10 @@ impl Kept {
                 _ => json(200, &ListMembersResponse { members }),
             };
         }
+        if let ["account", "doc-mentions"] = parts[..] {
+            let mentions = self.mentions.clone();
+            return json(200, &DocMentionsResponse { mentions });
+        }
         let ["docs", id, rest @ ..] = &parts[..] else {
             return refused(404, ErrorCode::NotFound);
         };
@@ -188,6 +208,15 @@ impl Kept {
         };
         let versions = &self.docs[at];
         match (asked.method.as_str(), rest) {
+            ("GET", ["cant-see"]) => {
+                self.looked += 1;
+                let names = query.strip_prefix("names=").unwrap().split(',');
+                let names: Vec<&str> = names.collect();
+                let people = self.blind.iter();
+                let people = people.filter(|p| names.contains(&p.username.as_str()));
+                let people = people.cloned().collect();
+                json(200, &CantSeeResponse { people })
+            }
             ("GET", []) => json(200, versions.last().unwrap()),
             ("GET", ["versions"]) => {
                 let versions = versions.iter().rev().map(|d| d.summary.clone()).collect();
@@ -247,6 +276,68 @@ impl Kept {
                 let goes = |d: &Vec<DocDto>| going.contains(&d[0].summary.id);
                 self.bin = self.docs.iter().filter(|d| goes(d)).cloned().collect();
                 self.docs.retain(|d| !goes(d));
+                (204, String::new())
+            }
+            (method, ["comments", rest @ ..]) => self.answer_comments(method, rest, &asked.body),
+            _ => refused(404, ErrorCode::NotFound),
+        }
+    }
+
+    fn answer_comments(&mut self, method: &str, rest: &[&str], body: &str) -> (u16, String) {
+        match (method, rest) {
+            ("GET", []) => {
+                let threads = self.threads.clone();
+                json(200, &DocCommentsResponse { number: 0, threads })
+            }
+            ("POST", []) => {
+                let new: NewDocCommentRequest = serde_json::from_str(body).unwrap();
+                let comment = DocCommentDto {
+                    id: new.id,
+                    author: self.you.clone(),
+                    text: new.text.clone(),
+                    at: OffsetDateTime::now_utc(),
+                    may_delete: true,
+                };
+                let is_there = |t: &DocThreadDto| t.comments.iter().any(|c| c.id == new.id);
+                if self.threads.iter().any(is_there) {
+                } else if let Some(id) = new.thread {
+                    let mut threads = self.threads.iter_mut();
+                    let thread = threads.find(|t| t.id == id).unwrap();
+                    thread.comments.push(comment);
+                } else {
+                    let text = self.docs[0].last().unwrap().text.chars();
+                    let words = new.about.map(|at| text.skip(at.from).take(at.to - at.from));
+                    self.threads.push(DocThreadDto {
+                        id: new.id,
+                        at: new.about.map(|at| DocSelection {
+                            from: at.from,
+                            to: at.to,
+                        }),
+                        words: words.map_or(String::new(), Iterator::collect),
+                        done_at: None,
+                        done_by: None,
+                        comments: vec![comment],
+                    });
+                }
+                let cant_see = match new.text.contains("@jonas") {
+                    true => vec![person("Jonas")],
+                    false => Vec::new(),
+                };
+                json(201, &NewDocCommentResponse { cant_see })
+            }
+            ("PUT", [thread, "done"]) => {
+                let asked: DocThreadDoneRequest = serde_json::from_str(body).unwrap();
+                let mut threads = self.threads.iter_mut();
+                let thread = threads.find(|t| t.id.to_string() == *thread).unwrap();
+                thread.done_at = asked.done.then(OffsetDateTime::now_utc);
+                thread.done_by = self.you.clone().filter(|_| asked.done);
+                (204, String::new())
+            }
+            ("DELETE", [comment]) => {
+                self.threads.retain(|t| t.id.to_string() != *comment);
+                for thread in &mut self.threads {
+                    thread.comments.retain(|c| c.id.to_string() != *comment);
+                }
                 (204, String::new())
             }
             _ => refused(404, ErrorCode::NotFound),

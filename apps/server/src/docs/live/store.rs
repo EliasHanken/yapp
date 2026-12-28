@@ -195,18 +195,23 @@ pub(super) async fn keep_text(
     }
 }
 
+/// Be the only one to make a version of `doc`, or to change what's said about it, until `tx` ends.
+pub(in crate::docs) async fn hold(tx: &mut PgConnection, doc: DocId) -> Result<i32, AppError> {
+    let held: Option<i32> =
+        sqlx::query_scalar("SELECT version FROM workspace_docs WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(doc.as_uuid())
+            .fetch_optional(tx)
+            .await?;
+    held.ok_or(AppError::NotFound)
+}
+
 /// The newest version of `doc`: its number, title and text. Held until the transaction ends, so
 /// that versions go up by one.
 pub(super) async fn newest_version(
     tx: &mut PgConnection,
     doc: DocId,
 ) -> Result<(i32, DocTitle, String), AppError> {
-    let held: Option<i32> =
-        sqlx::query_scalar("SELECT version FROM workspace_docs WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(doc.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await?;
-    let version = held.ok_or(AppError::NotFound)?;
+    let version = hold(&mut *tx, doc).await?;
     let (title, body): (String, String) = sqlx::query_as(
         "SELECT title, body FROM workspace_doc_versions WHERE doc_id = $1 AND version = $2",
     )
@@ -271,12 +276,14 @@ pub(super) async fn forget_most_edits(db: &mut PgConnection, bytes: i64) -> Resu
 }
 
 /// Let go of edits older than `days`, but for those that aren't in a version or in the stored text
-/// yet.
+/// yet, or that a comment's words are still to be moved past.
 pub(super) async fn forget_old_edits(db: &mut PgConnection, days: i64) -> Result<u64, AppError> {
     let gone = sqlx::query(
         "DELETE FROM workspace_doc_edits e USING workspace_doc_texts t \
          WHERE t.doc_id = e.doc_id AND e.number <= least(t.number, t.in_version) \
-         AND e.at < now() - make_interval(days => $1)",
+         AND e.at < now() - make_interval(days => $1) \
+         AND NOT EXISTS (SELECT 1 FROM doc_comments c WHERE c.doc_id = e.doc_id \
+         AND c.from_char IS NOT NULL AND c.as_of < e.number)",
     )
     .bind(i32::try_from(days).unwrap_or(i32::MAX))
     .execute(db)

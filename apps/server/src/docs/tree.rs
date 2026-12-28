@@ -413,6 +413,12 @@ impl View {
         }
     }
 
+    /// They may write about `doc`: everyone who sees it, as they'd write a message.
+    pub(super) fn may_comment(&self, doc: DocId) -> Result<(), AppError> {
+        self.item(doc)?;
+        self.standing.may_act_as_anyone()
+    }
+
     /// They may say who sees and changes `doc`.
     pub(super) fn may_set_access(&self, doc: DocId) -> Result<(), AppError> {
         self.item(doc)?;

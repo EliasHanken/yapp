@@ -1101,6 +1101,31 @@ impl Hub {
         devices.map(|(user, _)| *user).collect()
     }
 
+    /// What's said about `doc` changed: whoever has it open asks again.
+    pub fn doc_comments(&self, doc: DocId) {
+        self.with_docs(|inner, out| {
+            let devices = inner.docs.open.get(&doc).map(|open| open.devices.keys());
+            let frame = ServerFrame::DocComments { doc_id: doc };
+            for device in devices.into_iter().flatten() {
+                inner.tell_device(*device, &frame, out);
+            }
+        });
+    }
+
+    /// Where `user` was mentioned in docs changed: every device of theirs that speaks
+    /// `docs.live.v1` asks again.
+    pub fn doc_mentions(&self, user: UserId) {
+        let Some(text) = encode(&ServerFrame::DocMentions) else {
+            return;
+        };
+        self.with_docs(|inner, out| {
+            let conns = inner.by_user.get(&user).into_iter().flatten();
+            let speaking =
+                conns.filter(|(id, _)| inner.conns.get(id).is_some_and(|e| e.speaks_docs));
+            out.sent(deliver(speaking, &text));
+        });
+    }
+
     /// Of `others`, those with a block between them and `viewer`.
     pub fn hidden_from(&self, viewer: UserId, others: HashSet<UserId>) -> HashSet<UserId> {
         let inner = self.read();

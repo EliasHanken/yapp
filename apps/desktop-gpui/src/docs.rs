@@ -12,11 +12,13 @@
 
 mod access;
 mod adding;
+mod comments;
 mod editor;
 mod here;
 mod in_place;
 mod markdown;
 mod moving;
+mod names;
 mod naming;
 mod page;
 mod pictures;
@@ -36,7 +38,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
-use yapp_domain::{DocId, DocKind, UserId, WorkspaceId};
+use yapp_domain::{DocCommentId, DocId, DocKind, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 #[cfg(test)]
@@ -49,11 +51,12 @@ pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
 pub(crate) use self::moving::pretend_moving;
 #[cfg(test)]
 pub(crate) use self::naming::pretend_naming;
+use self::page::DocsAsk;
+pub(crate) use self::page::DocsPage;
 pub(crate) use self::page::{
-    BackInDocs, CloseBranch, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc, OpenBranch,
-    OpenDoc, PAGE_CONTEXT, PreviousDoc,
+    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc,
+    OpenBranch, OpenDoc, PAGE_CONTEXT, PreviousDoc,
 };
-use self::page::{DocsAsk, DocsPage};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
@@ -149,6 +152,21 @@ impl Shell {
         if let Some(page) = self.docs_page() {
             page.update(cx, |p, cx| p.live_doc_changed(doc, cx));
         }
+        self.see_doc_mentions(cx);
+    }
+
+    /// The page in front of you is read: where it mentions you is seen. Not in its comments,
+    /// which stand elsewhere ([`yapp_client_core::ClientHandle::saw_doc_mentions`]).
+    pub(crate) fn see_doc_mentions(&self, cx: &App) {
+        if !self.window_active || self.window_covered() {
+            return;
+        }
+        if let Some(doc) = self
+            .docs_page()
+            .and_then(|page| page.read(cx).reads_now(cx))
+        {
+            self.client.saw_doc_mentions(doc, None);
+        }
     }
 
     /// Others opened docs in `workspace`, or left them.
@@ -227,6 +245,29 @@ impl Shell {
 
     /// Show the Docs page in the main area: its list, or what you were writing.
     pub(crate) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_docs(DocsPage::opened, window, cx);
+    }
+
+    /// Show the page `doc` of `workspace` in the main area, at that `thread` of its comments if
+    /// it's about one. Something you're writing and didn't save stays instead.
+    pub(crate) fn open_doc_at(
+        &mut self,
+        workspace: WorkspaceId,
+        doc: DocId,
+        thread: Option<DocCommentId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_docs(|p, cx| p.open_at(workspace, doc, thread, cx), window, cx);
+    }
+
+    /// Give the Docs page the main area, and have it `show` something.
+    fn show_docs(
+        &mut self,
+        show: impl FnOnce(&mut DocsPage, &mut Context<DocsPage>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.offers_docs() {
             return;
         }
@@ -249,7 +290,7 @@ impl Shell {
             }
         }
         if let Some(page) = self.docs_page().cloned() {
-            page.update(cx, |p, cx| p.opened(cx));
+            page.update(cx, show);
             self.tell_docs_where(cx);
             window.focus(&page.focus_handle(cx), cx);
         }
@@ -287,6 +328,14 @@ impl Shell {
                     let _ = page.update(cx, |p, cx| p.discard_copy(id, cx));
                 })
                 .or_stay("Keep it");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::DeleteComment(comments, id, answers) => {
+                let (comments, id) = (comments.clone(), *id);
+                let ask = asks::delete_doc_comment(*answers);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = comments.update(cx, |c, cx| c.delete(id, cx));
+                });
                 self.ask(sure, window, cx);
             }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),

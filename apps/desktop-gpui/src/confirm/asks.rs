@@ -101,6 +101,20 @@ pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> As
     }
 }
 
+/// Before a comment on a doc is deleted, with the `answers` to it.
+pub fn delete_doc_comment(answers: usize) -> Ask {
+    let detail = match answers {
+        0 => "It can’t be brought back.".to_owned(),
+        1 => "The answer to it goes too. They can’t be brought back.".to_owned(),
+        n => format!("The {n} answers to it go too. They can’t be brought back."),
+    };
+    Ask {
+        title: "Delete this comment?".into(),
+        detail,
+        action: "Delete",
+    }
+}
+
 /// Before leaving a doc that's being written.
 pub fn discard_doc() -> Ask {
     Ask {

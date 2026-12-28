@@ -7,11 +7,13 @@
 //! [`Together::follow`]. Sending, waiting without a connection and joining it all is
 //! `yapp_client_core::live_docs`: closing the page loses nothing.
 
+mod mentions;
 #[cfg(test)]
 mod tests;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -22,21 +24,23 @@ use gpui::{
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
 use yapp_domain::{
-    DocEdit, DocEditError, DocId, DocPictureId, MAX_DOC_CHARS, MAX_DOC_LINES, UserId,
+    DocCommentId, DocEdit, DocEditError, DocId, DocPictureId, MAX_DOC_CHARS, MAX_DOC_LINES, UserId,
 };
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
+use self::mentions::Mentions;
 use super::adding::{AddsTo, TakesPictures};
+use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
 use super::here::{Known, Paints, Person, name_of};
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
-use super::text_editor::{Edited, NotTaken, Other, TextEditor};
+use super::text_editor::{Edited, NotTaken, Other, PressedOn, TextEditor};
 use crate::icons::Icon;
 use crate::job::Jobs;
-use crate::text_input::{Cancel, PastedFiles};
+use crate::text_input::{Cancel, Navigate, PastedFiles};
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, darkened_under};
 use crate::ui::empty_state::empty_state;
@@ -55,6 +59,10 @@ pub(crate) enum TogetherEvent {
     Link(SharedString, SharedString),
     /// Why a picture couldn't be sent.
     NotAdded(String),
+    /// Why a comment couldn't be sent.
+    NotSaid(String),
+    /// Ask first, then [`Comments::delete`]. So many answers go with it.
+    DeleteComment(DocCommentId, usize),
     Leave,
 }
 
@@ -64,7 +72,7 @@ pub(crate) struct Together {
     theme: Theme,
     rt: Jobs,
     client: ClientHandle,
-    live: Rc<LiveDoc>,
+    live: Arc<LiveDoc>,
     now: LiveDocNow,
     /// The others who have it open, those there first in front.
     people: Vec<Person>,
@@ -81,6 +89,15 @@ pub(crate) struct Together {
     adding: Option<Task<()>>,
     /// You may write, and look at how it reads.
     previews: bool,
+    /// What's said about it, on a server with comments, once the text is here.
+    comments: Option<Entity<Comments>>,
+    /// They're shown beside it.
+    shows_comments: bool,
+    /// The one to show once they're here.
+    wanted: Option<DocCommentId>,
+    /// Bring these words into view when it's next drawn.
+    show_words: Option<usize>,
+    mentions: Mentions,
     /// Why the last letter wasn't taken.
     refused: Rc<Cell<Option<CantWrite>>>,
     went_wrong: Option<String>,
@@ -112,7 +129,7 @@ impl Together {
     ) -> Self {
         let live = {
             let _in = rt.enter();
-            Rc::new(client.open_doc(doc))
+            Arc::new(client.open_doc(doc))
         };
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
@@ -131,6 +148,11 @@ impl Together {
             named: Vec::new(),
             adding: None,
             previews: false,
+            comments: None,
+            shows_comments: false,
+            wanted: None,
+            show_words: None,
+            mentions: Mentions::default(),
             refused: Rc::default(),
             went_wrong: None,
             is_sending: false,
@@ -148,6 +170,9 @@ impl Together {
         self.theme = theme;
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        if let Some(comments) = &self.comments {
+            comments.update(cx, |c, cx| c.set_theme(theme, cx));
         }
         self.show_who_is_here(cx);
         cx.notify();
@@ -260,6 +285,7 @@ impl Together {
         }
         self.mind_sending(cx);
         self.show_who_is_here(cx);
+        self.follow_comments(cx);
         let has_turned = (self.editor.is_some(), self.reads()) != was;
         if has_turned || is_new {
             self.show_reader(cx);
@@ -269,6 +295,123 @@ impl Together {
         }
         cx.emit(TogetherEvent::Changed);
         cx.notify();
+    }
+
+    /// What's said about the page, as far as it's known now.
+    fn follow_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        if self.comments.is_none() && self.client.server_has_doc_comments() {
+            let (rt, client, live) = (self.rt.clone(), self.client.clone(), self.live.clone());
+            let (theme, page) = (self.theme, cx.entity().downgrade());
+            let comments = cx.new(|cx| Comments::new(rt, client, theme, live, page, editor, cx));
+            // Also once the page is left: a comment may still be on its way.
+            cx.subscribe(&comments, Self::comments_told).detach();
+            self.comments = Some(comments);
+        }
+        if let Some(comments) = self.comments.clone() {
+            let wanted = self.wanted.take();
+            comments.update(cx, |c, cx| {
+                c.follow(cx);
+                if let Some(thread) = wanted {
+                    c.choose(thread, cx);
+                }
+            });
+        }
+    }
+
+    fn comments_told(
+        &mut self,
+        comments: Entity<Comments>,
+        event: &CommentsEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CommentsEvent::Begins => self.begin_comment(&comments, cx),
+            CommentsEvent::GoTo(at) => self.show_words = Some(*at),
+            CommentsEvent::Link(text, address) => {
+                cx.emit(TogetherEvent::Link(text.clone(), address.clone()))
+            }
+            CommentsEvent::Delete(id, answers) => {
+                cx.emit(TogetherEvent::DeleteComment(*id, *answers))
+            }
+            CommentsEvent::Say(why) => cx.emit(TogetherEvent::NotSaid(why.clone())),
+            CommentsEvent::Close => self.show_comments(false, cx),
+            CommentsEvent::Leave => cx.emit(TogetherEvent::Turned),
+        }
+        cx.notify();
+    }
+
+    /// A new comment is about what's selected, as it's written or as it reads.
+    fn begin_comment(&self, comments: &Entity<Comments>, cx: &mut Context<Self>) {
+        let read = self.selection().map(str::to_owned);
+        let reads = self.reads();
+        comments.update(cx, |c, cx| match read {
+            Some(words) if reads => c.about_read(&words, cx),
+            _ if reads => {}
+            _ => c.about_selected(cx),
+        });
+    }
+
+    /// What's said about the page, if there's a page and the server has comments.
+    pub(super) fn comments(&self) -> Option<&Entity<Comments>> {
+        let is_here = self.now.state != LiveState::Gone;
+        self.comments.as_ref().filter(|_| is_here)
+    }
+
+    /// The same while it's shown.
+    pub(super) fn comments_shown(&self) -> Option<&Entity<Comments>> {
+        self.comments().filter(|_| self.shows_comments)
+    }
+
+    #[cfg(test)]
+    pub(super) fn editor_for_tests(&self) -> Option<Entity<TextEditor>> {
+        self.editor.clone()
+    }
+
+    pub(super) fn shows_comments(&self) -> bool {
+        self.shows_comments
+    }
+
+    pub(super) fn show_comments(&mut self, shows: bool, cx: &mut Context<Self>) {
+        if self.shows_comments != shows {
+            self.shows_comments = shows;
+            if !shows {
+                if let Some(comments) = &self.comments {
+                    comments.update(cx, |c, cx| c.choose_none(cx));
+                }
+                cx.emit(TogetherEvent::Turned);
+            }
+            cx.emit(TogetherEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Show the comments, with `thread` in view, and its words.
+    pub(super) fn show_thread(&mut self, thread: DocCommentId, cx: &mut Context<Self>) {
+        self.wanted = Some(thread);
+        self.show_comments(true, cx);
+        self.follow_comments(cx);
+    }
+
+    /// Write a comment about what's selected, or about the page. Whether that can be done here.
+    pub(super) fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(comments) = self.comments().cloned() else {
+            return false;
+        };
+        let was_shown = self.shows_comments;
+        self.show_comments(true, cx);
+        self.begin_comment(&comments, cx);
+        // With nothing selected, the ones where you are in the text are what you came for.
+        let editor = self.editor.as_ref().filter(|_| !was_shown && !self.reads());
+        if let Some(there) = editor.and_then(|e| e.read(cx).noted_at_caret())
+            && comments.read(cx).is_free(cx)
+        {
+            comments.update(cx, |c, cx| c.pressed_on(there, cx));
+        }
+        window.focus(&comments.focus_handle(cx), cx);
+        true
     }
 
     fn new_editor(&mut self, cx: &mut Context<Self>) -> Entity<TextEditor> {
@@ -288,7 +431,12 @@ impl Together {
             editor
         });
         self._subs = vec![
-            cx.subscribe(&editor, |this, _, _: &Edited, cx| {
+            cx.observe(&editor, |this, editor, cx| this.mind_names(&editor, cx)),
+            cx.subscribe(&editor, |this, _, key: &Navigate, cx| {
+                this.name_key(key.0, cx)
+            }),
+            cx.subscribe(&editor, |this, editor, _: &Edited, cx| {
+                this.offer_names(&editor, cx);
                 if this.went_wrong.take().is_some() {
                     cx.emit(TogetherEvent::Changed);
                 }
@@ -300,8 +448,16 @@ impl Together {
             cx.subscribe(&editor, |this, _, files: &PastedFiles, cx| {
                 this.pasted(files.0.clone(), cx)
             }),
-            cx.subscribe(&editor, |_, _, _: &Cancel, cx| {
-                cx.emit(TogetherEvent::Leave)
+            cx.subscribe(&editor, |this, _, pressed: &PressedOn, cx| {
+                if let Some(comments) = this.comments_shown() {
+                    let comments = comments.clone();
+                    comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
+                }
+            }),
+            cx.subscribe(&editor, |this, editor, _: &Cancel, cx| {
+                if !this.stop_offering(&editor, cx) {
+                    cx.emit(TogetherEvent::Leave)
+                }
             }),
         ];
         editor
@@ -514,7 +670,13 @@ impl Together {
         reader.render(self.pictures.read(cx), &t, &on)
     }
 
-    fn render_editor(&self, editor: &Entity<TextEditor>, cx: &mut Context<Self>) -> Div {
+    fn render_editor(
+        &mut self,
+        editor: &Entity<TextEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let offered = self.render_offered(editor, window, cx);
         let t = self.theme;
         let under = {
             let editor = editor.clone();
@@ -536,7 +698,9 @@ impl Together {
                 div()
                     .debug_selector(|| "doc-text".to_owned())
                     .line_height(gpui::relative(1.6))
-                    .child(editor.clone()),
+                    .relative()
+                    .child(editor.clone())
+                    .children(offered),
             )
             .children(room_left(long, &t).map(|left| {
                 div()
@@ -609,10 +773,15 @@ impl Render for Together {
         if let Some(nothing) = self.render_nothing() {
             return nothing;
         }
+        if let (Some(at), Some(editor)) = (self.show_words.take(), &self.editor)
+            && !self.reads()
+        {
+            editor.update(cx, |e, cx| e.go_to_words(at, window, cx));
+        }
         if let Some(reader) = &self.reader {
             return self.render_reader(reader, cx).into_any_element();
         }
-        let Some(editor) = &self.editor else {
+        let Some(editor) = self.editor.clone() else {
             return div().into_any_element();
         };
         // Others see where you are once you're in the text.
@@ -620,6 +789,6 @@ impl Render for Together {
             let (from, to) = editor.read(cx).selected_chars();
             self.live.point(DocSelection { from, to });
         }
-        self.render_editor(editor, cx).into_any_element()
+        self.render_editor(&editor, window, cx).into_any_element()
     }
 }

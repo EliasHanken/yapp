@@ -12,6 +12,7 @@
 //!   what isn't taken never was in it.
 //! - [`TextEditor::set_others`] has the cursors and selections of others. They move with
 //!   every edit until they're told anew.
+//! - [`TextEditor::set_noted`] has the words with comments, which move along as well.
 //!
 //! The keys and the events are those of [`crate::text_input`], with moves by word and page
 //! on top.
@@ -21,6 +22,8 @@ mod flags;
 mod input;
 mod lists;
 mod moves;
+mod naming;
+mod noted;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -36,10 +39,12 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
+use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
 pub(crate) use self::moves::*;
+pub(crate) use self::noted::{Noted, PressedOn};
 use self::shape::{Look, Seen};
 use self::text::{Count, PageText, Part, Place};
 use crate::rich_text::RichColors;
@@ -47,8 +52,8 @@ use crate::shell::input_colors;
 use crate::text_input::history::{Change, History, How, Selected, Through};
 use crate::text_input::{
     Cancel, Changed, Copy, Cut, Enter, Escape, FormatBold, FormatCode, FormatItalic, FormatLink,
-    InputColors, Newline, Paste, PastedFiles, Redo, SelectAll, SendNow, Submit, Undo, a11y,
-    pasted_files,
+    InputColors, Navigate, Newline, Paste, PastedFiles, Redo, SelectAll, SendNow, Submit, Undo,
+    a11y, pasted_files,
 };
 use crate::text_model::{difference, normalize_pasted};
 use crate::theme::Theme;
@@ -140,8 +145,14 @@ pub(crate) struct TextEditor {
     named: HashMap<u32, Task<()>>,
     /// Whose cursor the pointer is on, which shows their name too.
     pointed: Option<u32>,
+    /// Words with comments.
+    noted: Vec<Noted>,
+    /// Words somebody is about to say something about, in characters. Empty once they're gone.
+    held_words: Option<Range<usize>>,
     /// Where something is to go that isn't here yet, in characters from the start.
     place: Option<usize>,
+    /// A list is open at the caret ([`Self::set_list_open`]).
+    list_open: bool,
     /// The page it's in.
     scroll: ScrollHandle,
     /// The caret is to be brought into view.
@@ -159,10 +170,12 @@ pub(crate) struct TextEditor {
 }
 
 impl EventEmitter<Edited> for TextEditor {}
+impl EventEmitter<PressedOn> for TextEditor {}
 impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
 impl EventEmitter<Cancel> for TextEditor {}
+impl EventEmitter<Navigate> for TextEditor {}
 impl EventEmitter<PastedFiles> for TextEditor {}
 
 impl Focusable for TextEditor {
@@ -204,7 +217,10 @@ impl TextEditor {
             others: Vec::new(),
             named: HashMap::new(),
             pointed: None,
+            noted: Vec::new(),
+            held_words: None,
             place: None,
+            list_open: false,
             scroll,
             reveal: false,
             held: None,
@@ -475,6 +491,10 @@ impl TextEditor {
             other.anchor = edit.place(other.anchor, Stays::Before);
             other.cursor = edit.place(other.cursor, Stays::Before);
         }
+        for noted in &mut self.noted {
+            noted.words = edit.stretch(noted.words.clone());
+        }
+        self.held_words = self.held_words.take().map(|words| edit.stretch(words));
         // What's typed there goes on after it.
         self.place = self.place.map(|at| edit.place(at, Stays::Before));
         if let Some(held) = &mut self.held {
@@ -638,6 +658,9 @@ impl TextEditor {
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_to_list(ListKey::Enter, cx) {
+            return;
+        }
         let range = self.selection.range();
         let line = &self.text.paragraphs()[range.start.paragraph];
         let next = match line.part {
@@ -736,6 +759,9 @@ impl TextEditor {
         if !range.is_empty() && !blank(&self.text.slice(range)) {
             context.add("selected");
         }
+        if self.list_open {
+            context.add("takes_tab");
+        }
         if self.history.can_undo() {
             context.add("can_undo");
         }
@@ -773,6 +799,9 @@ impl Render for TextEditor {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(|this, _: &crate::text_input::Tab, _, cx| {
+                this.send_to_list(ListKey::Tab, cx);
+            }))
             .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::copy))

@@ -11,6 +11,8 @@ use gpui::{
     VisualTestContext, point, size,
 };
 
+use yapp_domain::DocCommentId;
+
 use super::text::Height;
 use super::*;
 use crate::ui::in_view::follow;
@@ -870,4 +872,76 @@ fn whats_being_composed_is_done_once_the_keys_go_elsewhere(cx: &mut TestAppConte
     assert_eq!(o.text(), "one かんx");
     o.press("secondary-z secondary-z");
     assert_eq!(o.text(), "one ", "and undo works again");
+}
+
+fn noted(id: DocCommentId, words: Range<usize>) -> Noted {
+    Noted {
+        id,
+        words,
+        is_chosen: false,
+    }
+}
+
+#[gpui::test]
+fn words_with_a_comment_keep_their_tint_while_the_text_changes(cx: &mut TestAppContext) {
+    let o = open(cx, "Bring jam and bread");
+    let (jam, all) = (DocCommentId::new(), DocCommentId::new());
+    (o.editor).update(o.cx, |e, cx| {
+        e.set_noted(vec![noted(all, 0..19), noted(jam, 6..9)], cx);
+        assert!(e.apply_theirs(&DocEdit::replacing(0, 0, "Do "), cx));
+    });
+    let now = o.editor.read_with(o.cx, |e, _| e.noted().to_vec());
+    assert_eq!(now, [noted(all, 3..22), noted(jam, 9..12)]);
+    (o.editor).update(o.cx, |e, cx| {
+        // Of two comments at a place, the one about fewer words is meant.
+        assert_eq!(e.noted_at(Place::new(0, 10)), Some(jam));
+        assert_eq!(e.noted_at(Place::new(0, 4)), Some(all));
+        assert_eq!(e.noted_at(Place::new(0, 0)), None);
+        assert_eq!(e.tinted().len(), 2);
+        // Words that are gone have no tint.
+        assert!(e.apply_theirs(&DocEdit::replacing(9, 3, ""), cx));
+        assert_eq!(e.tinted().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn words_held_for_a_comment_stay_the_same_words(cx: &mut TestAppContext) {
+    let o = open(cx, "Bring jam and bread");
+    (o.editor).update(o.cx, |e, cx| {
+        assert_eq!(e.hold_words(cx), None, "nothing is selected");
+        e.select_these(5, 6, cx);
+        assert_eq!(e.hold_words(cx), None, "a space says nothing");
+        // Selected from its end to its start.
+        e.select_these(9, 6, cx);
+        assert_eq!(e.hold_words(cx).as_deref(), Some("jam"));
+        assert!(e.apply_theirs(&DocEdit::replacing(0, 5, "Take"), cx));
+        assert_eq!(e.held_words(), Some(5..8));
+        assert!(e.apply_theirs(&DocEdit::replacing(4, 5, ""), cx));
+        assert!(e.held_words().is_some_and(|words| words.is_empty()));
+        e.let_go_of_words(cx);
+        assert_eq!(e.held_words(), None);
+    });
+}
+
+#[gpui::test]
+fn pressing_words_with_a_comment_tells_which(cx: &mut TestAppContext) {
+    let o = open(cx, "jam and bread");
+    let jam = DocCommentId::new();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let heard = told.clone();
+    o.cx.update(|_, cx| {
+        cx.subscribe(&o.editor, move |_, pressed: &PressedOn, _| {
+            heard.borrow_mut().push(pressed.0)
+        })
+        .detach();
+        o.editor
+            .update(cx, |e, cx| e.set_noted(vec![noted(jam, 0..3)], cx));
+    });
+    o.cx.run_until_parked();
+    let text = (o.editor).read_with(o.cx, |e, _| e.seen.as_ref().unwrap().bounds);
+    let row = text.top() + px(8.);
+    o.cx.simulate_click(point(text.left() + px(4.), row), Modifiers::none());
+    assert_eq!(*told.borrow(), [jam]);
+    o.cx.simulate_click(point(text.left() + px(300.), row), Modifiers::none());
+    assert_eq!(told.borrow().len(), 1, "beside the words");
 }

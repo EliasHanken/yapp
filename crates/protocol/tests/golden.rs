@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DOCS_LIVE),
+        Some(&yapp_protocol::version::DOCS_COMMENTS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4054,8 +4054,8 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
-        VOICE_ASIDE, app_features,
+        CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
+        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4067,6 +4067,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         named.contains(&yapp_protocol::version::DOCS_LIVE),
         "client-core opens pages"
     );
+    assert!(named.contains(&DOCS_COMMENTS), "and comments on them");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");

@@ -432,6 +432,9 @@ pub enum ClientEvent {
     /// There's another "Your copy", of this doc, or for `None` one less: ask again
     /// ([`ClientHandle::doc_copies`]). It comes for docs that aren't open here too.
     DocCopiesChanged(Option<yapp_domain::DocId>),
+    /// Where you were mentioned in docs may have changed: ask again
+    /// ([`ClientHandle::doc_mentions`]).
+    DocMentionsChanged,
     /// The list of a workspace's docs changed: fetch it again if it's shown.
     DocsChanged(WorkspaceId),
     /// The answer to your press on `panel` is this message in its channel: show it to
@@ -489,7 +492,7 @@ pub enum ClientEvent {
     /// The server refused to finish these (`done`), or to put them back: they're in
     /// Activity again as it has them. Say so where it's shown.
     InboxChangeRefused {
-        messages: Vec<MessageId>,
+        rows: Vec<crate::inbox::InboxKey>,
         done: bool,
     },
     /// Your export (`account.v1`) is ready, or failed: read it with
@@ -1059,6 +1062,7 @@ impl ClientHandle {
             server_doc_trees: Default::default(),
             server_doc_access: Default::default(),
             server_live_docs: Default::default(),
+            server_doc_comments: Default::default(),
             server_two_factor: Default::default(),
             server_doc_pictures: Default::default(),
             passkeys,

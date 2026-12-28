@@ -522,6 +522,12 @@ pub enum ServerFrame {
     },
     /// Which docs there are changed, or what you may do with them, for a device that shows the
     /// list: it isn't told more until it says again that it does. Ask for the list again.
+    #[serde(rename = "doc.comments")]
+    DocComments { doc_id: DocId },
+    /// Where this person was mentioned in docs isn't what it was
+    /// ([`crate::docs_comments::DocMentionsResponse`]).
+    #[serde(rename = "doc.mentions")]
+    DocMentions,
     #[serde(rename = "docs.changed")]
     DocsChanged { workspace_id: WorkspaceId },
     #[serde(rename = "channel.reset")]
@@ -697,6 +703,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "docs.open",
     "doc.changed",
     "docs.changed",
+    "doc.comments",
+    "doc.mentions",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

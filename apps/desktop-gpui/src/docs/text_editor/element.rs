@@ -292,7 +292,11 @@ impl TextEditor {
         let theirs = others
             .iter()
             .map(|(range, _, other)| (range, other.color.opacity(0.25)));
-        let ranges: Vec<_> = theirs.chain([(&selected, colors.selection)]).collect();
+        let tinted = self.tinted();
+        let tinted = tinted.iter().map(|(range, color)| (range, *color));
+        let ranges: Vec<_> = (tinted.chain(theirs))
+            .chain([(&selected, colors.selection)])
+            .collect();
         for (ix, y, shaped) in &shaped_ones {
             let at = origin + point(px(0.), *y);
             if self.text.paragraphs()[*ix].part != Part::Words {

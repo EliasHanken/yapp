@@ -1112,7 +1112,7 @@ async fn asking_for_every_edit_there_is_holds_nobody_up(pool: PgPool) {
 async fn nobody_has_much_read_from_the_database_without_end(pool: PgPool) {
     let config = Config {
         doc_catch_ups_per_user: (2, Duration::from_secs(60)),
-        ..Config::default()
+        ..with_docs()
     };
     let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
     let c = &f.c;

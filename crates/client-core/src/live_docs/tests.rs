@@ -4,8 +4,11 @@
 
 use fastrand::Rng;
 use tokio::time::Instant;
-use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, Stays, UserId, WorkspaceId};
+use yapp_domain::{
+    DocCommentId, DocEdit, DocEditId, DocId, MAX_DOC_CHARS, Stays, UserId, WorkspaceId,
+};
 use yapp_protocol::docs::DocSummaryDto;
+use yapp_protocol::docs_comments::{DocCommentsResponse, DocThreadDto, DocWords};
 use yapp_protocol::docs_live::{
     DocCursorDto, DocCursors, DocEditedDto, DocEditsResponse, DocPeople, DocSelection,
     OpenDocResponse,
@@ -457,4 +460,71 @@ fn a_server_that_says_there_is_nothing_more_isnt_asked_again() {
     assert!(matches!(going.step(Instant::now()), Step::Missed(1)));
     going.heard_back(false, Ok(DocEditsResponse { edits: Vec::new() }));
     assert!(matches!(going.step(Instant::now()), Step::Wait(_)));
+}
+
+#[test]
+fn words_are_found_again_past_everything_written_since() {
+    let mut server = Server::new("Bring bread");
+    let mut alice = Writer::new(&server);
+    alice.write(&DocEdit::replacing(11, 0, " and jam"));
+    // Bob's edit is here, and not on Alice's screen yet when she chooses "jam".
+    let bobs = DocEdit::replacing(0, 0, "Do ");
+    let theirs = server.take(DocEditId::new(), 0, bobs);
+    alice.page.hear(theirs).unwrap();
+    let chosen = DocSelection { from: 16, to: 19 };
+    alice.page.mark(1, VIEW, chosen);
+    let answer = alice.send(&mut server).unwrap();
+    alice.page.hear(answer).unwrap();
+    alice.take();
+    assert_eq!(alice.shows, "Do Bring bread and jam");
+    let about = alice.page.marked(1).unwrap();
+    let there = DocWords {
+        on: 2,
+        from: 19,
+        to: 22,
+    };
+    assert_eq!(about, there);
+    alice.write(&DocEdit::replacing(18, 4, ""));
+    assert_eq!(alice.page.marked(1), None, "they're gone");
+
+    // What was said about "bread" after the first edit, heard after the second.
+    let thread = DocThreadDto {
+        id: DocCommentId::new(),
+        at: Some(DocSelection { from: 9, to: 14 }),
+        words: "bread".into(),
+        done_at: None,
+        done_by: None,
+        comments: Vec::new(),
+    };
+    let said = |number| DocCommentsResponse {
+        number,
+        threads: vec![thread.clone()],
+    };
+    alice.write(&DocEdit::replacing(0, 3, ""));
+    assert!(alice.page.set_threads(said(1)));
+    let at = |page: &Page| page.threads()[0].at.map(|at| (at.from, at.to));
+    assert_eq!(at(&alice.page), Some((6, 11)));
+    assert!(
+        !alice.page.set_threads(said(3)),
+        "of a text that isn't here yet"
+    );
+    alice.write(&DocEdit::replacing(5, 6, ""));
+    assert_eq!(at(&alice.page), None);
+}
+
+#[test]
+fn whats_written_goes_before_whats_said_about_the_page() {
+    let mut going = with_something_unsent();
+    let now = Instant::now();
+    (going.opened, going.disk_fails) = (true, true);
+    going.threads_due = Some(now);
+    assert!(matches!(going.step(now), Step::Send(_)));
+    // Until the next edit may go there's time to ask.
+    assert!(matches!(going.step(now), Step::Threads));
+    going.threads_due = Some(now + super::THREADS_AGAIN);
+    let later = now + going.beat;
+    assert!(
+        matches!(going.step(later), Step::Send(_)),
+        "whatever became of that"
+    );
 }

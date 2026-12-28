@@ -16,8 +16,9 @@ use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::who_and_when;
 use super::branches::DocAction;
 use super::{
-    BackInDocs, CloseBranch, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside, LIST_CONTEXT,
-    LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc, Together,
+    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
+    LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc,
+    Together,
 };
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -49,6 +50,10 @@ pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
 const LIVE_WORDS_FROM: f32 = 1100.0;
 /// In a narrower window than this there's no room for pictures beside "+3".
 const FACES_FROM: f32 = 620.0;
+/// In a window this wide the comments stand beside the text, and else under it.
+const BESIDE_FROM: f32 = 1040.0;
+/// How wide they are beside it.
+const COMMENTS_WIDE: f32 = 320.0;
 
 impl DocsPage {
     pub(super) fn header(&self) -> Div {
@@ -153,6 +158,10 @@ impl DocsPage {
                                 })
                         }),
                 )
+                .children(
+                    live.filter(|_| read)
+                        .and_then(|live| self.render_comments_button(live, narrow, cx)),
+                )
                 .children(live.filter(|_| may_write && read).map(|live| {
                     let (glyph, words) = match live.read(cx).reads() {
                         true => (Icon::Edit, "Write"),
@@ -216,6 +225,54 @@ impl DocsPage {
                 })
                 .into_any_element(),
         }
+    }
+
+    /// Shows and hides what's said about the page, with how many threads are open. With
+    /// something selected in the page it begins a comment on that.
+    fn render_comments_button(
+        &self,
+        live: &Entity<Together>,
+        narrow: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
+        let (open, is_shown) = {
+            let live = live.read(cx);
+            let open = live.comments()?.read(cx).open_ones();
+            (open, live.comments_shown().is_some())
+        };
+        let does = if is_shown { "Hide" } else { "Show" };
+        let label = match open {
+            0 => format!("{does} the comments"),
+            n => format!("{does} the comments, {n} open"),
+        };
+        let live = live.clone();
+        let button = match narrow {
+            true => IconButton::new("docs-comments", Icon::Thread, "Comments")
+                .build(&t)
+                .when(open > 0, |d| {
+                    d.child(div().text_size(px(t.size.caption)).child(open.to_string()))
+                }),
+            false => {
+                let words = match open {
+                    0 => "Comments".to_owned(),
+                    n => format!("Comments {n}"),
+                };
+                button::ghost_button("docs-comments", words, &t).flex_none()
+            }
+        };
+        let button = button
+            .aria_label(SharedString::from(label))
+            .debug_selector(|| "docs-comments".to_owned())
+            .on_click(move |_, window, cx| {
+                live.update(cx, |live, cx| match is_shown {
+                    true => live.show_comments(false, cx),
+                    false => {
+                        live.comment(window, cx);
+                    }
+                })
+            });
+        Some(button.into_any_element())
     }
 
     /// ⋯ over a page people type in, with what can be done with it. In a `narrow` window, also
@@ -465,6 +522,7 @@ impl DocsPage {
         &self,
         inside: &Inside,
         live: &Entity<Together>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let about = &inside.about;
@@ -489,14 +547,38 @@ impl DocsPage {
                 .track_focus(&keys),
             false => region,
         };
-        region
+        let page = region
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .p(Theme::space(6))
-            .child(self.column(about, under, live.clone().into_any_element(), cx))
-            .into_any_element()
+            .child(self.column(about, under, live.clone().into_any_element(), cx));
+        let Some(comments) = live.read(cx).comments_shown().cloned() else {
+            return page.into_any_element();
+        };
+        let line = self.theme.colors.line;
+        let both = div().flex_1().min_h_0().flex();
+        match window.viewport_size().width >= px(BESIDE_FROM) {
+            true => both.child(page).child(
+                div()
+                    .flex_none()
+                    .w(px(COMMENTS_WIDE))
+                    .border_l_1()
+                    .border_color(line)
+                    .child(comments),
+            ),
+            false => both.flex_col().child(page).child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(line)
+                    .child(comments),
+            ),
+        }
+        .into_any_element()
     }
 
     /// Who else has the page open, in the header. Pressing one goes to where they are in it.
@@ -652,7 +734,7 @@ impl Render for DocsPage {
                         self.walked(Role::List, label, rows, window, cx)
                     }
                     Part::Newest | Part::Old(_) => match inside.live() {
-                        Some(live) => self.render_live(inside, live, cx),
+                        Some(live) => self.render_live(inside, live, window, cx),
                         None => self.render_text(inside, cx),
                     },
                 };
@@ -683,6 +765,35 @@ impl Render for DocsPage {
                 .child(icon(Icon::Failed, t.layout.icon, c.danger))
                 .child(problem(why, &t))
         });
+        let not_told = live.and_then(|live| Some((live.clone(), live.read(cx).not_told()?)));
+        let not_told = not_told.map(|(live, says)| {
+            let hide = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                live.update(cx, |live, cx| live.heard_not_told(cx))
+            };
+            div()
+                .flex_none()
+                .px(Theme::space(4))
+                .py(Theme::space(1))
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(
+                    div()
+                        .id("doc-not-told")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(says.clone()))
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child(says),
+                )
+                .child(
+                    icon_button("doc-not-told-hide", Icon::Close, "Hide this", &t)
+                        .debug_selector(|| "doc-not-told-hide".to_owned())
+                        .on_click(hide),
+                )
+        });
         div()
             .id("docs-page")
             .debug_selector(|| "docs-page".to_owned())
@@ -696,6 +807,11 @@ impl Render for DocsPage {
             .text_size(px(t.size.body))
             .on_action(cx.listener(|this, _: &CopyFromDoc, _, cx| {
                 if !this.copy_selection(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CommentOnDoc, window, cx| {
+                if !this.comment(window, cx) {
                     cx.propagate();
                 }
             }))
@@ -719,5 +835,6 @@ impl Render for DocsPage {
             )
             .children(shown)
             .children(wrong)
+            .children(not_told)
     }
 }

@@ -40,11 +40,12 @@ use yapp_protocol::docs_live::{
 use yapp_protocol::http::AuditAction;
 
 use super::tree::View;
-use super::{parsed, read, read_as, versions};
+use super::{comments, mentions, parsed, read, read_as, versions};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::{DocListsNow, DocReader, DocRefused, Opening, WriteRefused};
 use crate::moderation::record_doc;
+pub(super) use store::hold;
 
 /// The whole text is stored after so many edits.
 const STORE_AFTER: u64 = 20;
@@ -145,6 +146,8 @@ struct Live {
     authors: HashSet<UserId>,
     /// Lists haven't heard of the last change.
     untold: bool,
+    /// Whom it mentions was last looked at after this edit.
+    looked_at: u64,
 }
 
 type HeldDoc = OwnedMutexGuard<Held>;
@@ -239,7 +242,10 @@ impl LiveDocs {
             let held = held.try_lock();
             let live = held.as_ref().ok().and_then(|held| held.0.as_ref());
             live.is_some_and(|live| {
-                live.stored < live.number || live.untold || live.edited_at.elapsed() < VERSION_PAUSE
+                live.stored < live.number
+                    || live.untold
+                    || live.looked_at < live.number
+                    || live.edited_at.elapsed() < VERSION_PAUSE
             })
         });
     }
@@ -272,6 +278,7 @@ impl Held {
                 edited_by: None,
                 authors: HashSet::new(),
                 untold: false,
+                looked_at: unsigned(was.in_version),
             };
             // Never many: the text is stored after so few.
             let all = (i64::MAX, i64::MAX);
@@ -343,6 +350,25 @@ impl Live {
         let recent = self.recent.iter().filter(|edit| edit.number > after);
         edits.extend(recent.cloned());
         (edits.len() as u64 == missing).then_some(edits)
+    }
+
+    /// The edits after `after`, for what's done now and then: everyone waits while those are read
+    /// that aren't in memory, and no more than anyone may miss. `None` if some aren't there.
+    async fn since(
+        &self,
+        db: &mut PgConnection,
+        doc: DocId,
+        after: u64,
+    ) -> Result<Option<Vec<DocEditedDto>>, AppError> {
+        let ahead = match self.remembers(after) {
+            true => Vec::new(),
+            false => {
+                let bytes = i64::try_from(MOST_MISSED_BYTES).unwrap_or(i64::MAX);
+                let limits = (signed(MOST_MISSED), bytes);
+                store::edits_after(db, doc, signed(after), limits).await?
+            }
+        };
+        Ok(self.after(after, ahead))
     }
 
     fn text_now(&self) -> store::TextNow<'_> {
@@ -682,6 +708,13 @@ impl Live {
             versions::wrote_nothing(&mut *tx, doc, newest).await?;
         }
         self.authors.clear();
+        if let Some(oldest) = comments::oldest(&mut *tx, doc).await?
+            && oldest < self.number
+        {
+            // Edits up to here may go from now on.
+            let edits = self.since(&mut *tx, doc, oldest).await?;
+            comments::bring_along(&mut *tx, doc, self.number, edits.as_deref()).await?;
+        }
         self.in_version = self.number;
         if self.number > 0 {
             store::keep_text(tx, doc, &self.text_now()).await?;
@@ -974,6 +1007,9 @@ async fn store_paused(state: &AppState) {
                 store::keep_text(&mut conn, doc, &live.text_now()).await?;
                 live.stored = live.number;
             }
+            if live.looked_at < live.number {
+                tell_mentioned(state, doc, live).await?;
+            }
             if std::mem::take(&mut live.untold) {
                 let mut conn = state.pool.acquire().await?;
                 let place = store::workspace_of(&mut conn, doc).await?;
@@ -988,6 +1024,40 @@ async fn store_paused(state: &AppState) {
         }
     }
     state.docs_live.forget_idle();
+}
+
+/// Tell those who are newly mentioned in `live`, the text of `doc`.
+async fn tell_mentioned(state: &AppState, doc: DocId, live: &mut Live) -> Result<(), AppError> {
+    let mut tx = state.pool.begin().await?;
+    let edits = live.since(&mut tx, doc, live.looked_at).await?;
+    let place = (store::workspace_of(&mut tx, doc).await?, doc);
+    let edits = edits.unwrap_or_default();
+    let told = mentions::in_page(&mut tx, place, &live.text, &edits, None).await?;
+    tx.commit().await?;
+    live.looked_at = live.number;
+    mentions::announce(state, &told);
+    Ok(())
+}
+
+/// The page `doc` now: its newest edit, every edit after `after`, and its text.
+pub(super) async fn text_since(
+    state: &AppState,
+    user: UserId,
+    doc: DocId,
+    after: Option<u64>,
+) -> Result<(u64, Vec<DocEditedDto>, String), AppError> {
+    let ahead = match after {
+        Some(_) => read_ahead(state, user, doc, after, MOST_MISSED).await?,
+        None => Vec::new(),
+    };
+    let mut held = state.docs_live.lock(doc).await;
+    let mut conn = state.pool.acquire().await?;
+    let live = held.live(&mut conn, doc).await?;
+    let edits = match after {
+        Some(after) => live.after(after, ahead).ok_or(OPEN_AGAIN)?,
+        None => Vec::new(),
+    };
+    Ok((live.number, edits, live.text.clone()))
 }
 
 /// Make the versions that are due, and let go of what's older than it's kept.
@@ -1068,6 +1138,7 @@ mod tests {
             edited_by: None,
             authors: HashSet::new(),
             untold: false,
+            looked_at: 0,
         }
     }
 

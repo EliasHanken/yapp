@@ -18,11 +18,11 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
-    DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
-    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
-    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
-    TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST,
-    VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    DOCS_COMMENTS, DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
+    GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -35,7 +35,7 @@ use crate::fetching::fetch_until_held;
 use crate::games::seats::{Heard, Seats};
 use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
-use crate::live_docs::LiveDocs;
+use crate::live_docs::{self, LiveDocs};
 use crate::live_lines::{self, LinesPlace, LiveLines};
 use crate::presence::Presences;
 use crate::reads::PendingReads;
@@ -180,6 +180,8 @@ pub(crate) struct Shared {
     pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
     /// Whether it has them live (`docs.live.v1`).
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
+    /// And comments on them (`docs.comments.v1`).
+    pub(crate) server_doc_comments: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
     /// Whether docs may have pictures (`docs.pictures.v1`).
@@ -648,6 +650,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.connected();
             crate::voice::ready(sh, ready.run.as_deref());
             LiveLines::connected(sh);
+            let doc_comments = ready.features.iter().any(|f| f == DOCS_COMMENTS);
+            sh.server_doc_comments
+                .store(doc_comments, std::sync::atomic::Ordering::Relaxed);
+            if doc_comments {
+                live_docs::comments::mentions_changed(sh);
+            }
             LiveDocs::connected(sh, ready.features.iter().any(|f| f == DOCS_LIVE));
             for channel in sh.interactions.reconnected() {
                 crate::interactions::changed(&sh.events, channel);
@@ -1061,6 +1069,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             Ok(()) => {
                 // It hides what's in a channel you lost, and shows it again.
                 sh.inbox.want_read();
+                sh.inbox.want_doc_mentions();
                 crate::games::communities_changed(sh);
                 if let Err(e) = sh.catch_up_new_directs().await {
                     // The next connection's resume brings them instead.
@@ -1192,6 +1201,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::DocCursors(cursors) => LiveDocs::cursors(sh, cursors),
         ServerFrame::DocPeople(people) => LiveDocs::people(sh, people),
         ServerFrame::DocOver { doc_id } => LiveDocs::over(sh, doc_id),
+        ServerFrame::DocComments { doc_id } => LiveDocs::commented(sh, doc_id),
+        ServerFrame::DocMentions => live_docs::comments::mentions_changed(sh),
         ServerFrame::DocsOpen(open) => LiveDocs::docs_open(sh, open),
         ServerFrame::DocsChanged { workspace_id } => LiveDocs::list_changed(sh, workspace_id),
         ServerFrame::DocChanged {
