@@ -492,7 +492,7 @@ pub enum ClientEvent {
     /// The server refused to finish these (`done`), or to put them back: they're in
     /// Activity again as it has them. Say so where it's shown.
     InboxChangeRefused {
-        messages: Vec<MessageId>,
+        rows: Vec<crate::inbox::InboxKey>,
         done: bool,
     },
     /// Your export (`account.v1`) is ready, or failed: read it with

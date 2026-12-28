@@ -145,20 +145,12 @@ impl ClientHandle {
     /// Where you were mentioned in docs you see, the newest first. Ask again on
     /// [`ClientEvent::DocMentionsChanged`].
     pub async fn doc_mentions(&self) -> Result<Vec<DocMentionDto>> {
-        let path = "/v1/account/doc-mentions";
-        let answer: DocMentionsResponse = self.shared.api.get_json(path).await?;
-        Ok(answer.mentions)
+        Ok(self.shared.doc_mentions().await?)
     }
 
     /// You're done with `mention`, or not after all.
     pub async fn set_doc_mention_done(&self, mention: DocMentionId, done: bool) -> Result<()> {
-        let path = format!("/v1/account/doc-mentions/{mention}");
-        let request = DocMentionDoneRequest { done };
-        self.shared
-            .api
-            .send_json(Method::PUT, &path, &request)
-            .await?;
-        Ok(())
+        Ok(self.shared.set_doc_mention_done(mention, done).await?)
     }
 
     /// Of `usernames`, the members of its workspace who can't see `doc`: a mention there doesn't
@@ -168,6 +160,27 @@ impl ClientHandle {
         let names = [("names", usernames.join(","))];
         let answer: CantSeeResponse = self.shared.api.get_json_query(&path, &names).await?;
         Ok(answer.people)
+    }
+}
+
+impl crate::engine::Shared {
+    /// [`ClientHandle::doc_mentions`].
+    pub(crate) async fn doc_mentions(&self) -> Result<Vec<DocMentionDto>, ApiError> {
+        let path = "/v1/account/doc-mentions";
+        let answer: DocMentionsResponse = self.api.get_json(path).await?;
+        Ok(answer.mentions)
+    }
+
+    /// [`ClientHandle::set_doc_mention_done`].
+    pub(crate) async fn set_doc_mention_done(
+        &self,
+        mention: DocMentionId,
+        done: bool,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/account/doc-mentions/{mention}");
+        let request = DocMentionDoneRequest { done };
+        self.api.send_json(Method::PUT, &path, &request).await?;
+        Ok(())
     }
 }
 

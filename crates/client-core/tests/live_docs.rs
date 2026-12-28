@@ -14,7 +14,7 @@ use support::proxy::FaultProxy;
 use support::{Env, back_online, cut_off, eventually};
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
 use yapp_client_core::paths::cache_path;
-use yapp_client_core::{ClientEvent, ClientHandle};
+use yapp_client_core::{ClientEvent, ClientHandle, InboxAbout, InboxUndo};
 use yapp_domain::{DocChangers, DocEdit, DocId, UserId};
 use yapp_protocol::docs::SetDocAccessRequest;
 use yapp_protocol::docs_live::DocSelection;
@@ -698,6 +698,65 @@ async fn a_server_that_takes_too_long_is_asked_again_and_nothing_is_a_copy(pool:
     assert_eq!(bob.doc_copies().unwrap(), []);
     bob.shutdown().await;
     t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mention_in_a_doc_is_in_activity_while_you_see_the_doc(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let doc = alice.new_doc(env.s.ws_a, None, "Plan", "Bring bread").await;
+    let doc = doc.unwrap().summary.id;
+    let alices = Screen::of(&alice, doc).await;
+    alices.write(0, 0, "@bob ");
+    let told = |c: &ClientHandle| -> Vec<(String, bool)> {
+        let inbox = c.inbox();
+        let told = inbox.new.iter().filter_map(|row| match &row.about {
+            InboxAbout::DocMention { mention, .. } => {
+                Some((mention.line.clone(), mention.thread.is_some()))
+            }
+            _ => None,
+        });
+        told.collect()
+    };
+    let in_page = || ("@bob Bring bread".to_owned(), false);
+    let in_comment = || ("@bob which one?".to_owned(), true);
+    assert!(eventually(T, || async { told(&bob) == [in_page()] }).await);
+    alices.doc.comment(None, "@bob which one?").await.unwrap();
+    let both = || vec![in_comment(), in_page()];
+    assert!(eventually(T, || async { told(&bob) == both() }).await);
+
+    // Done here is done on another device of his, and so is putting it back.
+    let config = env.config(env.origin(), "bob-laptop");
+    let laptop = ClientHandle::login(config, "bob", support::PW, None);
+    let laptop = laptop.await.unwrap();
+    assert!(eventually(T, || async { told(&laptop) == both() }).await);
+    let row = bob.inbox().new[0].key();
+    let undo = bob.finish_inbox_row(row).await.unwrap().unwrap();
+    assert_eq!(undo, InboxUndo::Items(vec![row]));
+    assert!(eventually(T, || async { told(&laptop) == [in_page()] }).await);
+    bob.undo_inbox_done(undo).await.unwrap();
+    assert!(eventually(T, || async { told(&laptop) == both() }).await);
+
+    // He loses the page, and sees it again.
+    for (everyone, sees) in [(false, vec![]), (true, both())] {
+        let to = SetDocAccessRequest {
+            from: alice.doc_access(doc).await.unwrap().version,
+            everyone,
+            roles: Vec::new(),
+            people: Vec::new(),
+            changers: DocChangers::AsAbove,
+            change_roles: Vec::new(),
+            change_people: Vec::new(),
+        };
+        alice.set_doc_access(doc, &to).await.unwrap();
+        // The server doesn't say so to someone who has neither the page nor the list open.
+        bob.refresh_doc_mentions().await.unwrap();
+        assert_eq!(told(&bob), sees);
+    }
+    for client in [alice, bob, laptop] {
+        client.shutdown().await;
+    }
 }
 
 /// Wait until it's told that there's another copy, or one less.

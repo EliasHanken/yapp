@@ -23,9 +23,10 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, Window, actions,
 };
 use jiff::tz::TimeZone;
+use time::OffsetDateTime;
 use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
-use yapp_domain::{DocId, UserId, WorkspaceId};
+use yapp_domain::{DocCommentId, DocId, DocKind, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 use yapp_protocol::http::UserDto;
 
@@ -141,9 +142,31 @@ struct Inside {
     _load: Option<Task<()>>,
 }
 
+/// What's said of a page opened before it's in a list here, until it or the list has come.
+fn not_listed(workspace: WorkspaceId, doc: DocId) -> DocSummaryDto {
+    DocSummaryDto {
+        id: doc,
+        workspace_id: workspace,
+        kind: DocKind::Page,
+        parent: None,
+        closed: false,
+        may_change: Some(false),
+        title: "Page".into(),
+        version: NOT_LISTED,
+        changed_by: None,
+        changed_at: OffsetDateTime::UNIX_EPOCH,
+    }
+}
+
+/// No doc has this version.
+const NOT_LISTED: u32 = 0;
+
 impl Inside {
     /// The list says who sees and changes it now, and where it is.
     fn as_listed(&mut self, now: &DocSummaryDto) {
+        if self.about.version == NOT_LISTED {
+            self.about = now.clone();
+        }
         let text = match &mut self.text {
             Remote::Loaded(text) => Some(&mut text.doc.summary),
             _ => None,
@@ -209,7 +232,11 @@ impl Focusable for DocsPage {
             (None, Some(inside)) if inside.live().is_some() => inside
                 .live()
                 .map_or(self.reading.clone(), |live| live.focus_handle(cx)),
-            (None, Some(inside)) if !matches!(inside.part, Part::History) => self.reading.clone(),
+            (None, Some(inside)) if !matches!(inside.part, Part::History) => match inside.text {
+                Remote::Loaded(_) => self.reading.clone(),
+                // Nothing in it takes the keys yet, and Back has to work.
+                _ => self.scope.clone(),
+            },
             _ => self.rows.clone(),
         }
     }
@@ -296,6 +323,45 @@ impl DocsPage {
             self.load_place(ix, cx);
         }
         cx.notify();
+    }
+
+    /// The page `doc` was chosen elsewhere: show it, whether or not the list has it yet. Not
+    /// over something that's being written and would be lost.
+    pub(crate) fn open_at(
+        &mut self,
+        workspace: WorkspaceId,
+        doc: DocId,
+        // The comments beside the page show it.
+        _thread: Option<DocCommentId>,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.writing.as_ref().map(|(editor, _)| editor.read(cx));
+        if editor.is_some_and(|editor| editor.has_unsaved(cx) || editor.is_saving()) {
+            let says = "You’re still writing this. Save it or leave it, then open the page again.";
+            cx.emit(DocsAsk::Say(says.into()));
+            return;
+        }
+        (self.writing, self.was_in) = (None, None);
+        self.look_for_copies(cx);
+        let about = self.find(doc).cloned();
+        self.open(about.unwrap_or_else(|| not_listed(workspace, doc)), cx);
+        for ix in 0..self.places.len() {
+            self.load_place(ix, cx);
+        }
+    }
+
+    /// Whether `doc` is what's open, also while it's on its way.
+    pub(crate) fn is_in(&self, doc: DocId) -> bool {
+        let inside = self.inside.as_ref().filter(|_| self.writing.is_none());
+        inside.is_some_and(|inside| inside.about.id == doc)
+    }
+
+    /// The page people type in whose text is what's shown.
+    pub(crate) fn reads_now(&self, cx: &App) -> Option<DocId> {
+        let is_covered = self.writing.is_some() || self.seeing.is_some();
+        let live = self.inside.as_ref().filter(|_| !is_covered)?.live()?;
+        let live = live.read(cx);
+        live.about().map(|_| live.id())
     }
 
     /// The workspaces you're in: new ones, and those that couldn't be loaded, are asked for.
@@ -461,8 +527,12 @@ impl DocsPage {
             TogetherEvent::NotAdded(_) => {}
             TogetherEvent::Changed => {
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
+                    let listed = &inside.about;
                     // Who sees it and where it is, the list knows better.
-                    let (closed, parent) = (inside.about.closed, inside.about.parent);
+                    let (closed, parent) = match listed.version {
+                        NOT_LISTED => (about.closed, about.parent),
+                        _ => (listed.closed, listed.parent),
+                    };
                     inside.about = DocSummaryDto {
                         closed,
                         parent,
@@ -518,6 +588,9 @@ impl DocsPage {
                     });
                     if let Some((now, inside)) = open {
                         inside.as_listed(now);
+                        let doc = now.id;
+                        // It may have been opened before it was known where it is.
+                        this.reveal(doc);
                     }
                     this.keep_cursor();
                     cx.notify();
@@ -657,6 +730,7 @@ impl DocsPage {
                     Remote::Failed(why) => Remote::Failed(why),
                     Remote::Loading => Remote::Loading,
                 };
+                this.refocus = true;
                 cx.notify();
             });
         }));

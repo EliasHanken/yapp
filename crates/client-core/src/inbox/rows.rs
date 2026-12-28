@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocMentionId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::channel_events::EventDto;
+use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::inbox::InboxItemDto;
 use yapp_protocol::reminders::ReminderDto;
@@ -77,6 +78,7 @@ impl InboxRow {
             InboxAbout::Requests { .. } => InboxKey::Requests,
             InboxAbout::Reports { workspace, .. } => InboxKey::Reports(*workspace),
             InboxAbout::Thread { root, .. } => InboxKey::Thread(*root),
+            InboxAbout::DocMention { mention, .. } => InboxKey::DocMention(mention.id),
         }
     }
 }
@@ -95,6 +97,7 @@ pub enum InboxKey {
     Requests,
     Reports(WorkspaceId),
     Thread(MessageId),
+    DocMention(DocMentionId),
 }
 
 /// How to take back what finished a row ([`ClientHandle::undo_inbox_done`]).
@@ -102,8 +105,8 @@ pub enum InboxKey {
 /// [`ClientHandle::undo_inbox_done`]: crate::ClientHandle::undo_inbox_done
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxUndo {
-    /// Put these mentions and replies back.
-    Items(Vec<MessageId>),
+    /// Put these mentions and replies back, in messages and in docs.
+    Items(Vec<InboxKey>),
     /// Mark the conversation unread from there on.
     Conversation { channel: ChannelId, from: Seq },
     /// Show the workspace's hidden reports row.
@@ -157,6 +160,12 @@ pub enum InboxAbout {
         replies: u32,
         /// You wrote that message.
         yours: bool,
+    },
+    /// Someone mentioned you in a doc, or in a comment on one (`mention.thread`).
+    DocMention {
+        mention: Arc<DocMentionDto>,
+        /// What the doc's workspace is called.
+        workspace: String,
     },
 }
 

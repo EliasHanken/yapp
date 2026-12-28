@@ -1069,6 +1069,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             Ok(()) => {
                 // It hides what's in a channel you lost, and shows it again.
                 sh.inbox.want_read();
+                sh.inbox.want_doc_mentions();
                 crate::games::communities_changed(sh);
                 if let Err(e) = sh.catch_up_new_directs().await {
                     // The next connection's resume brings them instead.

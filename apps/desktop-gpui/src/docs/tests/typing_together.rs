@@ -89,12 +89,20 @@ impl Fx<'_> {
         self.shell(|s, _, _| s.client.clone())
     }
 
-    fn rules(&self) -> DocSummaryDto {
+    pub(super) fn rules(&self) -> DocSummaryDto {
         self.kept.lock().unwrap().docs[0][0].summary.clone()
     }
 
+    /// The server has typing together, and hasn't answered about House rules yet.
+    pub(super) fn pretend_live(&mut self) {
+        // Any doc: from then on the server has it.
+        let mut other = answer(&self.rules(), true, 0, "");
+        other.doc.id = DocId::new();
+        self.client().pretend_doc_opened(other.doc.id, other);
+    }
+
     /// The server has typing together, and says that House rules is `text`.
-    fn opened(&mut self, may_change: bool, number: u64, text: &str) {
+    pub(super) fn opened(&mut self, may_change: bool, number: u64, text: &str) {
         let answer = answer(&self.rules(), may_change, number, text);
         let id = answer.doc.id;
         self.client().pretend_doc_opened(id, answer);
@@ -123,14 +131,14 @@ impl Fx<'_> {
     }
 
     /// The page's text as it would be sent.
-    fn page(&mut self) -> String {
+    pub(super) fn page(&mut self) -> String {
         let (client, id) = (self.client(), self.rules().id);
         let _in = self.o.rt.enter();
         client.open_doc(id).text()
     }
 
     /// What's in the editor.
-    fn written(&mut self) -> Option<String> {
+    pub(super) fn written(&mut self) -> Option<String> {
         let tree = crate::a11y_tree::tree(self.o.cx);
         let field = tree.nodes.iter().find(|n| n.role == "MultilineTextInput")?;
         field.value.clone()
@@ -140,10 +148,7 @@ impl Fx<'_> {
 /// House rules, open for typing together.
 fn at_rules_live(cx: &mut TestAppContext, may_change: bool) -> Fx<'_> {
     let mut f = gamers(cx, may_change);
-    // Any doc: from then on the server has it.
-    let mut other = answer(&f.rules(), true, 0, "");
-    other.doc.id = DocId::new();
-    f.client().pretend_doc_opened(other.doc.id, other);
+    f.pretend_live();
     f.at_docs();
     f.click("doc-House rules");
     f.opened(may_change, 0, RULES);
@@ -667,7 +672,7 @@ impl Fx<'_> {
         self.o.cx.run_until_parked();
     }
 
-    fn toast(&mut self) -> Option<String> {
+    pub(super) fn toast(&mut self) -> Option<String> {
         self.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()))
     }
 

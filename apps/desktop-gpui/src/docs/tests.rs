@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod mentioned;
 mod typing_together;
 
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use yapp_protocol::docs::{
     DocAccessResponse, DocDto, DocPictureDto, DocSummaryDto, DocVersionsResponse, DocsResponse,
     MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest, picture_address,
 };
+use yapp_protocol::docs_comments::{DocMentionDto, DocMentionsResponse};
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse};
 use yapp_protocol::roles::ListRolesResponse;
 
@@ -43,6 +45,8 @@ struct Kept {
     lost: bool,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
+    /// Where you're mentioned.
+    mentions: Vec<DocMentionDto>,
 }
 
 fn json(status: u16, body: &impl Serialize) -> (u16, String) {
@@ -166,6 +170,10 @@ impl Kept {
                 "roles" => json(200, &ListRolesResponse { roles }),
                 _ => json(200, &ListMembersResponse { members }),
             };
+        }
+        if let ["account", "doc-mentions"] = parts[..] {
+            let mentions = self.mentions.clone();
+            return json(200, &DocMentionsResponse { mentions });
         }
         let ["docs", id, rest @ ..] = &parts[..] else {
             return refused(404, ErrorCode::NotFound);
