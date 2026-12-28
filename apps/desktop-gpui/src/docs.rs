@@ -11,7 +11,9 @@
 //! On a server without docs none of it shows.
 
 mod access;
+mod adding;
 mod editor;
+mod in_place;
 mod markdown;
 mod moving;
 mod naming;
@@ -22,10 +24,11 @@ mod table;
 #[cfg(test)]
 mod tests;
 pub(crate) mod text_editor;
+mod together;
 mod tree;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, Role, StatefulInteractiveElement as _, Subscription, Window,
 };
 use jiff::tz::TimeZone;
@@ -116,10 +119,31 @@ impl Shell {
         Some(&docs.page)
     }
 
+    /// Something is being written that's gone if it isn't saved, also where you left it to go to
+    /// a channel. Not in a page people write in together: that's kept as it's written.
+    pub(crate) fn has_unsaved_doc(&self, cx: &App) -> bool {
+        (self.docs.as_ref()).is_some_and(|docs| docs.page.read(cx).has_unsaved(cx))
+    }
+
     /// Something else takes the main area.
-    pub(crate) fn close_docs(&mut self) {
-        if let Some(docs) = &mut self.docs {
+    pub(crate) fn close_docs(&mut self, cx: &mut Context<Self>) {
+        if let Some(docs) = self.docs.as_mut().filter(|docs| !docs.aside) {
             docs.aside = true;
+            docs.page.update(cx, |p, cx| p.put_aside(cx));
+        }
+    }
+
+    /// Something about a page that's open for typing together may be new; `None` for any.
+    pub(crate) fn live_doc_changed(&self, doc: Option<DocId>, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.live_doc_changed(doc, cx));
+        }
+    }
+
+    /// Which docs there are in `workspace`, or who sees them, changed.
+    pub(crate) fn doc_list_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.reload(workspace, cx));
         }
     }
 
@@ -137,7 +161,7 @@ impl Shell {
         }
         // A server on an older version for a moment doesn't cost anyone what they wrote.
         if !self.client.server_has_docs() {
-            self.close_docs();
+            self.close_docs(cx);
             return cx.notify();
         }
         self.tell_docs_where(cx);
@@ -159,7 +183,7 @@ impl Shell {
         if !self.docs_open() {
             // Menus belong to what's being covered; the other pages give way.
             self.close_menus();
-            self.close_pages();
+            self.close_pages(cx);
         }
         match &mut self.docs {
             Some(docs) => docs.aside = false,

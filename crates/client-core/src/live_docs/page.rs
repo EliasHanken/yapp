@@ -65,6 +65,8 @@ pub(super) struct Page {
     /// Your own cursor in `text`, and whether the server has it.
     own_cursor: Option<DocSelection>,
     cursor_told: bool,
+    /// How often the text was another one at once.
+    anew: u64,
 }
 
 impl Unsent {
@@ -96,6 +98,10 @@ impl Page {
             sent: self.sent.clone(),
             waiting: self.waiting.clone().in_sendable_pieces(),
         })
+    }
+
+    pub(super) fn anew(&self) -> u64 {
+        self.anew
     }
 
     pub(super) fn has_unsent(&self) -> bool {
@@ -306,6 +312,9 @@ impl Page {
         let had = std::mem::replace(&mut self.text, text.clone());
         let unsent = self.has_unsent();
         let change = DocEdit::between(&had, &text);
+        if !change.is_empty() {
+            self.anew += 1;
+        }
         self.shown(&change);
         (self.number, self.theirs) = (number, text);
         (self.sent, self.waiting) = (None, DocEdit::default());

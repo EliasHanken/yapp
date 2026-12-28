@@ -116,6 +116,7 @@ impl TextEditor {
             self.selection.anchor = place;
         }
         (self.ends_row, self.along, self.reveal) = (false, None, true);
+        self.joiner = None;
         self.history.close();
         cx.notify();
     }

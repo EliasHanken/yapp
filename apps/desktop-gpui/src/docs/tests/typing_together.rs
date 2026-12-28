@@ -1,0 +1,401 @@
+//! The page people type in together, through the whole app: the server's answers are pretended
+//! (`pretend_doc_opened`), so what's written here stays unsent.
+
+use gpui::TestAppContext;
+use yapp_client_core::ClientHandle;
+use yapp_domain::{DocEdit, DocEditId, DocId};
+use yapp_protocol::docs::{DocSummaryDto, picture_address};
+use yapp_protocol::docs_live::{DocEdited, DocEditedDto, DocPeople, OpenDocResponse};
+use yapp_protocol::gateway::ServerFrame;
+
+use super::{Fx, PICTURE, RULES, copied_picture, gamers};
+
+/// The server had `about` with `text` in it when it was opened.
+fn answer(about: &DocSummaryDto, may_change: bool, number: u64, text: &str) -> OpenDocResponse {
+    OpenDocResponse {
+        doc: DocSummaryDto {
+            may_change: Some(may_change),
+            ..about.clone()
+        },
+        number,
+        text: Some(text.to_owned()),
+        edits: Vec::new(),
+        device: 1,
+        people: DocPeople {
+            people: Vec::new(),
+            beat_ms: 150,
+        },
+        cursors: Vec::new(),
+    }
+}
+
+impl Fx<'_> {
+    fn client(&mut self) -> ClientHandle {
+        self.shell(|s, _, _| s.client.clone())
+    }
+
+    fn rules(&self) -> DocSummaryDto {
+        self.kept.lock().unwrap().docs[0][0].summary.clone()
+    }
+
+    /// The server has typing together, and says that House rules is `text`.
+    fn opened(&mut self, may_change: bool, number: u64, text: &str) {
+        let answer = answer(&self.rules(), may_change, number, text);
+        let id = answer.doc.id;
+        self.client().pretend_doc_opened(id, answer);
+        self.o.cx.run_until_parked();
+    }
+
+    fn said(&mut self, frame: ServerFrame) {
+        let client = self.client();
+        self.o.rt.block_on(client.pretend_server_says(frame));
+        self.o.cx.run_until_parked();
+    }
+
+    /// Someone else's edit, the `number`th.
+    fn elsewhere(&mut self, number: u64, edit: DocEdit) {
+        let doc_id = self.rules().id;
+        self.said(ServerFrame::DocEdited(DocEdited {
+            doc_id,
+            number,
+            edits: vec![DocEditedDto {
+                number,
+                id: DocEditId::new(),
+                user_id: None,
+                edit,
+            }],
+        }));
+    }
+
+    /// The page's text as it would be sent.
+    fn page(&mut self) -> String {
+        let (client, id) = (self.client(), self.rules().id);
+        let _in = self.o.rt.enter();
+        client.open_doc(id).text()
+    }
+
+    /// What's in the editor.
+    fn written(&mut self) -> Option<String> {
+        let tree = crate::a11y_tree::tree(self.o.cx);
+        let field = tree.nodes.iter().find(|n| n.role == "MultilineTextInput")?;
+        field.value.clone()
+    }
+}
+
+/// House rules, open for typing together.
+fn at_rules_live(cx: &mut TestAppContext, may_change: bool) -> Fx<'_> {
+    let mut f = gamers(cx, may_change);
+    // Any doc: from then on the server has it.
+    let mut other = answer(&f.rules(), true, 0, "");
+    other.doc.id = DocId::new();
+    f.client().pretend_doc_opened(other.doc.id, other);
+    f.at_docs();
+    f.click("doc-House rules");
+    f.opened(may_change, 0, RULES);
+    f
+}
+
+#[gpui::test]
+fn you_type_straight_into_a_page_without_edit_or_save(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    assert!(
+        !f.has("Button", "Edit") && !f.has("Button", "Save"),
+        "{:#?}",
+        f.named()
+    );
+    assert!(f.has("Label", "Saved"), "{:#?}", f.named());
+    f.types("First. ");
+    let now = format!("First. {RULES}");
+    assert_eq!(f.written().as_deref(), Some(now.as_str()));
+    assert_eq!(f.page(), now);
+    assert!(f.has("Label", "Saving…"), "{:#?}", f.named());
+    assert_eq!(f.texts(), [RULES], "it isn't saved as a whole");
+}
+
+#[gpui::test]
+fn someone_who_may_only_read_sees_the_page_change(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    f.sees("Heading", "Be kind");
+    assert_eq!(f.written(), None);
+    f.types("x");
+    f.elsewhere(1, DocEdit::replacing(2, 7, "Be nice"));
+    assert!(f.has("Heading", "Be nice"), "{:#?}", f.named());
+    assert!(!f.has("Label", "Saved") && !f.has("Button", "Preview"));
+    assert_eq!(f.page(), RULES.replace("Be kind", "Be nice"));
+}
+
+#[gpui::test]
+fn what_others_write_leaves_your_caret_and_your_undo(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("Mine");
+    f.elsewhere(1, DocEdit::replacing(2, 0, "👩‍💻 "));
+    f.types(".");
+    assert_eq!(f.page(), RULES.replace("# Be", "Mine.# 👩‍💻 Be"));
+    f.keys("secondary-z");
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES.replace("# Be", "# 👩‍💻 Be"));
+    assert_eq!(f.written(), Some(f.page()));
+}
+
+#[gpui::test]
+fn how_it_reads_is_one_press_away_and_goes_on_changing(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.click("docs-preview");
+    assert!(f.has("Heading", "Be kind") && f.has("Button", "Write"));
+    f.elsewhere(1, DocEdit::replacing(2, 0, "Please "));
+    assert!(f.has("Heading", "Please Be kind"));
+    f.click("docs-preview");
+    f.types("x");
+    assert!(f.page().starts_with("x# Please"));
+}
+
+#[gpui::test]
+fn a_page_thats_gone_says_so(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let doc_id = f.rules().id;
+    // Over means: ask again. Meanwhile what was there stays.
+    f.said(ServerFrame::DocOver { doc_id });
+    assert_eq!(f.written().as_deref(), Some(RULES));
+    f.opened(false, 1, "# Closed");
+    assert!(f.has("Heading", "Closed"), "{:#?}", f.named());
+    assert_eq!(f.written(), None, "only to read now");
+    f.opened(true, 1, "# Closed");
+    f.types("x");
+    assert_eq!(
+        f.written().as_deref(),
+        Some("x# Closed"),
+        "and the keys are in it again"
+    );
+}
+
+#[gpui::test]
+fn going_elsewhere_closes_the_page_and_coming_back_opens_it(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("Kept ");
+    f.click("row-plans");
+    f.click("open-docs");
+    assert_eq!(
+        f.written(),
+        Some(format!("Kept {RULES}")),
+        "{:#?}",
+        f.named()
+    );
+    f.keys("escape");
+    f.sees("TreeItem", "House rules. Ada, just now");
+    f.click("doc-House rules");
+    assert_eq!(f.written(), Some(format!("Kept {RULES}")));
+}
+
+#[gpui::test]
+fn its_history_is_a_step_away_and_the_page_goes_on(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("New ");
+    f.click("docs-history");
+    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Theirs "));
+    f.keys("escape");
+    assert_eq!(f.written(), Some(format!("New Theirs {RULES}")));
+    f.types("er ");
+    assert_eq!(f.page(), format!("New er Theirs {RULES}"));
+}
+
+#[gpui::test]
+fn a_page_thats_open_goes_on_when_the_server_gets_typing_together(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    assert!(f.has("Button", "Edit"), "an older server");
+    let mut other = answer(&f.rules(), true, 0, "");
+    other.doc.id = DocId::new();
+    f.client().pretend_doc_opened(other.doc.id, other);
+    f.shell(|s, _, cx| s.docs_changed(cx));
+    f.opened(true, 0, RULES);
+    assert!(!f.has("Button", "Edit"), "{:#?}", f.named());
+    assert_eq!(f.written().as_deref(), Some(RULES));
+}
+
+#[gpui::test]
+fn what_a_reader_reads_stays_in_place_while_others_write_over_it(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    let long: Vec<String> = (0..80).map(|n| format!("Paragraph {n}")).collect();
+    f.opened(false, 1, &long.join("\n\n"));
+    let scroll = f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).scroll_for_tests(cx));
+    scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-900.)));
+    let settle = |f: &mut Fx<'_>| {
+        for _ in 0..3 {
+            f.o.cx.update(|window, _| window.refresh());
+            f.o.cx.run_until_parked();
+        }
+    };
+    settle(&mut f);
+    let top = |f: &mut Fx<'_>| {
+        let at = f.o.cx.debug_bounds("doc-block: Paragraph 50");
+        at.expect("drawn").top()
+    };
+    let was = top(&mut f);
+    f.elsewhere(2, DocEdit::replacing(0, 0, "New\n\nand more of it\n\n"));
+    settle(&mut f);
+    assert_eq!(top(&mut f), was);
+    f.elsewhere(3, DocEdit::replacing(0, 5, ""));
+    settle(&mut f);
+    assert_eq!(top(&mut f), was);
+}
+
+impl Fx<'_> {
+    /// Wait until the editor has `text`.
+    fn comes_to(&mut self, text: &str) {
+        let came = crate::form::testing::run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            let tree = crate::a11y_tree::tree(cx);
+            let mut fields = tree.nodes.iter();
+            let field = fields.find(|n| n.role == "MultilineTextInput");
+            field.and_then(|f| f.value.as_deref()) == Some(text)
+        });
+        assert!(came, "not {text:?} but {:?}", self.written());
+    }
+}
+
+#[gpui::test]
+fn a_picture_added_in_a_live_page_is_there_for_who_reads(cx: &mut TestAppContext) {
+    use yapp_picture_notes::{Kind, samples::plain};
+    let mut f = at_rules_live(cx, true);
+    let dir = tempfile::tempdir().unwrap();
+    let chosen = dir.path().join("cave_map.png");
+    std::fs::write(&chosen, plain(Kind::Png)).unwrap();
+    f.click("docs-add-picture");
+    f.o.cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    let to = picture_address(PICTURE);
+    f.comes_to(&format!("![cave map]({to})\n{RULES}"));
+    f.types(", level 2");
+    assert_eq!(f.page(), format!("![cave map, level 2]({to})\n{RULES}"));
+    f.click("docs-preview");
+    // This server keeps none, so its place says so.
+    f.sees("Image", "Not in this page any more: cave map, level 2");
+}
+
+#[gpui::test]
+fn a_picture_someone_else_adds_comes_while_you_read(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    assert!(!f.has("Button", "Add a picture"), "you only read");
+    let line = format!("![The way in]({})\n", picture_address(PICTURE));
+    f.elsewhere(1, DocEdit::replacing(0, 0, line));
+    f.sees("Image", "Not in this page any more: The way in");
+}
+
+#[gpui::test]
+fn a_picture_is_pasted_straight_into_a_live_page(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.comes_to(&format!("![]({})\n{RULES}", picture_address(PICTURE)));
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES, "one step to undo");
+}
+
+#[gpui::test]
+fn what_others_type_while_a_picture_is_sent_stays_and_so_does_its_place(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.keys("end");
+    f.kept.lock().unwrap().slow = Some(Default::default());
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.sees("Label", "Adding a picture…");
+    f.types(" to all");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "👋🏽 Hello\n"));
+    f.elsewhere(2, DocEdit::replacing(RULES.chars().count() + 9, 0, "!"));
+    assert!(f.has("Label", "Adding a picture…"));
+    f.kept.lock().unwrap().slow = None;
+    let line = format!("# Be kind\n![]({})\n to all\n", picture_address(PICTURE));
+    let theirs = format!("👋🏽 Hello\n{RULES}!");
+    f.comes_to(&theirs.replace("# Be kind\n", &line));
+    f.types(".");
+    assert!(
+        f.page().contains("\n to all.\n"),
+        "the caret stayed: {}",
+        f.page()
+    );
+}
+
+#[gpui::test]
+fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.client().pretend_docs_disconnected();
+    f.o.cx.run_until_parked();
+    let says = "Not connected. What you write is kept here.";
+    assert!(f.has("Status", says), "{:#?}", f.named());
+    f.types("On ");
+    assert_eq!(f.page(), format!("On {RULES}"));
+    f.click("docs-add-picture");
+    assert!(!f.o.cx.did_prompt_for_paths());
+    let says = "A picture needs the connection. Add it when you’re connected again.";
+    let named = f.named();
+    assert!(named.iter().any(|n| n.contains(says)), "{named:#?}");
+}
+
+#[gpui::test]
+fn in_the_narrowest_window_a_live_pages_buttons_are_inside_it(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let wide = gpui::px(crate::NARROWEST_WINDOW);
+    f.o.cx.simulate_resize(gpui::size(wide, gpui::px(400.0)));
+    for button in ["docs-add-picture", "docs-preview", "docs-more"] {
+        let at = f.o.cx.debug_bounds(button).expect(button);
+        assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
+    }
+    f.click("docs-more");
+    for what in ["Rename", "Delete", "Copy as Markdown"] {
+        assert!(f.has("MenuItem", what), "no {what}: {:#?}", f.named());
+    }
+    f.keys("end enter");
+    f.sees("Heading", "History of House rules");
+}
+
+/// What was typed last is on its way to the disk or the server.
+#[gpui::test]
+fn quitting_waits_until_the_client_has_closed(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let client = f.client();
+    f.types("Last words");
+    assert!(client.doc_copies().is_ok(), "it can be read");
+    f.o.cx.update(|_, cx| crate::quitting::close_the_client(cx));
+    // The client tells the window as it closes, from a thread of its own.
+    f.o.cx.executor().allow_parking();
+    let (rt, cx) = (&f.o.rt, &mut *f.o.cx);
+    let (done, is_done) = tokio::sync::oneshot::channel::<()>();
+    std::thread::scope(|threads| {
+        threads.spawn(|| rt.block_on(is_done));
+        TestAppContext::update(cx, |cx| cx.shutdown());
+        done.send(()).unwrap();
+    });
+    assert!(client.doc_copies().is_err(), "it's closed");
+}
+
+/// Quitting keeps it, and signing out deletes it.
+#[gpui::test]
+fn whats_unsent_in_a_live_page_is_only_asked_about_when_signing_out(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.shell(|s, window, cx| s.ask_to_sign_out(window, cx));
+    assert!(!f.warns("in Docs"));
+    f.keys("escape");
+    f.types("New ");
+    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
+    let quits = quit.clone();
+    f.shell(|s, window, cx| s.before_quitting(window, cx, move |_, _| quits.set(true)));
+    assert!(quit.get(), "without a question");
+    f.shell(|s, window, cx| s.ask_to_sign_out(window, cx));
+    assert!(f.warns("What you wrote last in Docs isn't saved"));
+}
+
+#[gpui::test]
+fn what_undo_would_put_in_twice_is_forgotten_when_the_page_is_read_anew(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    for _ in 0..9 {
+        f.keys("delete");
+    }
+    assert_eq!(f.page(), RULES.replace("# Be kind", ""));
+    // It couldn't be joined: the page is there as the server has it.
+    f.opened(true, 2_000, RULES);
+    assert_eq!(f.written().as_deref(), Some(RULES));
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES);
+    f.types("x");
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES, "and undo goes on from here");
+}

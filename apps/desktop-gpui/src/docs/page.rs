@@ -6,6 +6,9 @@
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
 //! [`branches`], how it's all drawn in [`view`].
+//!
+//! On a server with `docs.live.v1` a page is open for typing together instead ([`Together`]):
+//! there's no Edit, and going elsewhere closes it, as others see who's there.
 
 mod branches;
 mod rows;
@@ -29,6 +32,7 @@ use super::moving::Target;
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
+use super::together::{Together, TogetherEvent};
 use crate::job::Answer;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -114,6 +118,8 @@ struct Inside {
     versions: Remote<Vec<DocSummaryDto>>,
     /// Where the keys are in the history.
     at: usize,
+    /// Its newest text, on a server where people type together.
+    live: Option<(Entity<Together>, Subscription)>,
     _load: Option<Task<()>>,
 }
 
@@ -127,6 +133,12 @@ impl Inside {
         for doc in std::iter::once(&mut self.about).chain(text) {
             (doc.closed, doc.may_change, doc.parent) = (now.closed, now.may_change, now.parent);
         }
+    }
+
+    /// The page people type in, while it's what is shown.
+    fn live(&self) -> Option<&Entity<Together>> {
+        let live = self.live.as_ref()?;
+        matches!(self.part, Part::Newest).then_some(&live.0)
     }
 }
 
@@ -145,6 +157,8 @@ pub(crate) struct DocsPage {
     /// What can be done with one, from its row.
     menu: ContextMenu<DocId>,
     inside: Option<Inside>,
+    /// The page people type in that was open when something else took the main area.
+    was_in: Option<DocSummaryDto>,
     /// Over what's inside, or over the list.
     writing: Option<(Entity<DocEditor>, Subscription)>,
     /// A delete or a restore on its way.
@@ -166,6 +180,9 @@ impl Focusable for DocsPage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.focus_handle(cx),
+            (None, Some(inside)) if inside.live().is_some() => inside
+                .live()
+                .map_or(self.reading.clone(), |live| live.focus_handle(cx)),
             (None, Some(inside)) if !matches!(inside.part, Part::History) => self.reading.clone(),
             _ => self.rows.clone(),
         }
@@ -192,6 +209,7 @@ impl DocsPage {
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             inside: None,
+            was_in: None,
             writing: None,
             asking: None,
             went_wrong: None,
@@ -210,14 +228,29 @@ impl DocsPage {
         if let Some((editor, _)) = &self.writing {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
+        if let Some((live, _)) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
+            live.update(cx, |live, cx| live.set_theme(theme, cx));
+        }
         cx.notify();
     }
 
+    /// Something else takes the main area. A page people type in is closed: the others see
+    /// who's there, and what you wrote is sent all the same.
+    pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
+        if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
+            self.was_in = Some(inside.about);
+            cx.notify();
+        }
+    }
+
     /// Docs was chosen in the sidebar: the list, as it is now, unless something is being
-    /// written.
+    /// written, or you come back to the page you were in.
     pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
         if self.writing.is_none() {
             (self.inside, self.went_wrong) = (None, None);
+        }
+        if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
+            self.open(doc, cx);
         }
         for ix in 0..self.places.len() {
             self.load_place(ix, cx);
@@ -257,6 +290,73 @@ impl DocsPage {
             }
         }
         self.keep_cursor();
+        self.follow_server(cx);
+        cx.notify();
+    }
+
+    /// The server may be on another version: with typing together, or without. What you wrote
+    /// goes before how it's written.
+    fn follow_server(&mut self, cx: &mut Context<Self>) {
+        let has = self.client.server_has_live_docs();
+        let Some(inside) = self.inside.as_ref().filter(|_| self.writing.is_none()) else {
+            return;
+        };
+        let changes = match &inside.live {
+            Some((live, _)) => !has && !live.read(cx).has_unsent(),
+            None => has,
+        };
+        if changes && matches!(inside.part, Part::Newest) {
+            let about = inside.about.clone();
+            self.open(about, cx);
+        }
+    }
+
+    /// `doc`, or `None` for any, may have something new in it.
+    pub(crate) fn live_doc_changed(&mut self, doc: Option<DocId>, cx: &mut Context<Self>) {
+        let live = self.inside.as_ref().and_then(|i| i.live.as_ref());
+        if let Some((live, _)) = live
+            && doc.is_none_or(|doc| doc == live.read(cx).id())
+        {
+            live.clone().update(cx, |live, cx| live.follow(cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_for_tests(&self, cx: &App) -> ScrollHandle {
+        let live = self.inside.as_ref().and_then(Inside::live);
+        live.map_or(self.text_scroll.clone(), |l| l.read(cx).scroll().clone())
+    }
+
+    /// Open `doc` for typing together, if this server has that.
+    fn open_live(
+        &self,
+        doc: DocId,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Together>, Subscription)> {
+        if !self.client.server_has_live_docs() {
+            return None;
+        }
+        let live = cx.new(|cx| Together::open(&self.rt, &self.client, doc, self.theme, cx));
+        let sub = cx.subscribe(&live, Self::live_told);
+        Some((live, sub))
+    }
+
+    fn live_told(&mut self, live: Entity<Together>, event: &TogetherEvent, cx: &mut Context<Self>) {
+        match event {
+            TogetherEvent::Changed => {
+                if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
+                    inside.about = about.clone();
+                }
+            }
+            TogetherEvent::Turned => self.refocus = true,
+            TogetherEvent::Link(text, address) => {
+                cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
+            }
+            TogetherEvent::Leave => {
+                self.inside = None;
+                self.turned(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -341,12 +441,15 @@ impl DocsPage {
 
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         self.reveal(doc.id);
+        // First: it goes on with the text it had if it's the same page.
+        let live = self.open_live(doc.id, cx);
         self.inside = Some(Inside {
             about: doc,
             part: Part::Newest,
             text: Remote::Loading,
             versions: Remote::Loading,
             at: 0,
+            live,
             _load: None,
         });
         self.load_text(cx);
@@ -366,6 +469,7 @@ impl DocsPage {
             return;
         };
         let old = match &inside.part {
+            Part::Newest if inside.live.is_some() => return,
             Part::Newest => None,
             Part::Old(version) => Some(version.version),
             Part::History => return,
@@ -416,7 +520,14 @@ impl DocsPage {
             return;
         };
         let (client, doc) = (self.client.clone(), inside.about.id);
-        let job = self.rt.spawn(async move { client.doc_versions(doc).await });
+        let is_live = inside.live.is_some();
+        let job = self.rt.spawn(async move {
+            // While people type, the newest version is made when somebody asks for the page.
+            if is_live {
+                client.doc(doc).await?;
+            }
+            client.doc_versions(doc).await
+        });
         inside.versions = Remote::Loading;
         inside._load = Some(cx.spawn(async move |this, cx| {
             let versions = Remote::from_result(job.await);
@@ -498,9 +609,11 @@ impl DocsPage {
         // Until the list says so too, a new one isn't in it.
         self.cursor = Some(doc.summary.id);
         self.opened.extend(doc.summary.parent);
-        let reader = (self.pictures).update(cx, |pictures, cx| {
-            read_with(pictures, doc.summary.id, &doc.text, cx)
-        });
+        let id = doc.summary.id;
+        let open = self.inside.take().filter(|i| i.about.id == id);
+        let live = open.and_then(|i| i.live).or_else(|| self.open_live(id, cx));
+        let reader =
+            (self.pictures).update(cx, |pictures, cx| read_with(pictures, id, &doc.text, cx));
         self.inside = Some(Inside {
             about: doc.summary.clone(),
             part: Part::Newest,
@@ -510,6 +623,7 @@ impl DocsPage {
             }),
             versions: Remote::Loading,
             at: 0,
+            live,
             _load: None,
         });
         self.reload(doc.summary.workspace_id, cx);
@@ -517,6 +631,11 @@ impl DocsPage {
         if self.writing.is_none() {
             self.turned(cx);
         }
+    }
+
+    /// Something is being written that isn't saved.
+    pub(crate) fn has_unsaved(&self, cx: &App) -> bool {
+        (self.writing.as_ref()).is_some_and(|(editor, _)| editor.read(cx).has_unsaved(cx))
     }
 
     /// Leave the editor, with what's in it.
@@ -552,8 +671,13 @@ impl DocsPage {
     }
 
     fn copy_as_markdown(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.inside.as_ref().and_then(|i| i.text.loaded()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.doc.text.clone()));
+        let Some(inside) = &self.inside else { return };
+        let text = match inside.live() {
+            Some(live) => live.read(cx).text(cx),
+            None => inside.text.loaded().map(|text| text.doc.text.clone()),
+        };
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
             cx.emit(DocsAsk::Say("Copied as Markdown.".into()));
         }
     }
@@ -562,6 +686,9 @@ impl DocsPage {
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let selected = match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.read(cx).selection(),
+            (None, Some(inside)) if inside.live().is_some() => {
+                inside.live().and_then(|live| live.read(cx).selection())
+            }
             (None, Some(inside)) => (inside.text.loaded()).and_then(|text| text.reader.selection()),
             (None, None) => None,
         };

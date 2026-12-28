@@ -1,11 +1,9 @@
 //! Writing a doc: its title, its text as plain Markdown, and Preview, which shows how it
-//! reads. ⌘S or ⌘Enter saves. Pictures are put in by [`adding`].
+//! reads. ⌘S or ⌘Enter saves. Pictures are put in by [`super::adding`].
 //!
 //! A save names the version it was written on. If someone saved another meanwhile, nothing
 //! is lost: what you wrote stays, theirs can be looked at, and saving again puts yours on
 //! top of theirs, which stays in the doc's history.
-
-mod adding;
 
 use std::rc::Rc;
 
@@ -19,6 +17,7 @@ use yapp_client_core::{ClientHandle, DocSaved};
 use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS};
 use yapp_protocol::docs::DocDto;
 
+use super::adding::{AddsTo, TakesPictures};
 use super::page::WORDS_FROM;
 use super::pictures::DocPictures;
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
@@ -97,6 +96,50 @@ impl Focusable for DocEditor {
             (None, Subject::New(_)) => self.title.focus_handle(cx),
             (None, Subject::Change(_)) => self.text.focus_handle(cx),
         }
+    }
+}
+
+/// How much more fits into a page of `long` characters, once that matters.
+pub(super) fn room_left(long: usize, t: &Theme) -> Option<AnyElement> {
+    (long > NEARLY_FULL).then(|| match MAX_DOC_CHARS.checked_sub(long) {
+        Some(left) => div()
+            .child(format!("{left} characters left."))
+            .into_any_element(),
+        None => not_yet(
+            format!("Too long by {} characters.", long - MAX_DOC_CHARS),
+            t,
+        )
+        .into_any_element(),
+    })
+}
+
+impl TakesPictures for DocEditor {
+    fn adds_to(&self) -> Result<AddsTo, &'static str> {
+        match &self.subject {
+            _ if !self.client.server_has_doc_pictures() => {
+                Err("This server can’t keep pictures in docs yet.")
+            }
+            Subject::New(..) => Err("Save it once first. Then it can have pictures."),
+            Subject::Change(doc) => Ok(AddsTo {
+                rt: self.rt.clone(),
+                client: self.client.clone(),
+                doc: doc.summary.id,
+                text: self.text.clone(),
+            }),
+        }
+    }
+
+    fn words(&self) -> Option<Entity<TextEditor>> {
+        Some(self.text.clone())
+    }
+
+    fn adding(&mut self) -> &mut Option<Task<()>> {
+        &mut self.adding
+    }
+
+    fn went(&mut self, wrong: Option<String>, cx: &mut Context<Self>) {
+        self.went_wrong = wrong;
+        cx.notify();
     }
 }
 
@@ -463,18 +506,7 @@ impl DocEditor {
     fn render_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let focused = self.text.focus_handle(cx).is_focused(window);
-        let long = self.text.read(cx).chars();
-        let left = MAX_DOC_CHARS.checked_sub(long);
-        let count = (long > NEARLY_FULL).then(|| match left {
-            Some(left) => div()
-                .child(format!("{left} characters left."))
-                .into_any_element(),
-            None => not_yet(
-                format!("Too long by {} characters.", long - MAX_DOC_CHARS),
-                &t,
-            )
-            .into_any_element(),
-        });
+        let count = room_left(self.text.read(cx).chars(), &t);
         let title = form::field("Title", &self.title, &t, window, cx);
         div()
             .flex()
