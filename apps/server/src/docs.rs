@@ -6,9 +6,9 @@
 //!   [`access`]). Audited by title.
 //! - Making, moving and deleting something changes what it's in, too. Deleting takes along
 //!   what's inside, if whoever does it was told how much that is. What they don't see in it
-//!   isn't deleted, nor mentioned: it takes the place of what was, for the owner and admins only.
+//!   isn't deleted, nor mentioned: it takes the place of what was.
 //! - What somebody moves or deletes opens nothing in it that they don't see: nobody sees or
-//!   changes that afterwards who couldn't before.
+//!   changes that afterwards who couldn't before ([`tree::View::held_when_moved`]).
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
 //! - A doc you don't see, as one of a workspace you aren't in, is `NotFound`, as one that
@@ -404,8 +404,11 @@ pub async fn move_to(
     if view.parent(doc) == to {
         return Ok(());
     }
-    for (unseen, held) in view.held_when_moved(doc, to) {
-        access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
+    let moving: Vec<DocId> = std::iter::once(doc).chain(view.inside(doc)).collect();
+    for unseen in view.unseen_in(&moving) {
+        if let Some(held) = view.held_when_moved(unseen, doc, to) {
+            access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
+        }
     }
     put_into(&mut tx, doc, to).await?;
     // Not from where to where: those are other docs, which may be closed to whoever reads it.
@@ -442,10 +445,13 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    for (unseen, item) in view.unseen_in(&going) {
-        put_into(&mut tx, unseen, view.parent(doc)).await?;
-        // What went may have been all that kept some from it.
-        access::hold(&mut tx, actor, view.workspace, unseen, &item.closed()).await?;
+    for unseen in view.unseen_in(&going) {
+        let to = view.parent(doc);
+        put_into(&mut tx, unseen, to).await?;
+        // What goes may be all that keeps some from it.
+        if let Some(held) = view.held_when_moved(unseen, unseen, to) {
+            access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
+        }
         let title = read(&mut tx, unseen, None).await?.summary.title;
         let action = AuditAction::DocMoved;
         record_doc(&mut tx, view.workspace, actor, action, &title, unseen).await?;

@@ -428,58 +428,52 @@ impl View {
     }
 
     /// Everything they see in `doc`, at any depth.
-    fn inside(&self, doc: DocId) -> impl Iterator<Item = DocId> {
+    pub(super) fn inside(&self, doc: DocId) -> impl Iterator<Item = DocId> {
         self.tree.inside(doc).filter(|d| self.seen.contains(d))
     }
 
     /// Of the docs they don't see, those that stand right in one of `going`. They have a
     /// setting of their own: without one they'd be seen.
-    pub(super) fn unseen_in(&self, going: &[DocId]) -> Vec<(DocId, &Item)> {
+    pub(super) fn unseen_in(&self, going: &[DocId]) -> Vec<DocId> {
         let docs = self.tree.items.iter();
         docs.filter(|(doc, item)| {
             !self.seen.contains(doc) && item.parent.is_some_and(|p| going.contains(&p))
         })
-        .map(|(doc, item)| (*doc, item))
+        .map(|(doc, _)| *doc)
         .collect()
     }
 
-    /// The docs in `doc` they don't see that need another setting before it goes into `to`, and
-    /// which: nobody sees or changes one there who couldn't where it is. They can't be asked
-    /// about it, or refused, as that would say that something is there.
+    /// The setting that `unseen`, which they don't see, needs before `moved` goes into `to`: that
+    /// doc itself, or one it's in. With it nobody sees or changes the doc there who couldn't where
+    /// it is. They can't be asked about it, or refused, as that would say that something is there.
     ///
-    /// - If a place it's in is for some only, and nothing around `to` is for just the same, others
-    ///   could see it: it's [`Item::closed`].
+    /// - If a place it leaves is for some only, and nothing around `to` is for just the same,
+    ///   others could see it: it's [`Item::closed`].
     /// - If others change what's in `to`, it keeps those who change it now.
-    pub(super) fn held_when_moved(&self, doc: DocId, to: Option<DocId>) -> Vec<(DocId, Item)> {
-        let from = self.parent(doc);
+    pub(super) fn held_when_moved(
+        &self,
+        unseen: DocId,
+        moved: DocId,
+        to: Option<DocId>,
+    ) -> Option<Item> {
+        let item = self.tree.items.get(&unseen)?;
+        let from = self.parent(moved);
         let around = self.tree.seen_by_around(to);
-        let mut lost = self.tree.seen_by_around(from).into_iter();
-        let opens = lost.any(|named| !around.contains(&named));
-        let changers = self.tree.changers_in(from);
-        let others_change = changers != self.tree.changers_in(to);
-        let moving: Vec<DocId> = std::iter::once(doc).chain(self.inside(doc)).collect();
-        let held = self
-            .unseen_in(&moving)
-            .into_iter()
-            .filter_map(|(unseen, item)| {
-                if opens {
-                    return Some((unseen, item.closed()));
-                }
-                let mut moved = (self.tree.up_from(unseen))
-                    .take_while(|at| Some(*at) != from)
-                    .filter_map(|at| self.tree.items.get(&at));
-                let goes_by_place = moved.all(|item| item.changers == DocChangers::AsAbove);
-                (others_change && goes_by_place).then(|| {
-                    let (changers, changed_by) = changers.clone();
-                    let kept = Item {
-                        changers,
-                        changed_by,
-                        ..item.clone()
-                    };
-                    (unseen, kept)
-                })
-            });
-        held.collect()
+        let mut left = self.tree.seen_by_around(from).into_iter();
+        if left.any(|named| !around.contains(&named)) {
+            return Some(item.closed());
+        }
+        let (changers, changed_by) = self.tree.changers_in(from);
+        let mut going = (self.tree.up_from(unseen))
+            .take_while(|at| Some(*at) != from)
+            .filter_map(|at| self.tree.items.get(&at));
+        let goes_by_place = going.all(|item| item.changers == DocChangers::AsAbove);
+        let same = self.tree.changers_in(to) == (changers, changed_by.clone());
+        (goes_by_place && !same).then(|| Item {
+            changers,
+            changed_by,
+            ..item.clone()
+        })
     }
 }
 

@@ -223,7 +223,7 @@ async fn nothing_counts_or_names_whats_hidden_in_a_page(pool: PgPool) {
     assert_eq!(left(f.tree(&f.mo.1).await), [""; 0]);
     assert_eq!(left(f.tree(&f.alice).await), ["Secret", "Secret/Deeper"]);
     f.c.give(f.ws, f.raiders, f.cy.0).await;
-    assert_eq!(left(f.tree(&f.cy.1).await), [""; 0], "it's closed now");
+    assert_eq!(left(f.tree(&f.cy.1).await), ["Secret", "Secret/Deeper"]);
     assert_eq!(
         f.c.get(&f.bob, &format!("/v1/docs/{deeper}"))
             .await
@@ -270,6 +270,20 @@ async fn whats_hidden_in_a_deleted_folder_opens_to_nobody_else(pool: PgPool) {
     let now: DocAccessResponse = r.json().await.unwrap();
     assert_eq!((now.everyone, now.people.len()), (false, 0));
     assert_eq!(now.changers, DocChangers::Managers);
+
+    // Out of a folder everyone sees nobody loses it, and who changes it stays the same.
+    let open = f.c.folder(&f.alice, f.ws, "Open", None).await;
+    let plans = f.c.page(&f.alice, f.ws, "Plans", Some(open)).await;
+    let by_bob = json!({ "changers": "some", "change_people": [f.c.s.bob, f.mo.0] });
+    let r = f.set(&f.alice, open, by_bob).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    f.close(&f.alice, plans, &[], &[f.cy.0, f.c.s.bob]).await;
+    assert_eq!(f.c.deleted(&f.mo.1, open, 0).await, StatusCode::NO_CONTENT);
+    for (token, may) in [(&f.cy.1, false), (&f.bob, true)] {
+        let docs = f.c.docs_in_a_tree(token, f.ws).await.docs;
+        let docs: Vec<_> = docs.iter().map(|d| (&d.title[..], d.may_change)).collect();
+        assert_eq!(docs, [("Plans", Some(may))]);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
