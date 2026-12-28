@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use yapp_client_core::games_held::{System, Word};
 use yapp_client_core::updater::this_build_source;
 use yapp_client_core::{
-    ClientHandle, GameNow, GamePlace, GameStop, GameWindow, GamesWord, OLDEST_MACOS,
+    ClientHandle, GameNow, GamePlace, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS,
 };
 use yapp_domain::{ChannelId, GameId, WorkspaceId};
 use yapp_protocol::games::GameDto;
@@ -39,6 +39,9 @@ const PROGRAM: &str = if cfg!(windows) {
 } else {
     "yapp-game"
 };
+
+/// Said wherever a game would open while games are turned off, by [`ClientError::GamesOff`] too.
+const OFF: &str = "Games are turned off for now. They come back by themselves";
 
 /// The game window this app has. Where it isn't set, nothing of games is shown.
 struct Games(GameWindow);
@@ -78,7 +81,7 @@ impl NoGames {
                 "Games are being tried with this version of Windows. They come by themselves"
                     .to_owned()
             }
-            NoGames::Off => "Games are turned off for now. They come back by themselves".to_owned(),
+            NoGames::Off => OFF.to_owned(),
         }
     }
 }
@@ -140,7 +143,7 @@ pub(crate) fn install(rt: &crate::job::Jobs, data_dir: PathBuf, cx: &mut App) {
     let window = GameWindow {
         program,
         data_dir: data_dir.clone(),
-        web_views: Vec::new(),
+        may_open: MayOpen::default(),
     };
     let file = data_dir.join("games-word.json");
     // What's off is off from the first moment, not only once somebody has answered.
@@ -171,13 +174,15 @@ fn heard(system: System, window: &GameWindow, word: Option<&Word>, cx: &mut App)
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     match allowed(system, word, now.unwrap_or_default()) {
         Ok(web_views) => {
-            let window = GameWindow {
-                web_views,
-                ..window.clone()
-            };
-            cx.set_global(Games(window));
+            window.may_open.turn_on(web_views);
+            cx.set_global(Games(window.clone()));
         }
         Err(why) => {
+            match why {
+                NoGames::Off => window.may_open.turn_off(),
+                // Its window says so itself: it opens in none.
+                _ => window.may_open.turn_on(Vec::new()),
+            }
             if cx.has_global::<Games>() {
                 cx.remove_global::<Games>();
             }
@@ -201,7 +206,7 @@ pub(crate) fn stand_in(program: PathBuf, data_dir: PathBuf, cx: &mut App) {
     cx.set_global(Games(GameWindow {
         program,
         data_dir,
-        web_views: Vec::new(),
+        may_open: MayOpen::default(),
     }));
 }
 
@@ -281,6 +286,7 @@ fn why(stop: GameStop) -> String {
             "Games haven't been tried with this computer's newest web view yet. \
              They come back by themselves"
         }
+        GameStop::TurnedOff => OFF,
         GameStop::NotFetched => "Couldn't get it from the server",
         GameStop::NotOpened => "Couldn't open its window",
     };
@@ -429,12 +435,52 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::errors;
+
+    /// The list says a refusal of the client's, the rest what's here.
+    #[test]
+    fn off_is_said_in_the_same_words_everywhere() {
+        let refused = errors::user_message(&yapp_client_core::ClientError::GamesOff, "");
+        assert_eq!(refused, errors::sentence(OFF));
+        assert_eq!(why(GameStop::TurnedOff), OFF);
+    }
+
+    /// A list that's open and a game that goes on have a copy of the window from before.
+    #[gpui::test]
+    fn a_new_word_reaches_the_windows_handed_out_before(cx: &mut gpui::TestAppContext) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let window = GameWindow {
+            program: "/nowhere/yapp-game".into(),
+            data_dir: "/nowhere".into(),
+            may_open: MayOpen::default(),
+        };
+        let copy = window.clone();
+        let hears = |off, held| {
+            cx.update(|cx| {
+                heard(System::Windows, &window, Some(&word_of(now, off, held)), cx);
+                copy.may_open.web_views()
+            })
+        };
+        for (off, held, may) in [
+            ("", "158,159", Some(vec![158, 159])),
+            ("", "159", Some(vec![159])),
+            (r#""windows""#, "159", None),
+            ("", "", Some(vec![])),
+            ("", "159", Some(vec![159])),
+        ] {
+            assert_eq!(hears(off, held), may, "{off} {held}");
+        }
+    }
 
     const NOW: Duration = Duration::from_secs(1_800_000_000);
 
     fn word(off: &str, held: &str) -> Word {
+        word_of(NOW, off, held)
+    }
+
+    fn word_of(made: Duration, off: &str, held: &str) -> Word {
         let walls = yapp_client_core::games_held::WALLS;
-        let made = NOW.as_secs();
+        let made = made.as_secs();
         let text =
             format!(r#"{{"v":1,"made":{made},"off":[{off}],"windows":{{"{walls}":[{held}]}}}}"#);
         Word::read(text.as_bytes()).unwrap()
