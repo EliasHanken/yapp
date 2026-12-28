@@ -15,8 +15,9 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
-use yapp_client_core::call::{ArrangedRooms, ArrangedTile, TileKind};
-use yapp_domain::{ChannelId, UserId};
+use yapp_client_core::call::{ArrangedRooms, ArrangedTile, ShareId, TileKind};
+use yapp_domain::ChannelId;
+use yapp_protocol::share::ShareSlot;
 
 use super::arrange::{LaidOut, Placed, Way};
 use super::kinds::{Brings, Moves, Shown, TileAction, TileId};
@@ -49,7 +50,7 @@ pub(super) struct Arranging {
     pressed: Point<Pixels>,
     drag: Option<Dragging>,
     /// Whose share you stopped watching last, and since when that one is on.
-    left: Option<(UserId, OffsetDateTime)>,
+    left: Option<(ShareId, OffsetDateTime)>,
     /// What a screen reader says of the last change.
     said: SharedString,
     /// How you arranged each room.
@@ -94,7 +95,8 @@ enum To {
 impl From<ArrangedTile> for TileId {
     fn from(tile: ArrangedTile) -> TileId {
         match tile.kind {
-            TileKind::Share => TileId::Share(tile.user),
+            TileKind::Share => TileId::Share(tile.user.into()),
+            TileKind::SecondShare => TileId::Share(ShareId::new(tile.user, ShareSlot::Second)),
             TileKind::Terminal => TileId::Terminal(tile.user),
             TileKind::Person => TileId::Person(tile.user),
         }
@@ -119,6 +121,7 @@ fn to_keep(arranged: &Arrangement) -> Vec<ArrangedTile> {
     let tile = |id: &TileId| {
         Some(ArrangedTile {
             kind: match id {
+                TileId::Share(share) if share.slot.is_second() => TileKind::SecondShare,
                 TileId::Share(_) => TileKind::Share,
                 TileId::Terminal(_) => TileKind::Terminal,
                 TileId::Person(_) => TileKind::Person,
@@ -429,7 +432,7 @@ impl Shell {
             None => {
                 let out = match id {
                     TileId::Person(user) => Some(Target::Person(user)),
-                    TileId::Share(user) => Some(Target::Share(user)),
+                    TileId::Share(share) => Some(Target::Share(share)),
                     TileId::Terminal(_) | TileId::Game(_) => None,
                 };
                 if let Some(out) = out.filter(|out| self.popped_out(*out)) {
@@ -523,8 +526,8 @@ impl Shell {
         if let Some(action) = action {
             match (action, id) {
                 // Never opened: nothing on the tile may have said that others will see it.
-                (TileAction::Watch, TileId::Share(user))
-                    if self.asks_first(&tile) && !self.watched_just_now(user) =>
+                (TileAction::Watch, TileId::Share(share))
+                    if self.asks_first(&tile) && !self.watched_just_now(share) =>
                 {
                     self.tile_menu.keyed(MenuOf::tile(&tile), window, cx);
                     cx.notify();
@@ -551,23 +554,23 @@ impl Shell {
         }
     }
 
-    /// Since when `user` shares the screen in your call, if they do.
-    fn shares_since(&self, user: UserId) -> Option<OffsetDateTime> {
+    /// Since when `share` is on in your call, if it is.
+    fn shares_since(&self, share: ShareId) -> Option<OffsetDateTime> {
         let seats = self.client.voice_in(self.client.voice_here()?);
-        let seat = seats.into_iter().find(|seat| seat.user_id == user)?;
-        Some(seat.sharing?.since)
+        let seat = seats.into_iter().find(|seat| seat.user_id == share.user)?;
+        Some(seat.share(share.slot)?.since)
     }
 
-    /// You stop watching `user`'s share.
-    pub(crate) fn leaves_share(&mut self, user: UserId) {
-        let since = self.shares_since(user);
-        self.stage_look.arranging.left = since.map(|since| (user, since));
+    /// You stop watching `share`.
+    pub(crate) fn leaves_share(&mut self, share: ShareId) {
+        let since = self.shares_since(share);
+        self.stage_look.arranging.left = since.map(|since| (share, since));
     }
 
-    /// The share `user` has on now is the one you stopped watching last.
-    fn watched_just_now(&self, user: UserId) -> bool {
+    /// `share`, as it's on now, is the one you stopped watching last.
+    fn watched_just_now(&self, share: ShareId) -> bool {
         let left = self.stage_look.arranging.left;
-        left.is_some_and(|(whose, since)| whose == user && self.shares_since(user) == Some(since))
+        left.is_some_and(|(of, since)| of == share && self.shares_since(share) == Some(since))
     }
 
     /// The tile `id` changes places with the one that `way`.
