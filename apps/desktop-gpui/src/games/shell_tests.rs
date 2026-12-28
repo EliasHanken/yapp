@@ -26,6 +26,8 @@ pub(crate) fn game(name: &str) -> GameDto {
         size: 5,
         digest: GameDigest::parse(&"0".repeat(64)).unwrap(),
         program: None,
+        only_in: None,
+        comes_with_server: false,
     }
 }
 
@@ -42,8 +44,10 @@ fn offers(app: &mut Opened) -> bool {
     app.shell(|s, _, cx| {
         let here = s.here(&[], cx);
         let found = crate::palette::commands("play", &here);
-        assert_eq!(found.contains(&Command::Games), offered(&s.client, cx));
-        offered(&s.client, cx)
+        let community = s.channel.and_then(|channel| s.workspace_of(channel));
+        let is = offered(&s.client, community, cx);
+        assert_eq!(found.contains(&Command::Games), is);
+        is
     })
 }
 
@@ -59,6 +63,42 @@ fn its_offered_only_with_a_game_and_a_window(cx: &mut TestAppContext) {
         cx.remove_global::<Games>();
     });
     assert!(!offers(&mut app), "an app without the window");
+}
+
+/// Chess comes with the server, and is played where its bot was added.
+#[gpui::test]
+fn a_game_of_some_communities_is_offered_only_there(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    let studio = app.shell(|s, _, _| s.workspaces[0].id);
+    let chess = |only_in| {
+        let mut chess = game("Chess");
+        chess.only_in = Some(only_in);
+        chess
+    };
+    let elsewhere = chess(vec![WorkspaceId::new()]);
+    let id = elsewhere.id;
+    app.shell(move |s, _, _| s.client.pretend_games(vec![elsewhere]));
+    assert!(!offers(&mut app));
+    // Still open from there, it can be shown and stopped here.
+    app.shell(move |s, _, _| s.client.pretend_game_now(id, GameNow::Open));
+    assert!(offers(&mut app));
+
+    let here = [
+        chess(vec![WorkspaceId::new()]),
+        game("Lantern"),
+        chess(vec![studio]),
+    ];
+    let there = here[2].id;
+    app.shell(move |s, window, cx| {
+        s.client.pretend_games(here.into());
+        s.run_command(Command::Games, window, cx);
+    });
+    assert_eq!(tree(app.cx).with_role("RadioButton").len(), 2);
+    assert_eq!(chosen(&mut app).as_deref(), Some("Lantern"));
+    app.cx.simulate_keystrokes("down");
+    assert_eq!(chosen(&mut app).as_deref(), Some("Chess"));
+    app.shell(move |s, _, _| s.client.pretend_game_now(there, GameNow::Fetching));
+    assert!(tree(app.cx).has("Status", "Chess: Getting it…"));
 }
 
 /// The dialog's list is open on 2048 and Lantern, over #general of Studio.
@@ -237,6 +277,64 @@ fn enter_plays_it_where_you_are_and_just_me_shows_nobody(cx: &mut TestAppContext
     assert!(app.until(|s| s.client.shown_game().is_none()));
 }
 
+/// Games are turned off, as our server would say it.
+fn turned_off(app: &mut Opened) {
+    let off = Word::read(br#"{"v":1,"made":1,"off":["macos"],"windows":{}}"#).unwrap();
+    app.shell(move |_, _, cx| {
+        let window = cx.global::<Games>().0.clone();
+        heard(System::Macos, &window, Some(&off), cx);
+    });
+}
+
+/// The list was open before games were turned off: it starts none any more, and says why.
+#[gpui::test]
+fn a_list_that_was_open_plays_nothing_once_games_are_off(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let [first, _] = listed(&mut app);
+    turned_off(&mut app);
+    let said = "Games are turned off for now. They come back by themselves.";
+    let not_begun = |app: &mut Opened| {
+        let heard = run_jobs_until(&app.rt, app.cx, |cx| tree(cx).has("Alert", said));
+        assert!(heard, "{:#?}", tree(app.cx).nodes);
+        let now = app.shell(move |s, _, _| (s.client.game_now(first), s.client.shown_game()));
+        assert_eq!(now, (GameNow::Closed, None));
+    };
+    app.cx.simulate_keystrokes("enter");
+    not_begun(&mut app);
+    // Said anew each time.
+    app.tab_to("Just me: 2048");
+    app.press("enter");
+    not_begun(&mut app);
+}
+
+/// The row's button, or the question who you are, was there before.
+#[gpui::test]
+fn a_press_beside_the_list_says_too_that_games_are_off(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let snake = game("2048");
+    let id = snake.id;
+    app.shell(move |s, _, _| s.client.pretend_games(vec![snake]));
+    turned_off(&mut app);
+    for seen in [true, false] {
+        let said = app.shell(move |s, _, cx| {
+            let place = GamePlace {
+                game: id,
+                channel: s.channel.unwrap(),
+            };
+            s.toasts = Default::default();
+            match seen {
+                true => s.start_in_channel(place, cx),
+                false => s.play_unseen(place, cx),
+            }
+            s.toasts.showing().map(|(said, _)| said.to_string())
+        });
+        let off = "Games are turned off for now. They come back by themselves.";
+        assert_eq!(said.as_deref(), Some(off), "{seen}");
+    }
+}
+
 #[gpui::test]
 fn one_that_stopped_says_why_and_what_helps(cx: &mut TestAppContext) {
     let mut app = opened(cx);
@@ -301,6 +399,100 @@ fn where_it_cant_be_shown_the_dialog_says_why(cx: &mut TestAppContext) {
     says("Studio doesn't show games in its channels.");
 }
 
+/// Its program sits at a table, and by yourself there's none.
+#[gpui::test]
+fn a_game_that_needs_a_table_is_only_played_in_a_channel(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    let chess = GameDto {
+        program: Some(yapp_domain::AppId::new()),
+        ..game("2048")
+    };
+    let (id, name) = (chess.id, chess.name.clone());
+    app.shell(move |s, window, cx| {
+        s.client.pretend_games(vec![chess]);
+        s.client.pretend_game_seats(vec![]);
+        s.open_games(window, cx);
+    });
+    assert_eq!(foot(&mut app), ["Play in #general: 2048"]);
+    let seen = "People in #general see that you play.";
+    let waits = format!("{seen} You wait there for somebody.");
+    assert!(
+        tree(app.cx).has("Status", &waits),
+        "{:#?}",
+        tree(app.cx).nodes
+    );
+    // Somebody waits there already.
+    let here = app.shell(|s, _, _| s.channel.unwrap());
+    let seat = GameSeatDto {
+        user_id: yapp_domain::UserId::new(),
+        channel_id: here,
+        game: SeatGameDto {
+            id,
+            name,
+            kind: GameKind::Web,
+        },
+        since: time::OffsetDateTime::UNIX_EPOCH,
+        table: None,
+    };
+    app.shell(move |s, _, _| s.client.pretend_game_joined(seat));
+    assert!(tree(app.cx).has("Status", seen));
+
+    // It would take its table away.
+    let place = GamePlace {
+        game: id,
+        channel: here,
+    };
+    app.shell(move |s, _, _| {
+        s.client.pretend_game_now(id, GameNow::Open);
+        s.client.pretend_shown_game(Some(place));
+    });
+    assert_eq!(foot(&mut app), ["Stop 2048", "Show 2048"]);
+    // The server refused the seat, say: the way to one.
+    app.shell(|s, _, _| s.client.pretend_shown_game(None));
+    let all = ["Stop 2048", "Show 2048", "Play in #general: 2048"];
+    assert_eq!(foot(&mut app), all);
+}
+
+/// Then there's nothing to press but what deletes, and Enter doesn't.
+#[gpui::test]
+fn a_game_that_needs_a_table_says_why_there_is_none(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    let chess = GameDto {
+        program: Some(yapp_domain::AppId::new()),
+        ..game("2048")
+    };
+    let id = chess.id;
+    let studio = app.shell(|s, _, _| s.workspaces[0].id);
+    app.shell(move |s, window, cx| {
+        s.client.pretend_games(vec![chess]);
+        s.client.pretend_game_seats(vec![]);
+        s.client.pretend_games_off(Some(studio));
+        s.open_games(window, cx);
+    });
+    let why = "Studio doesn't show games in its channels.";
+    assert!(tree(app.cx).has("Status", why));
+    assert_eq!(foot(&mut app), [""; 0]);
+    let full = GameNow::Stopped(GameStop::TooFull);
+    app.shell(move |s, _, _| s.client.pretend_game_now(id, full));
+    assert_eq!(foot(&mut app), ["Delete what 2048 saved"]);
+    app.cx.simulate_keystrokes("enter");
+    app.run_jobs();
+    let failed = "What the game saved couldn't be deleted, try again in a moment.";
+    let tried = run_jobs_until(&app.rt, app.cx, |cx| tree(cx).has("Alert", failed));
+    assert!(!tried, "only on purpose");
+
+    app.shell(|s, window, cx| {
+        s.close_modal(window, cx);
+        s.open_games_for(None, window, cx);
+    });
+    let where_to = "Open a channel to play it there.";
+    assert!(
+        tree(app.cx).has("Status", where_to),
+        "{:#?}",
+        tree(app.cx).nodes
+    );
+}
+
 #[gpui::test]
 fn in_a_small_window_the_list_gives_way_and_the_foot_stays(cx: &mut TestAppContext) {
     let mut app = opened(cx);
@@ -313,6 +505,30 @@ fn in_a_small_window_the_list_gives_way_and_the_foot_stays(cx: &mut TestAppConte
     app.cx.run_until_parked();
     let foot = app.cx.debug_bounds("games-foot").unwrap();
     assert!(foot.bottom() <= px(400.0), "{foot:?}");
+}
+
+/// What's said of one with a program is longer.
+#[gpui::test]
+fn in_a_small_window_the_foot_stays_for_a_game_with_a_program_too(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    for high in [400.0, 440.0, 480.0, 520.0] {
+        app.cx.simulate_resize(size(px(560.0), px(high)));
+        app.shell(|s, window, cx| {
+            let chess = GameDto {
+                program: Some(yapp_domain::AppId::new()),
+                ..game("Chess")
+            };
+            s.client.pretend_games(vec![chess]);
+            s.client.pretend_game_seats(vec![]);
+            s.client.pretend_my_status(Presence::Invisible, None);
+            if !s.has_modal() {
+                s.open_games(window, cx);
+            }
+        });
+        app.cx.run_until_parked();
+        let foot = app.cx.debug_bounds("games-foot").unwrap();
+        assert!(foot.bottom() <= px(high), "{high}: {foot:?}");
+    }
 }
 
 #[gpui::test]

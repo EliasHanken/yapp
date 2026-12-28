@@ -148,7 +148,7 @@ mod tests {
         // The people are fetched again, and the bot is among them.
         o.shell(|s, _, cx| {
             s.channel_members.channel = Some(general);
-            s.channel_members.members = Remote::Loaded(vec![bot.clone()]);
+            s.channel_members.members = crate::remote::Known::Here(vec![bot.clone()]);
             cx.notify();
         });
         let row = |o: &mut crate::shell_fixture::Opened<'_>| {

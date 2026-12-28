@@ -41,6 +41,7 @@ fn in_call(o: &mut Opened<'_>, room: ChannelId) {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         s.client.pretend_online();
         s.client.pretend_in_call(room, vec![seat], YourCamera::Off);

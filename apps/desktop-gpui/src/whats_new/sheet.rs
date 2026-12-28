@@ -11,7 +11,7 @@ use super::notes::{Block, blocks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::button;
+use crate::ui::{button, over_buttons};
 
 /// "Got it" was pressed.
 pub(crate) struct GotIt;
@@ -44,7 +44,7 @@ impl WhatsNewSheet {
 }
 
 impl Render for WhatsNewSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
         let body = self
@@ -76,6 +76,8 @@ impl Render for WhatsNewSheet {
             .role(Role::Dialog)
             .aria_label(title.clone())
             .w(px(440.0))
+            // In a low window the notes scroll, and the button stays.
+            .max_h(over_buttons::room(window))
             .p(Theme::space(5))
             .flex()
             .flex_col()
@@ -88,6 +90,7 @@ impl Render for WhatsNewSheet {
             .text_size(px(t.size.small))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
@@ -102,6 +105,9 @@ impl Render for WhatsNewSheet {
             .child(
                 div()
                     .id("whats-new-notes")
+                    .debug_selector(|| "whats-new-notes".to_owned())
+                    .flex_initial()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .gap(Theme::space(2))
@@ -110,9 +116,13 @@ impl Render for WhatsNewSheet {
                     .children(body),
             )
             .child(
-                div().flex().justify_end().child(
-                    button::primary_button("whats-new-got-it", "Got it", true, &t)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(GotIt))),
+                div().flex_none().flex().justify_end().child(
+                    div()
+                        .debug_selector(|| "whats-new-got-it".to_owned())
+                        .child(
+                            button::primary_button("whats-new-got-it", "Got it", true, &t)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(GotIt))),
+                        ),
                 ),
             )
     }

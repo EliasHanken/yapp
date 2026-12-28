@@ -28,6 +28,7 @@ fn talking(cx: &mut TestAppContext, millis: u32) -> Page<'_> {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     };
     p.client.pretend_in_voice(room, vec![seat]);
     assert!(p.client.mic_open());

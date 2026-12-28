@@ -241,9 +241,7 @@ fn whom_you_scroll_to_is_asked_for(cx: &mut TestAppContext) {
         let lounge = s.channel.expect("open");
         let seats = s.client.voice_in(lounge);
         let all = s.standing(lounge, true, seats, vec![], vec![], cx);
-        let who = all.iter().map(|tile| match tile.id() {
-            TileId::Person(user) | TileId::Share(user) | TileId::Terminal(user) => user,
-        });
+        let who = all.iter().map(|tile| tile.id().whose());
         who.collect::<Vec<_>>()
     });
     let mut along = along.into_iter().filter(|user| people.contains(user));

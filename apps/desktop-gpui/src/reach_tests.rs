@@ -496,6 +496,7 @@ openings! {
         };
         s.open_report(subject, window, cx)
     },
+    KnowMe => |s, window, cx| s.pretend_who_you_are(window, cx),
     WhatsNew => |s, window, cx| s.open_whats_new(window, cx),
     // With a thing to do; its rules are read in the same sheet.
     Welcome => |s, window, cx| {

@@ -22,6 +22,7 @@ pub(crate) fn join(o: &mut Opened<'_>) {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     };
     o.client.pretend_in_voice(room, vec![you]);
 }

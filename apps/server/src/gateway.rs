@@ -287,9 +287,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 .map_err(|_| close::BAD_FRAME)?;
             resume(socket, state, &session, &hello, &readable, wants_threads).await?;
             if wants_presence {
-                // After resume, so it's fresh; changes since registering are queued behind it.
+                // After resume, so it's fresh; changes from here on are queued behind it.
                 // The hub leaves out anyone blocked since `watchers` was read.
-                let statuses = hub.statuses(user, &watchers, wants_profile_extras);
+                let statuses = hub.snapshot(conn, user, &watchers, wants_profile_extras);
                 send_frame(
                     socket,
                     &ServerFrame::PresenceSnapshot { statuses },
