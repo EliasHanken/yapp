@@ -75,6 +75,7 @@ mod profiles;
 mod reads;
 mod recent_picks;
 mod recovery_codes;
+mod remembered;
 pub mod reminders;
 mod renewal;
 mod reports;

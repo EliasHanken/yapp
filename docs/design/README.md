@@ -257,6 +257,21 @@ mockup's colour keeps its other jobs:
   all three. Something new that moves by itself goes by it (`tone.rs`, `gif_play.rs`).
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
+- Loading (#835):
+  - What was seen before is in the first frame, also right after a start and offline. The
+    newest is fetched behind it, and only what changed changes. An answer that fails leaves
+    what's there. Say so when what's shown couldn't be refreshed, and never call what's
+    from before today's: who can read a private channel least of all. `Known` (`remote.rs`) holds such a value, and the client keeps them
+    (`remembered_…`).
+  - Not known yet never looks like none: no initials for someone with a picture, no "no
+    roles", no default colour. Its place is kept, empty, at the size of what comes
+    (`ui::waiting`).
+  - What comes within 150 ms comes without a sign of loading.
+  - What's remembered is only for looking at. What someone may do, and every button that
+    acts, goes by what the server just said.
+  - A form filled from what was remembered takes the newest where nothing was typed, and
+    saves only what was typed.
+  - Never remembered: passkeys, recovery codes, tokens, two-factor and sessions.
 
 ## Sound
 
