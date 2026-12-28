@@ -97,7 +97,7 @@ impl Shell {
                 share,
                 Some(ShareAction::SystemPicker | ShareAction::OurPicker)
             ),
-            sharing: share == Some(ShareAction::Stop),
+            sharing: client.your_share(ShareSlot::First).target().is_some(),
             may_share_another: self.may_share_another(),
             sharing_second: client.your_share(ShareSlot::Second).target().is_some(),
             terminal: crate::terminal_start::offered(client, cx),

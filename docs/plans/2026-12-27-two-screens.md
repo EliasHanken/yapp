@@ -54,7 +54,7 @@ What that costs:
 
 - **Share another...** is in your own share's menu, in the menus of the Share button and of the sign that you're sharing, and
   in the search. The big Share
-  button stays Stop while you share one.
+  button stays Stop while you share one, also when only the second is left. Another then takes the first's place.
 - Each has its own tile with its own Stop and Hide. Hidden is kept on the device for the first; a second begins as that. The sign lists both, with a Stop for each and Stop for all.
 - Watching one doesn't fetch the other. Order, size, pop out and enlarge work for each.
 - The second is called "Ada's second screen" or "Ada's second window", also for the screen reader.

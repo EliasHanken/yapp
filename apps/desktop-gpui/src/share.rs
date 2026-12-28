@@ -39,14 +39,32 @@ pub(crate) enum ShareAction {
     Wait,
 }
 
-/// What pressing Share does in the call you're in, wherever it's pressed. It's for the first
-/// of two; the second is started and stopped from the menus. Starting one needs
+/// Which of your shares the Share button is for: the first, or the second while only that one
+/// goes out, so the button never looks off while others see something of yours.
+fn button_slot(client: &ClientHandle) -> ShareSlot {
+    let idle = |slot| {
+        let share = client.your_share(slot);
+        matches!(share, ScreenShare::Off | ScreenShare::Stopped(_))
+    };
+    match idle(ShareSlot::First) && !idle(ShareSlot::Second) {
+        true => ShareSlot::Second,
+        false => ShareSlot::First,
+    }
+}
+
+/// The share that the Share button shows, and that a press on it stops.
+pub(crate) fn on_the_button(client: &ClientHandle) -> ScreenShare {
+    client.your_share(button_slot(client))
+}
+
+/// What pressing Share does in the call you're in, wherever it's pressed. One more beside
+/// what's on is started from the menus. Starting one needs
 /// a role that may; what's shared can always be stopped.
 pub(crate) fn share_action(client: &ClientHandle) -> Option<ShareAction> {
     share_button(
         client.voice_here().is_some() && client.may_here(ChannelUse::Share),
         client.call_state() == CallState::Connected,
-        &client.screen_share(),
+        &on_the_button(client),
         &client.share_support().picking,
     )
 }
@@ -75,18 +93,23 @@ fn share_button(
     }
 }
 
-/// What starts a share beside the one you have on, if you may have two here now.
-pub(crate) fn another_action(client: &ClientHandle) -> Option<ShareAction> {
-    let beside =
-        client.may_share_two() && matches!(client.your_share(ShareSlot::First), ScreenShare::On(_));
-    beside.then_some(())?;
+/// What starts a share beside the one you have on, and in which place: the one that's free.
+/// `None` unless you may have two here now.
+fn another_action(client: &ClientHandle) -> Option<(ShareSlot, ShareAction)> {
+    let on = |slot| matches!(client.your_share(slot), ScreenShare::On(_));
+    let free = match (on(ShareSlot::First), on(ShareSlot::Second)) {
+        (true, false) => ShareSlot::Second,
+        (false, true) => ShareSlot::First,
+        _ => return None,
+    };
+    client.may_share_two().then_some(())?;
     let action = share_button(
         client.voice_here().is_some() && client.may_here(ChannelUse::Share),
         client.call_state() == CallState::Connected,
-        &client.your_share(ShareSlot::Second),
+        &client.your_share(free),
         &client.share_support().picking,
     )?;
-    matches!(action, ShareAction::SystemPicker | ShareAction::OurPicker).then_some(action)
+    matches!(action, ShareAction::SystemPicker | ShareAction::OurPicker).then_some((free, action))
 }
 
 /// What to tell you when your share went from `before` to `now`: why it stopped, or why
@@ -193,7 +216,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.does_share(ShareSlot::First, action, window, cx);
+        self.does_share(button_slot(&self.client), action, window, cx);
     }
 
     /// Whether another could be shared now beside the one you share.
@@ -203,8 +226,8 @@ impl Shell {
 
     /// Share one more beside it, if you may now.
     pub(crate) fn share_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(action) = another_action(&self.client) {
-            self.does_share(ShareSlot::Second, action, window, cx);
+        if let Some((slot, action)) = another_action(&self.client) {
+            self.does_share(slot, action, window, cx);
         }
     }
 

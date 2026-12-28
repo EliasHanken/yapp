@@ -102,6 +102,31 @@ fn each_has_a_tile_and_a_stop_of_its_own(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_button_stays_stop_while_only_the_second_goes_out(cx: &mut TestAppContext) {
+    two_on!(cx, o, call);
+    does(&mut o, ShareSlot::First, TileAction::StopSharing);
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, NOTES]);
+    let hint = tree(o.cx).labelled("Share your screen").description.clone();
+    assert_eq!(hint.as_deref(), Some("Stop sharing your screen"));
+    let here = o.shell(|s, _, cx| s.here(&[], cx));
+    assert!(here.may_share_another, "the first's place is free");
+    assert!(!here.may_share, "that would be beside the one that's on");
+    assert!(here.sharing_second && !here.sharing, "one row stops it");
+
+    // Another goes in the free place, which is the one that may have sound.
+    o.shell(|s, window, cx| s.share_another(window, cx));
+    o.cx.run_until_parked();
+    assert!(!tree(o.cx).has("Dialog", "Share another screen or window"));
+    assert!(tree(o.cx).has("Dialog", "Share your screen"));
+    o.shell(|s, window, cx| s.close_modal(window, cx));
+
+    o.shell(|s, window, cx| s.share_from_keys(window, cx));
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, STOPPED]);
+}
+
+#[gpui::test]
 fn one_press_on_the_sign_stops_both(cx: &mut TestAppContext) {
     two_on!(cx, o, call);
     o.shell(|s, _, cx| {

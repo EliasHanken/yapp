@@ -23,7 +23,7 @@ use crate::call_menu::CallMenu;
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
 use crate::only_sound;
-use crate::share::{ShareAction, share_action};
+use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
@@ -149,7 +149,7 @@ impl Shell {
             return;
         };
         if action == ShareAction::Wait {
-            let share = self.client.screen_share();
+            let share = on_the_button(&self.client);
             let button = call_button::screen(&share, self.call_is_connected());
             return self.show_toast(button.hint, None, cx);
         }
@@ -297,7 +297,7 @@ impl Shell {
     ) -> Option<Stateful<Div>> {
         let action = share_action(&self.client)?;
         let keys = Some(crate::keys::SHARE.shown());
-        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
+        let button = call_button::screen(&on_the_button(&self.client), self.call_is_connected())
             .build(id, keys, &self.theme);
         Some(
             button.on_click(

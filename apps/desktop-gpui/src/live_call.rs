@@ -20,7 +20,7 @@ use yapp_protocol::http::VoiceStateDto;
 
 use crate::call_button;
 use crate::lit_faces::Face;
-use crate::share::share_action;
+use crate::share::{on_the_button, share_action};
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -299,7 +299,7 @@ impl Shell {
     /// Share your screen, or stop: the call's own button, here too.
     fn render_card_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let action = share_action(&self.client)?;
-        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
+        let button = call_button::screen(&on_the_button(&self.client), self.call_is_connected())
             .build("live-call-share", None, &self.theme)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

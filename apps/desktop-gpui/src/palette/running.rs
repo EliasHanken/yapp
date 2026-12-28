@@ -60,11 +60,11 @@ impl Shell {
         .detach();
     }
 
-    /// Share your screen, or `stop`, if that's still what the button would do: a list may
-    /// be a moment old, and "stop" must never start one.
-    pub(crate) fn turn_share(&mut self, stop: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Share your screen, if that's still what the button would do: a list may be a moment
+    /// old, and "share" must never stop one.
+    pub(crate) fn start_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = share_action(&self.client);
-        if let Some(action) = now.filter(|now| (*now == ShareAction::Stop) == stop) {
+        if let Some(action) = now.filter(|now| *now != ShareAction::Stop) {
             self.press_share(action, window, cx);
         }
     }

@@ -2669,9 +2669,9 @@ impl Shell {
             Command::Threads => self.open_threads(window, cx),
             Command::Reminders => self.open_reminders(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen => self.turn_share(false, window, cx),
+            Command::ShareScreen => self.start_sharing(window, cx),
             Command::ShareAnotherScreen => self.share_another(window, cx),
-            Command::StopSharing => self.turn_share(true, window, cx),
+            Command::StopSharing => self.stop_share(yapp_protocol::share::ShareSlot::First, cx),
             Command::StopSecondShare => {
                 self.stop_share(yapp_protocol::share::ShareSlot::Second, cx)
             }
