@@ -31,6 +31,8 @@ const LIST_HIGH: f32 = 320.0;
 const AROUND: f32 = 244.0;
 /// How much more is said of a game with a program, where there's room for that.
 const LONGER: f32 = 60.0;
+/// Nobody is at its table yet.
+const WAITS: &str = "You wait there for somebody.";
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
@@ -63,20 +65,26 @@ enum Act {
     DeleteSaves,
 }
 
-/// The buttons under the list, the last one the main one.
-fn acts(now: GameNow, showing: &Showing, seen: bool) -> Vec<Act> {
-    if now.is_on() {
-        let keep = seen.then_some(Act::KeepToMyself);
-        return keep.into_iter().chain([Act::Stop, Act::Show]).collect();
-    }
-    // It would only stop again.
-    let full = now == GameNow::Stopped(GameStop::TooFull);
+/// The buttons under the list, the last one the main one. A game that `needs_table` can't be
+/// played by yourself, or kept to yourself.
+fn acts(now: GameNow, showing: &Showing, seen: bool, needs_table: bool) -> Vec<Act> {
     let play_in = match showing {
         Showing::In(spot) => Some(Act::PlayIn(spot.channel)),
         Showing::Unknown | Showing::Not(_) => None,
     };
+    if now.is_on() {
+        let keep = (seen && !needs_table).then_some(Act::KeepToMyself);
+        // Open without a table it has nobody to talk to.
+        let play_in = play_in.filter(|_| needs_table && !seen);
+        return (keep.into_iter())
+            .chain([Act::Stop, Act::Show])
+            .chain(play_in)
+            .collect();
+    }
+    // It would only stop again.
+    let full = now == GameNow::Stopped(GameStop::TooFull);
     (full.then_some(Act::DeleteSaves).into_iter())
-        .chain([Act::JustMe])
+        .chain((!needs_table).then_some(Act::JustMe))
         .chain(play_in)
         .collect()
 }
@@ -216,9 +224,22 @@ impl GamesDialog {
         known.into_iter().find(|spot| spot.channel == place.channel)
     }
 
-    fn acts_for(&self, game: GameId) -> Vec<Act> {
-        let now = self.client.game_now(game);
-        acts(now, &self.showing, self.is_shown(game))
+    fn acts_for(&self, game: &GameDto) -> Vec<Act> {
+        let now = self.client.game_now(game.id);
+        acts(
+            now,
+            &self.showing,
+            self.is_shown(game.id),
+            super::needs_table(game),
+        )
+    }
+
+    /// Whether somebody else plays `game` in `channel`, or waits there.
+    fn others_play(&self, game: GameId, channel: ChannelId) -> bool {
+        let me = self.client.user_id();
+        let games = self.client.games_played_in(channel);
+        let mut here = games.iter().filter(|here| here.game.id == game);
+        here.any(|here| here.players.iter().any(|player| *player != me))
     }
 
     /// Play it where others see it.
@@ -311,7 +332,9 @@ impl GamesDialog {
 
     fn do_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(game) = self.chosen()
-            && let Some(main) = self.acts_for(game.id).last()
+            && let Some(main) = self.acts_for(&game).last()
+            // What deletes is only pressed on purpose.
+            && *main != Act::DeleteSaves
         {
             self.act(*main, game.id, window, cx);
         }
@@ -374,16 +397,20 @@ impl GamesDialog {
     }
 
     /// Who sees that you play the chosen game, or would.
-    fn who_sees(&self, game: GameId) -> Option<String> {
+    fn who_sees(&self, game: &GameDto) -> Option<String> {
         if !self.client.server_has_games_together() {
             return None;
         }
         let invisible = self.client.my_presence() == Presence::Invisible;
-        if self.client.game_now(game).is_on() {
-            return self.who_sees_it_open(game, invisible);
+        if self.client.game_now(game.id).is_on() {
+            return self.who_sees_it_open(game.id, invisible);
         }
+        let needs_table = super::needs_table(game);
         match &self.showing {
-            Showing::Unknown => None,
+            Showing::Unknown => needs_table.then(|| "Open a channel to play it there.".to_owned()),
+            Showing::In(spot) if needs_table && !self.others_play(game.id, spot.channel) => {
+                Some(format!("{} {WAITS}", spot.who_sees(invisible)))
+            }
             Showing::In(spot) => Some(spot.who_sees(invisible)),
             Showing::Not(why) => Some(why.clone()),
         }
@@ -422,8 +449,8 @@ impl GamesDialog {
     fn render_foot(&self, game: &GameDto, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let (id, name) = (game.id, &game.name);
-        let acts = self.acts_for(id);
-        let main = acts.len().saturating_sub(1);
+        let acts = self.acts_for(game);
+        let main = acts.iter().rposition(|act| *act != Act::DeleteSaves);
         let buttons = acts.into_iter().enumerate().map(|(i, act)| {
             let label = self.label(act);
             let spoken = match act {
@@ -433,7 +460,7 @@ impl GamesDialog {
                 Act::JustMe | Act::PlayIn(_) => format!("{label}: {name}"),
             };
             let at = ("game-act", i);
-            let button: Stateful<Div> = match i == main {
+            let button: Stateful<Div> = match Some(i) == main {
                 true => primary_button(at, label, true, &t),
                 false => secondary_button(at, label, &t),
             };
@@ -476,7 +503,7 @@ impl Render for GamesDialog {
                 self.render_game(ix, game, is_chosen, window, cx)
             })
             .collect();
-        let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game.id));
+        let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game));
         // In a low window the list scrolls: who sees it and the buttons stay in view.
         let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
         let has_program = chosen.as_ref().is_some_and(|game| game.program.is_some());

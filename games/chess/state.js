@@ -12,6 +12,10 @@ const LOST_AFTER = 3_000;
 const GATHERS = 1_000;
 /** What a premove is has been read after so long. */
 const READ_AFTER = 4_000;
+/** A table is there sooner than this, if there's one at all. */
+const COMES_IN = 5_000;
+/** A line that broke is back sooner than this, mostly. */
+const COMES_BACK = 30_000;
 /** The bot away for so long: nobody has to go on. */
 const LONG_AWAY = 10 * 60_000;
 
@@ -78,6 +82,10 @@ class State {
     this.wentOn = false;
     /** At a table, as YAPP says. */
     this.there = false;
+    /** It was at one before. */
+    this.wasThere = false;
+    /** Since when it's at none. */
+    this.goneAt = this.now();
     /** At none only as nobody was at this computer: YAPP sits the player down again. */
     this.leftAlone = false;
     this.heardAt = this.now();
@@ -97,6 +105,8 @@ class State {
     if (this.game) this.game = this.named(this.game);
     const was = this.there;
     this.there = Boolean(me);
+    this.wasThere ||= this.there;
+    if (was && !this.there) this.goneAt = this.now();
     if (this.there && !was) this.afresh();
     if (!this.there) {
       this.dropPremove("line");
@@ -416,7 +426,10 @@ class State {
 
   /** Why the player is at no table. */
   get noTable() {
-    return this.leftAlone ? LEFT_ALONE : "Trying to reach YAPP…";
+    if (this.leftAlone) return LEFT_ALONE;
+    const gone = this.now() - this.goneAt;
+    if (!this.game && gone >= (this.wasThere ? COMES_BACK : COMES_IN)) return FOR_TWO;
+    return this.wasThere ? "Trying to reach YAPP…" : "Coming in…";
   }
 
   get away() {
