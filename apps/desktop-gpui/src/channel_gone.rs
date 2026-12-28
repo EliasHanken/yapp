@@ -354,7 +354,7 @@ fn unsent_text(gone: &ChannelGone, t: &Theme, cx: &mut Context<Shell>) -> AnyEle
                 .border_1()
                 .border_color(c.line)
                 .child(gone.unsent.clone())
-                .scrolls(&t),
+                .scrolls(t),
         )
         .child(
             secondary_button("copy-unsent", label, t).on_click(cx.listener(|this, _, _, cx| {

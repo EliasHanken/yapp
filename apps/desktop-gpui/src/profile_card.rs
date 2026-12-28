@@ -305,7 +305,7 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
             .id("card-setting-roles")
             .max_h(px(SETTING_ROLES_HEIGHT))
             .child(switches)
-            .scrolls(&t)
+            .scrolls(t)
     });
     Some(
         div()
