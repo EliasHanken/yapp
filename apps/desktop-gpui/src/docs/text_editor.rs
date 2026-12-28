@@ -19,6 +19,7 @@
 mod element;
 mod flags;
 mod input;
+mod lists;
 mod moves;
 mod shape;
 #[cfg(test)]
@@ -40,7 +41,7 @@ use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
 pub(crate) use self::moves::*;
 use self::shape::{Look, Seen};
-use self::text::{Count, PageText, Place};
+use self::text::{Count, PageText, Part, Place};
 use crate::rich_text::RichColors;
 use crate::shell::input_colors;
 use crate::text_input::history::{Change, History, How, Selected, Through};
@@ -637,7 +638,23 @@ impl TextEditor {
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
-        self.newline(&Newline, window, cx);
+        let range = self.selection.range();
+        let line = &self.text.paragraphs()[range.start.paragraph];
+        let next = match line.part {
+            Part::Words => lists::next(&line.text, range.start.byte),
+            Part::Fence | Part::Code => None,
+        };
+        match next.filter(|_| self.marked.is_none()) {
+            Some(lists::Next::Point(start)) => {
+                self.type_over(range, &format!("\n{start}"), How::AtOnce, window, cx)
+            }
+            Some(lists::Next::Ends) if range.is_empty() => {
+                let line = Place::new(range.start.paragraph, 0)
+                    ..Place::new(range.start.paragraph, line.text.len());
+                self.type_over(line, "", How::AtOnce, window, cx);
+            }
+            _ => self.newline(&Newline, window, cx),
+        }
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
