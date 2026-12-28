@@ -8,7 +8,8 @@
 //! - `POST /v1/docs/{id}/edits` ([`EditDocRequest`]): [`DocEditsResponse`]. `conflict`: open the
 //!   page again first. `forbidden`: you read it, but may not change it (now).
 //! - `GET /v1/docs/{id}/edits?after=` ([`DocEditsQuery`]): [`DocEditsResponse`], what a device
-//!   missed. `conflict` as above, also when they aren't kept any more.
+//!   missed. `conflict` as above, also when they aren't kept any more, or are too many: a device
+//!   that was away for longer says how far it is when it opens the page.
 //! - `PUT /v1/docs/{id}/cursor` ([`DocCursorRequest`]): `204`.
 //! - `PUT` and `DELETE /v1/workspaces/{id}/docs/watching`: `204`. This device shows the
 //!   workspace's list of docs, and hears `docs.open`, `doc.changed` and `docs.changed`.

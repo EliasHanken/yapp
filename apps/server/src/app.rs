@@ -175,6 +175,9 @@ pub struct Config {
     /// Edits and cursors one person may send, and pages they may open, over a window
     /// (`docs.live.v1`). An app sends one or two each 150 ms.
     pub doc_edits_per_user: (usize, Duration),
+    /// Times a person may read what they missed of a doc while they were away for long: thousands
+    /// of edits each.
+    pub doc_catch_ups_per_user: (usize, Duration),
     /// How often it's looked for docs that are due a version, and for edits kept for long enough.
     pub doc_upkeep_every: Duration,
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
@@ -328,6 +331,8 @@ impl Default for Config {
             asides_per_user: (20, Duration::from_secs(10)),
             // Two devices that write without a pause, and half as much again.
             doc_edits_per_user: (400, Duration::from_secs(10)),
+            // All a device may have open, and half as many again.
+            doc_catch_ups_per_user: (30, Duration::from_secs(60)),
             doc_upkeep_every: Duration::from_secs(60),
             game_seats_per_user: (20, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
@@ -412,6 +417,7 @@ pub struct AppState {
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub doc_edit_limiter: Arc<LoginLimiter>,
+    pub doc_catch_up_limiter: Arc<LoginLimiter>,
     /// The docs people write in now.
     pub docs_live: Arc<crate::docs::live::LiveDocs>,
     pub game_seat_limiter: Arc<LoginLimiter>,
@@ -600,6 +606,10 @@ impl AppState {
                 config.doc_edits_per_user.0,
                 config.doc_edits_per_user.1,
             )),
+            doc_catch_up_limiter: Arc::new(LoginLimiter::new(
+                config.doc_catch_ups_per_user.0,
+                config.doc_catch_ups_per_user.1,
+            )),
             docs_live: Arc::default(),
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
@@ -774,6 +784,15 @@ impl AppState {
     /// refuse it.
     pub fn limit_doc_edits(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
         limit_unnamed(&self.doc_edit_limiter, user)
+    }
+
+    /// Count that `user` reads much that they missed of a doc
+    /// ([`Config::doc_catch_ups_per_user`]), or refuse it.
+    pub fn limit_doc_catching_up(
+        &self,
+        user: yapp_domain::UserId,
+    ) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.doc_catch_up_limiter, user)
     }
 
     /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.

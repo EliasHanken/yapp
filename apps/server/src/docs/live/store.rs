@@ -45,18 +45,26 @@ pub(super) async fn stored(db: &mut PgConnection, doc: DocId) -> Result<Stored, 
     })
 }
 
-/// The kept edits of `doc` after `after`, in order.
+/// The kept edits of `doc` after `after`, in order: the first `most` of them, and no more than
+/// weigh `bytes` as they're stored.
 pub(super) async fn edits_after(
     db: &mut PgConnection,
     doc: DocId,
     after: i64,
+    (most, bytes): (i64, i64),
 ) -> Result<Vec<DocEditedDto>, AppError> {
     let rows: Vec<(i64, Uuid, Option<Uuid>, Json<DocEdit>)> = sqlx::query_as(
-        "SELECT number, edit_id, user_id, edit FROM workspace_doc_edits \
-         WHERE doc_id = $1 AND number > $2 ORDER BY number",
+        "SELECT number, edit_id, user_id, edit FROM ( \
+             SELECT number, edit_id, user_id, edit, sum(octet_length(edit::text)) \
+                 OVER (ORDER BY number ROWS UNBOUNDED PRECEDING) AS so_far \
+             FROM workspace_doc_edits WHERE doc_id = $1 AND number > $2 \
+             ORDER BY number LIMIT $3 \
+         ) e WHERE so_far <= $4 ORDER BY number",
     )
     .bind(doc.as_uuid())
     .bind(after)
+    .bind(most)
+    .bind(bytes)
     .fetch_all(db)
     .await?;
     let dto = |(number, id, user, edit): (i64, Uuid, Option<Uuid>, Json<DocEdit>)| DocEditedDto {

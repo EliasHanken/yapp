@@ -153,6 +153,23 @@ impl Ctx {
     }
 }
 
+impl Fx {
+    /// As if Mo had made `edit` `many` times, which left `text`: in no version yet, and before
+    /// this server started.
+    async fn mo_made(&self, many: i64, edit: &Value, text: &str) {
+        let edits = "INSERT INTO workspace_doc_edits (doc_id, number, user_id, edit_id, edit) \
+                     SELECT $1, n, $2, gen_random_uuid(), $3 FROM generate_series(1, $4) n";
+        let edits = sqlx::query(edits).bind(self.doc.as_uuid());
+        let edits = edits.bind(self.mo.0.as_uuid()).bind(edit).bind(many);
+        edits.execute(&self.c.pool).await.unwrap();
+        let now = "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since) \
+                   VALUES ($1, $2, $3, 0, now())";
+        let now = sqlx::query(now).bind(self.doc.as_uuid());
+        let now = now.bind(many).bind(text);
+        now.execute(&self.c.pool).await.unwrap();
+    }
+}
+
 fn applied(text: &str, edits: &[DocEditedDto]) -> String {
     let next = |text: String, edit: &DocEditedDto| edit.edit.apply(&text).unwrap();
     edits.iter().fold(text.to_owned(), next)
@@ -699,6 +716,73 @@ async fn a_frame_too_long_to_send_says_how_far_the_edits_go(pool: PgPool) {
     let path = format!("/v1/docs/{}/edits?after=0", f.doc);
     let missed = c.get(&f.bob, &path).await.json::<DocEditsResponse>().await;
     assert_eq!(applied("", &missed.unwrap().edits), long);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_written_while_another_typed_for_an_hour_is_joined(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    let c = &f.c;
+    // A letter each 150 ms.
+    let many = 24_000;
+    let now = "a".repeat(many) + "hello";
+    f.mo_made(many as i64, &json!([{ "at": 0, "text": "a" }]), &now)
+        .await;
+    let back = c.open(&f.alice, f.doc, Some(0)).await;
+    assert_eq!((back.number, back.text), (many as u64, None));
+    assert_eq!(back.edits.len(), many);
+    assert_eq!(applied("hello", &back.edits), now);
+    // What an app does with what it wrote on the old text.
+    let own = DocEdit::replacing(5, 0, " world");
+    let own = (back.edits.iter()).fold(own, |own, earlier| own.moved_past(&earlier.edit));
+    let body = json!({ "id": DocEditId::new(), "on": many, "edit": own });
+    let r = c.send(&f.alice, f.doc, body).await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+
+    // One that saves whole pages, on the version from before all that.
+    let body = json!({ "title": "Plan", "text": "hello there", "version": 1 });
+    let r = c
+        .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    let saved: DocDto = r.json().await.unwrap();
+    assert_eq!(saved.text, "a".repeat(many) + "hello there world");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_for_every_edit_there_is_holds_nobody_up(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    let c = &f.c;
+    let many = 60_000;
+    let same = json!([{ "at": 0, "removed": 1, "text": "h" }]);
+    f.mo_made(many as i64, &same, "hello").await;
+    c.open(&f.bob, f.doc, None).await;
+    c.open(&f.alice, f.doc, None).await;
+    // A device that has the page open is never that far behind.
+    let path = |after: u64| format!("/v1/docs/{}/edits?after={after}", f.doc);
+    let read = c.get(&f.bob, &path(0)).await;
+    assert_eq!(read.status(), StatusCode::CONFLICT);
+    let edit = json!({ "id": DocEditId::new(), "on": 0, "edit": DocEdit::replacing(0, 0, "x") });
+    let wrote = c.send(&f.alice, f.doc, edit).await;
+    assert_eq!(wrote.status(), StatusCode::CONFLICT);
+    let read = c.get(&f.bob, &path(many - 900)).await;
+    let read: DocEditsResponse = read.json().await.unwrap();
+    assert_eq!(read.edits.len(), 900);
+    // Nor is it sent all of them when it opens it.
+    let back = c.open(&f.bob, f.doc, Some(0)).await;
+    assert_eq!((back.edits.len(), back.text.as_deref()), (0, Some("hello")));
+
+    // As many as somebody is sent are read while others go on typing.
+    let much = async {
+        let back = c.open(&f.bob, f.doc, Some(many - 45_000)).await;
+        (back.edits.len(), Instant::now())
+    };
+    let letter = async {
+        c.types(&f.alice, f.doc, many, 0, "x").await;
+        Instant::now()
+    };
+    let ((edits, read_at), typed_at) = tokio::join!(much, letter);
+    assert!(edits >= 45_000, "{edits}");
+    assert!(typed_at < read_at, "the letter waited until all was read");
 }
 
 #[sqlx::test(migrations = "./migrations")]
