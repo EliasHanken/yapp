@@ -38,6 +38,7 @@ actions!(
         ScreenDown,
         SelectScreenUp,
         SelectScreenDown,
+        FormatStrike,
     ]
 );
 

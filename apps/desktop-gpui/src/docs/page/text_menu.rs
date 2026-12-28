@@ -61,38 +61,25 @@ pub(super) struct TextSpot {
     marks: Vec<(Markup, bool)>,
 }
 
-/// The formats, in groups, with their words.
-const WORDS: [(Markup, Icon, &str); 5] = [
-    (Markup::Bold, Icon::Bold, "Bold"),
-    (Markup::Italic, Icon::Italic, "Italic"),
-    (Markup::Strike, Icon::Strike, "Strikethrough"),
-    (Markup::Code, Icon::Code, "Code"),
-    (Markup::Link, Icon::Link, "Link"),
+/// The formats, in the groups the menu has them in.
+const WORDS: [Markup; 5] = [
+    Markup::Bold,
+    Markup::Italic,
+    Markup::Strike,
+    Markup::Code,
+    Markup::Link,
 ];
-const LINES: [(Markup, Icon, &str); 8] = [
-    (Markup::Heading(1), Icon::HeadingOne, "Heading 1"),
-    (Markup::Heading(2), Icon::HeadingTwo, "Heading 2"),
-    (Markup::Heading(3), Icon::HeadingThree, "Heading 3"),
-    (Markup::Bullets, Icon::Bullets, "List"),
-    (Markup::Numbers, Icon::Numbers, "Numbered list"),
-    (Markup::Tasks, Icon::Tasks, "Task list"),
-    (Markup::Quote, Icon::Quote, "Quote"),
-    (Markup::CodeBlock, Icon::CodeBlock, "Code block"),
+const LINES: [Markup; 8] = [
+    Markup::Heading(1),
+    Markup::Heading(2),
+    Markup::Heading(3),
+    Markup::Bullets,
+    Markup::Numbers,
+    Markup::Tasks,
+    Markup::Quote,
+    Markup::CodeBlock,
 ];
-const PUT_IN: [(Markup, Icon, &str); 2] = [
-    (Markup::Table, Icon::Table, "Table"),
-    (Markup::Divider, Icon::Divider, "Divider"),
-];
-
-fn keys_of(what: Markup) -> Option<&'static str> {
-    match what {
-        Markup::Bold => Some(keys::BOLD.shown()),
-        Markup::Italic => Some(keys::ITALIC.shown()),
-        Markup::Code => Some(keys::CODE.shown()),
-        Markup::Link => Some(keys::LINK.shown()),
-        _ => None,
-    }
-}
+const PUT_IN: [Markup; 2] = [Markup::Table, Markup::Divider];
 
 type Item = MenuItem<TextAction>;
 
@@ -183,7 +170,7 @@ impl TextSpot {
                 .submenu(menu)
         };
         if self.read.is_none() {
-            let marks = |all: &[(Markup, Icon, &'static str)]| self.marks_of(all);
+            let marks = |all: &[Markup]| self.marks_of(all);
             let format = joined("doc-format", "Format", [marks(&WORDS), marks(&LINES)]);
             items.push(opens("Format", Icon::Format, format));
             let mut put_in = marks(&PUT_IN);
@@ -218,13 +205,14 @@ impl TextSpot {
         items
     }
 
-    fn marks_of(&self, all: &[(Markup, Icon, &'static str)]) -> Vec<Item> {
-        let items = all.iter().map(|(what, glyph, label)| {
+    fn marks_of(&self, all: &[Markup]) -> Vec<Item> {
+        let items = all.iter().map(|what| {
+            let (glyph, label) = what.look();
             let known = self.marks.iter().find(|(mark, _)| mark == what);
-            let mut item = MenuItem::new(TextAction::Mark(*what), *label)
-                .icon(*glyph)
+            let mut item = MenuItem::new(TextAction::Mark(*what), label)
+                .icon(glyph)
                 .enabled(known.is_some());
-            if let Some(keys) = keys_of(*what) {
+            if let Some(keys) = what.keys() {
                 item = item.shortcut(keys);
             }
             match known {
@@ -335,9 +323,8 @@ impl DocsPage {
         let selected = editor.as_ref().map(|editor| editor.read(cx).selection());
         let marks = selected.clone().map(|selected| {
             let all = WORDS.iter().chain(&LINES).chain(&PUT_IN);
-            let can =
-                all.filter(|(what, ..)| marks::switch(&text, selected.clone(), *what).is_some());
-            can.map(|(what, ..)| (*what, marks::is_on(&text, selected.clone(), *what)))
+            let can = all.filter(|what| marks::switch(&text, selected.clone(), **what).is_some());
+            can.map(|what| (*what, marks::is_on(&text, selected.clone(), *what)))
                 .collect()
         });
         let may_add_picture = match &self.writing {

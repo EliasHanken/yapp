@@ -743,6 +743,10 @@ const fn in_page(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, "TextInput && PageText", action)
 }
 
+pub const STRIKE: Key = in_page(&["mod-shift-x"], "Strikethrough", || {
+    Box::new(page_text::FormatStrike)
+});
+
 /// By word, and to the ends of a page: with ⌥ and ⌘ on a Mac, with Ctrl elsewhere.
 const MAC: bool = cfg!(target_os = "macos");
 const WORD_LEFT: &[&str] = if MAC { &["alt-left"] } else { &["ctrl-left"] };
@@ -834,6 +838,7 @@ const USUAL_IN_TEXT: &[Key] = &[
         Box::new(text_input::SelectDown)
     })
     .goes_on(),
+    STRIKE,
     in_page(WORD_LEFT, "A word left", || Box::new(page_text::WordLeft)).goes_on(),
     in_page(WORD_RIGHT, "A word right", || {
         Box::new(page_text::WordRight)

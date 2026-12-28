@@ -128,3 +128,92 @@ fn the_right_button_keeps_whats_selected_and_else_moves_the_caret(cx: &mut TestA
     o.right(1, 2);
     assert_eq!((o.selected().as_str(), o.caret()), ("", (1, 2)));
 }
+
+impl Opened<'_> {
+    fn bar(&mut self) -> Option<gpui::Bounds<Pixels>> {
+        self.cx.debug_bounds("doc-bar")
+    }
+
+    /// The rows of what's selected, in the window.
+    fn selected_rows(&mut self) -> std::ops::Range<Pixels> {
+        let range = self.editor.read_with(self.cx, |e, _| e.selection.range());
+        let start = self.point_of(range.start.paragraph, range.start.byte);
+        let end = self.point_of(range.end.paragraph, range.end.byte);
+        // The middle of a row is what's known: a little on both sides is in it too.
+        start.y - px(8.)..end.y + px(8.)
+    }
+}
+
+#[gpui::test]
+fn the_bar_is_at_the_selection_and_never_on_it(cx: &mut TestAppContext) {
+    let mut o = open(cx, &lines(60));
+    assert!(o.bar().is_none(), "nothing is selected");
+    o.select_from((5, 0), (5, 4));
+    let (bar, rows) = (o.bar().expect("there"), o.selected_rows());
+    assert!(bar.bottom() <= rows.start, "over it: {bar:?} {rows:?}");
+    // Scrolled until it's the first row in view, there's no room over it.
+    let hidden = o.editor.read_with(o.cx, |e, _| {
+        let seen = e.seen.as_ref().unwrap();
+        rows.start - seen.view.top()
+    });
+    let before = o.scroll.offset();
+    o.scroll.set_offset(before - point(px(0.), hidden));
+    o.settle();
+    let (bar, rows) = (o.bar().expect("there"), o.selected_rows());
+    assert!(bar.top() >= rows.end, "under it: {bar:?} {rows:?}");
+    // All that's in view is selected: there's no place that isn't on it.
+    o.press("secondary-a");
+    assert!(o.bar().is_none());
+    o.put_caret(5, 0);
+    assert!(o.bar().is_none(), "it goes with the selection");
+}
+
+#[gpui::test]
+fn a_press_in_the_bar_formats_and_keeps_the_keys_and_the_selection(cx: &mut TestAppContext) {
+    let mut o = open(cx, "\n\n\nmake it big");
+    o.select_from((3, 8), (3, 11));
+    let bold = o.cx.debug_bounds("doc-bar: Bold").expect("there");
+    o.cx.simulate_click(bold.center(), Modifiers::none());
+    o.settle();
+    assert_eq!(o.text(), "\n\n\nmake it **big**");
+    assert_eq!(o.selected(), "big");
+    let tree = crate::a11y_tree::tree(o.cx);
+    assert!(tree.has("Button", "Bold") && tree.has("Toolbar", "Format"));
+    o.press("secondary-shift-x");
+    assert!(o.text().contains("~~"), "{}", o.text());
+    o.types("small");
+    assert!(o.text().contains("small") && !o.text().contains("big"));
+    assert!(o.bar().is_none());
+}
+
+#[gpui::test]
+fn in_a_narrow_page_the_bar_has_only_whats_for_words(cx: &mut TestAppContext) {
+    let mut o = open(cx, "\n\n\nmake it big");
+    o.cx.simulate_resize(size(px(200.), px(300.)));
+    o.select_from((3, 0), (3, 4));
+    let bar = o.bar().expect("there");
+    assert!(bar.left() >= px(0.) && bar.right() <= px(200.), "{bar:?}");
+    assert!(o.cx.debug_bounds("doc-bar: Link").is_some());
+    assert!(o.cx.debug_bounds("doc-bar: Quote").is_none());
+}
+
+#[gpui::test]
+fn the_bar_waits_until_the_mouse_is_up_and_isnt_there_in_code(cx: &mut TestAppContext) {
+    let mut o = open(cx, "\n\n\nmake it big\n```\ncode\n```");
+    let at = o.point_of(3, 1);
+    let press = gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: 2,
+        ..Default::default()
+    };
+    o.cx.simulate_event(press);
+    o.settle();
+    assert_eq!(o.selected(), "make");
+    assert!(o.bar().is_none(), "the button is still down");
+    o.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    o.settle();
+    assert!(o.bar().is_some());
+    o.select_from((5, 0), (5, 4));
+    assert!(o.bar().is_none());
+}

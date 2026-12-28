@@ -17,6 +17,7 @@
 //! The keys and the events are those of [`crate::text_input`], with moves by word and page
 //! on top.
 
+mod bar;
 mod element;
 mod flags;
 mod input;
@@ -772,6 +773,7 @@ impl Render for TextEditor {
                 }
             }));
         }
+        let bar = self.render_bar(window, cx);
         let element = div()
             .id("page-text")
             .flex()
@@ -796,8 +798,11 @@ impl Render for TextEditor {
             .on_action(cx.listener(|this, _: &FormatItalic, _, cx| this.mark(Markup::Italic, cx)))
             .on_action(cx.listener(|this, _: &FormatCode, _, cx| this.mark(Markup::Code, cx)))
             .on_action(cx.listener(|this, _: &FormatLink, _, cx| this.mark(Markup::Link, cx)))
+            .on_action(cx.listener(|this, _: &FormatStrike, _, cx| this.mark(Markup::Strike, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .child(element::Text(cx.entity()));
+            .relative()
+            .child(element::Text(cx.entity()))
+            .children(bar);
         self.accessible(moves::listen(element, cx), window, cx)
     }
 }
