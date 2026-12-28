@@ -9,6 +9,11 @@
 //!   now, it comes back at the top for the owner and admins only, until one of them opens it: what
 //!   kept others from it may have been its place.
 //! - After that [`sweep`] deletes it for good.
+//! - **When it's full** ([`MAX_DOCS_IN_BIN`]) what's been there longest goes for good, of whoever
+//!   deleted the most of what's there: nobody loses the way to delete, or what they deleted,
+//!   because of one who deletes a lot.
+
+use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -40,17 +45,41 @@ pub(super) async fn put_in(
     (workspace, with): (WorkspaceId, DocId),
     docs: &[Uuid],
 ) -> Result<(), AppError> {
-    let there: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM workspace_docs WHERE workspace_id = $1 AND deleted_at IS NOT NULL",
+    let there: Vec<(Uuid, Option<Uuid>, i64)> = sqlx::query_as(
+        "SELECT deleted_with, deleted_by, count(*) FROM workspace_docs \
+         WHERE workspace_id = $1 AND deleted_with IS NOT NULL \
+         GROUP BY 1, 2 ORDER BY min(deleted_at), 1",
     )
     .bind(workspace.as_uuid())
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if usize::try_from(there).unwrap_or(usize::MAX) + docs.len() > MAX_DOCS_IN_BIN {
-        return Err(AppError::InvalidRequest(format!(
-            "there's no room for more deleted docs here: each goes for good after {DOC_BIN_DAYS} \
-             days"
-        )));
+    let there = there.into_iter().map(|(with, by, docs)| Gone {
+        with,
+        by,
+        docs: usize::try_from(docs).unwrap_or(usize::MAX),
+    });
+    let making_room =
+        making_room(there.collect(), actor.as_uuid(), docs.len()).ok_or_else(|| {
+            AppError::InvalidRequest(
+                "that's too many docs to delete at once: delete some of what's in it first".into(),
+            )
+        })?;
+    if !making_room.is_empty() {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM workspace_docs WHERE workspace_id = $1 AND deleted_with = ANY($2)",
+        )
+        .bind(workspace.as_uuid())
+        .bind(&making_room)
+        .fetch_all(&mut *tx)
+        .await?;
+        // What was deleted before the place it stood in stays, as if it came back now.
+        let going: Vec<DocId> = ids.iter().copied().map(DocId::from_uuid).collect();
+        let view = View::with_bin(&mut *tx, actor, workspace).await?;
+        for (left, closed) in view.left_by(&going) {
+            put_into(&mut *tx, left, None).await?;
+            access::hold(&mut *tx, actor, workspace, left, &closed).await?;
+        }
+        delete_for_good(&mut *tx, workspace, &ids).await?;
     }
     // By the clock, not when this began: what's inside something was never deleted after it.
     sqlx::query(
@@ -63,6 +92,36 @@ pub(super) async fn put_in(
     .execute(tx)
     .await?;
     Ok(())
+}
+
+/// What was deleted in one go.
+#[derive(Debug, Clone, Copy)]
+struct Gone {
+    /// The outermost of it.
+    with: Uuid,
+    /// Who deleted it, if their account is there.
+    by: Option<Uuid>,
+    /// How many docs that were.
+    docs: usize,
+}
+
+/// What of `there`, deleted first first, goes for good so that `coming` docs that `actor` deletes
+/// have room: of whoever then has the most there. `None` if that's `actor` with just these, so
+/// that others would lose something for it.
+fn making_room(mut there: Vec<Gone>, actor: Uuid, coming: usize) -> Option<Vec<Uuid>> {
+    let mut going = Vec::new();
+    while there.iter().map(|gone| gone.docs).sum::<usize>() + coming > MAX_DOCS_IN_BIN {
+        let mut has: HashMap<Option<Uuid>, usize> = HashMap::from([(Some(actor), coming)]);
+        for gone in &there {
+            *has.entry(gone.by).or_default() += gone.docs;
+        }
+        // Of two who have as many, `actor`.
+        let most = has.into_iter();
+        let (most, _) = most.max_by_key(|(by, docs)| (*docs, *by == Some(actor), *by))?;
+        let first = there.iter().position(|gone| gone.by == most)?;
+        going.push(there.remove(first).with);
+    }
+    Some(going)
 }
 
 /// What `viewer` may restore in `workspace`, deleted last first.
@@ -203,28 +262,37 @@ pub(crate) async fn sweep(state: &AppState) -> Result<(), AppError> {
         .bind(days)
         .fetch_all(&mut *tx)
         .await?;
-        // What the log says of a doc that everyone saw is for all who read it. The rest stays with
-        // a doc that isn't there, for the owner and admins.
-        let open = open_to_all(&mut tx, place).await?;
-        let open: Vec<Uuid> = open.iter().map(|doc| doc.as_uuid()).collect();
-        sqlx::query(
-            "UPDATE audit_log SET doc_id = NULL WHERE doc_id = ANY($1) AND doc_id = ANY($2)",
-        )
-        .bind(&ids)
-        .bind(&open)
-        .execute(&mut *tx)
-        .await?;
-        pictures::unlist_of(&mut tx, &ids).await?;
-        sqlx::query("DELETE FROM workspace_docs WHERE id = ANY($1)")
-            .bind(&ids)
-            .execute(&mut *tx)
-            .await?;
+        delete_for_good(&mut tx, place, &ids).await?;
         tx.commit().await?;
         tracing::info!(
             docs = ids.len(),
             "deleted for good what was in the bin of docs"
         );
     }
+    Ok(())
+}
+
+/// Delete `ids`, which are in the bin of `workspace`, and nothing there stands in one of them that
+/// isn't among them.
+async fn delete_for_good(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    ids: &[Uuid],
+) -> Result<(), AppError> {
+    // What the log says of a doc that everyone saw is for all who read it. The rest stays with a
+    // doc that isn't there, for the owner and admins.
+    let open = open_to_all(&mut *tx, workspace).await?;
+    let open: Vec<Uuid> = open.iter().map(|doc| doc.as_uuid()).collect();
+    sqlx::query("UPDATE audit_log SET doc_id = NULL WHERE doc_id = ANY($1) AND doc_id = ANY($2)")
+        .bind(ids)
+        .bind(&open)
+        .execute(&mut *tx)
+        .await?;
+    pictures::unlist_of(&mut *tx, ids).await?;
+    sqlx::query("DELETE FROM workspace_docs WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(tx)
+        .await?;
     Ok(())
 }
 
@@ -251,4 +319,43 @@ pub async fn post_restore(
         Ok(StatusCode::NO_CONTENT)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: usize) -> Uuid {
+        Uuid::from_u128(n as u128)
+    }
+
+    /// Deleted in this order by these people, so many at once.
+    fn there(gone: &[(usize, usize)]) -> Vec<Gone> {
+        let gone = gone.iter().enumerate();
+        gone.map(|(n, (by, docs))| Gone {
+            with: id(n),
+            by: Some(id(*by)),
+            docs: *docs,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn whoever_deleted_the_most_makes_room() {
+        let (ada, tom, mo) = (901, 902, 903);
+        let full = MAX_DOCS_IN_BIN;
+        let room = |gone: &[(usize, usize)], by, coming| making_room(there(gone), id(by), coming);
+        assert_eq!(room(&[(ada, 10)], tom, full - 10), Some(vec![]));
+        // One who floods loses their own, the first first, whoever deletes something then.
+        let flood = [(ada, 10), (tom, 5), (tom, 5), (tom, full - 20)];
+        for by in [ada, tom, mo] {
+            assert_eq!(room(&flood, by, 1), Some(vec![id(1)]));
+            assert_eq!(room(&flood, by, 6), Some(vec![id(1), id(2)]));
+        }
+        // Nobody else's goes for one who deletes more than all others have there.
+        assert_eq!(room(&[(ada, 10), (tom, 10)], mo, full - 5), None);
+        assert_eq!(room(&[(ada, 10), (mo, 10)], mo, full - 5), None);
+        assert_eq!(room(&[(ada, 5), (mo, 10)], mo, full - 5), Some(vec![id(1)]));
+        assert_eq!(room(&[], mo, full + 1), None);
+    }
 }
