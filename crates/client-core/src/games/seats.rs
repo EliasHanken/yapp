@@ -141,6 +141,8 @@ pub(crate) struct Seats {
     state: Mutex<State>,
     wake: Notify,
     seated: watch::Sender<Option<Seated>>,
+    /// The game this device got up from only because nobody is at this computer.
+    left_alone: watch::Sender<Option<GameId>>,
 }
 
 #[derive(Default)]
@@ -159,6 +161,10 @@ struct State {
     /// The game that closes to begin anew, while that's what you wished for last.
     anew: Option<GameId>,
     seat: Seat,
+    /// Nobody has touched this computer for a while, or somebody has and the seat is being asked
+    /// for: not any more once that failed.
+    left_alone: bool,
+    idle: bool,
     /// When this device last took a seat: what the frames say of an earlier one of yours is old.
     taken: Option<OffsetDateTime>,
     /// The last seat of yours the server ended: its answer to taking it may come later.
@@ -198,6 +204,13 @@ impl State {
     fn seated(&self) -> Option<Seated> {
         let (place, seated) = self.table?;
         (self.shown == Some(place) && self.seat != Seat::None).then_some(seated)
+    }
+
+    /// The game whose seat is given up, or was, as nobody is at this computer: it's taken again
+    /// by itself. Without the gateway nobody can say that this is why there's no table.
+    fn left_alone(&self) -> Option<GameId> {
+        let shown = self.shown.filter(|_| self.left_alone && self.connected);
+        shown.map(|place| place.game)
     }
 
     /// Where you want to be seen playing from now on.
@@ -328,6 +341,8 @@ impl State {
                 self.overtaken += u32::from(overtaken(&e));
                 self.no_answer();
                 self.seat = Seat::Unclear;
+                // Somebody's back, and that alone doesn't bring the seat back.
+                self.left_alone &= self.idle;
                 // Another device of yours that sat down meanwhile keeps its seat.
                 let newer = self.all.get(&me).filter(|_| heard_meanwhile).cloned();
                 if let Some(seat) = newer {
@@ -451,7 +466,14 @@ impl Seats {
     /// Something [`ask`] looks at changed.
     pub(crate) fn look_again(&self) {
         {
-            let state = self.lock();
+            let mut state = self.lock();
+            if matches!(state.seat, Seat::Here(_)) || state.shown.is_none() {
+                state.left_alone &= state.idle;
+            }
+            self.left_alone.send_if_modified(|left| {
+                let now = state.left_alone();
+                std::mem::replace(left, now) != now
+            });
             let now = state.seated();
             self.seated.send_if_modified(|seated| {
                 let before = std::mem::replace(seated, now);
@@ -464,6 +486,26 @@ impl Seats {
     /// Which table this device sits at, from now on.
     pub(super) fn seated(&self) -> watch::Receiver<Option<Seated>> {
         self.seated.subscribe()
+    }
+
+    /// The game this device got up from only because nobody is at this computer.
+    pub(super) fn left_alone(&self) -> watch::Receiver<Option<GameId>> {
+        self.left_alone.subscribe()
+    }
+
+    /// Whether this device has a seat at `game`, as the server's last answer says.
+    pub(super) fn sits_at(&self, game: GameId) -> bool {
+        matches!(self.lock().seat, Seat::Here(place) if place.game == game)
+    }
+
+    /// Whether somebody is at this computer changed. Whoever is away isn't seen playing.
+    pub(crate) fn idle_is(&self, idle: bool) {
+        {
+            let mut state = self.lock();
+            state.idle = idle;
+            state.left_alone |= idle;
+        }
+        self.look_again();
     }
 
     /// The server said whether it has it, on connecting.
@@ -483,6 +525,7 @@ impl Seats {
         state.connected = false;
         let anyone = !state.all.is_empty();
         state.all.clear();
+        self.left_alone.send_replace(None);
         anyone
     }
 
@@ -708,6 +751,12 @@ impl ClientHandle {
         self.shared.game_seats.lock().shown
     }
 
+    /// Whether a game is open here that's shown in a channel: its seat is given up while nobody
+    /// is at this computer, and taken again once somebody is.
+    pub fn seat_goes_while_away(&self) -> bool {
+        shown_now(&self.shared) == GameNow::Open
+    }
+
     /// Play `place`'s game as [`Self::play_game`] does, and have those who read its channel see
     /// it once it's open. One game is shown at a time: another one stays open, only yours. If
     /// the server refuses, [`ClientEvent::GameNotShown`] says why. As with [`Self::play_game`],
@@ -732,11 +781,14 @@ impl ClientHandle {
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
         let place = seen_in.map(|channel| GamePlace { game, channel });
+        let afresh = place.filter(|place| self.starts_afresh_at(*place));
+        let opens = afresh.is_some() || !self.game_now(game).is_on();
         let ready = match place {
+            // Before anything closes to begin anew.
+            _ if opens && window.may_open.web_views().is_none() => Err(ClientError::GamesOff),
             Some(_) => self.ready_to_show(game),
             None => Ok(()),
         };
-        let afresh = place.filter(|place| self.starts_afresh_at(*place));
         let mut wish = 0;
         match place {
             Some(_) if ready.is_ok() => {
@@ -746,8 +798,8 @@ impl ClientHandle {
                 }
                 changed(&self.shared);
             }
-            Some(_) => {}
-            None => self.hide_game(game),
+            None if ready.is_ok() => self.hide_game(game),
+            _ => {}
         }
         let client = self.clone();
         async move {
