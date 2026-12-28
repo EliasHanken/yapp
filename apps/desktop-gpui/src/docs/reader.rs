@@ -12,6 +12,7 @@ use gpui::{
 };
 use yapp_client_core::format::{Rendered, Segment, Style, rendered};
 
+use super::in_place::Places;
 use super::markdown::{self, Kind, Mark};
 use super::table::Side;
 use crate::message_body::code_box;
@@ -28,6 +29,8 @@ pub(crate) const COLUMN: f32 = 680.0;
 const MARK_WIDTH: f32 = 22.0;
 /// How wide a table's column gets before its words go on below.
 const CELL_WIDTH: f32 = 280.0;
+/// How many blocks someone may put in at once, for those after them to be known again.
+const MOST_AHEAD: usize = 40;
 /// How far an arrow key moves a table that's wider than the page.
 const TABLE_STEP: f32 = 80.0;
 
@@ -49,6 +52,7 @@ pub(crate) enum Heard {
 
 pub(crate) type OnHeard = Rc<dyn Fn(Heard, &mut Window, &mut App)>;
 
+#[derive(Clone)]
 struct Shown {
     kind: Kind,
     language: Option<String>,
@@ -60,6 +64,7 @@ struct Shown {
     scroll: ScrollHandle,
 }
 
+#[derive(Clone, PartialEq)]
 struct Words {
     text: SharedString,
     segments: Vec<Segment>,
@@ -71,6 +76,15 @@ impl From<Rendered> for Words {
             text: rendered.text.into(),
             segments: rendered.segments,
         }
+    }
+}
+
+impl Shown {
+    fn says_the_same(&self, other: &Shown) -> bool {
+        self.kind == other.kind
+            && self.language == other.language
+            && self.columns == other.columns
+            && self.texts == other.texts
     }
 }
 
@@ -92,6 +106,7 @@ impl Selected {
 pub(crate) struct Reader {
     blocks: Vec<Shown>,
     selected: Option<Selected>,
+    places: Places,
 }
 
 impl Reader {
@@ -116,7 +131,35 @@ impl Reader {
         Reader {
             blocks: blocks.collect(),
             selected: None,
+            places: Places::default(),
         }
+    }
+
+    /// It's in a page that scrolls with `scroll`, where what's read stays in its place when
+    /// the text changes ([`Self::rewrite`]).
+    pub(crate) fn scrolls_with(self, scroll: ScrollHandle) -> Reader {
+        self.places.scrolls_with(scroll);
+        self
+    }
+
+    /// The text is `markdown` now. What's selected stays, unless its block changed, and so
+    /// does how far a table is moved.
+    pub(crate) fn rewrite(&mut self, markdown: &str) {
+        let mut new = Reader::new(markdown).blocks;
+        let stays = where_they_are(&self.blocks, &new);
+        let now = |ix: usize| stays.get(ix).copied().flatten();
+        self.places.change(now);
+        for (ix, block) in self.blocks.drain(..).enumerate() {
+            if let Some(ix) = now(ix) {
+                new[ix] = block;
+            }
+        }
+        self.blocks = new;
+        self.selected = self.selected.take().and_then(|s| {
+            let block = now(s.at.block)?;
+            let at = Place { block, ..s.at };
+            Some(Selected { at, ..s })
+        });
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -159,6 +202,7 @@ impl Reader {
 
     pub(crate) fn render(&self, t: &Theme, on: &OnHeard) -> Div {
         let blocks = self.blocks.iter().enumerate();
+        let blocks = blocks.map(|(ix, block)| self.render_block(ix, block, t, on));
         div()
             .w_full()
             .max_w(px(COLUMN))
@@ -166,7 +210,7 @@ impl Reader {
             .flex_col()
             // A little more air than a message has: this is read, not skimmed.
             .line_height(gpui::relative(1.6))
-            .children(blocks.map(|(ix, block)| self.render_block(ix, block, t, on)))
+            .child(self.places.hold(blocks.collect()))
     }
 
     /// Whether the item at `ix` comes after one of another list: points after numbers, say.
@@ -324,7 +368,12 @@ impl Reader {
         };
         let text = self.render_words(Place { block: ix, cell: 0 }, own, ink, t, on);
         let named = |role: Role, name: SharedString| {
-            div().id(("doc-block", ix)).role(role).aria_label(name)
+            let selector = name.clone();
+            div()
+                .id(("doc-block", ix))
+                .debug_selector(move || format!("doc-block: {selector}"))
+                .role(role)
+                .aria_label(name)
         };
         let words = own.text.clone();
         match block.kind {
@@ -405,6 +454,26 @@ impl Reader {
     }
 }
 
+/// Where each of `old` is among `new`, in the same order; `None` for one that isn't.
+fn where_they_are(old: &[Shown], new: &[Shown]) -> Vec<Option<usize>> {
+    let same = |(a, b): &(&Shown, &Shown)| a.says_the_same(b);
+    let before = old.iter().zip(new).take_while(same).count();
+    let room = old.len().min(new.len()) - before;
+    let back = old.iter().rev().zip(new.iter().rev());
+    let after = back.take(room).take_while(same).count();
+    let mut from = before;
+    let between = old[before..old.len() - after].iter().map(|block| {
+        let rest = new[from..new.len() - after].iter();
+        let ahead = rest.take(MOST_AHEAD).position(|b| b.says_the_same(block))?;
+        from += ahead + 1;
+        Some(from - 1)
+    });
+    let mut all: Vec<Option<usize>> = (0..before).map(Some).collect();
+    all.extend(between);
+    all.extend((new.len() - after..new.len()).map(Some));
+    all
+}
+
 /// Whether it's wider than the page: known once it's been laid out.
 fn is_wide(scroll: &ScrollHandle) -> bool {
     scroll.max_offset().x > px(1.0)
@@ -461,6 +530,20 @@ mod tests {
         assert_eq!(reader.selection(), None, "not from one to another");
         reader.select(Place { block: 0, cell: 2 }, SelectEvent::Extend(3));
         assert_eq!(reader.selection(), Some("Zul"));
+    }
+
+    #[test]
+    fn whats_selected_stays_while_others_write_around_it() {
+        let mut reader = Reader::new("# One\n\ntwo\n\nthree");
+        reader.select(text(1), SelectEvent::Select(0..3));
+        reader.rewrite("new\n\n# One\n\ntwo\n\nthree\n\nfour");
+        assert_eq!(reader.selection(), Some("two"), "new on both ends");
+        reader.rewrite("new\n\nand more\n\n# One\n\ntwo\n\nthree!");
+        assert_eq!(reader.selection(), Some("two"));
+        reader.rewrite("new\n\nand more\n\n# One\n\ntoo\n\nthree!");
+        assert_eq!(reader.selection(), None);
+        reader.rewrite("");
+        assert!(reader.is_empty());
     }
 
     #[test]

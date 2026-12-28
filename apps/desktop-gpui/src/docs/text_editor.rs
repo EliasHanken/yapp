@@ -8,6 +8,8 @@
 //! - What's written comes out as [`Edited`], and [`TextEditor::apply_theirs`] puts in what
 //!   someone else wrote: the selection stays on its words, and undo takes back only what was
 //!   written here.
+//! - Whoever keeps the text can be asked before anything is written ([`TextEditor::kept_by`]):
+//!   what isn't taken never was in it.
 //! - [`TextEditor::set_others`] has the cursors and selections of others. They move with
 //!   every edit until they're told anew.
 //!
@@ -23,6 +25,7 @@ mod tests;
 mod text;
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
@@ -30,7 +33,7 @@ use gpui::{
     ScrollHandle, SharedString, Styled as _, Task, Window, div, px,
 };
 use yapp_client_core::format::{self, Format};
-use yapp_domain::{DocEdit, Stays};
+use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
 pub(crate) use self::moves::*;
 use self::shape::{Look, Seen};
@@ -52,9 +55,15 @@ pub(crate) const PAGE_TEXT: &str = "PageText";
 /// Something was written here (typed, pasted, undone, …), as others need it to follow. It
 /// was made on the text before it, and comes once for each change, in order.
 pub(crate) struct Edited(
-    #[allow(dead_code)] // Slice 13 sends it.
+    #[allow(dead_code)] // Whoever keeps the text has it before ([`TextEditor::kept_by`]).
     pub  DocEdit,
 );
+
+/// Whoever keeps the text didn't take what was written here: nothing changed.
+pub(crate) struct NotTaken;
+
+/// Hears of each edit right before it's made here, and says whether it takes it.
+pub(crate) type Keeper = Rc<dyn Fn(&DocEdit) -> bool>;
 
 /// Someone else's cursor, or what they have selected, in characters from the start.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +116,10 @@ pub(crate) struct TextEditor {
     /// What an input method is composing.
     marked: Option<Range<Place>>,
     history: History,
+    keeper: Option<Keeper>,
+    /// A character that joins two others and came without the second: it's hidden until that's
+    /// there, so it goes in with it.
+    joiner: Option<String>,
     others: Vec<Other>,
     /// The page it's in.
     scroll: ScrollHandle,
@@ -123,6 +136,7 @@ pub(crate) struct TextEditor {
 }
 
 impl EventEmitter<Edited> for TextEditor {}
+impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
 impl EventEmitter<Cancel> for TextEditor {}
@@ -162,6 +176,8 @@ impl TextEditor {
             along: None,
             marked: None,
             history: History::default(),
+            keeper: None,
+            joiner: None,
             others: Vec::new(),
             scroll,
             reveal: false,
@@ -178,6 +194,27 @@ impl TextEditor {
     pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    /// Ask `keeper` before each change that's made here. What it doesn't take isn't made
+    /// ([`NotTaken`]), so the text here and there never part.
+    pub(crate) fn kept_by(&mut self, keeper: Keeper) {
+        self.keeper = Some(keeper);
+    }
+
+    fn is_taken(&self, edit: &DocEdit) -> bool {
+        edit.is_empty() || self.keeper.as_ref().is_none_or(|takes| takes(edit))
+    }
+
+    /// The caret at the start, where the page opens.
+    pub(crate) fn from_the_start(mut self) -> Self {
+        self.selection = Selection::default();
+        self
+    }
+
+    /// The caret at the end, and in view.
+    pub(crate) fn go_to_the_end(&mut self, cx: &mut Context<Self>) {
+        self.select(self.text.end(), false, cx);
     }
 
     /// The whole text. It's put together each time: not for every frame.
@@ -209,9 +246,8 @@ impl TextEditor {
     /// ([`DocEdit::past_each_other`] gets it there). What's read stays where it is, the
     /// selection stays on its words, and it's not among what undo takes back. Whether it went
     /// in: one for a longer text doesn't.
-    #[allow(dead_code)] // Slice 13 has theirs.
     pub(crate) fn apply_theirs(&mut self, edit: &DocEdit, cx: &mut Context<Self>) -> bool {
-        if edit.parts().last().is_some_and(|p| p.end() > self.chars()) {
+        if !self.has_room_for(edit) {
             return false;
         }
         if edit.is_empty() {
@@ -296,6 +332,11 @@ impl TextEditor {
         (self.ends_row, self.along) = (false, None);
     }
 
+    /// `edit` is within the text.
+    fn has_room_for(&self, edit: &DocEdit) -> bool {
+        edit.parts().last().is_none_or(|p| p.end() <= self.chars())
+    }
+
     /// Make `edit`, which is within the text, and give the one that takes it back. What's
     /// kept beside the text by its characters moves along.
     fn make(&mut self, edit: &DocEdit) -> DocEdit {
@@ -319,7 +360,8 @@ impl TextEditor {
     }
 
     /// Everything that's written here goes through this: `added` in place of `range`, with
-    /// `selected` after it (in bytes from the start), or else the caret behind it.
+    /// `selected` after it (in bytes from the start), or else the caret behind it. Says whether
+    /// it was taken: if not, nothing changed.
     fn write(
         &mut self,
         range: Range<Place>,
@@ -327,10 +369,19 @@ impl TextEditor {
         selected: Option<Range<usize>>,
         how: How,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let shown = self.without_hidden(&range, added);
+        let (range, added, selected) = match &shown {
+            Some((range, added, caret)) => (range.clone(), added.as_str(), Some(*caret..*caret)),
+            None => (range, added, selected),
+        };
         let removed = self.text.slice(range.clone());
         let at = self.text.count(Count::Chars, range.start);
         let edit = DocEdit::replacing(at, removed.chars().count(), added);
+        if !self.is_taken(&edit) {
+            cx.emit(NotTaken);
+            return false;
+        }
         let before = self.selected();
         self.make(&edit);
         let place = |at| self.text.place(Count::Bytes, at);
@@ -349,11 +400,45 @@ impl TextEditor {
         };
         self.history.record(&change, before, self.selected(), how);
         self.wrote(edit, cx);
+        true
+    }
+
+    /// If `added` in place of `range` leaves characters that nobody sees, what to write instead:
+    /// in place of which range, and where the caret is then, in bytes from the start. A server
+    /// doesn't take them. That's a joiner whose other half was deleted, or came with a paste, and
+    /// a tab, which is four spaces.
+    fn without_hidden(
+        &self,
+        range: &Range<Place>,
+        added: &str,
+    ) -> Option<(Range<Place>, String, usize)> {
+        let clean = |text: &str| {
+            let lines = text.split('\n').map(|line| line.replace('\t', "    "));
+            let lines: Vec<String> = lines.map(|l| without_hidden_characters(&l)).collect();
+            lines.join("\n")
+        };
+        let first = range.start.paragraph;
+        let before = self.text.line(first).get(..range.start.byte)?;
+        let after = self.text.line(range.end.paragraph).get(range.end.byte..)?;
+        let new = format!("{before}{added}{after}");
+        let shown = clean(&new);
+        if shown == new {
+            return None;
+        }
+        let caret = clean(&new[..before.len() + added.len()]).len();
+        let caret = shown.floor_char_boundary(caret.min(shown.len()));
+        let old = format!("{before}{}{after}", self.text.slice(range.clone()));
+        let (gone, added) = difference(&old, &shown);
+        let start = self.text.count(Count::Bytes, Place::new(first, 0));
+        let place = |at| self.text.place(Count::Bytes, start + at);
+        let range = place(gone.start)..place(gone.end);
+        Some((range, added.to_owned(), start + caret))
     }
 
     /// `edit` was made here: tell it, and show where.
     fn wrote(&mut self, edit: DocEdit, cx: &mut Context<Self>) {
         (self.ends_row, self.along, self.reveal) = (false, None, true);
+        self.joiner = None;
         self.stop_dragging();
         if !edit.is_empty() {
             cx.emit(Edited(edit));
@@ -377,26 +462,42 @@ impl TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.write(range, text, None, how, cx);
-        self.marked = None;
+        let taken = self.write(range, text, None, how, cx);
+        if let Some(marked) = self.marked.take().filter(|_| !taken) {
+            // What it showed last stays, as if it had ended with that.
+            let left = self.text.slice(marked);
+            self.history.compose_ends(&left);
+        }
         window.notify_text_input_changed(&self.focus_handle);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        self.go_through(History::undo, window, cx);
+        let next = self.history.next_undo().cloned();
+        self.go_through(History::undo, next, window, cx);
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        self.go_through(History::redo, window, cx);
+        let next = self.history.next_redo().cloned();
+        self.go_through(History::redo, next, window, cx);
     }
 
-    fn go_through(&mut self, step: Through, window: &mut Window, cx: &mut Context<Self>) {
+    /// Take `step`, which makes `next`.
+    fn go_through(
+        &mut self,
+        step: Through,
+        next: Option<DocEdit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = next.filter(|edit| self.has_room_for(edit));
+        if next.is_some_and(|edit| !self.is_taken(&edit)) {
+            return cx.emit(NotTaken);
+        }
         let mut history = std::mem::take(&mut self.history);
         let mut made = None;
         let selected = step(&mut history, &mut |edit| {
             made = Some(edit.clone());
-            let fits = edit.parts().last().is_none_or(|p| p.end() <= self.chars());
-            fits.then(|| self.make(edit))
+            self.has_room_for(edit).then(|| self.make(edit))
         });
         self.history = history;
         if let (Some(selected), Some(edit)) = (selected, made) {

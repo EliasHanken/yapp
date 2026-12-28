@@ -1,0 +1,241 @@
+//! The page people type in together, through the whole app: the server's answers are pretended
+//! (`pretend_doc_opened`), so what's written here stays unsent.
+
+use gpui::TestAppContext;
+use yapp_client_core::ClientHandle;
+use yapp_domain::{DocEdit, DocEditId, DocId};
+use yapp_protocol::docs::DocSummaryDto;
+use yapp_protocol::docs_live::{DocEdited, DocEditedDto, DocPeople, OpenDocResponse};
+use yapp_protocol::gateway::ServerFrame;
+
+use super::{Fx, RULES, gamers};
+
+/// The server had `about` with `text` in it when it was opened.
+fn answer(about: &DocSummaryDto, may_change: bool, number: u64, text: &str) -> OpenDocResponse {
+    OpenDocResponse {
+        doc: DocSummaryDto {
+            may_change: Some(may_change),
+            ..about.clone()
+        },
+        number,
+        text: Some(text.to_owned()),
+        edits: Vec::new(),
+        device: 1,
+        people: DocPeople {
+            people: Vec::new(),
+            beat_ms: 150,
+        },
+        cursors: Vec::new(),
+    }
+}
+
+impl Fx<'_> {
+    fn client(&mut self) -> ClientHandle {
+        self.shell(|s, _, _| s.client.clone())
+    }
+
+    fn rules(&self) -> DocSummaryDto {
+        self.kept.lock().unwrap().docs[0][0].summary.clone()
+    }
+
+    /// The server has typing together, and says that House rules is `text`.
+    fn opened(&mut self, may_change: bool, number: u64, text: &str) {
+        let answer = answer(&self.rules(), may_change, number, text);
+        let id = answer.doc.id;
+        self.client().pretend_doc_opened(id, answer);
+        self.o.cx.run_until_parked();
+    }
+
+    fn said(&mut self, frame: ServerFrame) {
+        let client = self.client();
+        self.o.rt.block_on(client.pretend_server_says(frame));
+        self.o.cx.run_until_parked();
+    }
+
+    /// Someone else's edit, the `number`th.
+    fn elsewhere(&mut self, number: u64, edit: DocEdit) {
+        let doc_id = self.rules().id;
+        self.said(ServerFrame::DocEdited(DocEdited {
+            doc_id,
+            number,
+            edits: vec![DocEditedDto {
+                number,
+                id: DocEditId::new(),
+                user_id: None,
+                edit,
+            }],
+        }));
+    }
+
+    /// The page's text as it would be sent.
+    fn page(&mut self) -> String {
+        let (client, id) = (self.client(), self.rules().id);
+        let _in = self.o.rt.enter();
+        client.open_doc(id).text()
+    }
+
+    /// What's in the editor.
+    fn written(&mut self) -> Option<String> {
+        let tree = crate::a11y_tree::tree(self.o.cx);
+        let field = tree.nodes.iter().find(|n| n.role == "MultilineTextInput")?;
+        field.value.clone()
+    }
+}
+
+/// House rules, open for typing together.
+fn at_rules_live(cx: &mut TestAppContext, may_change: bool) -> Fx<'_> {
+    let mut f = gamers(cx, may_change);
+    // Any doc: from then on the server has it.
+    let mut other = answer(&f.rules(), true, 0, "");
+    other.doc.id = DocId::new();
+    f.client().pretend_doc_opened(other.doc.id, other);
+    f.at_docs();
+    f.click("doc-House rules");
+    f.opened(may_change, 0, RULES);
+    f
+}
+
+#[gpui::test]
+fn you_type_straight_into_a_page_without_edit_or_save(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    assert!(
+        !f.has("Button", "Edit") && !f.has("Button", "Save"),
+        "{:#?}",
+        f.named()
+    );
+    assert!(f.has("Label", "Saved"), "{:#?}", f.named());
+    f.types("First. ");
+    let now = format!("First. {RULES}");
+    assert_eq!(f.written().as_deref(), Some(now.as_str()));
+    assert_eq!(f.page(), now);
+    assert!(f.has("Label", "Saving…"), "{:#?}", f.named());
+    assert_eq!(f.texts(), [RULES], "it isn't saved as a whole");
+}
+
+#[gpui::test]
+fn someone_who_may_only_read_sees_the_page_change(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    f.sees("Heading", "Be kind");
+    assert_eq!(f.written(), None);
+    f.types("x");
+    f.elsewhere(1, DocEdit::replacing(2, 7, "Be nice"));
+    assert!(f.has("Heading", "Be nice"), "{:#?}", f.named());
+    assert!(!f.has("Label", "Saved") && !f.has("Button", "Preview"));
+    assert_eq!(f.page(), RULES.replace("Be kind", "Be nice"));
+}
+
+#[gpui::test]
+fn what_others_write_leaves_your_caret_and_your_undo(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("Mine");
+    f.elsewhere(1, DocEdit::replacing(2, 0, "👩‍💻 "));
+    f.types(".");
+    assert_eq!(f.page(), RULES.replace("# Be", "Mine.# 👩‍💻 Be"));
+    f.keys("secondary-z");
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES.replace("# Be", "# 👩‍💻 Be"));
+    assert_eq!(f.written(), Some(f.page()));
+}
+
+#[gpui::test]
+fn how_it_reads_is_one_press_away_and_goes_on_changing(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.click("docs-preview");
+    assert!(f.has("Heading", "Be kind") && f.has("Button", "Write"));
+    f.elsewhere(1, DocEdit::replacing(2, 0, "Please "));
+    assert!(f.has("Heading", "Please Be kind"));
+    f.click("docs-preview");
+    f.types("x");
+    assert!(f.page().starts_with("x# Please"));
+}
+
+#[gpui::test]
+fn a_page_thats_gone_says_so(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let doc_id = f.rules().id;
+    // Over means: ask again. Meanwhile what was there stays.
+    f.said(ServerFrame::DocOver { doc_id });
+    assert_eq!(f.written().as_deref(), Some(RULES));
+    f.opened(false, 1, "# Closed");
+    assert!(f.has("Heading", "Closed"), "{:#?}", f.named());
+    assert_eq!(f.written(), None, "only to read now");
+    f.opened(true, 1, "# Closed");
+    f.types("x");
+    assert_eq!(
+        f.written().as_deref(),
+        Some("x# Closed"),
+        "and the keys are in it again"
+    );
+}
+
+#[gpui::test]
+fn going_elsewhere_closes_the_page_and_coming_back_opens_it(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("Kept ");
+    f.click("row-plans");
+    f.click("open-docs");
+    assert_eq!(
+        f.written(),
+        Some(format!("Kept {RULES}")),
+        "{:#?}",
+        f.named()
+    );
+    f.keys("escape");
+    f.sees("TreeItem", "House rules. Ada, just now");
+    f.click("doc-House rules");
+    assert_eq!(f.written(), Some(format!("Kept {RULES}")));
+}
+
+#[gpui::test]
+fn its_history_is_a_step_away_and_the_page_goes_on(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("New ");
+    f.click("docs-history");
+    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Theirs "));
+    f.keys("escape");
+    assert_eq!(f.written(), Some(format!("New Theirs {RULES}")));
+    f.types("er ");
+    assert_eq!(f.page(), format!("New er Theirs {RULES}"));
+}
+
+#[gpui::test]
+fn a_page_thats_open_goes_on_when_the_server_gets_typing_together(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    assert!(f.has("Button", "Edit"), "an older server");
+    let mut other = answer(&f.rules(), true, 0, "");
+    other.doc.id = DocId::new();
+    f.client().pretend_doc_opened(other.doc.id, other);
+    f.shell(|s, _, cx| s.docs_changed(cx));
+    f.opened(true, 0, RULES);
+    assert!(!f.has("Button", "Edit"), "{:#?}", f.named());
+    assert_eq!(f.written().as_deref(), Some(RULES));
+}
+
+#[gpui::test]
+fn what_a_reader_reads_stays_in_place_while_others_write_over_it(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    let long: Vec<String> = (0..80).map(|n| format!("Paragraph {n}")).collect();
+    f.opened(false, 1, &long.join("\n\n"));
+    let scroll = f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).scroll_for_tests(cx));
+    scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-900.)));
+    let settle = |f: &mut Fx<'_>| {
+        for _ in 0..3 {
+            f.o.cx.update(|window, _| window.refresh());
+            f.o.cx.run_until_parked();
+        }
+    };
+    settle(&mut f);
+    let top = |f: &mut Fx<'_>| {
+        let at = f.o.cx.debug_bounds("doc-block: Paragraph 50");
+        at.expect("drawn").top()
+    };
+    let was = top(&mut f);
+    f.elsewhere(2, DocEdit::replacing(0, 0, "New\n\nand more of it\n\n"));
+    settle(&mut f);
+    assert_eq!(top(&mut f), was);
+    f.elsewhere(3, DocEdit::replacing(0, 5, ""));
+    settle(&mut f);
+    assert_eq!(top(&mut f), was);
+}

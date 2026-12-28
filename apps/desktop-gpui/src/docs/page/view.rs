@@ -3,18 +3,20 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, NavigationDirection, ParentElement as _, Render, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
+use super::super::naming::Naming;
 use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::who_and_when;
 use super::{
     BackInDocs, CloseBranch, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside, LIST_CONTEXT,
-    LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc,
+    LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc, Together,
 };
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -29,11 +31,14 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ShowMenu;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::tooltip::Tooltip;
 use crate::ui::way_back::{self, GoBack, back_to};
 
 const KEYS: &str = "Up and Down move through the list. Enter opens.";
 const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
                          it. Enter opens.";
+
+const ONLY_SOME: &str = "Only some see it";
 
 /// A window this wide shows a doc's name in the header and its buttons in words. In a
 /// narrower one the buttons are icons, and the name is only over the text, right below.
@@ -74,7 +79,11 @@ impl DocsPage {
     ) -> AnyElement {
         let t = self.theme;
         let may_write = self.may_change(&inside.about);
-        let read = inside.text.loaded().is_some();
+        let live = inside.live();
+        let read = match live {
+            Some(live) => live.read(cx).about().is_some(),
+            None => inside.text.loaded().is_some(),
+        };
         let title = inside.about.title.clone();
         let narrow = window.viewport_size().width < px(WORDS_FROM);
         let (to, name): (&'static str, String) = match &inside.part {
@@ -109,7 +118,18 @@ impl DocsPage {
         };
         match &inside.part {
             Part::Newest => header
+                .children(live.and_then(|live| self.render_status(live, narrow, cx)))
                 .when(read, |d| d.child(copy()))
+                .children(live.filter(|_| may_write && read).map(|live| {
+                    let (glyph, words) = match live.read(cx).reads() {
+                        true => (Icon::Edit, "Write"),
+                        false => (Icon::Show, "Preview"),
+                    };
+                    let live = live.clone();
+                    button("docs-preview", glyph, words)
+                        .debug_selector(|| "docs-preview".to_owned())
+                        .on_click(move |_, _, cx| live.update(cx, |l, cx| l.toggle_preview(cx)))
+                }))
                 .child(
                     button("docs-history", Icon::Pending, "History")
                         .debug_selector(|| "docs-history".to_owned())
@@ -126,7 +146,19 @@ impl DocsPage {
                             })),
                     )
                 })
-                .when(may_write && read, |d| {
+                .when(may_write && read && live.is_some(), |d| {
+                    let about = inside.about.clone();
+                    d.child(
+                        IconButton::new("docs-rename", Icon::Edit, "Rename the page")
+                            .build(&t)
+                            .debug_selector(|| "docs-rename".to_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let page = Box::new(about.clone());
+                                cx.emit(DocsAsk::Name(Naming::Rename(page)))
+                            })),
+                    )
+                })
+                .when(may_write && read && live.is_none(), |d| {
                     d.child(
                         button("docs-edit", Icon::Edit, "Edit")
                             .debug_selector(|| "docs-edit".to_owned())
@@ -335,7 +367,7 @@ impl DocsPage {
         let about = &text.doc.summary;
         let saved = who_and_when(about, OffsetDateTime::now_utc(), &self.tz);
         let under = match about.closed {
-            true => format!("Saved by {saved} · Only some see it"),
+            true => format!("Saved by {saved} · {ONLY_SOME}"),
             false => format!("Saved by {saved}"),
         };
         let words = match text.reader.is_empty() {
@@ -345,13 +377,12 @@ impl DocsPage {
                 .into_any_element(),
             false => text.reader.render(&t, &on).into_any_element(),
         };
-        let title = SharedString::from(about.title.clone());
         let region = div()
             .id("doc-reading")
             .debug_selector(|| "doc-reading".to_owned());
         scrolls(region, &self.text_scroll)
             .role(Role::Document)
-            .aria_label(title.clone())
+            .aria_label(SharedString::from(about.title.clone()))
             .key_context(scroll_keys::KEY_CONTEXT)
             .track_focus(&self.reading)
             .flex_1()
@@ -359,31 +390,111 @@ impl DocsPage {
             .overflow_y_scroll()
             .track_scroll(&self.text_scroll)
             .p(Theme::space(6))
+            .child(self.column(about, Some(under), words, cx))
+            .into_any_element()
+    }
+
+    /// The page people type in: to write, or to read as it changes.
+    fn render_live(
+        &self,
+        inside: &Inside,
+        live: &Entity<Together>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let about = &inside.about;
+        let (reads, scroll, keys) = {
+            let live = live.read(cx);
+            (
+                live.reads(),
+                live.scroll().clone(),
+                live.reading_keys().clone(),
+            )
+        };
+        let under = about.closed.then(|| ONLY_SOME.to_owned());
+        let region = div()
+            .on_children_prepainted(follow(&scroll))
+            .id("doc-live")
+            .debug_selector(|| "doc-live".to_owned());
+        let region = match reads {
+            true => scrolls(region, &scroll)
+                .role(Role::Document)
+                .aria_label(SharedString::from(about.title.clone()))
+                .key_context(scroll_keys::KEY_CONTEXT)
+                .track_focus(&keys),
+            false => region,
+        };
+        region
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .p(Theme::space(6))
+            .child(self.column(about, under, live.clone().into_any_element(), cx))
+            .into_any_element()
+    }
+
+    /// How it goes with what's written, in the header.
+    fn render_status(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
+        let (t, c) = (self.theme, self.theme.colors);
+        let (short, more) = live.read(cx).status()?;
+        let says: SharedString = match more {
+            Some(more) => format!("{short} {more}").into(),
+            None => short.into(),
+        };
+        // Said out loud only when it isn't as it should be: not at each pause in writing.
+        let (id, role) = match more {
+            Some(_) => ("doc-not-connected", Role::Status),
+            None => ("doc-status", Role::Label),
+        };
+        let shown = match (narrow, more) {
+            (true, Some(_)) => icon(Icon::Offline, 14.0, c.warning).into_any_element(),
+            _ => says.clone().into_any_element(),
+        };
+        let status = div()
+            .id(id)
+            .debug_selector(|| "doc-status".to_owned())
+            .role(role)
+            .aria_label(says.clone())
+            .flex_none()
+            .px(Theme::space(1))
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .when(narrow, |d| d.tooltip(Tooltip::builder(says, t)))
+            .child(shown);
+        Some(status.into_any_element())
+    }
+
+    /// A page's name over its `words`, with where it stands and what's to know about it.
+    fn column(
+        &self,
+        about: &DocSummaryDto,
+        under: Option<String>,
+        words: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (self.theme, self.theme.colors);
+        div()
+            .w_full()
+            .max_w(px(COLUMN))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .child(self.render_way(about, cx))
             .child(
                 div()
-                    .w_full()
-                    .max_w(px(COLUMN))
-                    .mx_auto()
-                    .flex()
-                    .flex_col()
-                    .child(self.render_way(about, cx))
-                    .child(
-                        div()
-                            .text_size(px(t.size.title + 9.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .mt(Theme::space(1))
-                            .mb(Theme::space(5))
-                            .text_size(px(t.size.small))
-                            .text_color(c.muted)
-                            .child(under),
-                    )
-                    .child(words),
+                    .text_size(px(t.size.title + 9.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(about.title.clone()),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .mt(Theme::space(1))
+                    .mb(Theme::space(if under.is_some() { 5 } else { 3 }))
+                    .text_size(px(t.size.small))
+                    .text_color(c.muted)
+                    .children(under),
+            )
+            .child(words)
     }
 }
 
@@ -405,7 +516,10 @@ impl Render for DocsPage {
                         let label = format!("Versions of {}. {KEYS}", inside.about.title);
                         self.walked(Role::List, label, rows, cx)
                     }
-                    Part::Newest | Part::Old(_) => self.render_text(inside, cx),
+                    Part::Newest | Part::Old(_) => match inside.live() {
+                        Some(live) => self.render_live(inside, live, cx),
+                        None => self.render_text(inside, cx),
+                    },
                 };
                 vec![header, body]
             }
@@ -419,7 +533,10 @@ impl Render for DocsPage {
                 ]
             }
         };
-        let wrong = self.went_wrong.clone().map(|why| {
+        let live = self.inside.as_ref().and_then(Inside::live);
+        let live = live.filter(|_| self.writing.is_none());
+        let wrong = live.and_then(|live| live.read(cx).went_wrong().cloned());
+        let wrong = self.went_wrong.clone().or(wrong).map(|why| {
             div()
                 .flex_none()
                 .px(Theme::space(4))

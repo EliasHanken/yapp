@@ -2,6 +2,8 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod typing_together;
+
 use std::sync::{Arc, Mutex};
 
 use gpui::{Modifiers, TestAppContext};

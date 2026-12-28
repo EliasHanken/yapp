@@ -88,6 +88,20 @@ impl Focusable for DocEditor {
     }
 }
 
+/// How much more fits into a page of `long` characters, once that matters.
+pub(super) fn room_left(long: usize, t: &Theme) -> Option<AnyElement> {
+    (long > NEARLY_FULL).then(|| match MAX_DOC_CHARS.checked_sub(long) {
+        Some(left) => div()
+            .child(format!("{left} characters left."))
+            .into_any_element(),
+        None => not_yet(
+            format!("Too long by {} characters.", long - MAX_DOC_CHARS),
+            t,
+        )
+        .into_any_element(),
+    })
+}
+
 impl DocEditor {
     pub(crate) fn new(
         rt: crate::job::Jobs,
@@ -391,18 +405,7 @@ impl DocEditor {
     fn render_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let focused = self.text.focus_handle(cx).is_focused(window);
-        let long = self.text.read(cx).chars();
-        let left = MAX_DOC_CHARS.checked_sub(long);
-        let count = (long > NEARLY_FULL).then(|| match left {
-            Some(left) => div()
-                .child(format!("{left} characters left."))
-                .into_any_element(),
-            None => not_yet(
-                format!("Too long by {} characters.", long - MAX_DOC_CHARS),
-                &t,
-            )
-            .into_any_element(),
-        });
+        let count = room_left(self.text.read(cx).chars(), &t);
         let title = form::field("Title", &self.title, &t, window, cx);
         div()
             .flex()
