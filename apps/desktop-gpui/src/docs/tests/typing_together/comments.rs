@@ -27,7 +27,7 @@ fn comment(by: &UserDto, text: &str) -> DocCommentDto {
 }
 
 /// `by` said `text` about "kind".
-fn about_kind(by: &UserDto, text: &str) -> DocThreadDto {
+pub(super) fn about_kind(by: &UserDto, text: &str) -> DocThreadDto {
     let first = comment(by, text);
     DocThreadDto {
         id: first.id,
@@ -86,6 +86,18 @@ impl Fx<'_> {
         });
         assert!(came, "{:#?}", self.named());
         self.said_something();
+        self.is_answered();
+    }
+
+    /// What was asked for here is answered, which may take longer than hearing that it's done.
+    /// Until then the box of an answer is still open, and Done and Reopen do nothing.
+    fn is_answered(&mut self) {
+        let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
+        let answered = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            let comments = page.read_with(cx, |p, cx| p.comments_for_tests(cx));
+            comments.is_some_and(|c| c.read_with(cx, |c, _| !c.is_waiting()))
+        });
+        assert!(answered, "{:#?}", self.named());
     }
 
     /// Something of the page's text is selected, from one character to another.
@@ -449,4 +461,111 @@ fn a_mention_in_a_comment_opens_that_comment_from_activity(cx: &mut TestAppConte
     });
     assert_eq!(chosen, Some(wanted));
     assert_eq!(f.number(), 0, "it's seen");
+}
+
+/// House rules with the comments shown, and two threads: Mira's, which you may delete, and
+/// under it Tom's. The server does what it's asked and is slow to say so.
+fn two_threads_and_slow(cx: &mut TestAppContext) -> Fx<'_> {
+    let mut first = about_kind(&person("Mira"), "To whom?");
+    first.comments[0].may_delete = true;
+    let mut second = about_kind(&person("Tom"), "And why?");
+    second.comments[0].may_delete = true;
+    let mut f = with_comments(cx, true, vec![first, second]);
+    f.click("docs-comments");
+    f.sees("Article", "Tom, just now: And why?");
+    f.slow();
+    f
+}
+
+/// Whether the button `label` says that it has to wait.
+fn waits(f: &mut Fx<'_>, label: &str) -> bool {
+    let tree = a11y_tree::tree(f.o.cx);
+    tree.labelled(label).description.as_deref() == Some("Waiting for the server")
+}
+
+#[gpui::test]
+fn done_on_one_thread_and_at_once_on_another_both_arrive(cx: &mut TestAppContext) {
+    let mut f = two_threads_and_slow(cx);
+    f.click("doc-thread-done");
+    f.did(|kept| kept.threads[1].done_at.is_some());
+    // It's folded away, and Mira's is the only one left to press.
+    f.said_something();
+    f.click("doc-thread-done");
+    f.did(|kept| kept.threads[0].done_at.is_some());
+    f.answers();
+    f.comes_to_be(|t| t.done_at.is_some());
+    f.sees("Button", "Show 2 done");
+    assert!(a11y_tree::tree(f.o.cx).with_role("Alert").is_empty());
+}
+
+#[gpui::test]
+fn a_thread_that_waits_says_so_and_its_buttons_do_nothing(cx: &mut TestAppContext) {
+    let mut f = two_threads_and_slow(cx);
+    f.click("doc-thread-done");
+    f.did(|kept| kept.threads[1].done_at.is_some());
+    f.said_something();
+    f.click("doc-comments-done");
+    f.sees("Button", "Open again");
+    assert!(waits(&mut f, "Open again"));
+    assert!(waits(&mut f, "Delete the comment by Tom"));
+    // The other one is free.
+    assert!(!waits(&mut f, "Done"));
+    assert!(!waits(&mut f, "Delete the comment by Mira"));
+    f.click("doc-thread-reopen");
+    f.answers();
+    f.is_answered();
+    assert!(!waits(&mut f, "Open again"));
+    assert!(f.kept.lock().unwrap().threads[1].done_at.is_some());
+    f.click("doc-thread-reopen");
+    f.did(|kept| kept.threads[1].done_at.is_none());
+}
+
+#[gpui::test]
+fn what_isnt_done_is_said_at_its_thread_whatever_comes_of_another(cx: &mut TestAppContext) {
+    let mut f = two_threads_and_slow(cx);
+    f.kept.lock().unwrap().lost = true;
+    f.click("doc-thread-done");
+    f.did(|kept| kept.threads[1].done_at.is_some());
+    assert!(waits(&mut f, "Delete the comment by Tom"));
+    // And one that goes well, asked for later and answered after it.
+    f.kept.lock().unwrap().lost = false;
+    let first = f.kept.lock().unwrap().threads[0].id;
+    f.shell(|s, _, cx| {
+        let page = s.docs_page().unwrap().clone();
+        let comments = page.read(cx).comments_for_tests(cx).unwrap();
+        comments.update(cx, |c, cx| c.set_done(first, true, cx));
+    });
+    f.did(|kept| kept.threads[0].done_at.is_some());
+    f.answers();
+    f.is_answered();
+    let tree = a11y_tree::tree(f.o.cx);
+    assert_eq!(tree.with_role("Alert").len(), 1, "{:#?}", f.named());
+    assert!(!waits(&mut f, "Delete the comment by Tom"));
+    // Pressed again, it's asked again, and what was said is gone.
+    f.kept.lock().unwrap().threads[1].done_at = None;
+    f.click("doc-thread-done");
+    f.did(|kept| kept.threads[1].done_at.is_some());
+    f.is_answered();
+    assert!(a11y_tree::tree(f.o.cx).with_role("Alert").is_empty());
+}
+
+#[gpui::test]
+fn a_thread_that_goes_while_it_waits_leaves_nothing_behind(cx: &mut TestAppContext) {
+    let mut f = two_threads_and_slow(cx);
+    f.kept.lock().unwrap().lost = true;
+    f.click("doc-thread-done");
+    f.did(|kept| kept.threads[1].done_at.is_some());
+    let gone = f.kept.lock().unwrap().threads.pop().unwrap();
+    f.said_something();
+    f.is_answered();
+    f.answers();
+    crate::form::testing::run_jobs(&f.o.rt, f.o.cx);
+    assert!(!f.has("Article", "Tom, just now: And why?"));
+    assert!(a11y_tree::tree(f.o.cx).with_role("Alert").is_empty());
+    // Not even if it's there again.
+    f.kept.lock().unwrap().threads.push(gone);
+    f.said_something();
+    f.click("doc-comments-done");
+    f.sees("Article", "Tom, just now: And why?");
+    assert!(a11y_tree::tree(f.o.cx).with_role("Alert").is_empty());
 }

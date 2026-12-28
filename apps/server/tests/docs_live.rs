@@ -1328,9 +1328,10 @@ async fn two_devices_with_many_docs_open_catch_up_after_an_hour(pool: PgPool) {
     let now = "a".repeat(many) + "hello";
     f.mo_made(many as i64, &json!([{ "at": 0, "text": "a" }]), &now)
         .await;
-    // As many as two devices may have open, a few at once.
-    for _ in 0..5 {
-        let opens = (0..8).map(|_| c.open(&f.alice, f.doc, Some(0)));
+    // As many as two devices may have open. Opens of one page wait for each other, and all that
+    // wait share the ten seconds of a request: eight at once ran out of them on a slow machine.
+    for _ in 0..20 {
+        let opens = (0..2).map(|_| c.open(&f.alice, f.doc, Some(0)));
         for back in join_all(opens).await {
             assert_eq!((back.edits.len(), back.text), (many, None));
         }

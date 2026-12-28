@@ -38,6 +38,8 @@ pub enum SelectEvent {
 
 type Handler = Rc<dyn Fn(SelectEvent, &mut Window, &mut App)>;
 /// A mention was pressed: its text (`@alice`) and the bottom left of the pill pressed.
+type RightHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+
 type MentionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
 /// A link was pressed: its text and its address.
 type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>;
@@ -50,7 +52,7 @@ fn pill_hit(rows: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<(usize
 /// The links among `segments`: where each is, and its address. A link's runs
 /// (`[**a**b](…)` is two) are one link, so pressing any part of it goes with all of
 /// its text.
-fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
+pub(crate) fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
     let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
     for s in segments {
         let Some(url) = &s.style.link else { continue };
@@ -74,6 +76,8 @@ pub struct SelectableText {
     drag_active: bool,
     /// Where pointer events go; none for text that's only read.
     on_select: Option<Handler>,
+    /// Where the right button goes: with the letter it's on, if it's on one.
+    on_right: Option<RightHandler>,
     /// Where a press on a person's mention goes; none and mentions are only drawn.
     on_mention: Option<MentionHandler>,
     /// How each run looks, when the text is formatted.
@@ -99,6 +103,7 @@ impl SelectableText {
             pills: Vec::new(),
             drag_active: false,
             on_select: Some(Rc::new(on_select)),
+            on_right: None,
             on_mention: None,
             styles: None,
             links: Vec::new(),
@@ -136,6 +141,13 @@ impl SelectableText {
                 (p.range, PillColors::of(p.named, t), person)
             })
             .collect();
+        self
+    }
+
+    /// The right button on this text calls `on` with where the letter under it starts, if it's
+    /// on one. Whoever is around the text hears it after that.
+    pub fn on_right(mut self, on: impl Fn(Option<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_right = Some(Rc::new(on));
         self
     }
 
@@ -427,6 +439,22 @@ impl Element for SelectableText {
             line_height: prepaint.layout.line_height,
             height: prepaint.layout.height,
         });
+        if let Some(on_right) = self.on_right.clone() {
+            let (layout, hitbox) = (layout.clone(), prepaint.hitbox.clone());
+            let text = self.text.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                let is_here = e.button == MouseButton::Right && hitbox.is_hovered(window);
+                if phase != DispatchPhase::Bubble || !is_here {
+                    return;
+                }
+                let from = layout.character_at(e.position - bounds.origin);
+                let long = text[from..].chars().next().map_or(0, char::len_utf8);
+                let (width, none) = (bounds.size.width, gpui::transparent_black());
+                let rows = selection_quads(&layout, from..from + long, bounds.origin, width, none);
+                let is_on_it = rows.iter().any(|row| row.bounds.contains(&e.position));
+                on_right(is_on_it.then_some(from), window, cx);
+            });
+        }
         let len = self.text.len();
         // The place in the text at a point, as `within` finds it in the layout.
         let place_at = {

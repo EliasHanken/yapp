@@ -5,6 +5,8 @@
 //! Each letter comes as a key does, through the window and to the text field as an input
 //! method writes in it, and the time goes on until the frame with it is laid out and painted.
 
+mod reading;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,6 +55,7 @@ pub fn run() -> Result<(), String> {
     ] {
         page(&mut cx, &jobs, &client, name, &text)?;
     }
+    reading::run(&mut cx, &jobs, &client)?;
     edits(&lines(2_000, |_| ""))
 }
 
@@ -86,20 +89,7 @@ fn page(
 ) -> Result<(), String> {
     let chars = text.chars().count();
     println!("page of {name}, {chars} characters");
-    let open = |cx: &mut HeadlessAppContext| {
-        let from = Instant::now();
-        let (jobs, client, doc) = (jobs.clone(), client.clone(), doc(text));
-        let window = cx.open_window(size(px(1200.0), px(800.0)), |window, cx| {
-            let subject = Subject::Change(Box::new(doc));
-            let theme = Theme::load(true);
-            let editor = cx.new(|cx| DocEditor::new(jobs, client, theme, subject, window, cx));
-            window.focus(&editor.focus_handle(cx), cx);
-            editor
-        });
-        let took = from.elapsed();
-        cx.run_until_parked();
-        window.map(|w| (w, took)).map_err(|e| e.to_string())
-    };
+    let open = |cx: &mut HeadlessAppContext| open(cx, jobs, client, text);
     let mut took = Vec::new();
     for _ in 0..OPENED {
         let (window, one) = open(cx)?;
@@ -134,6 +124,27 @@ fn page(
     let read = letters(cx, window)?;
     report("a letter in the middle, with a screen reader", &read);
     close(cx, window.into())
+}
+
+/// A window with `text` to write in, and how long until it was drawn.
+fn open(
+    cx: &mut HeadlessAppContext,
+    jobs: &Jobs,
+    client: &ClientHandle,
+    text: &str,
+) -> Result<(WindowHandle<DocEditor>, Duration), String> {
+    let from = Instant::now();
+    let (jobs, client, doc) = (jobs.clone(), client.clone(), doc(text));
+    let window = cx.open_window(size(px(1200.0), px(800.0)), |window, cx| {
+        let subject = Subject::Change(Box::new(doc));
+        let theme = Theme::load(true);
+        let editor = cx.new(|cx| DocEditor::new(jobs, client, theme, subject, window, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        editor
+    });
+    let took = from.elapsed();
+    cx.run_until_parked();
+    window.map(|w| (w, took)).map_err(|e| e.to_string())
 }
 
 fn doc(text: &str) -> DocDto {

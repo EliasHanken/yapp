@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use yapp_domain::{DocId, DocPictureId};
+use yapp_domain::{AttachmentId, DocId, DocPictureId};
 use yapp_protocol::docs::DocPictureDto;
-use yapp_protocol::http::ImageInfo;
+use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, UploadKind};
@@ -71,5 +71,41 @@ impl ClientHandle {
         let path = self.shared.kept_files.get(path, fetch).await?;
         let size = self.shared.looked.size_of(&path).await?;
         Ok(DocPictureFile { path, size })
+    }
+
+    /// The same picture as a message's would be, and where it's kept: to open, copy and save it
+    /// the same way. `shows`: what it's said to show, which it's named after.
+    pub async fn doc_picture_file(
+        &self,
+        doc: DocId,
+        picture: DocPictureId,
+        shows: &str,
+    ) -> Result<(AttachmentDto, PathBuf), ClientError> {
+        let kept = self.doc_picture(doc, picture).await?;
+        let bytes = tokio::fs::read(&kept.path).await?;
+        let (content_type, ending) = match image::guess_format(&bytes) {
+            Ok(format) => (
+                format.to_mime_type(),
+                format.extensions_str().first().copied().unwrap_or("png"),
+            ),
+            Err(_) => ("application/octet-stream", "bin"),
+        };
+        let name = match shows.trim() {
+            "" => "Picture",
+            shows => shows,
+        };
+        let file = AttachmentDto {
+            // Both are made to be the only one of theirs anywhere.
+            id: AttachmentId::from_uuid(picture.as_uuid()),
+            name: format!("{name}.{ending}"),
+            size: bytes.len() as u64,
+            content_type: content_type.to_owned(),
+            image: Some(kept.size),
+            sticker: false,
+            voice: None,
+            video: None,
+        };
+        let path = self.keep_attachment(&file, bytes).await?;
+        Ok((file, path))
     }
 }

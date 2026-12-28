@@ -7,19 +7,19 @@ use crate::form::testing::run_jobs_until;
 
 impl Fx<'_> {
     /// From now on what's written, moved or deleted isn't answered, until [`Self::answers`].
-    fn slow(&mut self) {
+    pub(super) fn slow(&mut self) {
         self.kept.lock().unwrap().slow = Some(Default::default());
     }
 
     /// Wait until the server has done `what`, and hasn't said so.
-    fn did(&mut self, what: impl Fn(&super::Kept) -> bool) {
+    pub(super) fn did(&mut self, what: impl Fn(&super::Kept) -> bool) {
         let kept = self.kept.clone();
         let did = run_jobs_until(&self.o.rt, self.o.cx, |_| what(&kept.lock().unwrap()));
         assert!(did, "it was never asked");
     }
 
     /// The server answers what it was asked, and all that comes.
-    fn answers(&mut self) {
+    pub(super) fn answers(&mut self) {
         self.kept.lock().unwrap().slow = None;
     }
 
@@ -326,6 +326,30 @@ fn a_list_that_was_there_stays_when_it_cant_be_loaded_again(cx: &mut TestAppCont
     f.shell(|s, _, cx| s.docs_changed(cx));
     f.sees("TreeItem", "House rules. Tom, just now");
     assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
+}
+
+/// What was asked before the connection came back may fail after it.
+#[gpui::test]
+fn a_list_that_fails_once_the_connection_is_back_is_asked_for_again(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    let before = f.kept.lock().unwrap().lists_asked;
+    {
+        let mut kept = f.kept.lock().unwrap();
+        (kept.broken, kept.slow_lists) = (true, Some(Default::default()));
+    }
+    f.click("open-docs");
+    // Of both workspaces.
+    f.did(|kept| kept.lists_asked == before + 2);
+    f.kept.lock().unwrap().broken = false;
+    f.meanwhile("new");
+    f.shell(|s, _, cx| s.docs_changed(cx));
+    f.kept.lock().unwrap().slow_lists = None;
+    f.sees("TreeItem", "House rules. Tom, just now");
+    f.did(|kept| kept.lists_asked == before + 4);
+    crate::form::testing::run_jobs(&f.o.rt, f.o.cx);
+    assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
+    assert_eq!(f.kept.lock().unwrap().lists_asked, before + 4, "once each");
 }
 
 #[gpui::test]

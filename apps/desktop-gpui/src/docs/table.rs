@@ -10,7 +10,7 @@
 //! so nothing that's written is ever left out. `\|` is a pipe in a cell.
 
 /// More than fit on any screen.
-const MAX_COLUMNS: usize = 20;
+pub(super) const MAX_COLUMNS: usize = 20;
 /// Each is drawn whenever the page is.
 const MAX_CELLS: usize = 2_000;
 
@@ -73,7 +73,7 @@ fn names<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<(Vec<Side>, Ve
 }
 
 /// The cells of a line, if it has a pipe between or around them.
-fn row(line: &str) -> Option<Vec<String>> {
+pub(super) fn row(line: &str) -> Option<Vec<String>> {
     let line = line.trim();
     let mut cells = vec![String::new()];
     let mut parted = false;

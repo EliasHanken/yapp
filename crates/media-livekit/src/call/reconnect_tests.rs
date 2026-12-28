@@ -102,6 +102,7 @@ pub(super) async fn placed_through(
         MediaSource::ScreenShare,
         MediaSource::ScreenShareAudio,
         MediaSource::Camera,
+        MediaSource::SecondScreen,
     ];
     let mut pass = pass(&media, channel, &sources);
     if let Some(url) = url {
@@ -305,10 +306,11 @@ impl Placed {
     }
 }
 
-/// What a call sends and stops: your share, or your camera.
+/// What a call sends and stops: your share, a second one, or your camera.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Video {
     Share,
+    Second,
     Camera,
 }
 
@@ -316,6 +318,7 @@ impl Video {
     fn source(self) -> TrackSource {
         match self {
             Video::Share => TrackSource::Screenshare,
+            Video::Second => TrackSource::Unknown,
             Video::Camera => TrackSource::Camera,
         }
     }
@@ -324,13 +327,21 @@ impl Video {
     pub(super) fn name(self) -> &'static str {
         match self {
             Video::Share => "SCREEN_SHARE",
+            Video::Second => "UNKNOWN",
             Video::Camera => "CAMERA",
         }
     }
 
     pub(super) async fn start(self, call: &LiveKitCall) {
         match self {
-            Video::Share => call.share(ShareTarget::Screen(1)).await.map(drop),
+            Video::Share => call
+                .share(ShareSlot::First, ShareTarget::Screen(1))
+                .await
+                .map(drop),
+            Video::Second => call
+                .share(ShareSlot::Second, ShareTarget::Screen(1))
+                .await
+                .map(drop),
             Video::Camera => call.start_camera(CameraSetup::default()).await,
         }
         .unwrap();
@@ -338,7 +349,8 @@ impl Video {
 
     async fn stop(self, call: &LiveKitCall) {
         match self {
-            Video::Share => call.stop_sharing().await,
+            Video::Share => call.stop_sharing(ShareSlot::First).await,
+            Video::Second => call.stop_sharing(ShareSlot::Second).await,
             Video::Camera => call.stop_camera().await,
         }
     }
@@ -384,7 +396,8 @@ async fn stopped_during_a_full_reconnect_it_doesnt_come_back(video: Video) {
 /// Why `video` ended by itself, if `heard` says so.
 fn ended(video: Video, heard: &CallEvent) -> Option<CaptureEnd> {
     match (video, heard) {
-        (Video::Share, CallEvent::ShareEnded(end))
+        (Video::Share, CallEvent::ShareEnded(ShareSlot::First, end))
+        | (Video::Second, CallEvent::ShareEnded(ShareSlot::Second, end))
         | (Video::Camera, CallEvent::CameraEnded(end)) => Some(end.clone()),
         _ => None,
     }
@@ -455,4 +468,19 @@ async fn a_camera_a_reconnect_lost_is_said_to_have_ended() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_camera_sent_again_after_a_reconnect_goes_on() {
     sent_again_after_a_reconnect_it_goes_on(Video::Camera).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_share_stopped_during_a_full_reconnect_doesnt_come_back() {
+    stopped_during_a_full_reconnect_it_doesnt_come_back(Video::Second).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_share_a_reconnect_lost_is_said_to_have_ended() {
+    lost_in_a_reconnect_its_said_to_have_ended(Video::Second).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_share_sent_again_after_a_reconnect_goes_on() {
+    sent_again_after_a_reconnect_it_goes_on(Video::Second).await;
 }
