@@ -645,6 +645,47 @@ async fn who_is_in_a_doc_shows_only_to_those_who_see_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_list_changes_only_for_those_who_see_what_changed(pool: PgPool) {
+    let f = Fx::new(pool, "Secret").await;
+    let c = &f.c;
+    f.close_to(&[c.s.alice, f.mo.0]).await;
+    let folder = c.folder(&f.alice, f.ws, "Folder", None).await;
+    let inside = c.page(&f.alice, f.ws, "Inside", Some(f.doc)).await;
+    let (mut bobs, mut mos) = (c.live(&f.bob).await, c.live(&f.mo.1).await);
+    let changed = |frame| matches!(frame, ServerFrame::DocsChanged { .. }).then_some(());
+    c.watch(&f.bob, f.ws).await;
+    c.watch(&f.mo.1, f.ws).await;
+    let another = c.page(&f.alice, f.ws, "Another", Some(f.doc)).await;
+    next_matching(&mut mos, "docs.changed", changed).await;
+    c.watch(&f.mo.1, f.ws).await;
+    c.moved(&f.alice, another, Some(inside)).await;
+    next_matching(&mut mos, "docs.changed", changed).await;
+    c.watch(&f.mo.1, f.ws).await;
+    c.deleted(&f.alice, another, 0).await;
+    next_matching(&mut mos, "docs.changed", changed).await;
+    f.close_to(&[c.s.alice]).await;
+
+    // The first that Bob hears is a new name of what Bob sees.
+    let name = json!({ "title": "Folders", "text": "", "version": 1 });
+    let path = format!("/v1/docs/{folder}");
+    let r = c.put_json(&f.alice, &path, &name).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let first = |frame| match frame {
+        ServerFrame::DocsChanged { .. } => Some("docs.changed"),
+        ServerFrame::DocChanged { .. } => Some("doc.changed"),
+        _ => None,
+    };
+    let first = next_matching(&mut bobs, "a change", first).await;
+    assert_eq!(first, "doc.changed");
+    // Bob is told of what comes out to where Bob sees it, and of what goes from there.
+    for to in [None, Some(f.doc)] {
+        c.moved(&f.alice, inside, to).await;
+        next_matching(&mut bobs, "docs.changed", changed).await;
+        c.watch(&f.bob, f.ws).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn cursors_are_told_moved_and_never_stored(pool: PgPool) {
     let f = Fx::new(pool, "abc").await;
     let c = &f.c;

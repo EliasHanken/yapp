@@ -56,7 +56,9 @@ pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
 pub use company::{CompanyRefused, OnlySound};
-pub use docs::{DOC_AWAY, DocCompany, DocReader, DocRefused, DocsDue, Opening, WriteRefused};
+pub use docs::{
+    DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,
+};
 pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
 pub use game_tables::TableSeat;
 pub use moves::AccessMoved;

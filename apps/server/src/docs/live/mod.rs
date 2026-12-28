@@ -42,7 +42,7 @@ use super::tree::View;
 use super::{parsed, read_as};
 use crate::app::AppState;
 use crate::error::AppError;
-use crate::hub::{DocReader, DocRefused, Opening, WriteRefused};
+use crate::hub::{DocListsNow, DocReader, DocRefused, Opening, WriteRefused};
 use crate::moderation::record_doc;
 
 /// The whole text is stored after so many edits.
@@ -726,29 +726,51 @@ async fn save_held(
     Ok((saved, Some(was != *title)))
 }
 
-/// Who still has which doc open once a change to a workspace's tree is committed: read in that
-/// change, and to take hold right after it.
+/// Who still has which doc open once a change to a workspace's tree is committed, and whose list
+/// is another one: read in that change, and to take hold right after it.
 pub(super) struct Seen {
-    workspace: WorkspaceId,
     sees: HashMap<DocReader, bool>,
+    lists: DocListsNow,
+}
+
+/// What those who show `workspace`'s list see of it, now that `docs` changed.
+pub(super) async fn lists_now(
+    state: &AppState,
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    docs: Vec<DocId>,
+) -> Result<DocListsNow, AppError> {
+    let listing = state.hub.docs_listed_by(workspace);
+    let views = match listing.is_empty() {
+        true => HashMap::new(),
+        false => View::of_each(tx, listing, workspace).await?,
+    };
+    let sees = (views.into_iter()).map(|(user, view)| (user, view.seen().collect()));
+    Ok(DocListsNow {
+        workspace,
+        docs,
+        sees: sees.collect(),
+    })
 }
 
 impl Seen {
-    /// As `tx` leaves it.
+    /// As `tx` leaves it, which changed `docs`.
     pub(super) async fn after(
         state: &AppState,
         tx: &mut PgConnection,
         workspace: WorkspaceId,
+        docs: Vec<DocId>,
     ) -> Result<Seen, AppError> {
         let readers = state.hub.doc_readers(|r| r.workspace == workspace);
-        let sees = who_sees(tx, &readers).await?;
-        Ok(Seen { workspace, sees })
+        let sees = who_sees(&mut *tx, &readers).await?;
+        let lists = lists_now(state, tx, workspace, docs).await?;
+        Ok(Seen { sees, lists })
     }
 
     /// It's committed: whoever doesn't see a doc any more is out of it now.
     pub(super) fn take_hold(self, state: &AppState) {
-        let here = |reader: DocReader| reader.workspace == self.workspace;
-        (state.hub).hold_docs(here, &self.sees, Some(self.workspace));
+        let here = |reader: DocReader| reader.workspace == self.lists.workspace;
+        (state.hub).hold_docs(here, &self.sees, Some(&self.lists));
     }
 }
 

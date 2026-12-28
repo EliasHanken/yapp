@@ -124,7 +124,7 @@ async fn set(
     let said = in_words(&mut tx, &title, &now).await?;
     let action = AuditAction::DocAccessChanged;
     record_doc(&mut tx, view.workspace, actor, action, &said, doc).await?;
-    let seen = Seen::after(state, &mut tx, view.workspace).await?;
+    let seen = Seen::after(state, &mut tx, view.workspace, vec![doc]).await?;
     tx.commit().await?;
     seen.take_hold(state);
     Ok(now)

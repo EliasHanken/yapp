@@ -312,8 +312,9 @@ pub async fn add(
     record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
     let made = read_as(&mut tx, &view, doc, None).await?;
+    let lists = live::lists_now(state, &mut tx, workspace, vec![doc]).await?;
     tx.commit().await?;
-    state.hub.doc_added(workspace);
+    state.hub.doc_added(&lists);
     Ok(made)
 }
 
@@ -407,9 +408,11 @@ pub async fn move_to(
         return Ok(());
     }
     let moving: Vec<DocId> = std::iter::once(doc).chain(view.inside(doc)).collect();
+    let mut changed = vec![doc];
     for unseen in view.unseen_in(&moving) {
         if let Some(held) = view.held_when_moved(unseen, doc, to) {
             access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
+            changed.push(unseen);
         }
     }
     put_into(&mut tx, doc, to).await?;
@@ -417,7 +420,7 @@ pub async fn move_to(
     let title = read(&mut tx, doc, None).await?.summary.title;
     let action = AuditAction::DocMoved;
     record_doc(&mut tx, view.workspace, actor, action, &title, doc).await?;
-    let seen = live::Seen::after(state, &mut tx, view.workspace).await?;
+    let seen = live::Seen::after(state, &mut tx, view.workspace, changed).await?;
     tx.commit().await?;
     seen.take_hold(state);
     Ok(())
@@ -449,7 +452,8 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    for unseen in view.unseen_in(&going) {
+    let moved_up = view.unseen_in(&going);
+    for unseen in moved_up.iter().copied() {
         let to = view.parent(doc);
         put_into(&mut tx, unseen, to).await?;
         // What goes may be all that keeps some from it.
@@ -480,7 +484,7 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    let seen = live::Seen::after(state, &mut tx, view.workspace).await?;
+    let seen = live::Seen::after(state, &mut tx, view.workspace, moved_up).await?;
     tx.commit().await?;
     seen.take_hold(state);
     Ok(())

@@ -94,6 +94,15 @@ pub struct DocReader {
     pub doc: DocId,
 }
 
+/// Some of a workspace's docs were made, moved, deleted or closed: what those who show its list
+/// see now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocListsNow {
+    pub workspace: WorkspaceId,
+    pub docs: Vec<DocId>,
+    pub sees: HashMap<UserId, HashSet<DocId>>,
+}
+
 /// What a device that opened a doc hears of the others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocCompany {
@@ -461,12 +470,34 @@ impl Inner {
         }
     }
 
-    /// Take the lists `which` picks from the devices that show them, which ask for them anew.
-    fn close_lists(&mut self, which: impl Fn(UserId, WorkspaceId) -> bool, out: &mut DocsOut) {
+    /// Something in the lists of a workspace changed: whoever saw one of those docs, or sees one
+    /// now, asks for the list anew. Nobody else is told, or they'd know that something is there
+    /// that they don't see.
+    fn docs_changed(&mut self, now: &DocListsNow, out: &mut DocsOut) {
+        let at = Instant::now();
+        self.docs.forget_old(at);
+        self.docs.changed.insert(now.workspace, at);
+        let differs = |user: UserId, workspace: WorkspaceId, had: &HashSet<DocId>| {
+            workspace == now.workspace
+                && now
+                    .sees
+                    .get(&user)
+                    .is_none_or(|sees| sees != had || now.docs.iter().any(|doc| sees.contains(doc)))
+        };
+        self.close_lists(differs, out);
+    }
+
+    /// Take the lists `which` picks from the devices that show them, which ask for them anew. It's
+    /// told whose it is, of which workspace, and which docs they see.
+    fn close_lists(
+        &mut self,
+        which: impl Fn(UserId, WorkspaceId, &HashSet<DocId>) -> bool,
+        out: &mut DocsOut,
+    ) {
         let mut gone = Vec::new();
         for (workspace, lists) in &mut self.docs.lists {
-            lists.devices.retain(|device, _| {
-                let goes = which(device.0, *workspace);
+            lists.devices.retain(|device, lister| {
+                let goes = which(device.0, *workspace, &lister.sees);
                 if goes {
                     gone.push((*device, *workspace));
                 }
@@ -486,7 +517,7 @@ impl Inner {
         self.docs.forget_old(now);
         self.docs.lost.extend(users.iter().map(|user| (*user, now)));
         self.close_docs(|(user, _), _, _| users.contains(&user), true, now, out);
-        self.close_lists(|user, _| users.contains(&user), out);
+        self.close_lists(|user, _, _| users.contains(&user), out);
     }
 
     /// `session` was signed out.
@@ -850,20 +881,19 @@ impl Hub {
     }
 
     /// Hold those `which` picks to `sees`: whoever it says may (`true`) or may not change a doc
-    /// has it open still, and everyone else is taken out of it now. With `workspace`, what's read
-    /// there before this counts for nobody any more, and its lists are asked for again.
+    /// has it open still, and everyone else is taken out of it now. With `lists`, what's read
+    /// in that workspace before this counts for nobody any more, and lists that changed are asked
+    /// for again.
     pub fn hold_docs(
         &self,
         which: impl Fn(DocReader) -> bool,
         sees: &HashMap<DocReader, bool>,
-        workspace: Option<WorkspaceId>,
+        lists: Option<&DocListsNow>,
     ) {
         let now = Instant::now();
         self.with_docs(|inner, out| {
-            if let Some(workspace) = workspace {
-                inner.docs.forget_old(now);
-                inner.docs.changed.insert(workspace, now);
-                inner.close_lists(|_, there| there == workspace, out);
+            if let Some(lists) = lists {
+                inner.docs_changed(lists, out);
             }
             let reader = |(user, _): Device, workspace, doc| DocReader {
                 user,
@@ -954,13 +984,17 @@ impl Hub {
         }
     }
 
-    /// There is a doc more in `workspace`: its lists are asked for again.
-    pub fn doc_added(&self, workspace: WorkspaceId) {
-        let now = Instant::now();
-        self.with_docs(|inner, out| {
-            inner.docs.changed.insert(workspace, now);
-            inner.close_lists(|_, there| there == workspace, out);
-        });
+    /// There is a doc more: the lists of those who see it are asked for again.
+    pub fn doc_added(&self, lists: &DocListsNow) {
+        self.with_docs(|inner, out| inner.docs_changed(lists, out));
+    }
+
+    /// Who shows `workspace`'s list of docs.
+    pub fn docs_listed_by(&self, workspace: WorkspaceId) -> HashSet<UserId> {
+        let inner = self.read();
+        let lists = inner.docs.lists.get(&workspace);
+        let devices = lists.iter().flat_map(|lists| lists.devices.keys());
+        devices.map(|(user, _)| *user).collect()
     }
 
     /// Of `others`, those with a block between them and `viewer`.
