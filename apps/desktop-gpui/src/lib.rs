@@ -267,7 +267,7 @@ mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
 
-use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
@@ -382,13 +382,7 @@ pub fn run() {
         let inside = size(px(1200.0), px(800.0));
         let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
-                display_id,
-                focus: true,
-                ..Default::default()
-            },
+            lifecycle::window_options(display_id, bounds),
             move |window, cx| {
                 lifecycle::manage(window, cx);
                 lifecycle::settle(window, inside, cx);

@@ -58,8 +58,14 @@ impl Global for Games {}
 enum NoGames {
     /// The walls don't hold on this system yet, or there are none.
     #[cfg_attr(
-        all(target_os = "macos", not(test)),
-        expect(dead_code, reason = "a Mac has walls")
+        all(
+            target_os = "macos",
+            not(any(test, all(debug_assertions, feature = "drawing-bench")))
+        ),
+        expect(
+            dead_code,
+            reason = "a Mac has walls, and only `pretend_none` says it hasn't"
+        )
     )]
     System,
     /// This macOS is older than those they held on.

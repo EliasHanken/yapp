@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use gpui::{Pixels, Size};
-use yapp_client_core::call::TileSize;
+use yapp_client_core::call::{ShareId, TileSize};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
@@ -41,7 +41,7 @@ pub(crate) struct CallNow {
     /// Everyone in it, you among them; empty while unknown.
     pub seats: Vec<VoiceStateDto>,
     /// Whose shares you watch.
-    pub watched: HashSet<UserId>,
+    pub watched: HashSet<ShareId>,
     /// Who of those in it, or in a tile, you blocked.
     pub blocked: HashSet<UserId>,
     /// Your own share may show a window this app opens now: a whole screen, where the
@@ -88,7 +88,7 @@ pub(crate) fn gone(target: Target, now: &CallNow) -> Option<Gone> {
             return Some(Gone::ShareOver);
         }
     }
-    let unwatched = matches!(target, Target::Share(_)) && !now.watched.contains(&user);
+    let unwatched = matches!(target, Target::Share(_)) && !now.watched.contains(&user.into());
     unwatched.then_some(Gone::NotWatched)
 }
 
@@ -199,7 +199,7 @@ mod tests {
                 seat(ada, room, true),
                 seat(bob, room, false),
             ],
-            watched: HashSet::from([ada]),
+            watched: HashSet::from([ada.into()]),
             blocked: HashSet::new(),
             your_share_shows_windows: false,
         };

@@ -95,7 +95,7 @@ impl Shell {
         let watched = self.client.watched_shares();
         let mut shares = people
             .iter()
-            .filter(|p| p.sharing.is_some() && watched.contains(&p.user_id))
+            .filter(|p| p.sharing.is_some() && watched.contains(&p.user_id.into()))
             // One that is popped out is drawn there.
             .filter(|p| !self.popped_out(crate::pop_out::Target::Share(p.user_id)))
             .map(|p| p.user_id);
