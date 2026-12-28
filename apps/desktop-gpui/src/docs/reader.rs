@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::format::{Rendered, Segment, Style, page_rendered};
@@ -17,6 +17,7 @@ use yapp_domain::DocPictureId;
 use super::cells;
 use super::in_place::Places;
 use super::markdown::{self, Kind, Mark};
+use super::nameable::Nameable;
 use super::pictures::DocPictures;
 use super::table::Side;
 use super::under::{Under, name_at};
@@ -53,6 +54,8 @@ pub(crate) enum Heard {
     Select(Place, SelectEvent),
     /// Pressed a link: its text and its address.
     Link(SharedString, SharedString),
+    /// Pressed somebody's name (`@ada`), whose bottom left is there.
+    Name(SharedString, Point<Pixels>),
     /// Pressed the right button here: [`Reader::pressed_right`].
     Right(Pressed),
 }
@@ -296,10 +299,20 @@ impl Reader {
         (!words.is_empty()).then_some(words)
     }
 
-    pub(crate) fn render(&self, pictures: &DocPictures, t: &Theme, on: &OnHeard) -> Div {
+    /// With the names of `people` as mentions.
+    pub(crate) fn render(
+        &self,
+        pictures: &DocPictures,
+        people: &Nameable,
+        t: &Theme,
+        on: &OnHeard,
+    ) -> Div {
         let blocks = self.blocks.iter().enumerate();
         let blocks = blocks.map(|(ix, block)| {
-            let (on, own) = (on.clone(), self.render_block(ix, block, pictures, t, on));
+            let (on, own) = (
+                on.clone(),
+                self.render_block(ix, block, pictures, people, t, on),
+            );
             let pressed = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
                 let pressed = Pressed {
                     block: ix,
@@ -345,10 +358,15 @@ impl Reader {
         place: Place,
         words: &Words,
         ink: Hsla,
+        people: &Nameable,
         t: &Theme,
         on: &OnHeard,
     ) -> SelectableText {
-        let (select, link, right) = (on.clone(), on.clone(), on.clone());
+        let (select, link, name, right) = (on.clone(), on.clone(), on.clone(), on.clone());
+        let named = match self.blocks[place.block].kind {
+            Kind::Code => Vec::new(),
+            _ => people.pills_in(&words.text, &words.segments),
+        };
         let here = self.selected.as_ref().filter(|s| s.at == place);
         SelectableText::new(words.text.clone(), ink, move |event, window, cx| {
             select(Heard::Select(place, event), window, cx)
@@ -356,6 +374,8 @@ impl Reader {
         .highlight(here.map(Selected::range), input_colors(t).selection)
         .drag_active(here.is_some_and(|s| s.dragging))
         .formatted(words.segments.clone(), RichColors::of(t, ink))
+        .mentions(named, t)
+        .on_mention(move |who, at, window, cx| name(Heard::Name(who, at), window, cx))
         .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx))
         .on_right(move |letter, window, cx| {
             let pressed = Pressed {
@@ -368,7 +388,14 @@ impl Reader {
 
     /// A table, as wide as its words need. One wider than the page moves sideways by itself:
     /// by the wheel, by a trackpad, and by the arrow keys once Tab came to it.
-    fn render_table(&self, ix: usize, block: &Shown, t: &Theme, on: &OnHeard) -> AnyElement {
+    fn render_table(
+        &self,
+        ix: usize,
+        block: &Shown,
+        people: &Nameable,
+        t: &Theme,
+        on: &OnHeard,
+    ) -> AnyElement {
         let c = t.colors;
         let width = block.columns.len();
         let rows = block.texts.len() / width.max(1);
@@ -413,7 +440,7 @@ impl Reader {
                 .when(names, |d| d.bg(c.hover).font_weight(FontWeight::SEMIBOLD))
                 .child(
                     div().max_w(px(CELL_WIDTH)).child(
-                        self.render_words(Place { block: ix, cell }, words, c.text, t, on)
+                        self.render_words(Place { block: ix, cell }, words, c.text, people, t, on)
                             .hugging(),
                     ),
                 )
@@ -478,6 +505,7 @@ impl Reader {
         ix: usize,
         block: &Shown,
         pictures: &DocPictures,
+        people: &Nameable,
         t: &Theme,
         on: &OnHeard,
     ) -> AnyElement {
@@ -491,7 +519,7 @@ impl Reader {
             _ => c.text,
         };
         if block.kind == Kind::Table {
-            return self.render_table(ix, block, t, on);
+            return self.render_table(ix, block, people, t, on);
         }
         let Some(own) = block.texts.first() else {
             return div().into_any_element();
@@ -499,7 +527,7 @@ impl Reader {
         if let Kind::Picture(id) = block.kind {
             return pictures.render(ix, id, &own.text, t);
         }
-        let text = self.render_words(Place { block: ix, cell: 0 }, own, ink, t, on);
+        let text = self.render_words(Place { block: ix, cell: 0 }, own, ink, people, t, on);
         let named = |role: Role, name: SharedString| {
             let selector = name.clone();
             div()

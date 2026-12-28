@@ -38,6 +38,7 @@ use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
 use crate::ui::menu::UnderButton;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::Steady;
 
@@ -684,12 +685,12 @@ impl FriendsPage {
             .id("friends-lists")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p(Theme::space(3))
             .flex()
             .flex_col()
             .gap(Theme::space(4))
             .children(sections)
+            .scrolls(&t)
             .into_any_element()
     }
 }

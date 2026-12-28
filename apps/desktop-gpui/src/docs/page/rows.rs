@@ -23,6 +23,7 @@ use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::load_failed::retry_button;
 use crate::ui::pill;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// Around a row, so its ⋯ shows with the pointer anywhere on it.
 const ROW: &str = "doc-row";
@@ -373,6 +374,7 @@ impl DocsPage {
                 d.child(pill::tag("No older versions yet", &t))
             })
             .children(rows)
+            .scrolls_with(&self.list_scroll, &t)
             .into_any_element()
     }
 }

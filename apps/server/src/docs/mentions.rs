@@ -6,9 +6,10 @@
 //! - **Only if they see the doc** and there's no block between them and who wrote it. Whether they
 //!   see it is asked again whenever they read the list, so losing the doc takes it away.
 //! - Someone who can't see it isn't told, and may be later: a page is looked at again at its next
-//!   pause.
+//!   pause. Who wrote their name is kept until then ([`in_page`]). If that isn't known, nobody is
+//!   told.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -122,15 +123,13 @@ pub(super) async fn cant_see(
     Ok(cant.into_iter().map(Member::dto).collect())
 }
 
-/// Write down who is mentioned in `text`, by whoever `by` says wrote their name: everyone it
-/// wasn't said of before.
-async fn note(
+/// The members mentioned in `text` that weren't told of it before.
+async fn untold(
     db: &mut PgConnection,
     (workspace, doc): (WorkspaceId, DocId),
     comment: Option<DocCommentId>,
     text: &str,
-    by: impl Fn(&str) -> Option<UserId>,
-) -> Result<Vec<UserId>, AppError> {
+) -> Result<Vec<Member>, AppError> {
     let mut members = members(&mut *db, workspace, &mentioned_names(text)).await?;
     let ids: Vec<Uuid> = members.iter().map(|member| member.id).collect();
     let told: Vec<Uuid> = sqlx::query_scalar(
@@ -140,17 +139,30 @@ async fn note(
     .bind(doc.as_uuid())
     .bind(comment.map(|id| id.as_uuid()))
     .bind(ids)
-    .fetch_all(&mut *db)
+    .fetch_all(db)
     .await?;
-    // A page is looked at again and again, and what each of them sees is much to read.
     members.retain(|member| !told.contains(&member.id));
+    Ok(members)
+}
+
+/// Write down that `named` are mentioned in `text`, each by whoever wrote their name: those who
+/// see the doc, with no block between the two, and not by themselves.
+async fn tell(
+    db: &mut PgConnection,
+    (workspace, doc): (WorkspaceId, DocId),
+    comment: Option<DocCommentId>,
+    text: &str,
+    named: Vec<(Member, UserId)>,
+) -> Result<Vec<UserId>, AppError> {
+    let others = named.into_iter().filter(|(member, by)| member.id() != *by);
+    let (members, by): (Vec<Member>, Vec<UserId>) = others.unzip();
+    let by: HashMap<Uuid, UserId> = members.iter().map(|m| m.id).zip(by).collect();
     let (see, _) = by_sight(&mut *db, workspace, doc, members).await?;
     let mut told = Vec::new();
     for member in see {
-        let by = by(&member.username);
-        if by == Some(member.id()) {
+        let Some(by) = by.get(&member.id) else {
             continue;
-        }
+        };
         let added: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO doc_mentions (id, doc_id, user_id, comment_id, by_id, line) \
              SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM user_blocks \
@@ -161,7 +173,7 @@ async fn note(
         .bind(doc.as_uuid())
         .bind(member.id)
         .bind(comment.map(|id| id.as_uuid()))
-        .bind(by.map(|by| by.as_uuid()))
+        .bind(by.as_uuid())
         .bind(line_with(text, &member.username))
         .fetch_optional(&mut *db)
         .await?;
@@ -178,25 +190,95 @@ pub(super) async fn in_comment(
     (id, author): (DocCommentId, UserId),
     text: &str,
 ) -> Result<Vec<UserId>, AppError> {
-    note(db, (view.workspace, doc), Some(id), text, |_| Some(author)).await
+    let place = (view.workspace, doc);
+    let members = untold(&mut *db, place, Some(id), text).await?;
+    let named = members.into_iter().map(|member| (member, author)).collect();
+    tell(db, place, Some(id), text, named).await
 }
 
-/// Those newly mentioned in the page `doc`, which says `text` after `edits`, its newest ones.
-/// `last` wrote before those.
+/// Who wrote what a page says.
+pub(super) enum Wrote<'a> {
+    /// All of it.
+    One(UserId),
+    /// Whoever these edits say: all since the page was last looked at ([`last_look`]). `None` if
+    /// they aren't all there any more.
+    Since(Option<&'a [DocEditedDto]>),
+}
+
+/// The edit after which `doc` was last looked at, if someone it named then wasn't told.
+pub(super) async fn last_look(db: &mut PgConnection, doc: DocId) -> Result<Option<u64>, AppError> {
+    let number: Option<i64> =
+        sqlx::query_scalar("SELECT min(as_of) FROM doc_names WHERE doc_id = $1")
+            .bind(doc.as_uuid())
+            .fetch_one(db)
+            .await?;
+    Ok(number.and_then(|number| u64::try_from(number).ok()))
+}
+
+/// Those newly mentioned in the page `doc`, which says `text` after its edit `number`. Whoever is
+/// named and isn't told may be at a later look, so who wrote their name is kept until then, with
+/// where it stands: once the edits that say it are past, nothing else does. If it isn't known who
+/// wrote a name, nobody is told: there could be a block between the two.
 pub(super) async fn in_page(
     db: &mut PgConnection,
     place: (WorkspaceId, DocId),
-    text: &str,
-    edits: &[DocEditedDto],
-    last: Option<UserId>,
+    (number, text): (u64, &str),
+    wrote: Wrote<'_>,
 ) -> Result<Vec<UserId>, AppError> {
-    let by = |username: &str| {
-        let (range, _) = first_mention(text, username)?;
-        // Whoever wrote its last letter.
-        let end = text[..range.end].chars().count().checked_sub(1)?;
-        who_wrote(edits, end).or(last)
+    let doc = place.1.as_uuid();
+    let members = untold(&mut *db, place, None, text).await?;
+    let kept: Vec<(Uuid, Uuid, i32)> =
+        sqlx::query_as("SELECT user_id, by_id, at_char FROM doc_names WHERE doc_id = $1")
+            .bind(doc)
+            .fetch_all(&mut *db)
+            .await?;
+    let by = |member: &Member, at: usize| match &wrote {
+        Wrote::One(by) => Some(*by),
+        Wrote::Since(edits) => match who_wrote((*edits)?, at) {
+            Written::By(by) => by,
+            Written::Before(at) => {
+                let mut kept = kept.iter();
+                let same = |(user, _, was): &&(Uuid, Uuid, i32)| {
+                    *user == member.id && usize::try_from(*was) == Ok(at)
+                };
+                kept.find(same).map(|(_, by, _)| UserId::from_uuid(*by))
+            }
+        },
     };
-    note(db, place, None, text, by).await
+    let mut named = Vec::new();
+    let (mut users, mut writers, mut places) = (Vec::new(), Vec::new(), Vec::new());
+    for member in members {
+        // Whoever wrote its last letter.
+        let at = first_mention(text, &member.username)
+            .and_then(|(range, _)| text[..range.end].chars().count().checked_sub(1));
+        let Some((at, by)) = at.and_then(|at| Some((at, by(&member, at)?))) else {
+            continue;
+        };
+        users.push(member.id);
+        writers.push(by.as_uuid());
+        places.push(i32::try_from(at).unwrap_or(i32::MAX));
+        named.push((member, by));
+    }
+    let told = tell(&mut *db, place, None, text, named).await?;
+    sqlx::query("DELETE FROM doc_names WHERE doc_id = $1")
+        .bind(doc)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO doc_names (doc_id, user_id, by_id, at_char, as_of) \
+         SELECT $1, n.user_id, n.by_id, n.at_char, $5 \
+         FROM unnest($2::uuid[], $3::uuid[], $4::int[]) AS n(user_id, by_id, at_char) \
+         WHERE n.user_id <> ALL($6)",
+    )
+    .bind(doc)
+    .bind(users)
+    .bind(writers)
+    .bind(places)
+    .bind(i64::try_from(number).unwrap_or(i64::MAX))
+    .bind(told.iter().map(|user| user.as_uuid()).collect::<Vec<_>>())
+    .execute(db)
+    .await?;
+    Ok(told)
 }
 
 fn first_mention<'t>(text: &'t str, username: &str) -> Option<(std::ops::Range<usize>, &'t str)> {
@@ -216,15 +298,22 @@ fn line_with(text: &str, username: &str) -> String {
     line.chars().skip(from).take(MOST_LINE).collect()
 }
 
-/// Who wrote the letter at `at` in the text after `edits`, if it was in one of them.
-fn who_wrote(edits: &[DocEditedDto], mut at: usize) -> Option<UserId> {
+enum Written {
+    /// In one of the edits, by whoever that says.
+    By(Option<UserId>),
+    /// It was there before them, at this place.
+    Before(usize),
+}
+
+/// Who wrote the letter at `at` in the text after `edits`.
+fn who_wrote(edits: &[DocEditedDto], mut at: usize) -> Written {
     for edit in edits.iter().rev() {
         match edit.edit.before(at) {
             Some(before) => at = before,
-            None => return edit.user_id,
+            None => return Written::By(edit.user_id),
         }
     }
-    None
+    Written::Before(at)
 }
 
 /// Those with mentions they aren't done with in `docs` of `workspace` that they see now: their list
@@ -262,7 +351,8 @@ pub(super) fn announce(state: &AppState, users: &[UserId]) {
     }
 }
 
-/// Where `me` was mentioned, in docs they see.
+/// Where `me` was mentioned, in docs they see. One that doesn't say by whom isn't among them: there
+/// could be a block.
 async fn mentions(state: &AppState, me: UserId) -> Result<DocMentionsResponse, AppError> {
     #[derive(FromRow)]
     struct Row {
@@ -307,7 +397,8 @@ async fn mentions(state: &AppState, me: UserId) -> Result<DocMentionsResponse, A
          FROM doc_mentions m JOIN workspace_docs d ON d.id = m.doc_id \
          JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
          LEFT JOIN doc_comments c ON c.id = m.comment_id LEFT JOIN users u ON u.id = m.by_id \
-         WHERE m.user_id = $1 AND m.doc_id = ANY($3) AND NOT EXISTS (SELECT 1 FROM user_blocks \
+         WHERE m.user_id = $1 AND m.doc_id = ANY($3) AND m.by_id IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM user_blocks \
          WHERE (blocker_id = $1 AND blocked_id = m.by_id) \
          OR (blocker_id = m.by_id AND blocked_id = $1)) \
          ORDER BY m.at DESC, m.id DESC LIMIT $2",

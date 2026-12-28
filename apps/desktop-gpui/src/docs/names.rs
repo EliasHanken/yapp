@@ -12,6 +12,7 @@ use yapp_domain::WorkspaceId;
 use yapp_protocol::http::UserDto;
 
 use super::here::{face, name_of};
+use super::nameable;
 use crate::avatar::ProfileImages;
 use crate::blocking::shown_name;
 use crate::friends::by_name;
@@ -110,6 +111,7 @@ impl Names {
                     slot(this).asked = false;
                     return;
                 };
+                nameable::learn(me, workspace, &members, cx);
                 let people = members.into_iter().map(|m| m.user);
                 let mut people: Vec<_> = people.filter(|u| !u.bot && u.id != me).collect();
                 people.sort_by(by_name);

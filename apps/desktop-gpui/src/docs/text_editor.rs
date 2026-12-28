@@ -24,6 +24,7 @@ mod input;
 mod lists;
 mod marking;
 mod moves;
+mod named;
 mod naming;
 mod noted;
 mod shape;
@@ -45,6 +46,7 @@ use yapp_client_core::composer::ListKey;
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
 pub(crate) use self::moves::*;
+pub(crate) use self::named::PressedName;
 pub(crate) use self::noted::{Noted, PressedOn};
 use self::shape::{Look, Seen};
 use self::text::{Count, PageText, Part, Place};
@@ -151,6 +153,9 @@ pub(crate) struct TextEditor {
     noted: Vec<Noted>,
     /// Words somebody is about to say something about, in characters. Empty once they're gone.
     held_words: Option<Range<usize>>,
+    /// Who may be named in it, once that's known, and where those who are stand in view.
+    nameable: Option<super::nameable::Nameable>,
+    names_at: Vec<named::NameAt>,
     /// Where something is to go that isn't here yet, in characters from the start.
     place: Option<usize>,
     /// A list is open at the caret ([`Self::set_list_open`]).
@@ -173,6 +178,7 @@ pub(crate) struct TextEditor {
 
 impl EventEmitter<Edited> for TextEditor {}
 impl EventEmitter<PressedOn> for TextEditor {}
+impl EventEmitter<PressedName> for TextEditor {}
 impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
@@ -221,6 +227,8 @@ impl TextEditor {
             pointed: None,
             noted: Vec::new(),
             held_words: None,
+            nameable: None,
+            names_at: Vec::new(),
             place: None,
             list_open: false,
             scroll,
@@ -801,8 +809,8 @@ impl Render for TextEditor {
             .on_action(cx.listener(|this, _: &FormatStrike, _, cx| this.mark(Markup::Strike, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .relative()
-            .child(element::Text(cx.entity()))
-            .children(bar);
+            .child(element::Text(cx.entity()));
+        let element = self.over_names(element, window, cx).children(bar);
         self.accessible(moves::listen(element, cx), window, cx)
     }
 }

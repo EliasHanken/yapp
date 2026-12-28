@@ -45,15 +45,22 @@ pub(super) async fn tone_from(
     Ok(headless::speak(sound, tone, Pace::Queued, Gated::passing()))
 }
 
+/// Everything the server lets anyone send.
+const EVERYTHING: [MediaSource; 5] = [
+    MediaSource::Microphone,
+    MediaSource::ScreenShare,
+    MediaSource::ScreenShareAudio,
+    MediaSource::Camera,
+    MediaSource::SecondScreen,
+];
+
 /// Someone in `channel` with a bare LiveKit client, who may send everything there is.
 pub(super) async fn someone(media: &LiveKit, channel: ChannelId) -> Room {
-    let everything = [
-        MediaSource::Microphone,
-        MediaSource::ScreenShare,
-        MediaSource::ScreenShareAudio,
-        MediaSource::Camera,
-    ];
-    let pass = pass(media, channel, &everything);
+    someone_who_may(media, channel, &EVERYTHING).await
+}
+
+async fn someone_who_may(media: &LiveKit, channel: ChannelId, send: &[MediaSource]) -> Room {
+    let pass = pass(media, channel, send);
     let (room, _events) = Room::connect(&pass.url, &pass.token, RoomOptions::default())
         .await
         .unwrap();
@@ -64,7 +71,8 @@ pub(super) async fn someone(media: &LiveKit, channel: ChannelId) -> Room {
 #[tokio::test(flavor = "multi_thread")]
 async fn livekit_refuses_sound_that_says_its_a_picture_or_nothing() {
     let Some(media) = livekit() else { return };
-    let ada = someone(&media, ChannelId::new()).await;
+    let all_but_a_second = &EVERYTHING[..4];
+    let ada = someone_who_may(&media, ChannelId::new(), all_but_a_second).await;
     for (source, why) in [
         (TrackSource::Camera, "INVALID_REQUEST"),
         (TrackSource::Screenshare, "INVALID_REQUEST"),
@@ -74,6 +82,30 @@ async fn livekit_refuses_sound_that_says_its_a_picture_or_nothing() {
         let as_expected = refused.as_ref().is_some_and(|e| e.contains(why));
         assert!(as_expected, "{source:?}: {refused:?}");
     }
+    ada.close().await.ok();
+}
+
+/// A second screen names no source, so LiveKit lets whoever may send one send sound without a
+/// source too. The server reads that as what nobody may send, and its check of the rooms takes
+/// them out for it (`yapp_server::media::reconcile`).
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_without_a_source_is_told_from_a_second_screen() {
+    let Some(media) = livekit() else { return };
+    let channel = ChannelId::new();
+    let ada = someone(&media, channel).await;
+    let tone = sound_from(&ada, TrackSource::Unknown).await.unwrap();
+    let until = Instant::now() + T;
+    let sends = loop {
+        let there = media.in_room(&channel.to_string()).await.unwrap();
+        let sends = there.into_iter().flat_map(|p| p.sends).collect::<Vec<_>>();
+        if !sends.is_empty() {
+            break sends;
+        }
+        assert!(Instant::now() < until, "it never came");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(sends, [MediaSource::Unknown]);
+    tone.abort();
     ada.close().await.ok();
 }
 
@@ -98,6 +130,7 @@ async fn only_a_microphones_sound_is_heard_unasked() {
     };
     let ada = someone(&media, channel).await;
     let of_a_share = sound_from(&ada, TrackSource::ScreenshareAudio).await;
+    let of_nothing = sound_from(&ada, TrackSource::Unknown).await;
     let you = placed_in(channel, quiet).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let heard = last.lock().unwrap().is_some();
@@ -109,12 +142,15 @@ async fn only_a_microphones_sound_is_heard_unasked() {
         }
     };
     tokio::time::timeout(T, comes).await.expect("a voice is");
-    for tone in [of_a_share, voice] {
+    for tone in [of_a_share, of_nothing, voice] {
         tone.unwrap().abort();
     }
     Box::new(you.call).hang_up().await;
     ada.close().await.ok();
-    assert!(!heard, "the sound of a share nobody opened");
+    assert!(
+        !heard,
+        "sound that is no voice, or of a share nobody opened"
+    );
 }
 
 /// What the app itself sends is what it says, as the server reads it off LiveKit.

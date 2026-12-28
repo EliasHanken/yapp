@@ -20,6 +20,7 @@ mod in_place;
 mod markdown;
 mod marks;
 mod moving;
+mod nameable;
 mod names;
 mod naming;
 mod page;

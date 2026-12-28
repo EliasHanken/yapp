@@ -15,6 +15,7 @@ use yapp_client_core::call::{
 };
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
+use yapp_protocol::share::ShareSlot;
 use yapp_server::media::livekit::LiveKit;
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
@@ -317,11 +318,15 @@ impl Heard {
     fn open(&self) {
         let volume = ShareVolume::FULL;
         self.you.set_share_volume(&self.ada.identity, volume);
-        self.you.watch(&self.ada.identity, ShareFrames::new(|_| {}));
+        self.you.watch(
+            &self.ada.identity,
+            ShareSlot::First,
+            ShareFrames::new(|_| {}),
+        );
     }
 
     fn close(&self) {
-        self.you.unwatch(&self.ada.identity);
+        self.you.unwatch(&self.ada.identity, ShareSlot::First);
     }
 
     /// The packets of sound that came so far, over all shares.
@@ -699,7 +704,7 @@ async fn a_sharer_who_went_to_another_room_and_back_isnt_heard_unasked() {
     let elsewhere = Sharer::joins(&heard.media, ChannelId::new()).await;
     let ada = std::mem::replace(&mut heard.ada, elsewhere);
     ada.room.close().await.unwrap();
-    heard.you.unwatch(&ada.identity);
+    heard.you.unwatch(&ada.identity, ShareSlot::First);
     heard.ada.sends(TrackSource::ScreenshareAudio, SHARE).await;
     let quiet = Duration::from_secs(1);
     heard.shares.stays_quiet(quiet, "from another room").await;
@@ -833,7 +838,9 @@ async fn a_drawn_screens_tone_goes_with_the_share_and_ends_with_it() {
 
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     // A fifth as loud as a headless call's tone.
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
 
@@ -888,7 +895,9 @@ async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &MUTED).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     let quiet = Duration::from_secs(1);
     for _ in 0..2 {
         said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
@@ -917,7 +926,9 @@ async fn held_back_by_our_server_your_shares_sound_goes_out_until_its_over() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     bo.hold_back(true);
     said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
@@ -945,7 +956,9 @@ async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     heard.lets_send(&bo, &MUTED).await;
     // Out of the room before the reconnect begins; a mute in the middle of one is
@@ -1044,7 +1057,9 @@ async fn a_shares_sound_arrives_in_stereo_without_the_calls_own_voices() {
     assert!(heard.witness.frames().is_empty(), "only for who watches");
 
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     let before = heard.witness.frames().len();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1089,7 +1104,9 @@ async fn a_shares_sound_is_turned_on_and_off_without_the_picture() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     let quiet = Duration::from_secs(1);
     for _ in 0..2 {
         said_of_sound(&mut said, ShareSoundState::On).await;
@@ -1123,7 +1140,9 @@ async fn a_share_turned_all_the_way_down_isnt_even_asked_for() {
     };
     let ada = &heard.ada.identity;
     heard.you.set_share_volume(ada, ShareVolume::SILENT);
-    heard.you.watch(ada, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(ada, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.nothing_comes("turned all the way down").await;
     assert!(!heard.sound().unwrap().is_desired());
     assert!(heard.witness.frames().is_empty(), "it never came");
@@ -1142,7 +1161,9 @@ async fn your_volume_is_on_a_sound_from_its_first_frame() {
         let outside = heard.outside();
         let ada = &heard.ada.identity;
         heard.you.set_share_volume(ada, ShareVolume::new(10));
-        heard.you.watch(ada, ShareFrames::new(|_| {}));
+        heard
+            .you
+            .watch(ada, ShareSlot::First, ShareFrames::new(|_| {}));
         if busy {
             let held_up = heard.you.share_sounds.held_up();
             let until = Instant::now() + T;

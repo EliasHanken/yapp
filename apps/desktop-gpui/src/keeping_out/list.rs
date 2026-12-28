@@ -21,6 +21,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 pub(super) enum KeptOutEvent {
     Dismiss,
@@ -211,8 +212,8 @@ impl Render for KeptOutList {
                     .flex_col()
                     .gap(Theme::space(3))
                     .max_h(px(360.0))
-                    .overflow_y_scroll()
-                    .children(body),
+                    .children(body)
+                    .scrolls(&t),
             )
     }
 }

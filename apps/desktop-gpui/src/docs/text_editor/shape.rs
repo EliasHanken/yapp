@@ -13,6 +13,7 @@ use yapp_client_core::format;
 use super::super::markdown;
 use super::TextEditor;
 use super::text::{Count, Height, Paragraph, Part, Place};
+use crate::mention_pills::PillColors;
 use crate::rich_text::{MONO, RichColors, recolor, styled_runs, underlined};
 use crate::text_layout::{TextMetrics, lay_out, runs_for};
 use crate::text_model::whole;
@@ -199,6 +200,9 @@ impl TextEditor {
         }
         let runs = styled_runs(&format::page_segments(text), &font, rich);
         let runs = recolor(runs, &[(0..marked.min(text.len()), rich.marker)]);
+        let named = self.named_in(paragraph).into_iter();
+        let named = named.map(|p| (p.range, PillColors::of(p.named, &self.theme).text));
+        let runs = recolor(runs, &named.collect::<Vec<_>>());
         Drawn { metrics, runs }
     }
 

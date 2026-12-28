@@ -15,7 +15,6 @@ mod copies;
 mod rows;
 mod text_menu;
 mod view;
-pub(super) use view::WORDS_FROM;
 
 use std::collections::HashSet;
 
@@ -37,6 +36,7 @@ use super::comments::Comments;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
 use super::here::{Known, Readers, Watching};
 use super::moving::Target;
+use super::nameable::{self, Everyone};
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
@@ -271,6 +271,7 @@ impl DocsPage {
     ) -> Self {
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
         DocsPage {
             theme,
             rt,
@@ -582,6 +583,7 @@ impl DocsPage {
         match event {
             // It says so itself.
             TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
+            TogetherEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
             TogetherEvent::DeleteComment(id, answers) => {
                 if let Some(comments) = live.read(cx).comments().map(|c| c.downgrade()) {
                     cx.emit(DocsAsk::DeleteComment(comments, *id, *answers));
@@ -769,6 +771,7 @@ impl DocsPage {
             Part::Old(version) => Some(version.version),
             Part::History => return,
         };
+        nameable::ask(inside.about.workspace_id, &self.client, &self.rt, cx);
         let (client, doc) = (self.client.clone(), inside.about.id);
         let job = self.rt.spawn(async move {
             match old {
@@ -877,6 +880,7 @@ impl DocsPage {
                 let says = "Saved, without what you wrote since.";
                 cx.emit(DocsAsk::Say(says.into()));
             }
+            EditorEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
             EditorEvent::Leave => {
                 this.go_back(window, cx);
             }
