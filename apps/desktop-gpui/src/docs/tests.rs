@@ -404,6 +404,25 @@ fn a_doc_is_opened_read_and_left_with_the_keys(cx: &mut TestAppContext) {
     assert!(f.has("Heading", "Docs"), "{:#?}", f.named());
 }
 
+/// The list has Enter for the doc its keys are at, and a button inside the list has its own.
+#[gpui::test]
+fn enter_on_a_button_over_the_list_presses_it(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    let at_it = (0..80).any(|_| {
+        f.keys("tab");
+        let tree = crate::a11y_tree::tree(f.o.cx);
+        let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
+        on.any(|n| n.label.as_deref() == Some("New page in Gamers"))
+    });
+    assert!(at_it, "Tab never gets to it");
+    f.keys("enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    f.o.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    f.o.cx.run_until_parked();
+    assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
+}
+
 #[gpui::test]
 fn a_member_only_reads(cx: &mut TestAppContext) {
     let mut f = gamers(cx, false);
