@@ -87,6 +87,7 @@ impl Shell {
         // Starting a room or a game is the app's own action already.
         let own =
             |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM, PLAY_GAME].contains(*builtin);
+        let community = self.channel.and_then(|channel| self.workspace_of(channel));
         Here {
             in_voice: client.my_voice_channel().is_some(),
             sounds: client.call_sounds().is_some() && client.microphone_held_back().is_none(),
@@ -100,7 +101,7 @@ impl Shell {
             sharing_only_sound: self.shares_only_sound(),
             more_to_hear: self.sharers().iter().any(|sharer| !sharer.heard),
             listening: self.sharers().iter().any(|sharer| sharer.heard),
-            games: crate::games::offered(client, cx),
+            games: crate::games::offered(client, community, cx),
             panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),

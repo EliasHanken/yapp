@@ -422,7 +422,7 @@ what the workspace looks like then, and names pictures it couldn't delete or did
 `--allow` lets them choose both again. The running server notices within 10 seconds and tells
 everyone's app. What a report kept is deleted 90 days after it closes.
 
-People can play only the games you approve. A web game is a folder with an `index.html`, everything it
+People can play only the games you approve, and chess, which comes with the server (below). A web game is a folder with an `index.html`, everything it
 loads, and a `yapp-game.toml`. It runs in a window of its own without internet, so whatever it would fetch
 from elsewhere is missing. **Look before you add one:** its files, its licence, and who made its pictures, sounds and
 fonts. A folder can say "MIT" and hold a font that isn't free to pass on.
@@ -457,10 +457,24 @@ another app's id, it hears nothing, and an app that no game names can't connect.
 20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
 game that had none, what people had saved in that game goes:** the program could have known them again by it.
 
-**Chess** is such a game, and its program is one of YAPP's own bots (section 5), so that one runs beside your server. It's
-off until all three are done: the bots' process runs; you approve the page with `admin games add games/chess`, from this
-repository at your server's version (a bot of YAPP's own takes one game, and a second that
-names it is refused); and an admin of a community adds Chess under From YAPP. Each community that has it
+**Chess** is such a game, and it comes with the server: its program is one of YAPP's own bots (section 5), which runs
+beside your server, and its page is part of the server's program. You approve nothing by hand: as you install or update the
+server you say yes to the page in it. Once the bots' process runs, an admin of a community adds Chess under From YAPP, and
+people there can play. Nobody else is offered it. Each start of the server puts in the page that belongs to that version,
+also after you go back to an older one; what people saved stays. **If you don't want it:**
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove Chess'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games add --shipped chess'
+```
+
+The first takes it away, with what people saved in it, and no update brings it back; `admin games list` says that it's off.
+The second brings it back. While `--no-official-bots` turns off YAPP's bots, or an instance admin or a community's admin
+switches Chess off, nobody can play it there, and what people saved stays.
+If you approved the page by hand before, the server takes that copy over. If you have another game called Chess, or one
+that names our bot, that one stays, and the server's log says why ours isn't there: `remove` yours, and ours is there from
+the next start on. That doesn't switch ours off, but if it was off before, it stays off. `remove` prints which it is. A bot of YAPP's own takes one game,
+and a second that names it is refused. Each community that has chess
 takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
 game outlives a restart of the bots, but not one of the server, nor getting up from the table.
 

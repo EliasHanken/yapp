@@ -26,6 +26,8 @@ pub(crate) fn game(name: &str) -> GameDto {
         size: 5,
         digest: GameDigest::parse(&"0".repeat(64)).unwrap(),
         program: None,
+        only_in: None,
+        comes_with_server: false,
     }
 }
 
@@ -42,8 +44,10 @@ fn offers(app: &mut Opened) -> bool {
     app.shell(|s, _, cx| {
         let here = s.here(&[], cx);
         let found = crate::palette::commands("play", &here);
-        assert_eq!(found.contains(&Command::Games), offered(&s.client, cx));
-        offered(&s.client, cx)
+        let community = s.channel.and_then(|channel| s.workspace_of(channel));
+        let is = offered(&s.client, community, cx);
+        assert_eq!(found.contains(&Command::Games), is);
+        is
     })
 }
 
@@ -59,6 +63,42 @@ fn its_offered_only_with_a_game_and_a_window(cx: &mut TestAppContext) {
         cx.remove_global::<Games>();
     });
     assert!(!offers(&mut app), "an app without the window");
+}
+
+/// Chess comes with the server, and is played where its bot was added.
+#[gpui::test]
+fn a_game_of_some_communities_is_offered_only_there(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    let studio = app.shell(|s, _, _| s.workspaces[0].id);
+    let chess = |only_in| {
+        let mut chess = game("Chess");
+        chess.only_in = Some(only_in);
+        chess
+    };
+    let elsewhere = chess(vec![WorkspaceId::new()]);
+    let id = elsewhere.id;
+    app.shell(move |s, _, _| s.client.pretend_games(vec![elsewhere]));
+    assert!(!offers(&mut app));
+    // Still open from there, it can be shown and stopped here.
+    app.shell(move |s, _, _| s.client.pretend_game_now(id, GameNow::Open));
+    assert!(offers(&mut app));
+
+    let here = [
+        chess(vec![WorkspaceId::new()]),
+        game("Lantern"),
+        chess(vec![studio]),
+    ];
+    let there = here[2].id;
+    app.shell(move |s, window, cx| {
+        s.client.pretend_games(here.into());
+        s.run_command(Command::Games, window, cx);
+    });
+    assert_eq!(tree(app.cx).with_role("RadioButton").len(), 2);
+    assert_eq!(chosen(&mut app).as_deref(), Some("Lantern"));
+    app.cx.simulate_keystrokes("down");
+    assert_eq!(chosen(&mut app).as_deref(), Some("Chess"));
+    app.shell(move |s, _, _| s.client.pretend_game_now(there, GameNow::Fetching));
+    assert!(tree(app.cx).has("Status", "Chess: Getting it…"));
 }
 
 /// The dialog's list is open on 2048 and Lantern, over #general of Studio.

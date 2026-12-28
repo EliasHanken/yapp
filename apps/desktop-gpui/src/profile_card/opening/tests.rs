@@ -122,15 +122,16 @@ fn an_open_card_asks_again_when_they_change_or_a_block_does(cx: &mut TestAppCont
     let ida = person("Ida");
     show(&mut o, &ida);
     let asks = |o: &mut Opened<'_>, event| {
+        let whose = ida.id;
+        assert!(o.until(|s| !s.is_asking(whose)), "the last one ended");
         card(o, |card| {
-            card.profile = Fetched::Ready(ProfileDto::default_for(card.user.clone()));
-            card.asking = None;
+            card.profile = Known::Here(ProfileDto::default_for(card.user.clone()));
         });
         o.shell(|s, _, cx| s.on_event(event, cx));
         card(o, |card| {
-            assert!(matches!(card.profile, Fetched::Ready(_)), "still shown");
-            card.asking.is_some()
-        })
+            assert!(matches!(card.profile, Known::Here(_)), "still shown");
+        });
+        o.shell(|s, _, _| s.is_asking(whose))
     };
     let changed = |user_id| Some(ClientEvent::UserChanged { user_id });
     assert!(asks(&mut o, changed(ida.id)));
@@ -150,10 +151,7 @@ fn a_banner_that_failed_is_tried_again_by_a_later_card(cx: &mut TestAppContext) 
     };
     let look = |o: &mut Opened<'_>| {
         show(o, &ida);
-        card(o, |card| {
-            card.asking = None;
-            card.profile = Fetched::Ready(profile.clone());
-        });
+        card(o, |card| card.profile = Known::Here(profile.clone()));
         o.shell(|s, _, _| s.profile_images.failed_banners())
     };
     look(&mut o);
