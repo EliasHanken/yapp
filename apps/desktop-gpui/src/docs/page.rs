@@ -79,6 +79,8 @@ struct Place {
     id: WorkspaceId,
     name: String,
     docs: Remote<DocsResponse>,
+    /// What's said while they may be old: they couldn't be loaded again.
+    old: Option<String>,
     _load: Option<Task<()>>,
 }
 
@@ -124,6 +126,17 @@ struct Inside {
 }
 
 impl Inside {
+    /// The list says who sees and changes it now, and where it is.
+    fn as_listed(&mut self, now: &DocSummaryDto) {
+        let text = match &mut self.text {
+            Remote::Loaded(text) => Some(&mut text.doc.summary),
+            _ => None,
+        };
+        for doc in std::iter::once(&mut self.about).chain(text) {
+            (doc.closed, doc.may_change, doc.parent) = (now.closed, now.may_change, now.parent);
+        }
+    }
+
     /// The page people type in, while it's what is shown.
     fn live(&self) -> Option<&Entity<Together>> {
         let live = self.live.as_ref()?;
@@ -258,17 +271,17 @@ impl DocsPage {
             let known = before.iter().position(|p| p.id == id);
             let (place, load) = match known.map(|at| before.swap_remove(at)) {
                 Some(place) => {
-                    let failed = matches!(place.docs, Remote::Failed(_));
+                    let failed = matches!(place.docs, Remote::Failed(_)) || place.old.is_some();
                     (Place { name, ..place }, failed)
                 }
                 None => {
                     let docs = Remote::Loading;
-                    let _load = None;
                     let place = Place {
                         id,
                         name,
                         docs,
-                        _load,
+                        old: None,
+                        _load: None,
                     };
                     (place, true)
                 }
@@ -362,7 +375,30 @@ impl DocsPage {
             let docs = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
                 if let Some(place) = this.places.iter_mut().find(|p| p.id == id) {
-                    place.docs = docs;
+                    let said = place.old.take();
+                    match docs {
+                        // What was there stays.
+                        Remote::Failed(why) if place.docs.loaded().is_some() => {
+                            let says = format!("This list may be old. {why}");
+                            place.old = Some(says.clone());
+                            if this.went_wrong.is_none() || this.went_wrong == said {
+                                this.went_wrong = Some(says);
+                            }
+                            return cx.notify();
+                        }
+                        docs => place.docs = docs,
+                    }
+                    if said.is_some() && this.went_wrong == said {
+                        this.went_wrong = None;
+                    }
+                    let open = this.inside.as_mut();
+                    let open = open.and_then(|i| {
+                        let mut listed = place.docs().iter();
+                        Some((listed.find(|d| d.id == i.about.id)?, i))
+                    });
+                    if let Some((now, inside)) = open {
+                        inside.as_listed(now);
+                    }
                     this.keep_cursor();
                     cx.notify();
                 }
@@ -374,6 +410,13 @@ impl DocsPage {
         if let Some(ix) = self.places.iter().position(|p| p.id == workspace) {
             self.load_place(ix, cx);
         }
+    }
+
+    /// Whether the page that's open says that only some see it.
+    #[cfg(test)]
+    pub(crate) fn says_only_some(&self) -> bool {
+        let text = self.inside.as_ref().and_then(|i| i.text.loaded());
+        text.is_some_and(|text| text.doc.summary.closed)
     }
 
     fn may_write_in(&self, workspace: WorkspaceId) -> bool {
@@ -675,7 +718,7 @@ impl DocsPage {
 
     /// Delete `doc`: whoever calls this asked first, and said that `inside` others go too.
     pub(crate) fn delete(&mut self, doc: &DocSummaryDto, inside: usize, cx: &mut Context<Self>) {
-        if self.asking.is_some() {
+        if self.is_asking(&format!("{} isn’t deleted", doc.title), cx) {
             return;
         }
         let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
@@ -751,6 +794,16 @@ impl DocsPage {
                 );
             }
         });
+    }
+
+    /// Whether something else is on its way: then it says so, and that this is `not` done.
+    fn is_asking(&self, not: &str, cx: &mut Context<Self>) -> bool {
+        let asking = self.asking.is_some();
+        if asking {
+            let says = format!("{not}: the last change isn’t done yet. Try again in a moment.");
+            cx.emit(DocsAsk::Say(says.into()));
+        }
+        asking
     }
 
     /// Wait for `job`, one at a time, then do `then` with what came of it or say why not.

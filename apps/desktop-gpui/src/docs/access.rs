@@ -15,7 +15,7 @@ use yapp_protocol::docs::{DocAccessResponse, DocSummaryDto};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::RoleDto;
 
-use super::page::DocsPage;
+use super::page::{DocsAsk, DocsPage};
 use crate::remote::Remote;
 use crate::shell::{ModalKind, Shell, input_colors};
 use crate::text_input::{Cancel, Changed, TextInput};
@@ -26,6 +26,8 @@ mod view;
 
 use draft::{Draft, What};
 
+const SAVED: &str = "Saved. It counts from now on.";
+
 /// The doc the dialog is about, and what it's in; none at the top of the workspace's.
 #[derive(Debug, Clone)]
 pub(crate) struct AccessTarget {
@@ -35,14 +37,12 @@ pub(crate) struct AccessTarget {
 
 enum AccessEvent {
     Close,
-    /// It holds from now on.
-    Saved,
 }
 
 impl EventEmitter<AccessEvent> for DocAccess {}
 
 /// What's chosen and not saved, and the version it was chosen on.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Chosen {
     draft: Draft,
     on: i32,
@@ -68,6 +68,8 @@ struct DocAccess {
     rt: crate::job::Jobs,
     client: ClientHandle,
     target: AccessTarget,
+    /// It lists the doc, and says so too.
+    page: WeakEntity<DocsPage>,
     here: Remote<Rc<Here>>,
     chosen: Option<Chosen>,
     /// To add someone who sees it, and someone who changes it.
@@ -86,6 +88,7 @@ impl DocAccess {
         client: ClientHandle,
         theme: Theme,
         target: AccessTarget,
+        page: WeakEntity<DocsPage>,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = |label: &'static str, cx: &mut Context<Self>| {
@@ -121,6 +124,7 @@ impl DocAccess {
             rt,
             client,
             target,
+            page,
             here: Remote::Loading,
             chosen,
             add,
@@ -163,11 +167,16 @@ impl DocAccess {
 
     fn arrived(&mut self, mut here: Here) {
         here.people.retain(|m| !m.user.bot);
-        // Yours was chosen on what no longer holds.
+        // Yours was chosen on what no longer holds. Unless that was yours, saved as the dialog
+        // closed or without an answer.
         let is_old = |yours: &mut Chosen| yours.on != here.access.version;
-        if self.chosen.take_if(is_old).is_some() {
-            let says = "Someone else changed this meanwhile. Here’s how it is now.";
-            self.notice = Some(Err(says.into()));
+        if let Some(old) = self.chosen.take_if(is_old) {
+            self.notice = Some(match old.draft.is_saved_in(&here.access) {
+                true => Ok(SAVED.to_owned()),
+                false => {
+                    Err("Someone else changed this meanwhile. Here’s how it is now.".to_owned())
+                }
+            });
         }
         self.here = Remote::Loaded(Rc::new(here));
     }
@@ -223,14 +232,36 @@ impl DocAccess {
         let request = chosen.draft.request(chosen.on);
         let job = (self.rt).spawn(async move { client.set_doc_access(doc, &request).await });
         (self.saving, self.notice) = (true, None);
-        self._task = Some(cx.spawn(async move |this, cx| {
+        // What's asked already would come with how it was before.
+        self._task = None;
+        let (page, about) = (self.page.clone(), self.target.doc.clone());
+        let whose = (self.client.user_id(), doc);
+        // Left to run: it's saved though the dialog is closed, and then the page says so.
+        cx.spawn(async move |this, cx| {
             let now = Remote::from_result(job.await);
+            let _ = page.update(cx, |page, cx| page.access_changed(about.workspace_id, cx));
+            if this.upgrade().is_none() {
+                match now {
+                    Remote::Failed(why) => {
+                        let title = &about.title;
+                        let says = format!("Who can see and change {title} isn’t saved. {why}");
+                        let _ = page.update(cx, |_, cx| cx.emit(DocsAsk::Say(says.into())));
+                    }
+                    _ => cx.update(|cx| {
+                        let all = &mut cx.default_global::<Unsaved>().0;
+                        if all.get(&whose).is_some_and(|kept| *kept == chosen) {
+                            all.remove(&whose);
+                        }
+                    }),
+                }
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match now {
                     Remote::Loaded(access) => {
                         this.chosen = None;
-                        this.notice = Some(Ok("Saved. It counts from now on.".to_owned()));
+                        this.notice = Some(Ok(SAVED.to_owned()));
                         if let Remote::Loaded(here) = &this.here {
                             this.here = Remote::Loaded(Rc::new(Here {
                                 access,
@@ -238,7 +269,6 @@ impl DocAccess {
                                 people: here.people.clone(),
                             }));
                         }
-                        cx.emit(AccessEvent::Saved);
                     }
                     Remote::Failed(why) => {
                         this.notice = Some(Err(why));
@@ -249,7 +279,8 @@ impl DocAccess {
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -270,14 +301,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let workspace = target.doc.workspace_id;
-        let dialog = cx.new(|cx| DocAccess::new(rt, client, theme, target, cx));
-        let sub = cx.subscribe_in(&dialog, window, move |this, _, event, window, cx| {
+        let dialog = cx.new(|cx| DocAccess::new(rt, client, theme, target, page, cx));
+        let sub = cx.subscribe_in(&dialog, window, |this, _, event, window, cx| {
             match event {
                 AccessEvent::Close => this.close_modal(window, cx),
-                AccessEvent::Saved => {
-                    let _ = page.update(cx, |p, cx| p.access_changed(workspace, cx));
-                }
             }
             cx.notify();
         });
