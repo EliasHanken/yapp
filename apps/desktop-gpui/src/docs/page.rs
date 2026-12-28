@@ -41,7 +41,7 @@ use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
 #[cfg(test)]
-use super::text_editor::TextEditor;
+use super::text_editor::{PressedName, TextEditor};
 use super::together::{Together, TogetherEvent};
 use crate::avatar::ProfileImages;
 use crate::file_menu::FileAction;
@@ -74,6 +74,8 @@ pub(crate) enum DocsAsk {
     OpenLink(SharedString, SharedString),
     /// Show the card of whoever this names (`@ada`), at that point.
     Person(SharedString, Point<Pixels>),
+    /// The same for a name clicked in the text that's written, which keeps the keys.
+    PersonInText(PressedName, Entity<TextEditor>),
     /// Do this with a picture of a page, which is said to show that.
     Picture(FileAction, DocId, DocPictureId, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
@@ -584,6 +586,9 @@ impl DocsPage {
             // It says so itself.
             TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
             TogetherEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
+            TogetherEvent::NameInText(name, text) => {
+                cx.emit(DocsAsk::PersonInText(name.clone(), text.clone()))
+            }
             TogetherEvent::DeleteComment(id, answers) => {
                 if let Some(comments) = live.read(cx).comments().map(|c| c.downgrade()) {
                     cx.emit(DocsAsk::DeleteComment(comments, *id, *answers));
@@ -881,6 +886,9 @@ impl DocsPage {
                 cx.emit(DocsAsk::Say(says.into()));
             }
             EditorEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
+            EditorEvent::NameInText(name, text) => {
+                cx.emit(DocsAsk::PersonInText(name.clone(), text.clone()))
+            }
             EditorEvent::Leave => {
                 this.go_back(window, cx);
             }

@@ -1,6 +1,6 @@
 //! Naming someone in a page you type in, through the whole app.
 
-use gpui::TestAppContext;
+use gpui::{EntityInputHandler as _, TestAppContext};
 
 use super::super::{Fx, RULES};
 use super::comments::with_comments;
@@ -167,23 +167,74 @@ fn a_name_pressed_where_its_read_shows_who_that_is(cx: &mut TestAppContext) {
     assert_eq!(f.card().as_deref(), Some("tom"));
 }
 
+/// The keys are in the page's text.
+fn writes(f: &mut Fx<'_>, word: &str) {
+    f.types(word);
+    assert!(f.written().unwrap().contains(word), "{word} is in the page");
+}
+
 #[gpui::test]
-fn a_name_in_the_text_you_write_in_shows_who_that_is_with_the_key(cx: &mut TestAppContext) {
+fn a_name_in_the_text_you_write_in_shows_who_that_is(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("@tom ");
+    f.knows_tom();
+    let name = "page-name: @tom";
+    f.click(name);
+    assert_eq!(f.card().as_deref(), Some("tom"));
+    // The keys stay with the text: what's typed goes there, and the card with it.
+    writes(&mut f, "q");
+    assert_eq!(f.card(), None);
+    f.keys("backspace");
+    f.click(name);
+    assert_eq!(f.card().as_deref(), Some("tom"));
+    f.keys("left");
+    assert_eq!(f.card(), None);
+    // Escape closes the card, and not the page.
+    f.click(name);
+    assert_eq!(f.card().as_deref(), Some("tom"));
+    f.keys("escape");
+    assert_eq!(f.card(), None);
+    writes(&mut f, "zz");
+}
+
+#[gpui::test]
+fn a_click_elsewhere_or_on_the_name_again_closes_the_card(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("@tom and more ");
+    f.knows_tom();
+    let name = "page-name: @tom";
+    f.click(name);
+    assert_eq!(f.card().as_deref(), Some("tom"));
+    f.click(name);
+    assert_eq!(f.card(), None, "the same again");
+    f.click(name);
+    assert_eq!(f.card().as_deref(), Some("tom"));
+    let at = f.o.cx.debug_bounds(name).unwrap();
+    let beside = gpui::point(at.right() + gpui::px(40.), at.center().y);
+    f.o.cx.simulate_click(beside, gpui::Modifiers::none());
+    f.o.cx.run_until_parked();
+    assert_eq!(f.card(), None);
+    writes(&mut f, "qq");
+}
+
+#[gpui::test]
+fn what_comes_into_the_text_without_a_key_closes_the_card_too(cx: &mut TestAppContext) {
     let mut f = at_rules(cx);
     f.types("@tom ");
     f.knows_tom();
     f.click("page-name: @tom");
-    assert_eq!(f.card(), None, "that puts the caret there");
-    let at = f.o.cx.debug_bounds("page-name: @tom").unwrap().center();
-    let key = (f.o.cx).update(|_, cx| gpui::Modifiers::secondary_key(cx));
-    f.o.cx.simulate_click(at, key);
-    f.o.cx.run_until_parked();
     assert_eq!(f.card().as_deref(), Some("tom"));
-    // And the keys go back to the text.
-    f.keys("escape");
+    // What another writes leaves it there.
+    f.elsewhere(1, yapp_domain::DocEdit::replacing(0, 0, "Hi "));
+    assert_eq!(f.card().as_deref(), Some("tom"));
+    // Dictated, or composed by an input method.
+    let page = f.shell(|s, _, _| s.docs_page().cloned().unwrap());
+    let editor = page.read_with(f.o.cx, |p, cx| p.editor_for_tests(cx).unwrap());
+    editor.update_in(f.o.cx, |e, window, cx| {
+        e.replace_text_in_range(None, "か", window, cx)
+    });
+    f.o.cx.run_until_parked();
     assert_eq!(f.card(), None);
-    f.types("x");
-    assert!(f.written().unwrap().contains('x'));
 }
 
 #[gpui::test]

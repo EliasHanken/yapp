@@ -62,6 +62,8 @@ pub(crate) enum TogetherEvent {
     Link(SharedString, SharedString),
     /// Somebody's name was pressed, for their card under there.
     Name(SharedString, Point<Pixels>),
+    /// The same in the text that's written, which keeps the keys.
+    NameInText(PressedName, Entity<TextEditor>),
     /// Why a picture couldn't be sent.
     NotAdded(String),
     /// Why a comment couldn't be sent.
@@ -497,8 +499,8 @@ impl Together {
                     comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
                 }
             }),
-            cx.subscribe(&editor, |_, _, pressed: &PressedName, cx| {
-                cx.emit(TogetherEvent::Name(pressed.0.clone(), pressed.1))
+            cx.subscribe(&editor, |_, editor, pressed: &PressedName, cx| {
+                cx.emit(TogetherEvent::NameInText(pressed.clone(), editor))
             }),
             cx.subscribe(&editor, |this, editor, _: &Cancel, cx| {
                 if !this.stop_offering(&editor, cx) {
