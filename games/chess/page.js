@@ -445,7 +445,7 @@ function tellItsSilent() {
 
 function here(me, program) {
   state.here(me);
-  if (state.program(program) && state.game) tellItsSilent();
+  if (state.program(program)) tellItsSilent();
 }
 
 yapp.hear((m, from) => {

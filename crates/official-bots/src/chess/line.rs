@@ -29,6 +29,7 @@ pub const CHESS: OfficialBot = OfficialBot {
     manifest: include_str!("chess.toml"),
     id: "yapp.chess",
     build: bot,
+    page: Some(super::page::PAGE),
 };
 
 /// Before it goes to its tables again, once something ended that.

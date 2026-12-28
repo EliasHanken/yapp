@@ -31,6 +31,8 @@ fn game(shell: &Shell, name: &str) -> Result<GameDto, String> {
         size: 1,
         digest: yapp_domain::GameDigest::parse(&digest).map_err(|e| e.to_string())?,
         program: None,
+        only_in: None,
+        comes_with_server: false,
     };
     list.push(game.clone());
     shell.client.pretend_games(list);

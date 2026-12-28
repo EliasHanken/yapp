@@ -398,6 +398,7 @@ impl Shell {
             return div().into_any_element();
         };
         let room = Room::of(f32::from(wide));
+        let in_call = (self.client.voice_here()).and_then(|call| self.workspace_of(call));
         let has = Has {
             deafened: self.client.voice_choice().self_deaf,
             camera: self.camera_action(camera_shown()).is_some(),
@@ -412,7 +413,7 @@ impl Shell {
             cameras: self.camera_offered(),
             sounds: self.client.call_sounds().is_some(),
             only_sound: only_sound::offered(&self.client),
-            games: crate::games::offered(&self.client, cx),
+            games: crate::games::offered(&self.client, in_call, cx),
             folds: !empty,
             chat: true,
             arranged: self.stage_look.is_arranged(),

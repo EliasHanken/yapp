@@ -8,8 +8,8 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::game_inside::Place;
-use yapp_client_core::{ClientError, ClientHandle, GameNow, GameStop, GameWindow};
-use yapp_domain::{ChannelId, GameId, Presence};
+use yapp_client_core::{ClientError, ClientHandle, GameList, GameNow, GameStop, GameWindow};
+use yapp_domain::{ChannelId, GameId, Presence, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
 use super::showing::{Showing, Spot};
@@ -84,6 +84,8 @@ pub(super) struct GamesDialog {
     showing: Showing,
     /// Where the game you're seen playing was shown as this opened.
     shown: Option<Spot>,
+    /// The community it was opened in: some games are only in those that added them.
+    community: Option<WorkspaceId>,
     chosen: Option<GameId>,
     /// The game that was started here: once it's open the list has done its work.
     pressed: Option<GameId>,
@@ -106,7 +108,7 @@ impl GamesDialog {
         client: ClientHandle,
         theme: Theme,
         window: GameWindow,
-        (showing, shown): (Showing, Option<Spot>),
+        (showing, shown, community): (Showing, Option<Spot>, Option<WorkspaceId>),
         chosen: Option<GameId>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -119,7 +121,7 @@ impl GamesDialog {
             }
         });
         let scroll = ScrollHandle::new();
-        let at = (client.games().iter()).position(|g| Some(g.id) == chosen);
+        let at = (client.games_in(community).iter()).position(|g| Some(g.id) == chosen);
         if let Some(ix) = at {
             scroll.scroll_to_item(ix);
         }
@@ -130,6 +132,7 @@ impl GamesDialog {
             window,
             showing,
             shown,
+            community,
             chosen,
             pressed: None,
             error: None,
@@ -149,6 +152,11 @@ impl GamesDialog {
         }
     }
 
+    /// The games to choose from here.
+    fn games(&self) -> GameList {
+        self.client.games_in(self.community)
+    }
+
     /// `game` is in YAPP's own window, and no other; the next one gets `place` there.
     pub fn is_inside(
         &mut self,
@@ -162,7 +170,7 @@ impl GamesDialog {
 
     /// The chosen game: the first until you choose, or when that one went.
     fn chosen(&self) -> Option<GameDto> {
-        let games = self.client.games();
+        let games = self.games();
         let chosen = games.iter().find(|g| Some(g.id) == self.chosen);
         chosen.or(games.first()).cloned()
     }
@@ -281,7 +289,7 @@ impl GamesDialog {
         if self.list.enter(window, cx)
             && let Went::To(ix) = self.list.step(step)
         {
-            self.chosen = self.client.games().get(ix).map(|g| g.id);
+            self.chosen = self.games().get(ix).map(|g| g.id);
         }
         cx.notify();
     }
@@ -420,7 +428,7 @@ impl Render for GamesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let games = self.client.games();
+        let games = self.games();
         let chosen = self.chosen();
         self.list.holds(games.len());
         // The list may have changed around the chosen one.
