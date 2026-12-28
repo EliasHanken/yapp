@@ -334,7 +334,7 @@ pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifD
 /// Drop what the server can send again of `channel`: its sent messages, thread summaries
 /// and cursors. What you wrote and haven't sent stays.
 fn forget_history(conn: &Connection, channel: &[u8]) -> Result<()> {
-    deleting_messages_of(conn, channel, || {
+    deleting_messages_of(conn, &[channel], || {
         Ok(conn.execute(
             "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
             [channel],
@@ -1050,20 +1050,29 @@ fn overwrite_words(conn: &Connection, each: bool) -> Result<()> {
 }
 
 /// More messages than this are deleted faster by writing the search index anew.
-const MANY: i64 = 500;
+const MANY: i64 = 100;
 
-/// Do `delete`, which deletes `channel`'s messages. Overwriting the words of each takes about
-/// a millisecond; for many, the index is written anew once, without them.
+/// Do `delete`, which deletes the messages of all `channels`. Overwriting the words of each
+/// takes a millisecond or more, while everything else to store waits; for many, however few
+/// in each channel, the index is written anew once, without them.
 fn deleting_messages_of<T>(
     tx: &Connection,
-    channel: &[u8],
+    channels: &[impl AsRef<[u8]>],
     delete: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let many: i64 = tx.query_row(
-        "SELECT count(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 LIMIT ?2)",
-        params![channel, MANY + 1],
-        |r| r.get(0),
-    )?;
+    let mut many = 0;
+    for channel in channels {
+        many += tx
+            .prepare_cached(
+                "SELECT count(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 LIMIT ?2)",
+            )?
+            .query_row(params![channel.as_ref(), MANY + 1 - many], |r| {
+                r.get::<_, i64>(0)
+            })?;
+        if many > MANY {
+            break;
+        }
+    }
     if many <= MANY {
         return delete();
     }
@@ -2534,7 +2543,10 @@ fn insert_user_if_new(conn: &Connection, u: &UserDto) -> Result<()> {
 }
 
 fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
-    let before = conn.total_changes();
+    // A new username means their account was deleted: what was remembered of them goes too.
+    let deleted = conn
+        .prepare_cached("SELECT 1 FROM users WHERE id = ?1 AND username <> ?2")?
+        .exists(params![blob(u.id.as_uuid()), u.username])?;
     conn.execute(
         "INSERT INTO users (id, username, display_name, avatar_id, bot)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -2549,8 +2561,7 @@ fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
             u.bot
         ],
     )?;
-    // Their account was deleted: what was remembered of them went too.
-    if conn.total_changes() > before + 1 {
+    if deleted {
         writer::wipe();
     }
     Ok(())

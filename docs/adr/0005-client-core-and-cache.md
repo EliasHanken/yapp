@@ -37,7 +37,8 @@ commands, and know nothing about the wire protocol or storage.
   An answer asked for before a newer one, or before you left, changes nothing.
 - **Deleted is overwritten:** `secure_delete` is on, for the FTS5 index too, and the writer
   empties the write-ahead log once its queue is empty after something was deleted or
-  forgotten. Otherwise both files keep it until the space is used again.
+  forgotten, and when the store is opened. Otherwise both files keep it until the space
+  is used again.
 - **Local search:** an FTS5 virtual table over cached message bodies, for the search
   overlay. Server search is M1.
 - **HTTP:** `reqwest` with rustls. **WebSocket:** `tokio-tungstenite` with rustls.

@@ -21,8 +21,8 @@ pub(super) fn wipe() {
     WIPE.set(true);
 }
 
-/// Do what [`wipe`] asked for. While someone reads, it's left for after the next job, or
-/// for closing.
+/// Do what [`wipe`] asked for. While someone reads, it's left for after the next job, for
+/// closing, or for the next start.
 fn wiped(conn: &Connection) {
     // Writes wait behind this, so it doesn't wait long for whoever reads.
     let emptied = conn
@@ -56,6 +56,9 @@ impl Writer {
             .spawn(move || {
                 let mut conn = conn;
                 let mut next = None;
+                // What was deleted just before the app quit may still be in the log.
+                wipe();
+                wiped(&conn);
                 while let Some(msg) = next.take().or_else(|| rx.recv().ok()) {
                     match msg {
                         Msg::Job(job) => job(&mut conn),

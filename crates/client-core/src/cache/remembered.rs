@@ -602,19 +602,51 @@ mod tests {
 
         /// The server lists the workspace, or doesn't any more.
         async fn list(&self, there: bool) {
+            self.lists(if there {
+                vec![self.channel]
+            } else {
+                Vec::new()
+            })
+            .await;
+        }
+
+        /// The server lists the workspace with `channels`; without any it isn't there.
+        async fn lists(&self, channels: Vec<ChannelId>) {
+            let one = |id: &ChannelId| {
+                serde_json::json!({
+                    "id": id, "workspace_id": self.workspace, "name": "general",
+                    "kind": "public", "latest_seq": 0,
+                })
+            };
             let listed = serde_json::json!({
                 "id": self.workspace, "name": "Home", "role": "member",
-                "channels": [{
-                    "id": self.channel, "workspace_id": self.workspace, "name": "general",
-                    "kind": "public", "latest_seq": 0,
-                }],
+                "channels": channels.iter().map(one).collect::<Vec<_>>(),
             });
             let listed = serde_json::from_value(listed).unwrap();
-            let listed = if there { vec![listed] } else { Vec::new() };
+            let listed = if channels.is_empty() {
+                Vec::new()
+            } else {
+                vec![listed]
+            };
             self.cache
                 .upsert_directory(listed, Vec::new())
                 .await
                 .unwrap();
+        }
+
+        /// Messages in `channel`, all stored at once.
+        async fn say(&self, channel: ChannelId, seqs: std::ops::RangeInclusive<u64>) {
+            let ida = person("Ida");
+            let said = seqs.map(|n| {
+                let id = uuid::Uuid::now_v7();
+                let said = serde_json::json!({
+                    "id": id, "channel_id": channel, "seq": n, "author": ida,
+                    "client_message_id": id, "body": format!("zebra {n}"),
+                "created_at": "2026-01-01T00:00:00Z", "rev": n, "deleted": false,
+                });
+                serde_json::from_value(said).unwrap()
+            });
+            self.cache.apply_messages(said.collect()).await.unwrap();
         }
 
         /// All there is of `who`: their profile and a workspace in common.
@@ -1057,16 +1089,7 @@ mod tests {
     #[tokio::test]
     async fn a_channel_that_went_is_off_the_disk_with_all_its_messages() {
         let here = Here::new().await;
-        let said = (1..=600).map(|n| {
-            let id = uuid::Uuid::now_v7();
-            let said = serde_json::json!({
-                "id": id, "channel_id": here.channel, "seq": n, "author": person("Ida"),
-                "client_message_id": id, "body": format!("zebra {n}"),
-                "created_at": "2026-01-01T00:00:00Z", "rev": n, "deleted": false,
-            });
-            serde_json::from_value(said).unwrap()
-        });
-        (here.cache.apply_messages(said.collect()).await).unwrap();
+        here.say(here.channel, 1..=600).await;
         assert!(on_disk(here.dir.path(), "zebra") > 0);
         here.cache.remove_channel(here.channel).await.unwrap();
         assert!(gone_from_disk(here.dir.path(), "zebra").await);
@@ -1075,5 +1098,64 @@ mod tests {
             Ok(c.query_row(index, [], |r| r.get::<_, i64>(0))?)
         };
         assert_eq!(here.cache.inner.reads.with(words).unwrap(), 0);
+    }
+
+    /// Leaving a workspace with many small channels writes the search index anew once, for
+    /// all of them: overwriting each message's words held up everything else for seconds.
+    #[tokio::test]
+    async fn many_small_channels_go_at_once() {
+        let here = Here::new().await;
+        let small: Vec<ChannelId> = (0..20).map(|_| ChannelId::new()).collect();
+        let all = small.iter().chain([&here.channel]).copied().collect();
+        here.lists(all).await;
+        for channel in &small {
+            here.say(*channel, 1..=30).await;
+        }
+        // What stays is in parts of the index of its own, until that's written anew.
+        for n in 1..=3 {
+            here.say(here.channel, n..=n).await;
+        }
+        let parts = |c: &Connection| {
+            let index = "SELECT count(DISTINCT id >> 37) FROM messages_fts_data WHERE id > 10";
+            Ok(c.query_row(index, [], |r| r.get::<_, i64>(0))?)
+        };
+        assert!(here.cache.inner.reads.with(parts).unwrap() > 1);
+
+        here.lists(vec![here.channel]).await;
+        assert_eq!(here.cache.inner.reads.with(parts).unwrap(), 1);
+        let words = |c: &Connection| {
+            let index = "SELECT count(*) FROM messages_fts_docsize";
+            Ok(c.query_row(index, [], |r| r.get::<_, i64>(0))?)
+        };
+        assert_eq!(here.cache.inner.reads.with(words).unwrap(), 3);
+        // From here on each message's words are overwritten again.
+        let each = |c: &Connection| {
+            let set = "SELECT v FROM messages_fts_config WHERE k = 'secure-delete'";
+            Ok(c.query_row(set, [], |r| r.get::<_, i64>(0))?)
+        };
+        assert_eq!(here.cache.inner.reads.with(each).unwrap(), 1);
+    }
+
+    /// Quitting doesn't wait for the log to be emptied: the next start does it.
+    #[tokio::test]
+    async fn what_a_log_still_held_is_gone_after_the_next_start() {
+        let here = Here::new().await;
+        here.cache.close().await;
+        let raw = Connection::open(here.dir.path().join("c.sqlite3")).unwrap();
+        raw.pragma_update(None, "secure_delete", "ON").unwrap();
+        raw.execute("UPDATE channels SET draft = 'zebra'", [])
+            .unwrap();
+        raw.execute("UPDATE channels SET draft = ''", []).unwrap();
+        // As it's left by an app that quit without closing the store.
+        let next = tempfile::tempdir().unwrap();
+        for file in std::fs::read_dir(here.dir.path()).unwrap() {
+            let file = file.unwrap();
+            if !file.file_name().to_string_lossy().ends_with("-shm") {
+                std::fs::copy(file.path(), next.path().join(file.file_name())).unwrap();
+            }
+        }
+        assert!(on_disk(next.path(), "zebra") > 0);
+        let _cache = Cache::open(&next.path().join("c.sqlite3")).unwrap();
+        assert!(gone_from_disk(next.path(), "zebra").await);
     }
 }
