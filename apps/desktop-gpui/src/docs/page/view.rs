@@ -33,6 +33,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::{MenuItem, ShowMenu};
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::way_back::{self, GoBack, back_to};
 
@@ -340,16 +341,16 @@ impl DocsPage {
             .p(Theme::space(2))
             .gap(Theme::space(4))
             .children(places)
+            .scrolls_with(&self.list_scroll, &t)
             .into_any_element()
     }
 
+    /// A list in here, which has yet to be given `scrolls_with` for its scrollbar.
     pub(super) fn scrolling(&self, id: &'static str) -> Stateful<Div> {
         div()
             .on_children_prepainted(follow(&self.list_scroll))
             .id(id)
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.list_scroll)
             .flex()
             .flex_col()
     }
@@ -510,10 +511,9 @@ impl DocsPage {
             .track_focus(&self.reading)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.text_scroll)
             .p(Theme::space(6))
             .child(self.column(about, Some(under), words, cx))
+            .scrolls_with(&self.text_scroll, &t)
             .into_any_element()
     }
 
@@ -551,10 +551,9 @@ impl DocsPage {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
             .p(Theme::space(6))
-            .child(self.column(about, under, live.clone().into_any_element(), cx));
+            .child(self.column(about, under, live.clone().into_any_element(), cx))
+            .scrolls_with(&scroll, &self.theme);
         let Some(comments) = live.read(cx).comments_shown().cloned() else {
             return page.into_any_element();
         };

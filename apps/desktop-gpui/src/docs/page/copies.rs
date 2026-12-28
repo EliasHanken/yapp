@@ -21,6 +21,7 @@ use crate::thread_summary::ago;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::way_back::{self, back_to};
 
 /// However many copies there are, the page or the list keeps its place under them.
@@ -138,10 +139,10 @@ impl DocsPage {
             .id("doc-copies")
             .flex_none()
             .max_h(px(AT_MOST_HIGH))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .children(copies);
+            .children(copies)
+            .scrolls(&self.theme);
         Some(all.into_any_element())
     }
 
@@ -263,8 +264,6 @@ impl DocsPage {
             .track_focus(&self.reading)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.text_scroll)
             .p(Theme::space(6))
             .child(
                 div()
@@ -281,7 +280,8 @@ impl DocsPage {
                             .child(format!("The whole page as you had it, {when}.")),
                     )
                     .child(seeing.reader.render(self.pictures.read(cx), &t, &on)),
-            );
+            )
+            .scrolls_with(&self.text_scroll, &t);
         [header.into_any_element(), body.into_any_element()]
     }
 }

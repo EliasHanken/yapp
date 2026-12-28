@@ -35,6 +35,7 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::in_view::{follow, in_view};
 use crate::ui::problem::{alert, not_yet, problem};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 
 pub(crate) const EDITOR_CONTEXT: &str = "DocEditor";
 
@@ -622,8 +623,6 @@ impl Render for DocEditor {
                     .id("doc-editor-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .p(Theme::space(5))
                     .child(
                         div()
@@ -633,7 +632,8 @@ impl Render for DocEditor {
                             .flex()
                             .flex_col()
                             .child(body),
-                    ),
+                    )
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }
