@@ -34,7 +34,7 @@ use yapp_protocol::aside::AsideDto;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::ping::VoicePingDto;
-use yapp_protocol::share::{ShareDto, ShareKind};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 
 use crate::authz::MediaRights;
 
@@ -53,10 +53,12 @@ pub(super) struct Seat {
     /// they undeafen.
     self_mute: bool,
     pub(super) self_deaf: bool,
-    /// What the owning device shares, as it told us.
-    sharing: Option<ShareDto>,
-    /// The turn ([`Hub::request_turn`]) in which it last did: one from before changes nothing.
-    share_turn: u64,
+    /// What the owning device shares, as it told us: its first and its second
+    /// ([`ShareSlot::index`]).
+    sharing: Shares,
+    /// The turn ([`Hub::request_turn`]) in which it last said so of each: one from before
+    /// changes nothing.
+    share_turns: [u64; 2],
     /// The owning device's camera is on, as it told us.
     camera: bool,
     /// The terminal the owning device shares.
@@ -92,6 +94,9 @@ enum DirectWord {
     Over,
 }
 
+/// The shares of one device, by [`ShareSlot::index`].
+pub type Shares = [Option<ShareDto>; 2];
+
 impl Seat {
     pub(super) fn state(&self, user: UserId) -> VoiceStateDto {
         VoiceStateDto {
@@ -99,17 +104,18 @@ impl Seat {
             channel_id: self.channel,
             self_mute: self.self_mute || self.self_deaf,
             self_deaf: self.self_deaf,
-            sharing: self.sharing,
+            sharing: self.sharing[ShareSlot::First.index()],
             camera: self.camera,
             muted_by_staff: self.rights.is_some_and(|(_, r)| r.muted_until.is_some()),
             terminal: self.terminal.filter(|t| t.confirmed).map(|t| t.share),
             aside: self.aside,
+            second_share: self.sharing[ShareSlot::Second.index()],
         }
     }
 
-    /// Since when their screen share is on, if it is.
-    pub(super) fn shares_screen_since(&self) -> Option<OffsetDateTime> {
-        self.sharing.map(|share| share.since)
+    /// Since when their screen share in `slot` is on, if it is.
+    pub(super) fn shares_screen_since(&self, slot: ShareSlot) -> Option<OffsetDateTime> {
+        self.sharing[slot.index()].map(|share| share.since)
     }
 
     /// They may send what `needs` asks for, as far as is known.
@@ -121,7 +127,9 @@ impl Seat {
     /// does anyone who hears nothing talk aside.
     fn silence(&mut self) {
         self.self_mute |= !self.may(|r| r.speak);
-        self.sharing = self.sharing.filter(|_| self.may(|r| r.share_screen));
+        if !self.may(|r| r.share_screen) {
+            self.sharing = Shares::default();
+        }
         self.camera &= self.may(|r| r.camera);
         self.terminal = self.terminal.filter(|_| self.may(|r| r.share_terminal));
         self.aside = self.aside.filter(|_| self.may(|r| r.speak));
@@ -141,7 +149,7 @@ pub struct Arrival {
     pub turn: u64,
     pub self_mute: bool,
     pub self_deaf: bool,
-    pub sharing: Option<ShareDto>,
+    pub sharing: Shares,
     pub only_sound: Option<OnlySound>,
 }
 
@@ -151,7 +159,7 @@ impl Arrival {
             turn,
             self_mute,
             self_deaf,
-            sharing: None,
+            sharing: Shares::default(),
             only_sound: None,
         }
     }
@@ -589,8 +597,8 @@ impl Inner {
         }
         let before = seat.state(user);
         seat.camera = false;
-        seat.sharing = None;
-        seat.share_turn = turn;
+        seat.sharing = Shares::default();
+        seat.share_turns = [turn; 2];
         seat.aside = None;
         seat.aside_turns = AsideTurns::since(turn);
         let (now, channel) = (seat.state(user), seat.channel);
@@ -651,7 +659,7 @@ impl Hub {
                 self_mute: arrival.self_mute,
                 self_deaf: arrival.self_deaf,
                 sharing: arrival.sharing,
-                share_turn: since,
+                share_turns: [since; 2],
                 camera: false,
                 terminal: None,
                 aside: None,
@@ -820,8 +828,8 @@ impl Hub {
             let since = self.request_turn();
             let mut seat = Seat {
                 channel: to,
-                sharing: None,
-                share_turn: since,
+                sharing: Shares::default(),
+                share_turns: [since; 2],
                 camera: false,
                 terminal: None,
                 aside: None,
@@ -881,7 +889,7 @@ impl Hub {
         seats.filter(|(_, s)| over(s)).map(|(u, _)| *u).collect()
     }
 
-    /// `user`'s device `session` started sharing in `channel` at `now` (or switched to
+    /// `user`'s device `session` started its share in `slot` in `channel` at `now` (or switched to
     /// another `kind`, keeping the time it started), as it asked in `turn`. Not there unless
     /// that device holds their seat there and they may share.
     pub fn start_sharing(
@@ -890,7 +898,7 @@ impl Hub {
         session: SessionId,
         channel: ChannelId,
         turn: u64,
-        kind: Option<ShareKind>,
+        (slot, kind): (ShareSlot, Option<ShareKind>),
         now: OffsetDateTime,
     ) -> Result<(), CompanyRefused> {
         let mut refused = CompanyRefused::NotThere;
@@ -898,27 +906,29 @@ impl Hub {
             if seat.channel != channel || !seat.may(|r| r.share_screen) {
                 return false;
             }
-            if turn < seat.share_turn {
+            let at = slot.index();
+            if turn < seat.share_turns[at] {
                 refused = CompanyRefused::Overtaken;
                 return false;
             }
-            seat.share_turn = turn;
-            let since = seat.sharing.map_or(now, |s| s.since);
-            seat.sharing = Some(ShareDto { kind, since });
+            seat.share_turns[at] = turn;
+            let since = seat.sharing[at].map_or(now, |s| s.since);
+            seat.sharing[at] = Some(ShareDto { kind, since });
             true
         });
         done.then_some(()).ok_or(refused)
     }
 
-    /// `user`'s device `session` stopped sharing, as it said in `turn`. Nothing happens unless
-    /// it holds their seat, nor to a share asked for later.
-    pub fn stop_sharing(&self, user: UserId, session: SessionId, turn: u64) {
+    /// `user`'s device `session` stopped its share in `slot`, as it said in `turn`. Nothing
+    /// happens unless it holds their seat, nor to a share asked for later.
+    pub fn stop_sharing(&self, user: UserId, session: SessionId, turn: u64, slot: ShareSlot) {
         self.change_seat(user, session, |_, seat| {
-            if turn < seat.share_turn {
+            let at = slot.index();
+            if turn < seat.share_turns[at] {
                 return false;
             }
-            seat.share_turn = turn;
-            seat.sharing = None;
+            seat.share_turns[at] = turn;
+            seat.sharing[at] = None;
             true
         });
     }

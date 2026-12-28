@@ -223,7 +223,8 @@ impl Shell {
         if self.offers_rooms() {
             offered.extend([START_ROOM, START_PRIVATE_ROOM]);
         }
-        if crate::games::offered(&self.client, cx) {
+        let community = self.channel.and_then(|channel| self.workspace_of(channel));
+        if crate::games::offered(&self.client, community, cx) {
             offered.push(PLAY_GAME);
         }
         offered

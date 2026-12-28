@@ -40,7 +40,7 @@ use yapp_protocol::http::{
 use yapp_protocol::look::IconDto;
 use yapp_protocol::ping::VoicePingRequest;
 use yapp_protocol::roles::RolesWentResponse;
-use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_protocol::voice_messages::Waveform;
 
 use crate::account;
@@ -2200,7 +2200,41 @@ pub async fn start_share(
     body: Result<Json<StartShareRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    voice::start_share(&state, session.user.id, session.session_id, turn, req).await?;
+    let (user, device) = (session.user.id, session.session_id);
+    voice::start_share(&state, user, device, turn, ShareSlot::First, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/voice/second-share`: you started a second share from this device
+/// (`share.second.v1`). An app that doesn't name the feature is answered as on an unknown route.
+pub async fn start_second_share(
+    Turn(turn): Turn,
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<StartShareRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    if !features.second_share {
+        return Err(AppError::UnknownEndpoint);
+    }
+    let Json(req) = body.map_err(json_error)?;
+    let (user, device) = (session.user.id, session.session_id);
+    voice::start_share(&state, user, device, turn, ShareSlot::Second, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/second-share`: that one stopped.
+pub async fn stop_second_share(
+    Turn(turn): Turn,
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    if !features.second_share {
+        return Err(AppError::UnknownEndpoint);
+    }
+    let (user, device) = (session.user.id, session.session_id);
+    voice::stop_share(&state, user, device, turn, ShareSlot::Second);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2253,7 +2287,8 @@ pub async fn stop_share(
     State(state): State<AppState>,
     session: AuthedSession,
 ) -> StatusCode {
-    voice::stop_share(&state, session.user.id, session.session_id, turn);
+    let (user, device) = (session.user.id, session.session_id);
+    voice::stop_share(&state, user, device, turn, ShareSlot::First);
     StatusCode::NO_CONTENT
 }
 

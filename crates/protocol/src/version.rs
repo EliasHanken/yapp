@@ -375,6 +375,12 @@ pub const VOICE_COMPANY: &str = "voice.company.v1";
 /// without it has no such routes; an app without it is answered as on an unknown route.
 pub const VOICE_LISTEN: &str = "voice.listen.v1";
 
+/// A second window or screen shared beside the first ([`crate::share::ShareSlot`]): `PUT` and
+/// `DELETE /v1/voice/second-share`, `second_share` in a voice state, `second` in a
+/// [`crate::company::WatchRequest`], and `second_screen` among a pass's sources. An app without
+/// it goes on seeing the first; a server without it has no such routes.
+pub const SHARE_SECOND: &str = "share.second.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -443,6 +449,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_LISTEN,
     GAMES_TABLE,
     GAMES_PROGRAM,
+    SHARE_SECOND,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -452,7 +459,9 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `share.second.v1` is here until a call can carry a second share (#737).
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, SHARE_SECOND];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

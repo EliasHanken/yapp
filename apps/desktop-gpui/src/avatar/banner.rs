@@ -6,9 +6,9 @@
 //! last ones made are kept ([`Banners`]). An animated banner stands still, on its first
 //! frame.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, RenderImage};
@@ -17,6 +17,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::ProfileImageId;
 use yapp_rendition::RenditionError;
 
+use super::shared::patch;
 use super::{DECODES, Made, ProfileImages, render_image};
 
 /// How much of a banner, in hundredths, must let the card through before it's a logo and
@@ -83,6 +84,18 @@ pub enum Fit {
     Whole,
     /// Over everything, cut at the edges.
     Filled,
+    /// There's one, or may be one, and it isn't here: a calm patch in its place.
+    Coming,
+}
+
+impl Banner {
+    /// A banner that isn't here.
+    pub(crate) fn coming() -> Banner {
+        Banner {
+            picture: patch(1),
+            fit: Fit::Coming,
+        }
+    }
 }
 
 /// A banner for the room it's made for.
@@ -93,6 +106,11 @@ type Key = (BannerFile, Pixels);
 pub(super) struct Banners(VecDeque<(Key, Made<Banner>)>);
 
 impl Banners {
+    pub(super) fn under_way(&self) -> usize {
+        let coming = |made: &Made<Banner>| matches!(made, Made::Loading(_));
+        self.0.iter().filter(|(_, made)| coming(made)).count()
+    }
+
     fn get(&self, key: &Key) -> Option<&Made<Banner>> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, made)| made)
     }
@@ -117,7 +135,7 @@ impl Banners {
     fn forget_failed(&mut self, now: Instant) {
         self.0.retain(|(_, made)| match made {
             Made::Failed(at) => now.duration_since(*at) < TRY_AGAIN_AFTER,
-            Made::Loading | Made::Ready(_) => true,
+            Made::Loading(_) | Made::Ready(_) => true,
         });
     }
 }
@@ -136,8 +154,9 @@ impl ProfileImages {
         self.banners.0.iter().filter(|(_, m)| failed(m)).count()
     }
 
-    /// The banner made for `room` if it's ready; otherwise fetch it (once) and make it,
-    /// and redraw the view (whose cache `slot` finds) when done.
+    /// The banner made for `room`; if it isn't ready, fetch it (once) and make it, and
+    /// redraw the view (whose cache `slot` finds) when done. Until then, and when it
+    /// couldn't be had, it's [`Fit::Coming`]: they do have one.
     pub fn banner<V: 'static>(
         &mut self,
         file: BannerFile,
@@ -146,13 +165,17 @@ impl ProfileImages {
         rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ProfileImages,
-    ) -> Option<Banner> {
+    ) -> Banner {
         let pixels = room.on_display(self.scale);
         let key = (file.clone(), pixels);
         if let Some(made) = self.banners.get(&key) {
-            return made.ready();
+            return made.shown().unwrap_or_else(Banner::coming);
         }
-        self.banners.keep(key.clone(), Made::Loading);
+        if let Some(made) = shared_banner(&key) {
+            self.banners.keep(key, Made::Ready(made.clone()));
+            return made;
+        }
+        (self.banners).keep(key.clone(), Made::Loading(Banner::coming()));
         let job = rt.spawn(make(client.clone(), file, pixels));
         cx.spawn(async move |this, cx| {
             let banner = job.await.unwrap_or_else(|e| {
@@ -161,7 +184,10 @@ impl ProfileImages {
             });
             let _ = this.update(cx, |view, cx| {
                 let made = match banner {
-                    Some(banner) => Made::Ready(banner),
+                    Some(banner) => {
+                        share_banner(&key, &banner);
+                        Made::Ready(banner)
+                    }
                     None => Made::Failed(cx.background_executor().now()),
                 };
                 if let Some(oldest) = slot(view).banners.keep(key, made) {
@@ -172,7 +198,32 @@ impl ProfileImages {
             });
         })
         .detach();
-        None
+        Banner::coming()
+    }
+}
+
+type Shared = HashMap<Key, (Weak<RenderImage>, Fit)>;
+
+/// The banners any part of the app has made, as `shared` has the pictures: held by whoever
+/// made them.
+static MADE: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
+
+fn shared_banner(key: &Key) -> Option<Banner> {
+    let all = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    let (picture, fit) = all.get(key)?;
+    Some(Banner {
+        picture: picture.upgrade()?,
+        fit: *fit,
+    })
+}
+
+fn share_banner(key: &Key, banner: &Banner) {
+    // A picked file may be another picture the next time.
+    if matches!(key.0, BannerFile::Saved(_)) {
+        let mut all = MADE.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|_, (picture, _)| picture.strong_count() > 0);
+        let made = (Arc::downgrade(&banner.picture), banner.fit);
+        all.insert(key.clone(), made);
     }
 }
 
@@ -217,7 +268,7 @@ fn fitted(bytes: &[u8], room: Pixels) -> Result<(RgbaImage, Fit), RenditionError
     let fit = fit_of(&picture);
     let (part, size) = match fit {
         Fit::Whole => (whole, largest_in(room.inside, whole)),
-        Fit::Filled => (largest_in(whole, room.all), room.all),
+        Fit::Filled | Fit::Coming => (largest_in(whole, room.all), room.all),
     };
     let made = yapp_rendition::centre_weighed(picture, part, size);
     Ok((made, fit))
@@ -378,7 +429,7 @@ mod tests {
     #[test]
     fn the_last_banners_are_kept_and_the_oldest_goes() {
         let mut banners = Banners::default();
-        banners.keep(key(1000), Made::Loading);
+        banners.keep(key(1000), Made::Loading(Banner::coming()));
         for n in 0..KEPT {
             assert!(banners.keep(key(n), ready()).is_none(), "{n}");
         }

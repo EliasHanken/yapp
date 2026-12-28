@@ -91,7 +91,7 @@ enum Offers {
 /// Why the chat isn't beside the call though you want it there.
 const TOO_NARROW: &str = "The window is too narrow for the chat beside the call now.";
 
-fn named(place: ChatPlace) -> &'static str {
+pub(crate) fn named(place: ChatPlace) -> &'static str {
     match place {
         ChatPlace::Below => "Chat below",
         ChatPlace::Beside => "Chat beside",
@@ -111,9 +111,16 @@ impl Shell {
         self.thread.is_some() || self.open_panel().is_some() || self.stage_look.chat_asked_for
     }
 
+    /// Where you want the chat of what's in view. Away is for your calls alone: beside a game
+    /// in another channel nothing would bring it back.
+    pub(crate) fn chat_chosen(&self) -> Option<ChatPlace> {
+        let in_the_call = self.client.voice_here() == self.channel;
+        (self.stage_look.chat).filter(|place| in_the_call || *place != ChatPlace::Away)
+    }
+
     /// Whether you put the chat of the call in view away.
     pub(crate) fn only_the_call(&self) -> bool {
-        self.stage_look.chat == Some(ChatPlace::Away) && !self.chat_needed() && self.call_is_shown()
+        self.chat_chosen() == Some(ChatPlace::Away) && !self.chat_needed() && self.call_is_shown()
     }
 
     /// Where the chat is, in a window as big as at the last draw; `None` where no call of
@@ -127,7 +134,7 @@ impl Shell {
                 width: self.room_beside_the_sidebar(),
                 large: self.watching_large(),
                 needed: self.chat_needed(),
-                chosen: self.stage_look.chat,
+                chosen: self.chat_chosen(),
             })
         })
     }

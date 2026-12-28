@@ -387,10 +387,18 @@ enum AdminCommand {
 enum GamesCommand {
     /// Approve the web game in this folder: its files, with an index.html and a yapp-game.toml.
     /// One with the same name is replaced, and what people had saved in it stays.
-    Add { folder: PathBuf },
+    Add {
+        #[arg(required_unless_present = "shipped", conflicts_with = "shipped")]
+        folder: Option<PathBuf>,
+        /// Instead of a folder: a game that comes with this server and was removed, as `chess`.
+        /// It comes back, and with it the server's own updates of it.
+        #[arg(long, value_name = "GAME")]
+        shipped: Option<String>,
+    },
     /// List the approved games.
     List,
-    /// Take a game away. What people had saved in it goes too.
+    /// Take a game away. What people had saved in it goes too. One that comes with this server
+    /// stays away until `add --shipped`.
     Remove { name: String },
 }
 
@@ -607,6 +615,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     on: !no_official_bots,
                     key_file: bots_key_file,
                     carried: OfficialBots::carrying(official_bots().iter().map(|b| b.manifest))?,
+                    pages: official_bots().iter().filter_map(|b| b.page).collect(),
                 },
                 mcp,
                 ..Default::default()
@@ -890,7 +899,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Admin {
             command: AdminCommand::Games { what, data_dir },
         } => {
-            use yapp_server::games::{self, operator};
+            use yapp_server::games::{self, operator, shipped};
+            let pages: Vec<_> = official_bots().iter().filter_map(|b| b.page).collect();
             let pool = db::connect(&url, 2).await?;
             db::MIGRATOR.run(&pool).await?;
             let objects = data_dir.join("objects");
@@ -908,17 +918,37 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             match what {
-                GamesCommand::Add { folder } => {
-                    let added = operator::add(&pool, &store, &folder).await?;
-                    print!("{}", operator::describe_added(&added));
+                GamesCommand::Add { folder, shipped } => {
+                    let from_folder = folder.is_some();
+                    let added = match (folder, shipped) {
+                        (Some(folder), _) => Some(operator::add(&pool, &store, &folder).await?),
+                        (None, name) => {
+                            let name = name.unwrap_or_default();
+                            shipped::switch_on(&pool, &store, &pages, &name).await?
+                        }
+                    };
+                    match added {
+                        Some(added) if from_folder => {
+                            print!("{}", operator::describe_added(&added));
+                        }
+                        Some(added) => println!("{} is back", added.name),
+                        None => println!("it's there already"),
+                    }
                 }
                 GamesCommand::List => {
                     print!("{}", operator::describe(&games::list(&pool).await?));
+                    for app in shipped::switched_off(&pool).await? {
+                        println!(
+                            "switched off: the game of {app}, which comes with this server. \
+                             `admin games add --shipped {}` brings it back",
+                            shipped::short(&app)
+                        );
+                    }
                 }
                 GamesCommand::Remove { name } => {
-                    let removed = operator::remove(&pool, &store, &name).await?;
-                    removed.with_context(|| format!("no game {name:?}"))?;
-                    println!("removed {name}");
+                    let removed = operator::remove(&pool, &store, &pages, &name).await?;
+                    let removed = removed.with_context(|| format!("no game {name:?}"))?;
+                    print!("{}", operator::describe_removed(&name, &removed));
                 }
             }
             Ok(())

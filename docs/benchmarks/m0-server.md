@@ -143,7 +143,7 @@ Raw: `raw/mac-m5pro/2026-12-21-load-presence_friends.json`.
 
 `presence_friends` then reported 1,800 changes missing. Those changes went out while sockets were reconnecting, and presence is only replayed through the snapshot.
 
-The server log shows slow-consumer evictions. Each eviction's reconnect announces offline and online to the other 999 people in the workspace, so the evictions feed each other. That happens without friends too, and the plain `small` run is kept as evidence of it. It should be re-run on a quiet machine, and the per-connection presence fan-out in a 1,000-member workspace looked at.
+The server log shows slow-consumer evictions. Each eviction's reconnect announces offline and online to the other 999 people in the workspace, so the evictions feed each other. That happens without friends too, and the plain `small` run is kept as evidence of it. It should be re-run on a quiet machine, and the per-connection presence fan-out in a 1,000-member workspace looked at. Since then: [crowd.md](crowd.md) finds it from about 260 people, and why.
 
 Raw: `raw/mac-m5pro/2026-12-21-load-presence_friends-1000.json` and `raw/mac-m5pro/2026-12-21-load-small-1000-storm.json`.
 
