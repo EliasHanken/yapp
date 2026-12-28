@@ -843,10 +843,11 @@ class Trial:
     def draws_late(self, place):
         """A page that is drawn long after it has loaded, as on a computer that's busy or short of memory."""
         for shown, limits, inside in (("inside", {}, True), ("a window of its own once its time is over", {"TRIAL_TO_DRAW": 2000}, False)):
-            with self.window("late", inside=place, **limits) as window:
+            with self.window("inside", inside=place, TRIAL_FAULT="late", **limits) as window:
                 opened = window.wait("opened", 30)
                 own = window.wait("own-window", 0)
-                right = opened and bool(own) != inside and bool(window.pictures) == inside
+                in_time = opened and (opened[0] >= 5000 or not inside)
+                right = in_time and bool(own) != inside and bool(window.pictures) == inside
                 self.check(f"a page that draws late: {shown}, after {opened and round(opened[0])} ms", right, window.lines)
 
     def out_before_its_there(self, place):

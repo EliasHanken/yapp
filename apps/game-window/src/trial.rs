@@ -64,6 +64,7 @@ pub fn limits() -> Limits {
                 ("calls", Fault::Calls),
                 ("number", Fault::Number),
                 ("drawn", Fault::Drawn),
+                ("late", Fault::Late),
             ];
             let found = known.into_iter().find(|(name, _)| *name == fault);
             found.expect("a fault there is").1

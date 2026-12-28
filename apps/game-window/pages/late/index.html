@@ -1,7 +1,0 @@
-<!doctype html><meta charset="utf-8"><title>late</title><p>This page has loaded long before anything of it is drawn, as on a slow computer.
-<script>
-// Once it has loaded, and before its first picture: nothing else of the page runs meanwhile.
-addEventListener("load", () => setTimeout(() => {
-  for (const end = Date.now() + 5000; Date.now() < end;);
-}, 0));
-</script>

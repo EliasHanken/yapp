@@ -118,6 +118,8 @@ pub enum Fault {
     Number,
     /// A page that never says it's drawn.
     Drawn,
+    /// One that says so five seconds late, as on a computer that's busy or short of memory.
+    Late,
 }
 
 impl Limits {
@@ -766,9 +768,17 @@ impl Shown {
     fn wait_for_it_to_draw(&self) {
         let Some(page) = &self.page else { return };
         let to_loop = self.to_loop.clone();
-        if self.limits.fault != Some(Fault::Drawn) {
-            page.locks
-                .when_drawn(move || drop(to_loop.send_event(Event::Drawn)));
+        let says = move || drop(to_loop.send_event(Event::Drawn));
+        match self.limits.fault {
+            Some(Fault::Drawn) => {}
+            Some(Fault::Late) => page.locks.when_drawn(move || {
+                let says = says.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    says();
+                });
+            }),
+            _ => page.locks.when_drawn(says),
         }
     }
 
