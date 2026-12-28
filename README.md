@@ -88,8 +88,8 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Talking aside in a call | Tried with made-up sound, not with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
 | Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
 | Making your own panel | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
-| Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Not yet; you see who plays | Not yet; you see who plays |
-| Chess between two people | Built, played in two windows on one Mac; needs macOS 15 or newer | Not yet; you see who plays | Not yet; you see who plays |
+| Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Built, not tried on a real PC yet; they turn on by themselves once their tests have passed | Not yet; you see who plays |
+| Chess between two people | Built, played in two windows on one Mac; needs macOS 15 or newer | Built, not tried on a real PC yet; it comes with games there | Not yet; you see who plays |
 | Staying on after you close the window | Yes | Not yet; closing it quits YAPP | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
 
