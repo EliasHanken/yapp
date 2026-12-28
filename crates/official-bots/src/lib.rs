@@ -34,6 +34,27 @@ pub struct OfficialBot {
     /// Its id, as the manifest says.
     pub id: &'static str,
     pub build: fn(Client) -> Bot,
+    /// The game whose tables it sits at, if it's a game's bot: the server offers it by itself.
+    pub page: Option<Page>,
+}
+
+/// A game's page that comes with the server's program, with the bot of the same build
+/// (ADR-0021, point 2).
+#[derive(Clone, Copy)]
+pub struct Page {
+    /// The id of its bot.
+    pub app: &'static str,
+    /// Its `yapp-game.toml`.
+    pub note: &'static str,
+    /// Its files, by name.
+    pub files: &'static [(&'static str, &'static [u8])],
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut page = f.debug_struct("Page");
+        page.field("app", &self.app).finish_non_exhaustive()
+    }
 }
 
 /// The official bots this program carries.

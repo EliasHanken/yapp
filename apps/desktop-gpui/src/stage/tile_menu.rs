@@ -19,6 +19,7 @@ use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::watch_and_talk::chat_place;
 
 /// Whose menu is open, and what of the tile it went by: once that changes, what the menu
 /// said is no longer so, and it closes.
@@ -81,6 +82,9 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
         TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
+        TileAction::Chat(place) => (Icon::Message, chat_place::named(place)),
+        TileAction::Leave => (Icon::SignOut, "Leave"),
+        TileAction::Close => (Icon::Close, "Close"),
     }
 }
 
@@ -129,6 +133,18 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
             MenuItem::new(action, "Only the terminal")
                 .icon(glyph)
                 .shortcut(keys::ONLY_PICTURE.shown())
+        }
+        // Not into a call: it may be in a channel without one.
+        (TileAction::Back, _) if tile.kind == Kind::Game => {
+            let row = MenuItem::new(action, "Put away").icon(glyph);
+            match tile.alone {
+                true => row,
+                false => row.shortcut(keys::CLOSE.shown()),
+            }
+        }
+        (TileAction::Chat(place), _) => {
+            let now = tile.game.and_then(|game| game.chat);
+            item(action, |action| action).checked(now == Some(place))
         }
         // Escape brings the rest back first.
         (TileAction::Back, _) if tile.alone => {
@@ -224,6 +240,10 @@ impl Shell {
             }),
         )
         .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+            if this.game_inside.hears() {
+                // That key is the game's.
+                return cx.propagate();
+            }
             this.tile_menu.keyed(by_keys.clone(), window, cx);
             cx.notify();
         }))
@@ -319,6 +339,16 @@ impl Shell {
             }
             (TileAction::Large, TileId::Share(share)) => self.enlarge_share(Some(share), cx),
             (TileAction::Large, TileId::Person(_)) => self.enlarge_camera(Some(user), cx),
+            (TileAction::Large | TileAction::Show, TileId::Game(_)) => {
+                self.show_your_game(window, cx)
+            }
+            (TileAction::PopOut, TileId::Game(_)) => self.pop_game_out(window, cx),
+            (TileAction::Leave | TileAction::Close, _) => self.leave_your_game(window, cx),
+            (TileAction::Chat(place), _) => self.place_chat(place, window, cx),
+            (TileAction::Back, TileId::Game(_)) => {
+                self.back_beside_the_others(cx);
+                self.keys_after_you_closed(window, cx);
+            }
             (TileAction::Back, _) => self.back_beside_the_others(cx),
             (TileAction::PopOut, TileId::Share(share)) => self.pop_out(Target::Share(share), cx),
             (TileAction::PopOut, TileId::Person(_)) => self.pop_out(Target::Person(user), cx),
@@ -346,7 +376,7 @@ impl Shell {
             }
             // The menu opens the card where it was, and a person's tile has their menu.
             (TileAction::ViewProfile | TileAction::Moves(_), _)
-            | (_, TileId::Person(_))
+            | (_, TileId::Person(_) | TileId::Game(_))
             | (TileAction::PopOut, TileId::Terminal(_)) => {}
         }
     }
@@ -354,7 +384,9 @@ impl Shell {
     /// The Menu key or ⇧F10 while something is large and the keys are on nothing in the
     /// window: its menu. Whether there is one.
     pub(crate) fn large_menu_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let on_nothing = self.picture_alone() || self.focus.is_focused(window);
+        // A game that has your keys has this one too.
+        let on_nothing =
+            !self.game_inside.hears() && (self.picture_alone() || self.focus.is_focused(window));
         let large = self.large_tile().filter(|_| on_nothing);
         match large {
             None => return false,

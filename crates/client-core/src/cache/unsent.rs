@@ -45,17 +45,18 @@ impl Left {
     /// Delete `channels` in `tx`, keeping what wasn't sent in them. Kept before `tx`
     /// commits, so that whoever sees that a channel is gone finds it.
     pub(super) fn delete(&self, tx: &Transaction<'_>, channels: &[ChannelId]) -> Result<()> {
-        for channel in channels {
-            let unsent = gather(tx, *channel)?;
-            tx.execute(
-                "DELETE FROM channels WHERE id = ?1",
-                [blob(channel.as_uuid())],
-            )?;
-            let mut left = self.lock();
-            left.retain(|u| u.channel != *channel);
-            left.extend(unsent);
-        }
-        Ok(())
+        let ids: Vec<_> = channels.iter().map(|c| blob(c.as_uuid())).collect();
+        super::deleting_messages_of(tx, &ids, || {
+            for (channel, id) in channels.iter().zip(&ids) {
+                let unsent = gather(tx, *channel)?;
+                tx.execute("DELETE FROM channels WHERE id = ?1", [id])?;
+                super::writer::wipe();
+                let mut left = self.lock();
+                left.retain(|u| u.channel != *channel);
+                left.extend(unsent);
+            }
+            Ok(())
+        })
     }
 }
 

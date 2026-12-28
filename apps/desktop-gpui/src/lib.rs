@@ -10,6 +10,7 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
+mod ahead;
 mod alone;
 mod app_card;
 mod app_commands;
@@ -95,6 +96,8 @@ mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+#[cfg(test)]
+mod first_frame_tests;
 mod first_moves;
 mod flags;
 mod form;

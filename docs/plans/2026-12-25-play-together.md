@@ -143,12 +143,14 @@ Today each game has its own Play. Now one game is chosen with ↑↓, and the fo
 | The chosen game | Foot |
 |---|---|
 | Closed | **Just me** · **Play in #games** (Enter). In a conversation: **Play here** |
+| Closed, and it needs a table, as Chess does | **Play in #games** (Enter) alone. By yourself its program has no table to sit at |
 | Open | **Stop** · **Show**, and if it's shown in a channel **Keep it to myself**, which only gives up the seat |
 | Stopped by itself | As closed, with why, and **Delete saves** where that helps |
 
 Under the list: "People in #games see that you play." In a conversation "Seen in your conversation with Ada.": nobody's name
 comes first, as people choose theirs. Where you may not write, in a forum, or with games off, only **Just
-me** is there, with why. From a call's More it's the call's room, else the open channel.
+me** is there, with why. A game that needs a table says there that you wait for somebody, as long as nobody else plays it.
+Where it can't be shown it has no button, with why. From a call's More it's the call's room, else the open channel.
 
 ### The row
 
@@ -206,6 +208,38 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **It stopped:** our words over an empty place, with Play again. The call and chat are in another program.
 - **The way back:** on a system without the picture, or when it doesn't come within 2 s, the game opens in its own window and
   the row says so. That's step 1, complete. A switch in Settings › Developer turns the inside off, in case of trouble.
+
+**After the approved pictures** (2026-12-27; where they differ from the above, they win):
+
+- **No blue frame.** The line under the game says who has the keys. The usual focus ring is there only while Tab or Esc
+  has put you on the game's place without giving it your keys.
+- **One surface.** The channel's header goes over the game and the chat, with one hairline between them.
+- **A panel or a thread** shares the chat's place, as it does beside a large share, and the game stays.
+- **One game at a time inside.** Beginning another gives the first a window of its own, once the other is open. One that's
+  refused or comes to nothing moves nothing.
+- **It closed by itself** while it was large: its place says so, with Play again, as when it stopped. Put away, it's gone.
+- **Not known to YAPP yet,** though they're in the pictures' bar: what kind of game it is ("10 min, for fun") and how many
+  watch. They come with chess itself.
+
+**As built in 2c** (2026-12-27; where it differs from the above, it wins):
+
+- **The switch turns it on, not off.** Settings › Developer has **Play games inside YAPP** in a development build, on a Mac
+  that can. A release has neither the switch nor the place, until it was tried on macOS 15 and 26.
+- **GPUI keeps the keys.** Our view only shows the picture and never has the keys itself, so push-to-talk hears its press and
+  its release as everywhere in YAPP, and the game is handed what's left.
+- **⌘ ends what the game holds.** macOS doesn't say that a key came up while ⌘ is down.
+- **The right button** is the game's once it has your keys. Before that it opens our menu.
+- **The click that brings YAPP to the front** gives the game your keys and does nothing else in it.
+- **It fell out:** a game that opens without a picture has its own window, and the row says so. That window comes to the front
+  only if you pressed Play and did nothing since. One that was open already and is asked in has 2 s for its picture.
+- **It doesn't answer:** the line under the game asks, with Wait and Close. Nothing of ours is in the game's place.
+- **In a call, put away,** its tile shows the game's sign: the picture is in one place at a time, and as large as that.
+
+**Measured in the app** (2026-12-27, macOS 27, a development build on a busy Mac): from a key to its change in the picture
+18.6 ms, 95 % under 33 ms, with the time it takes to look at the screen. A game that stands still costs under 1 % of a core,
+and so does any game put away. 200 moving squares cost as much for each frame as in a window of their own, but inside they
+drew 96 frames a second against 59. YAPP itself costs the same with a game as without. A game is there 0.5 to 1.2 s after it
+begins; once, right after a build, its picture didn't come in time and it had its own window.
 
 **The trial on a Mac** (2026-12-25, macOS 27, one sharp display): yes, build it, **for games only**. The page stays in
 `yapp-game`, behind the same walls (the attack run passed). macOS draws that program's picture in our place: it hands us a

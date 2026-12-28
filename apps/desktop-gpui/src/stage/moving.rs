@@ -118,18 +118,22 @@ fn arrangement(tiles: &[ArrangedTile]) -> Arrangement {
 fn to_keep(arranged: &Arrangement) -> Vec<ArrangedTile> {
     // The last of them went last.
     let away = |id: &TileId| arranged.away.iter().rev().position(|tile| tile == id);
-    let tile = |id: &TileId| ArrangedTile {
-        kind: match id {
-            TileId::Share(share) if share.slot.is_second() => TileKind::SecondShare,
-            TileId::Share(_) => TileKind::Share,
-            TileId::Terminal(_) => TileKind::Terminal,
-            TileId::Person(_) => TileKind::Person,
-        },
-        user: id.whose(),
-        bigger: arranged.bigger.contains(id),
-        away: away(id).map_or(0, |nth| nth as u32 + 1),
+    let tile = |id: &TileId| {
+        Some(ArrangedTile {
+            kind: match id {
+                TileId::Share(share) if share.slot.is_second() => TileKind::SecondShare,
+                TileId::Share(_) => TileKind::Share,
+                TileId::Terminal(_) => TileKind::Terminal,
+                TileId::Person(_) => TileKind::Person,
+                // It ends with the app, and an older YAPP couldn't read the rest with it.
+                TileId::Game(_) => return None,
+            },
+            user: id.whose(),
+            bigger: arranged.bigger.contains(id),
+            away: away(id).map_or(0, |nth| nth as u32 + 1),
+        })
     };
-    arranged.tiles.iter().map(tile).collect()
+    arranged.tiles.iter().filter_map(tile).collect()
 }
 
 impl Standing {
@@ -429,7 +433,7 @@ impl Shell {
                 let out = match id {
                     TileId::Person(user) => Some(Target::Person(user)),
                     TileId::Share(share) => Some(Target::Share(share)),
-                    TileId::Terminal(_) => None,
+                    TileId::Terminal(_) | TileId::Game(_) => None,
                 };
                 if let Some(out) = out.filter(|out| self.popped_out(*out)) {
                     // The place of one that's popped out is its Put back where it's too small

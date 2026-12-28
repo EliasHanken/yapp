@@ -370,13 +370,11 @@ impl Shell {
 
     /// Fill the main area with `share` (`None`: back to the stage).
     pub(crate) fn enlarge_share(&mut self, share: Option<ShareId>, cx: &mut Context<Self>) {
+        if share.is_some() {
+            self.makes_room_in_the_call();
+        }
         self.enlarged_share = share;
         self.large_press = Default::default();
-        // One thing fills the main area at a time.
-        if share.is_some() {
-            self.enlarged_camera = None;
-            self.terminals.opened = None;
-        }
         cx.notify();
     }
 
