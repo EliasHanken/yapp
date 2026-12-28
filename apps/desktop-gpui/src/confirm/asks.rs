@@ -110,6 +110,15 @@ pub fn discard_doc() -> Ask {
     }
 }
 
+/// Before what you wrote in the page `title`, and couldn't be joined with it, is dropped.
+pub fn discard_doc_copy(title: &str) -> Ask {
+    Ask {
+        title: format!("Discard your copy of {title}?"),
+        detail: "What you wrote in it is nowhere else, and it can’t be brought back.".into(),
+        action: "Discard",
+    }
+}
+
 pub fn leave_workspace(workspace: &str) -> Ask {
     Ask {
         title: format!("Leave {workspace}?"),

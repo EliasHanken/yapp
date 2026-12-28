@@ -459,7 +459,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::LiveLinesChanged(_)
                         | ClientEvent::LiveDocChanged(_)
                         | ClientEvent::DocsOpenChanged(_)
-                        | ClientEvent::DocCopiesChanged
+                        | ClientEvent::DocCopiesChanged(_)
                         | ClientEvent::DocsChanged(_)
                         | ClientEvent::DocMentionsChanged
                         | ClientEvent::TakeThere { .. }

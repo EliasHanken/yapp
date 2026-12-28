@@ -121,7 +121,9 @@ pub(super) trait TakesPictures: Sized + 'static {
             return;
         };
         self.went(None, cx);
-        *self.adding() = Some(cx.spawn(async move |this, cx| {
+        // It stays until that's done, also where the page was left meanwhile.
+        let stays = cx.entity();
+        *self.adding() = Some(cx.spawn(async move |_, cx| {
             let mut all: Vec<Sent> = Vec::new();
             let mut wrong = None;
             for file in files {
@@ -150,7 +152,7 @@ pub(super) trait TakesPictures: Sized + 'static {
             while !text.update(cx, |text, cx| name_in_text(text, &all, cx)) {
                 cx.background_executor().timer(COMPOSING).await;
             }
-            let _ = this.update(cx, |this, cx| {
+            stays.update(cx, |this, cx| {
                 *this.adding() = None;
                 if wrong.is_some() {
                     this.went(wrong, cx);

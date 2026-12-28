@@ -13,6 +13,7 @@
 mod access;
 mod adding;
 mod editor;
+mod here;
 mod in_place;
 mod markdown;
 mod moving;
@@ -33,7 +34,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
-use yapp_domain::{DocId, DocKind, WorkspaceId};
+use yapp_domain::{DocId, DocKind, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 #[cfg(test)]
@@ -104,9 +105,11 @@ fn who_and_when(version: &DocSummaryDto, now: OffsetDateTime, tz: &TimeZone) -> 
 }
 
 impl Shell {
-    /// Whether to show docs: on a server that has them, once you're somewhere.
+    /// Whether to show docs: on a server that has them, once you're somewhere, or while a copy
+    /// of yours is there to take over.
     pub(crate) fn offers_docs(&self) -> bool {
-        !self.fixture && self.client.server_has_docs() && !self.workspaces.is_empty()
+        let is_any = !self.workspaces.is_empty() || self.has_doc_copies;
+        !self.fixture && self.client.server_has_docs() && is_any
     }
 
     pub(crate) fn docs_open(&self) -> bool {
@@ -137,6 +140,45 @@ impl Shell {
     pub(crate) fn live_doc_changed(&self, doc: Option<DocId>, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
             page.update(cx, |p, cx| p.live_doc_changed(doc, cx));
+        }
+    }
+
+    /// Others opened docs in `workspace`, or left them.
+    pub(crate) fn docs_open_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.docs_open_changed(workspace, cx));
+        }
+    }
+
+    /// What you wrote in the doc `new` couldn't be joined with it, or for `None` you discarded a
+    /// copy or some may have come. A new one is said where it can't be seen.
+    pub(crate) fn doc_copies_changed(&mut self, new: Option<DocId>, cx: &mut Context<Self>) {
+        let copies = match self.client.doc_copies() {
+            Ok(copies) => copies,
+            Err(e) => return log::warn!("reading your copies of docs: {e}"),
+        };
+        self.has_doc_copies = !copies.is_empty();
+        let new = copies.iter().find(|copy| Some(copy.doc) == new);
+        let new = new.map(|copy| (copy.doc, copy.title.clone()));
+        let page = self.docs_page().cloned();
+        if let Some(page) = &page {
+            page.update(cx, |p, cx| p.copies_are(copies, cx));
+        }
+        if let Some((doc, title)) = new
+            && !page.is_some_and(|page| page.read(cx).shows_copies_of(doc))
+        {
+            let says = format!(
+                "What you wrote in {title} isn’t all in it. Your copy is above the list in Docs."
+            );
+            self.show_toast(says, None, cx);
+        }
+        cx.notify();
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.user_changed(user, cx));
         }
     }
 
@@ -222,6 +264,14 @@ impl Shell {
                     let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
                 })
                 .or_stay("Keep writing");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::DiscardCopy(copy) => {
+                let (ask, id) = (asks::discard_doc_copy(&copy.title), copy.id);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.discard_copy(id, cx));
+                })
+                .or_stay("Keep it");
                 self.ask(sure, window, cx);
             }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),

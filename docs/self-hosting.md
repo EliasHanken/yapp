@@ -39,7 +39,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.10>
+version=<the newest, such as 0.0.11>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -311,8 +311,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
-(`/daily`) in a channel. **Chess** needs a game approved beside it (section
-6). Without this, the server runs as before, and a workspace's Apps page
+(`/daily`) in a channel. **Chess** comes with its game (section 6). Without this, the server runs as before, and a workspace's Apps page
 says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
@@ -453,7 +452,7 @@ A game may have **a program of its own**, for what one page can't keep: a world,
 server. It's an app like any bot, runs on a computer of whoever adds that app to a community, and connects here from
 there. `app` in the note says which one, and that app has to be registered here first. `add` prints who registered it. The
 program is told who sits where, by numbers and never by name, and what people do in that game. Without the line, or with
-another app's id, it hears nothing, and an app that no game names can't connect. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
+another app's id, it hears nothing, and an app that no game names can't connect. A change made here from the command line can take 15 seconds until a connected program is held to it, or a second while people play. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
 20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
 game that had none, what people had saved in that game goes:** the program could have known them again by it.
 
@@ -475,8 +474,8 @@ If you approved the page by hand before, the server takes that copy over. If you
 that names our bot, that one stays, and the server's log says why ours isn't there: `remove` yours, and ours is there from
 the next start on. That doesn't switch ours off, but if it was off before, it stays off. `remove` prints which it is. A bot of YAPP's own takes one game,
 and a second that names it is refused. Each community that has chess
-takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
-game outlives a restart of the bots, but not one of the server, nor getting up from the table.
+takes one of the connections for bots of YAPP's own. A game outlives a restart of the bots. Someone who said that Chess may know
+them, which app 0.0.10 asks, finds it again after a restart of the server too; a guest doesn't.
 
 From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
 that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and
@@ -675,6 +674,10 @@ Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate`
 unit applies database changes on start. Desktop apps reconnect by themselves. Your unit
 file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
 and without it the server runs without them.
+
+From server 0.0.11, chess comes with the server. If YAPP's own bots already run, there's nothing more to set up: an admin of a
+community adds Chess under From YAPP. If they don't, set them up first. If you don't want chess,
+[section 6](#6-the-first-account) says how to remove it.
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:

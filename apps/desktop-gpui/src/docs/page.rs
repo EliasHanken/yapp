@@ -11,6 +11,7 @@
 //! there's no Edit, and going elsewhere closes it, as others see who's there.
 
 mod branches;
+mod copies;
 mod rows;
 mod view;
 pub(super) use view::WORDS_FROM;
@@ -22,17 +23,22 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, Window, actions,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
-use yapp_domain::{DocId, WorkspaceId};
+use yapp_domain::{DocId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
+use yapp_protocol::http::UserDto;
 
+use self::copies::Seeing;
 use super::access::AccessTarget;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
+use super::here::{Known, Watching};
 use super::moving::Target;
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
 use super::together::{Together, TogetherEvent};
+use crate::avatar::ProfileImages;
 use crate::job::Answer;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -67,6 +73,8 @@ pub(crate) enum DocsAsk {
     Move(Box<DocSummaryDto>, Vec<Target>),
     /// Ask for a name, then [`DocsPage::named`].
     Name(Naming),
+    /// Ask first, then [`DocsPage::discard_copy`].
+    DiscardCopy(Box<DocCopy>),
     /// Ask first, then [`DocsPage::stop_writing`].
     Discard,
     Say(SharedString),
@@ -79,6 +87,9 @@ struct Place {
     id: WorkspaceId,
     name: String,
     docs: Remote<DocsResponse>,
+    /// Who has which open, while the list is shown.
+    watching: Option<Watching>,
+    open: DocsOpenNow,
     /// What's said while they may be old: they couldn't be loaded again.
     old: Option<String>,
     _load: Option<Task<()>>,
@@ -87,6 +98,11 @@ struct Place {
 impl Place {
     fn docs(&self) -> &[DocSummaryDto] {
         self.docs.loaded().map_or(&[], |all| &all.docs)
+    }
+
+    fn stop_watching(&mut self) {
+        self.watching = None;
+        self.open.clear();
     }
 
     fn may_write(&self) -> bool {
@@ -121,7 +137,7 @@ struct Inside {
     /// Where the keys are in the history.
     at: usize,
     /// Its newest text, on a server where people type together.
-    live: Option<(Entity<Together>, Subscription)>,
+    live: Option<Entity<Together>>,
     _load: Option<Task<()>>,
 }
 
@@ -140,7 +156,7 @@ impl Inside {
     /// The page people type in, while it's what is shown.
     fn live(&self) -> Option<&Entity<Together>> {
         let live = self.live.as_ref()?;
-        matches!(self.part, Part::Newest).then_some(&live.0)
+        matches!(self.part, Part::Newest).then_some(live)
     }
 }
 
@@ -163,6 +179,10 @@ pub(crate) struct DocsPage {
     was_in: Option<DocSummaryDto>,
     /// Over what's inside, or over the list.
     writing: Option<(Entity<DocEditor>, Subscription)>,
+    /// What you wrote and couldn't be joined with its page, the newest first.
+    copies: Vec<DocCopy>,
+    /// One of them, over the page or the list.
+    seeing: Option<Seeing>,
     /// A delete or a restore on its way.
     asking: Option<Task<()>>,
     went_wrong: Option<String>,
@@ -176,12 +196,16 @@ pub(crate) struct DocsPage {
     refocus: bool,
     list_scroll: ScrollHandle,
     text_scroll: ScrollHandle,
+    /// Of who has a page open.
+    images: ProfileImages,
+    known: Known,
 }
 
 impl Focusable for DocsPage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.focus_handle(cx),
+            _ if self.seeing.is_some() => self.reading.clone(),
             (None, Some(inside)) if inside.live().is_some() => inside
                 .live()
                 .map_or(self.reading.clone(), |live| live.focus_handle(cx)),
@@ -213,6 +237,8 @@ impl DocsPage {
             inside: None,
             was_in: None,
             writing: None,
+            copies: Vec::new(),
+            seeing: None,
             asking: None,
             went_wrong: None,
             scope: cx.focus_handle(),
@@ -222,6 +248,8 @@ impl DocsPage {
             refocus: false,
             list_scroll: ScrollHandle::new(),
             text_scroll: ScrollHandle::new(),
+            images: ProfileImages::default(),
+            known: Known::default(),
         }
     }
 
@@ -230,7 +258,7 @@ impl DocsPage {
         if let Some((editor, _)) = &self.writing {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
-        if let Some((live, _)) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
+        if let Some(live) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
             live.update(cx, |live, cx| live.set_theme(theme, cx));
         }
         cx.notify();
@@ -239,6 +267,9 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
+        self.places.iter_mut().for_each(Place::stop_watching);
+        self.seeing = None;
+        self.cover_live(cx);
         if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
             self.was_in = Some(inside.about);
             cx.notify();
@@ -256,6 +287,8 @@ impl DocsPage {
             (self.inside, self.went_wrong) = (None, None);
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
         }
+        self.seeing = None;
+        self.look_for_copies(cx);
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
         }
@@ -285,6 +318,8 @@ impl DocsPage {
                         id,
                         name,
                         docs,
+                        watching: None,
+                        open: DocsOpenNow::default(),
                         old: None,
                         _load: None,
                     };
@@ -309,7 +344,7 @@ impl DocsPage {
             return;
         };
         let changes = match &inside.live {
-            Some((live, _)) => !has && !live.read(cx).has_unsent(),
+            Some(live) => !has && !live.read(cx).has_unsent(),
             None => has,
         };
         if changes && matches!(inside.part, Part::Newest) {
@@ -321,10 +356,73 @@ impl DocsPage {
     /// `doc`, or `None` for any, may have something new in it.
     pub(crate) fn live_doc_changed(&mut self, doc: Option<DocId>, cx: &mut Context<Self>) {
         let live = self.inside.as_ref().and_then(|i| i.live.as_ref());
-        if let Some((live, _)) = live
+        if let Some(live) = live
             && doc.is_none_or(|doc| doc == live.read(cx).id())
         {
             live.clone().update(cx, |live, cx| live.follow(cx));
+        }
+    }
+
+    /// Hear who has which docs open while the list is what's shown, and only then.
+    fn mind_the_list(&mut self) {
+        let shows_list = self.writing.is_none() && self.inside.is_none();
+        let watches = shows_list && self.client.server_has_live_docs();
+        for place in &mut self.places {
+            if !watches {
+                place.stop_watching();
+            } else if place.watching.is_none() {
+                let watching = Watching::begin(&self.rt, &self.client, place.id);
+                place.watching = Some(watching);
+            }
+        }
+    }
+
+    /// Others opened docs in `workspace`, or left them.
+    pub(crate) fn docs_open_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let place = self.places.iter_mut().find(|p| p.id == workspace);
+        let Some((place, watching)) = place.and_then(|p| {
+            let now = p.watching.as_ref()?.now();
+            Some((p, now))
+        }) else {
+            return;
+        };
+        let me = self.client.user().id;
+        place.open = watching;
+        for people in place.open.values_mut() {
+            people.retain(|id| *id != me);
+        }
+        let people = place.open.values().flatten().copied();
+        for id in people.collect::<Vec<_>>() {
+            self.known
+                .who(id, &self.client, &self.rt, cx, |this, user, cx| {
+                    this.known.learn(user);
+                    cx.notify();
+                });
+        }
+        cx.notify();
+    }
+
+    /// Who else has `doc` open, as far as the list was told.
+    fn who_is_in(&self, doc: &DocSummaryDto) -> Vec<Option<UserDto>> {
+        let place = self.places.iter().find(|p| p.id == doc.workspace_id);
+        let people = place.and_then(|p| p.open.get(&doc.id));
+        let people = people.into_iter().flatten();
+        people.map(|id| self.known.get(*id).cloned()).collect()
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn user_changed(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.known.forget(user) {
+            self.known
+                .who(user, &self.client, &self.rt, cx, |this, user, cx| {
+                    this.known.learn(user);
+                    cx.notify();
+                });
+            cx.notify();
+        }
+        if let Some(live) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
+            live.clone()
+                .update(cx, |live, cx| live.user_changed(user, cx));
         }
     }
 
@@ -335,24 +433,41 @@ impl DocsPage {
     }
 
     /// Open `doc` for typing together, if this server has that.
-    fn open_live(
-        &self,
-        doc: DocId,
-        cx: &mut Context<Self>,
-    ) -> Option<(Entity<Together>, Subscription)> {
+    fn open_live(&self, doc: DocId, cx: &mut Context<Self>) -> Option<Entity<Together>> {
         if !self.client.server_has_live_docs() {
             return None;
         }
         let live = cx.new(|cx| Together::open(&self.rt, &self.client, doc, self.theme, cx));
-        let sub = cx.subscribe(&live, Self::live_told);
-        Some((live, sub))
+        // Also once it's left: a picture may still be on its way into it.
+        cx.subscribe(&live, Self::live_told).detach();
+        Some(live)
     }
 
     fn live_told(&mut self, live: Entity<Together>, event: &TogetherEvent, cx: &mut Context<Self>) {
+        let open = self.inside.as_ref().and_then(|i| i.live.as_ref());
+        if open != Some(&live) {
+            if let TogetherEvent::NotAdded(why) = event {
+                let title = live
+                    .read(cx)
+                    .about()
+                    .map_or("the page", |doc| doc.title.as_str());
+                let says = format!("A picture wasn’t added to {title}. {why}");
+                cx.emit(DocsAsk::Say(says.into()));
+            }
+            return;
+        }
         match event {
+            // It says so itself.
+            TogetherEvent::NotAdded(_) => {}
             TogetherEvent::Changed => {
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
-                    inside.about = about.clone();
+                    // Who sees it and where it is, the list knows better.
+                    let (closed, parent) = (inside.about.closed, inside.about.parent);
+                    inside.about = DocSummaryDto {
+                        closed,
+                        parent,
+                        ..about.clone()
+                    };
                 }
             }
             TogetherEvent::Turned => self.refocus = true,
@@ -469,6 +584,7 @@ impl DocsPage {
 
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         self.reveal(doc.id);
+        self.seeing = None;
         // First: it goes on with the text it had if it's the same page.
         let live = self.open_live(doc.id, cx);
         self.inside = Some(Inside {
@@ -482,6 +598,13 @@ impl DocsPage {
         });
         self.load_text(cx);
         self.turned(cx);
+    }
+
+    /// Something is shown in place of the page people type in.
+    fn cover_live(&self, cx: &mut Context<Self>) {
+        if let Some(live) = self.inside.as_ref().and_then(Inside::live) {
+            live.update(cx, |live, cx| live.covered(cx));
+        }
     }
 
     /// Something else is shown: it starts at its top, and the keys go there.
@@ -540,6 +663,7 @@ impl DocsPage {
     }
 
     fn open_history(&mut self, cx: &mut Context<Self>) {
+        self.cover_live(cx);
         let Some(inside) = &mut self.inside else {
             return;
         };
@@ -693,6 +817,11 @@ impl DocsPage {
             }
             return true;
         }
+        if self.seeing.take().is_some() {
+            self.turned(cx);
+            window.focus(&self.focus_handle(cx), cx);
+            return true;
+        }
         let Some(inside) = &mut self.inside else {
             return false;
         };
@@ -725,6 +854,7 @@ impl DocsPage {
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let selected = match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.read(cx).selection(),
+            _ if self.seeing.is_some() => self.seeing.as_ref().and_then(|s| s.reader.selection()),
             (None, Some(inside)) if inside.live().is_some() => {
                 inside.live().and_then(|live| live.read(cx).selection())
             }

@@ -342,6 +342,7 @@ impl DocEditor {
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reading = match self.reading {
             None => {
+                self.text.update(cx, |text, cx| text.end_composing(cx));
                 let text = self.text.read(cx).text();
                 Some(Reading::Mine(self.reader_of(&text, cx)))
             }

@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ PREMOVE_IS, PREMOVE_GONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
-const { PREMOVE_IS, PREMOVE_GONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
+const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
@@ -22,11 +22,18 @@ const game = (more) => ({
   },
 });
 
+const PEOPLE = [{ seat: 1, name: "Ada" }, { seat: 2, name: "Bo" }, { seat: 4, name: "Cleo" }];
+
 /** A page at a table, with its game. */
 function page(more = {}) {
   const it = { now: 1_000_000, said: [] };
-  it.state = new State((m) => it.said.push(m), () => it.now);
-  it.state.here({ seat: 1, name: "Ada" });
+  // YAPP tells the page who sits there. Its program is never told, whatever happens here.
+  const says = (m) => {
+    assert.doesNotMatch(JSON.stringify(m), /Ada|Bo\b|Cleo|Eve\b/, "a name for the program");
+    it.said.push(m);
+  };
+  it.state = new State(says, () => it.now);
+  it.state.here(1, PEOPLE);
   assert.deepEqual(it.said.splice(0), ["hi"]);
   it.state.hear(game({ moves: [], ...more }));
   return it;
@@ -45,6 +52,96 @@ function thinks(more = {}) {
 const ids = (actions) => Object.values(actions).flat().map((a) => a.id);
 
 const tests = {
+  "the bot knows seats, and only this page knows the names"() {
+    const { state } = page({ names: ["Guest 1", "Guest 2"], seats: [1, 2] });
+    assert.deepEqual(state.game.names, ["Ada", "Bo"]);
+    // Who isn't at the table is still who they were here.
+    const goes = (more) => state.hear(game({ ply: 0, names: ["Guest 1", "Guest 2"], ...more }));
+    state.here(1, [PEOPLE[0], { seat: 5, name: "Eve" }]);
+    goes({ seats: [1, null], gone: true });
+    assert.deepEqual(state.game.names, ["Ada", "Bo"]);
+    assert.match(state.news.join(), /Bo lost the connection/);
+    // Told of nobody, as in a game YAPP doesn't vouch for, it says what the bot does.
+    const alone = page({ names: ["Guest 1", "Guest 3"], seats: [1, 3] }).state;
+    assert.deepEqual(alone.game.names, ["Ada", "Guest 3"]);
+    alone.here(1, [PEOPLE[0], { seat: 3, name: "Bo" }]);
+    assert.deepEqual(alone.game.names, ["Ada", "Bo"], "a name that comes later");
+    // Another game with somebody else, before they're heard of.
+    alone.hear(game({ ply: 0, moves: [], names: ["Guest 1", "Guest 9"], seats: [1, null] }));
+    assert.deepEqual(alone.game.names, ["Ada", "Guest 9"]);
+    alone.hear(game({
+      moves: [], over: true, end: { why: "mate", winner: "w", loser: "b" }, seats: [1, 3], next: "Guest 4", next_seat: 4,
+    }));
+    alone.here(1, PEOPLE);
+    assert.equal(alone.game.next, "Cleo");
+  },
+  "after a restart of the server a name stays with who had it, whatever the seats are now"() {
+    // Ada is Black at seat 1, and Bo, a guest, White at seat 2.
+    const begins = { you: "b", names: ["Guest 2", "Guest 1"], seats: [2, 1], ply: 3, moves: ["e4", "e5", "Nf3"] };
+    const restart = (it, people, me) => {
+      it.state.here(null);
+      it.state.here(me, people);
+    };
+    const bo = { seat: 1, name: "Bo" };
+    const ada = { seat: 2, name: "Ada" };
+    const now = { ...begins, names: ["Guest 2", "Guest 2"], seats: [null, 2], awaited: true };
+    const it = page(begins);
+    assert.deepEqual(it.state.game.names, ["Bo", "Ada"]);
+    restart(it, [bo, ada], 2);
+    assert.deepEqual(it.state.game.names, ["Bo", "Ada"], "before the bot says who sits where");
+    it.state.hear(game(now));
+    assert.deepEqual(it.state.game.names, ["Bo", "Ada"]);
+    assert.match(it.state.news.join(), /Bo isn't back yet/);
+    const end = { why: "claimed", winner: "b", loser: "w" };
+    it.state.hear(game({ ...now, awaited: false, over: true, end, next: "Guest 1", next_seat: 1 }));
+    assert.deepEqual([...it.state.game.names, it.state.game.next], ["Bo", "Ada", "Bo"]);
+    // The page may hear only of the new seats, if it was slow.
+    const slow = page(begins);
+    slow.state.here(2, [bo, ada]);
+    slow.state.hear(game(now));
+    assert.deepEqual(slow.state.game.names, ["Bo", "Ada"]);
+    // Both are known to the bot.
+    const both = page(begins);
+    restart(both, [bo, ada], 2);
+    both.state.hear(game({ ...begins, names: ["Guest 1", "Guest 2"], seats: [1, 2] }));
+    assert.deepEqual(both.state.game.names, ["Bo", "Ada"]);
+    const nobodyMoved = page({ ...begins, ply: 0, moves: [] });
+    restart(nobodyMoved, [bo, ada], 2);
+    assert.deepEqual(nobodyMoved.state.game.names, ["Bo", "Ada"]);
+    // Another game than before: who has no seat there is nobody this page knows.
+    const another = page(begins);
+    restart(another, [bo, ada], 2);
+    another.state.hear(game({ ...now, moves: ["d4"], ply: 1 }));
+    assert.deepEqual(another.state.game.names, ["Guest 2", "Ada"]);
+  },
+  "a guest who isn't found again hears that the game went on"() {
+    const plays = () => page({ ply: 2, moves: ["e4", "e5"] }).state;
+    const back = (state, ...words) => {
+      state.here(null);
+      state.here(2, PEOPLE);
+      for (const word of words) state.hear(word);
+      return state;
+    };
+    const guest = back(plays(), "full");
+    assert.deepEqual([guest.where, guest.wentOn, guest.news], ["full", true, [`${WENT_ON}.`]]);
+    guest.hear("full");
+    assert.deepEqual([guest.wentOn, guest.news], [true, []], "it's said once, and stays to be read");
+    guest.hear("waiting");
+    assert.equal(guest.wentOn, false);
+    guest.hear("full");
+    assert.equal(guest.wentOn, false, "that's another game");
+    // Whoever only came to a full table had no game.
+    const late = new State(() => {}, () => 0);
+    late.here(3, PEOPLE);
+    late.hear("full");
+    assert.equal(late.wentOn, false);
+  },
+  "the page says things in one place, and gives its state no other way out"() {
+    assert.equal(read("page.js").match(/yapp\.(say|now)\(/g).length, 1);
+    for (const file of ["state.js", "board.js", "places.js", "settings.js", "words.js", "premoves.js"]) {
+      assert.doesNotMatch(read(file), /yapp\.(say|now)\(/, file);
+    }
+  },
   "a move goes out once, with the board it's meant for"() {
     const { state, said } = page();
     assert.deepEqual(state.goals("e2"), ["e4", "e3"]);
@@ -660,7 +757,7 @@ const tests = {
   "a premove doesn't outlast a gap in any line"() {
     const gaps = {
       "the bot is silent": (it) => { for (let n = 0; n < 8; n += 1) { it.now += 1_000; it.state.passes(); } it.state.hear("there"); },
-      "our own line": (it) => { it.state.here(null); it.state.here({ seat: 1 }); },
+      "our own line": (it) => { it.state.here(null); it.state.here(1); },
       "something was missed": (it) => it.state.afresh(),
     };
     for (const [name, gap] of Object.entries(gaps)) {

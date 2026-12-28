@@ -8,8 +8,8 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use yapp_client_core::{ClientError, ConnectionState, GameNow, GamePlace, NotShown};
 use yapp_domain::{ChannelId, ChannelUse, GameId, Presence, UserId};
@@ -31,7 +31,7 @@ use crate::watch_and_talk::Chat;
 const NARROW: f32 = 400.0;
 /// How long it's said who sees you play after all: long enough to read, and to act on it.
 const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(12);
-const GONE: &str = "This server doesn't have the game any more";
+pub(super) const GONE: &str = "This server doesn't have the game any more";
 /// Wide enough for a game's line in the list.
 const LIST_WIDTH: f32 = 260.0;
 
@@ -40,6 +40,8 @@ pub(crate) struct GameRow {
     /// The list, open for this channel.
     list: ContextMenu<ChannelId>,
     heard: Heard,
+    /// Finding out whether a game's program knows you, or whose it is, before a question.
+    pub(super) asks: Option<Task<()>>,
 }
 
 /// What a screen reader was told of.
@@ -57,6 +59,7 @@ impl GameRow {
         GameRow {
             list: ContextMenu::new(cx),
             heard: Heard::default(),
+            asks: None,
         }
     }
 }
@@ -81,6 +84,7 @@ impl Shell {
                 others: others.into_iter().map(player).collect(),
                 yours: (elsewhere && !you.is_empty()).then_some(Yours::Elsewhere),
                 no_room: false,
+                knows_you: None,
                 joining: self.joining(channel, here.game.kind, cx),
             });
         }
@@ -98,12 +102,20 @@ impl Shell {
                 yours: Some(yours),
                 // By yourself it's at no table.
                 no_room: false,
+                knows_you: None,
                 joining: Joining::Can,
             });
         }
         // Your seat here is on its way out: that's no more to say.
         lines.retain(|line| line.yours.is_some() || !line.others.is_empty());
         lines.sort_by_key(|line| line.yours.is_none());
+        for line in &mut lines {
+            let there = self.client.program_at(GamePlace {
+                game: line.game,
+                channel,
+            });
+            line.knows_you = there.map(|there| self.client.is_known_to(there));
+        }
         lines
     }
 
@@ -134,6 +146,7 @@ impl Shell {
                 others: Vec::new(),
                 yours: Some(yours),
                 no_room,
+                knows_you: None,
                 joining: Joining::Can,
             });
         }
@@ -277,6 +290,9 @@ impl Shell {
             Some(under) => format!("{words}. {under}").into(),
             None => words.clone().into(),
         };
+        // Where no button opens it, a right-click does.
+        let has_list = buttons.iter().any(|(button, _)| *button == Button::List);
+        let list = (!has_list).then(|| self.render_game_list(&lines, cx));
         let buttons: Vec<AnyElement> = (buttons.into_iter().enumerate())
             .map(|(i, (button, label))| {
                 self.render_game_button(i, button, label, channel, &lines, cx)
@@ -307,6 +323,14 @@ impl Shell {
                 .bg(c.panel)
                 .border_b_1()
                 .border_color(c.line)
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, press: &MouseDownEvent, window, cx| {
+                        let list = &mut this.game_row.list;
+                        list.right_clicked(channel, press, window, cx);
+                        cx.notify();
+                    }),
+                )
                 .children(said)
                 .child(icon(Icon::Game, t.layout.icon, c.accent_text))
                 .children(faces)
@@ -330,6 +354,7 @@ impl Shell {
                         })),
                 )
                 .children(buttons)
+                .children(list.flatten())
                 .into_any_element(),
         )
     }
@@ -408,7 +433,7 @@ impl Shell {
             let about = line.in_list();
             let acts = line.acts();
             // Who plays it is worth reading where you can't.
-            if acts.is_empty() {
+            if acts.is_empty() && line.more().is_none() {
                 let nothing = MenuItem::new((line.game, Act::Show), line.name.clone());
                 menu = menu.item(
                     nothing
@@ -423,6 +448,13 @@ impl Shell {
                     0 => item.icon(Icon::Game).detail(about.clone()),
                     _ if *act == Act::PutBack => item.icon(Icon::PutBack),
                     _ => item.icon(Icon::Close),
+                });
+            }
+            if let Some(more) = line.more() {
+                let item = MenuItem::new((line.game, more), more.of(&line.name));
+                menu = menu.item(match more {
+                    Act::Forget => item.icon(Icon::Delete).danger(),
+                    _ => item.icon(Icon::Profile),
                 });
             }
         }
@@ -463,10 +495,13 @@ impl Shell {
                 if self.client.my_presence() == Presence::Invisible {
                     return self.ask_before_showing(place, window, cx);
                 }
-                self.play_in_channel(place, cx);
+                self.play_in_channel(place, window, cx);
             }
             Act::Show => self.show_game(game, window, cx),
             Act::PutBack => self.put_game_back(window, cx),
+            // They ask first, and give the keys back themselves.
+            Act::LetKnow => return self.let_know(place, window, cx),
+            Act::Forget => return self.ask_to_be_forgotten(place, window, cx),
             Act::Stop | Act::Leave | Act::Close if yours => self.leave_your_game(window, cx),
             Act::Stop | Act::Leave => self.client.stop_game(game),
             Act::Close => self.client.keep_game_to_yourself(),
@@ -496,7 +531,7 @@ impl Shell {
     }
 
     /// Play `place`'s game where the channel's readers see it.
-    fn play_in_channel(&mut self, place: GamePlace, cx: &mut Context<Self>) {
+    pub(super) fn start_in_channel(&mut self, place: GamePlace, cx: &mut Context<Self>) {
         let Some(Games(games)) = cx.try_global::<Games>() else {
             return;
         };

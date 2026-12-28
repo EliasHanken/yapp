@@ -115,6 +115,7 @@ pub(crate) enum ModalKind {
     SoundPicker,
     StartTerminal,
     Games,
+    KnowMe,
     Play,
     Camera,
     Forward,
@@ -284,6 +285,8 @@ pub struct Shell {
     pub(crate) events: crate::channel_events::Events,
     /// The Docs page, from when it was first opened (see `docs.rs`).
     pub(crate) docs: Option<crate::docs::Docs>,
+    /// There's a "Your copy" of a doc: Docs is there for it even when you're in no workspace.
+    pub(crate) has_doc_copies: bool,
     /// Your friends and friend requests, as client-core last held them.
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
@@ -710,6 +713,7 @@ impl Shell {
         let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
+        let has_doc_copies = client.doc_copies().is_ok_and(|copies| !copies.is_empty());
         let mut shell = Shell {
             theme,
             rt,
@@ -766,6 +770,7 @@ impl Shell {
             activity: Default::default(),
             events: crate::channel_events::Events::new(cx),
             docs: None,
+            has_doc_copies,
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
             friend_acting: HashSet::new(),
@@ -1106,11 +1111,9 @@ impl Shell {
             // Drawn where it's shown, with what's around it.
             Some(ClientEvent::LiveDocChanged(doc)) => self.live_doc_changed(Some(doc), cx),
             Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
-            Some(
-                ClientEvent::DocsOpenChanged(_)
-                | ClientEvent::DocCopiesChanged
-                | ClientEvent::DocMentionsChanged,
-            ) => {}
+            Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
+            Some(ClientEvent::DocCopiesChanged(new)) => self.doc_copies_changed(new, cx),
+            Some(ClientEvent::DocMentionsChanged) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {
@@ -1187,6 +1190,7 @@ impl Shell {
                 }
                 self.channel_members.may_be_old();
                 self.workspace_apps.forget();
+                self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
@@ -1437,6 +1441,7 @@ impl Shell {
                 self.docs_changed(cx);
                 if ev.is_none() {
                     self.live_doc_changed(None, cx);
+                    self.doc_copies_changed(None, cx);
                 }
                 self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);

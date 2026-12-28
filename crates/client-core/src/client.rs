@@ -429,9 +429,9 @@ pub enum ClientEvent {
     /// Who has which docs of a workspace open changed
     /// ([`WatchingDocs::now`](crate::live_docs::WatchingDocs::now)).
     DocsOpenChanged(WorkspaceId),
-    /// There's another "Your copy" of a doc, or one less: ask again
+    /// There's another "Your copy", of this doc, or for `None` one less: ask again
     /// ([`ClientHandle::doc_copies`]). It comes for docs that aren't open here too.
-    DocCopiesChanged,
+    DocCopiesChanged(Option<yapp_domain::DocId>),
     /// Where you were mentioned in docs may have changed: ask again
     /// ([`ClientHandle::doc_mentions`]).
     DocMentionsChanged,
@@ -1079,6 +1079,7 @@ impl ClientHandle {
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
+            server_game_programs: Default::default(),
             server_panels: Default::default(),
             server_makes_apps: Default::default(),
             dm_requests: Default::default(),

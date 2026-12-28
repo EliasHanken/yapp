@@ -99,8 +99,10 @@ pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
 }
 
 /// An app was removed or switched off somewhere: whoever sits at a game that isn't played there
-/// without it gets up now. A failed read is made good by [`read_all_again`].
+/// without it gets up now, and until then hears no names. A failed read is made good by
+/// [`read_all_again`].
 pub async fn leave_gone(state: &AppState) {
+    super::players::recheck_names(state).await;
     match whose_game_is_gone(state, &state.hub.all_at_games()).await {
         Ok(over) => state.hub.end_held_games(&over),
         Err(e) => tracing::warn!(error = %e, "looking for seats at games that are gone failed"),

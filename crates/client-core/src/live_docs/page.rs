@@ -115,7 +115,9 @@ pub(super) struct Page {
     /// How far the server said its edits go.
     known: u64,
     recent: VecDeque<(u64, DocEdit)>,
-    /// Others' cursors, in `theirs`.
+    /// This device, among the cursors: the server tells everyone of all of them.
+    you: Option<u32>,
+    /// Everyone's cursors, in `theirs`.
     cursors: BTreeMap<u32, DocCursorDto>,
     /// Told of a text that isn't here yet.
     later: Vec<DocCursors>,
@@ -470,8 +472,10 @@ impl Page {
         had
     }
 
-    /// These cursors and no others, in the text after [`Self::number`].
-    pub(super) fn set_cursors(&mut self, cursors: Vec<DocCursorDto>) {
+    /// These cursors and no others, in the text after [`Self::number`]. Yours is that of the
+    /// device `you`.
+    pub(super) fn set_cursors(&mut self, you: u32, cursors: Vec<DocCursorDto>) {
+        self.you = Some(you);
         self.cursors = cursors.into_iter().map(|c| (c.device, c)).collect();
         for told in std::mem::take(&mut self.later) {
             self.hear_cursors(told);
@@ -511,7 +515,8 @@ impl Page {
     /// Others' cursors, in the text `view` shows once it took what's there for it.
     pub(super) fn cursors(&self) -> Vec<DocCursorDto> {
         let own = self.own();
-        let shown = self.cursors.values().map(|cursor| DocCursorDto {
+        let others = (self.cursors.values()).filter(|cursor| Some(cursor.device) != self.you);
+        let shown = others.map(|cursor| DocCursorDto {
             at: cursor.at.moved_past(&own, Stays::Before),
             ..*cursor
         });

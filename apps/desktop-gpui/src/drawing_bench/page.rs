@@ -143,6 +143,8 @@ fn doc(text: &str) -> DocDto {
             workspace_id: WorkspaceId::new(),
             kind: DocKind::Page,
             parent: None,
+            closed: false,
+            may_change: Some(true),
             title: "Raids".into(),
             version: 1,
             changed_by: None,

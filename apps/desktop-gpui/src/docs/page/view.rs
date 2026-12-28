@@ -4,13 +4,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Pixels, Render, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
+use super::super::here;
 use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::who_and_when;
 use super::branches::DocAction;
@@ -43,9 +44,14 @@ const ONLY_SOME: &str = "Only some see it";
 /// A window this wide shows a doc's name in the header and its buttons in words. In a
 /// narrower one the buttons are icons, and the name is only over the text, right below.
 pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
+/// The same for a page people type in, whose header also has who's here and how it goes: with
+/// five pictures and "+3" beside the words.
+const LIVE_WORDS_FROM: f32 = 1100.0;
+/// In a narrower window than this there's no room for pictures beside "+3".
+const FACES_FROM: f32 = 620.0;
 
 impl DocsPage {
-    fn header(&self) -> Div {
+    pub(super) fn header(&self) -> Div {
         div()
             .flex_none()
             .h(px(self.theme.layout.header_height))
@@ -58,7 +64,7 @@ impl DocsPage {
     }
 
     /// What's shown, by name.
-    fn heading(&self, name: SharedString) -> Stateful<Div> {
+    pub(super) fn heading(&self, name: SharedString) -> Stateful<Div> {
         div()
             .id("docs-title")
             .role(Role::Heading)
@@ -86,7 +92,9 @@ impl DocsPage {
         };
         let adds_pictures = may_write && read && self.client.server_has_doc_pictures();
         let title = inside.about.title.clone();
-        let narrow = window.viewport_size().width < px(WORDS_FROM);
+        let wide = window.viewport_size().width;
+        let small = wide < px(WORDS_FROM);
+        let narrow = small || live.is_some() && wide < px(LIVE_WORDS_FROM);
         let (to, name): (&'static str, String) = match &inside.part {
             Part::Newest => ("Docs", title),
             Part::History => ("Doc", format!("History of {title}")),
@@ -105,7 +113,7 @@ impl DocsPage {
                         this.go_back(window, cx);
                     })),
             )
-            .map(|d| match (narrow, &inside.part) {
+            .map(|d| match (small, &inside.part) {
                 (true, Part::Newest) => d.child(div().flex_1()),
                 _ => d
                     .child(way_back::inside(&t))
@@ -119,18 +127,27 @@ impl DocsPage {
         };
         let button = |id: &'static str, glyph, words: &'static str| match narrow {
             true => IconButton::new(id, glyph, words).build(&t),
-            false => button::ghost_button(id, words, &t),
+            false => button::ghost_button(id, words, &t).flex_none(),
         };
         match &inside.part {
             Part::Newest => header
                 .children(live.and_then(|live| self.render_status(live, narrow, cx)))
+                .children(live.and_then(|live| self.render_people(live, wide, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
                 .children(
                     live.filter(|live| adds_pictures && !live.read(cx).reads())
                         .map(|live| {
+                            let is_offline = live.read(cx).is_offline();
                             let live = live.clone();
                             button("docs-add-picture", Icon::Attach, "Add a picture")
                                 .debug_selector(|| "docs-add-picture".to_owned())
+                                // Its press says so too.
+                                .when(is_offline, |d| {
+                                    d.opacity(0.5)
+                                        .cursor_default()
+                                        .aria_description("Needs a connection")
+                                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                                })
                                 .on_click(move |_, window, cx| {
                                     live.update(cx, |l, cx| l.add_picture(window, cx))
                                 })
@@ -154,12 +171,16 @@ impl DocsPage {
                 .when(live.is_none() && self.may_set_access(&inside.about), |d| {
                     let about = inside.about.clone();
                     d.child(
-                        IconButton::new("docs-access", Icon::PrivateChannel, "Who can see it")
-                            .build(&t)
-                            .debug_selector(|| "docs-access".to_owned())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.show_access(about.clone(), cx)
-                            })),
+                        IconButton::new(
+                            "docs-access",
+                            Icon::PrivateChannel,
+                            "Who can see and change it",
+                        )
+                        .build(&t)
+                        .debug_selector(|| "docs-access".to_owned())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_access(about.clone(), cx)),
+                        ),
                     )
                 })
                 .when(may_write && read && live.is_none(), |d| {
@@ -473,6 +494,56 @@ impl DocsPage {
             .into_any_element()
     }
 
+    /// Who else has the page open, in the header. Pressing one goes to where they are in it.
+    fn render_people(&self, live: &Entity<Together>, wide: Pixels, cx: &App) -> Option<AnyElement> {
+        let c = self.theme.colors;
+        let now = live.read(cx);
+        let writes_too = !now.reads();
+        let most = match wide {
+            _ if wide >= px(WORDS_FROM) => here::AT_MOST,
+            _ if wide >= px(FACES_FROM) || now.people().len() <= 2 => 2,
+            _ => 0,
+        };
+        here::row(
+            now.people(),
+            most,
+            &self.images,
+            &self.theme,
+            |face, person| {
+                if !person.writes || !writes_too {
+                    return face;
+                }
+                let (live, user) = (live.clone(), person.id);
+                reachable(face)
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .on_click(move |_, window, cx| {
+                        live.update(cx, |l, cx| l.go_to(user, window, cx))
+                    })
+            },
+        )
+    }
+
+    /// Have the pictures of who's here made. They're drawn once they're ready.
+    fn ask_for_pictures(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.images.set_scale(window.scale_factor());
+        let live = self.inside.as_ref().and_then(Inside::live);
+        let people = live.map_or(&[][..], |live| live.read(cx).people());
+        let inside = people.iter().filter_map(|p| p.user.as_ref()?.avatar);
+        let listed = self.places.iter().flat_map(|p| p.open.values().flatten());
+        let listed = listed.filter_map(|id| self.known.get(*id)?.avatar);
+        let faces = (inside.map(|picture| (picture, here::IN_HEADER)))
+            .chain(listed.map(|picture| (picture, here::IN_LIST)));
+        for (picture, size) in faces.collect::<Vec<_>>() {
+            (self.images).picture(picture, size, &self.client, &self.rt, cx, |page| {
+                &mut page.images
+            });
+        }
+    }
+
     /// How it goes with what's written, in the header.
     fn render_status(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
         let (t, c) = (self.theme, self.theme.colors);
@@ -550,11 +621,18 @@ impl Render for DocsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
+        self.mind_the_list();
+        self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.
         if std::mem::take(&mut self.refocus) && self.scope.contains_focused(window, cx) {
             window.focus(&self.focus_handle(cx), cx);
         }
+        let seeing = self.seeing.as_ref().filter(|_| self.writing.is_none());
         let shown: Vec<AnyElement> = match (&self.writing, &self.inside) {
+            _ if seeing.is_some() => {
+                let shown = seeing.map(|seeing| self.render_seeing(seeing, cx));
+                shown.into_iter().flatten().collect()
+            }
             (Some((editor, _)), _) => vec![editor.clone().into_any_element()],
             (None, Some(inside)) => {
                 let header = self.render_header_inside(inside, window, cx);
@@ -569,16 +647,17 @@ impl Render for DocsPage {
                         None => self.render_text(inside, cx),
                     },
                 };
-                vec![header, body]
+                let copies = self.render_copies(cx);
+                [header].into_iter().chain(copies).chain([body]).collect()
             }
             (None, None) => {
                 let header = self.header().child(self.heading("Docs".into()));
                 let list = self.render_list(window, cx);
                 let label = format!("Docs of your workspaces. {TREE_KEYS}");
-                vec![
-                    header.into_any_element(),
-                    self.walked(Role::Tree, label, list, cx),
-                ]
+                let list = self.walked(Role::Tree, label, list, cx);
+                let header = header.into_any_element();
+                let copies = self.render_copies(cx);
+                [header].into_iter().chain(copies).chain([list]).collect()
             }
         };
         let live = self.inside.as_ref().and_then(Inside::live);
