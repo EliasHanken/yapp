@@ -36,6 +36,7 @@ use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
 use super::here::{Known, Paints, Person, name_of};
+use super::marks::Rewrite;
 use super::nameable::{self, Everyone, Nameable};
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
@@ -210,6 +211,34 @@ impl Together {
         let is_here = self.now.state != LiveState::Gone;
         let editor = self.editor.as_ref().filter(|_| is_here)?;
         Some(editor.read(cx).text())
+    }
+
+    /// The editor, while that's what is shown.
+    pub(super) fn writes_in(&self) -> Option<&Entity<TextEditor>> {
+        self.editor.as_ref().filter(|_| !self.reads())
+    }
+
+    pub(super) fn reader(&mut self) -> Option<&mut Reader> {
+        self.reader.as_mut()
+    }
+
+    /// Change the text from what reads: by those who may, and by the same way as typing.
+    pub(super) fn rewrite(&mut self, made: Rewrite, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone().filter(|_| self.may_write()) {
+            editor.update(cx, |e, cx| e.rewrite(made, cx));
+            self.show_reader(cx);
+            cx.notify();
+        }
+    }
+
+    /// Write where `at` is in the text that reads, in bytes.
+    pub(super) fn edit_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone().filter(|_| self.may_write()) {
+            if self.previews {
+                self.toggle_preview(cx);
+            }
+            editor.update(cx, |e, cx| e.go_to_byte(at, cx));
+        }
     }
 
     /// What's selected of what reads.
@@ -675,6 +704,12 @@ impl Together {
                 match heard {
                     Heard::Link(text, address) => cx.emit(TogetherEvent::Link(text, address)),
                     Heard::Name(who, at) => cx.emit(TogetherEvent::Name(who, at)),
+                    Heard::Right(pressed) => {
+                        window.focus(&this.reading, cx);
+                        if let Some(reader) = &mut this.reader {
+                            reader.pressed_right(pressed);
+                        }
+                    }
                     Heard::Select(place, event) => {
                         window.focus(&this.reading, cx);
                         if let Some(reader) = &mut this.reader {

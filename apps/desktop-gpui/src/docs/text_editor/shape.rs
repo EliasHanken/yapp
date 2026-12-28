@@ -198,7 +198,7 @@ impl TextEditor {
         if heading.is_some() {
             font.weight = FontWeight::SEMIBOLD;
         }
-        let runs = styled_runs(&format::segments(text), &font, rich);
+        let runs = styled_runs(&format::page_segments(text), &font, rich);
         let runs = recolor(runs, &[(0..marked.min(text.len()), rich.marker)]);
         let named = self.named_in(paragraph).into_iter();
         let named = named.map(|p| (p.range, PillColors::of(p.named, &self.theme).text));

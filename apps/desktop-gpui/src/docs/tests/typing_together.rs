@@ -3,6 +3,7 @@
 
 mod comments;
 mod mentions;
+mod right_click;
 
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;

@@ -55,6 +55,8 @@ pub(crate) struct Block {
     /// The language named after a code block's fence.
     pub(crate) language: Option<String>,
     pub(crate) table: Option<Table>,
+    /// Where its first line starts, in the text it was read from.
+    pub(crate) at: usize,
 }
 
 impl Block {
@@ -64,6 +66,7 @@ impl Block {
             text: text.to_owned(),
             language: None,
             table: None,
+            at: 0,
         }
     }
 
@@ -99,6 +102,7 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
                 text: markdown[b.body].to_owned(),
                 language: b.language.map(|l| markdown[l].to_owned()),
                 table: None,
+                at,
             });
             (open, indents) = (false, Vec::new());
             continue;
@@ -108,6 +112,7 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
             open = false;
             continue;
         }
+        let had = out.len();
         let indent = line.len() - line.trim_start().len();
         if is_line_across(words) {
             out.push(Block::new(Kind::Line, ""));
@@ -161,6 +166,9 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
             }
             open = true;
         }
+        if let Some(new) = out.get_mut(had) {
+            new.at = at;
+        }
     }
     out
 }
@@ -188,7 +196,7 @@ pub(super) fn is_line_across(words: &str) -> bool {
 }
 
 /// One of the doc's own pictures, and what it shows.
-fn picture(words: &str) -> Option<(DocPictureId, &str)> {
+pub(super) fn picture(words: &str) -> Option<(DocPictureId, &str)> {
     let (shows, address) = words
         .strip_prefix("![")?
         .strip_suffix(')')?
@@ -264,6 +272,15 @@ mod tests {
                 words("#general is a channel\n####### seven"),
             ]
         );
+    }
+
+    #[test]
+    fn each_says_where_it_starts() {
+        let text = "# a\n\nb\nc\n- d\n```\ne\n```\n|f|\n|-|\n|g|\n---";
+        let starts = blocks(text).into_iter().map(|b| b.at);
+        let known = ["# a", "b", "- d", "```", "|f|", "---"];
+        let known = known.map(|start| text.find(start).unwrap());
+        assert_eq!(starts.collect::<Vec<_>>(), known);
     }
 
     #[test]

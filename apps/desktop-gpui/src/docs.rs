@@ -12,11 +12,13 @@
 
 mod access;
 mod adding;
+mod cells;
 mod comments;
 mod editor;
 mod here;
 mod in_place;
 mod markdown;
+mod marks;
 mod moving;
 mod nameable;
 mod names;
@@ -30,16 +32,17 @@ mod tests;
 pub(crate) mod text_editor;
 mod together;
 mod tree;
+mod under;
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, Role, StatefulInteractiveElement as _, Subscription, Window,
+    IntoElement as _, Role, SharedString, StatefulInteractiveElement as _, Subscription, Window,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
-use yapp_domain::{DocCommentId, DocId, DocKind, UserId, WorkspaceId};
+use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 #[cfg(test)]
@@ -58,9 +61,12 @@ pub(crate) use self::page::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc,
     OpenBranch, OpenDoc, PAGE_CONTEXT, PreviousDoc,
 };
+use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
+use crate::file_menu::FileAction;
 use crate::icons::{Icon, icon};
+use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::thread_summary::ago;
 use crate::ui::row::Row;
@@ -309,6 +315,9 @@ impl Shell {
         match ask {
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
             DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
+            DocsAsk::Picture(does, doc, id, shows) => {
+                self.with_doc_picture((*doc, *id, shows.clone()), *does, window, cx)
+            }
             DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
             DocsAsk::Deleted(words, doc, workspace) => {
                 let (doc, workspace) = (*doc, *workspace);
@@ -356,6 +365,33 @@ impl Shell {
                 self.ask(sure, window, cx);
             }
         }
+    }
+
+    /// Do `does` with a picture of a page, as with one in a message: opened, copied or saved.
+    fn with_doc_picture(
+        &mut self,
+        (doc, id, shows): (DocId, DocPictureId, SharedString),
+        does: FileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        let job = (self.rt).spawn(async move { client.doc_picture_file(doc, id, &shows).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let got = Remote::from_result(job.await);
+            let _ = this.update_in(cx, |this, window, cx| match got {
+                Remote::Loaded((file, path)) => {
+                    this.local_files.insert(file.id, LocalFile::Ready(path));
+                    this.run_file(does, &file, None, window, cx);
+                }
+                Remote::Failed(why) => {
+                    this.show_problem(format!("The picture can’t be had now. {why}"));
+                    cx.notify();
+                }
+                Remote::Loading => {}
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn render_docs_place(&self, cx: &mut Context<Self>) -> AnyElement {

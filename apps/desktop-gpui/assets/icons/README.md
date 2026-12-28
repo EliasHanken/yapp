@@ -27,7 +27,9 @@ icons of those names (no package at hand); replace them with the package's at th
 update. `panel-top-close.svg` and `panel-top-open.svg` are Lucide's own, from the older 1.49.0:
 replace them then too.
 
-`image.svg` is Lucide's own from 1.70.0.
+The marks of a page's text (`strikethrough.svg`, `heading-1.svg` to `heading-3.svg`, `list*.svg`,
+`text-quote.svg`, `square-code.svg`, `table.svg`, `minus.svg`, `image.svg`, `scissors.svg`,
+`clipboard-paste.svg` and `type.svg`) are Lucide's own from 1.70.0.
 
 ## Why Lucide
 

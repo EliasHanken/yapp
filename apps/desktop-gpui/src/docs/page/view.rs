@@ -460,6 +460,12 @@ impl DocsPage {
                     }
                     cx.notify();
                 }
+                Heard::Right(pressed) => {
+                    window.focus(&this.reading, cx);
+                    if let Some(Remote::Loaded(text)) = this.inside.as_mut().map(|i| &mut i.text) {
+                        text.reader.pressed_right(pressed);
+                    }
+                }
             });
         });
         let about = &text.doc.summary;
@@ -691,6 +697,7 @@ impl Render for DocsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
+        self.text_menu.settle(window, cx);
         self.mind_the_list();
         self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.
@@ -812,8 +819,11 @@ impl Render for DocsPage {
                     }
                 }),
             )
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_clicked))
+            .on_action(cx.listener(Self::show_text_menu))
             .children(shown)
             .children(wrong)
             .children(not_told)
+            .children(self.render_text_menu(cx))
     }
 }
