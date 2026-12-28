@@ -76,6 +76,9 @@ async fn post_edit(
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
     state.limit_doc_edits(session.user.id)?;
+    let parts = req.edit.parts().iter();
+    let chars = parts.map(|p| p.added() + super::PART_COUNTS_AS).sum();
+    state.limit_doc_chars(session.user.id, chars)?;
     let device = (session.user.id, session.session_id);
     to_the_end(async move {
         let edits = super::edit(&state, device, id, req).await?;

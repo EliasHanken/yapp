@@ -786,6 +786,105 @@ async fn asking_for_every_edit_there_is_holds_nobody_up(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn nobody_sends_whole_pages_without_end(pool: PgPool) {
+    let f = Fx::new(pool, "").await;
+    let c = &f.c;
+    c.open(&f.alice, f.doc, None).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    let whole = "漢".repeat(MAX_DOC_CHARS);
+    let (mut on, mut len) = (0, 0);
+    let limited = loop {
+        let edit = DocEdit::replacing(0, len, whole.as_str());
+        let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
+        let r = c.send(&f.alice, f.doc, body).await;
+        if r.status() != StatusCode::OK {
+            break r;
+        }
+        (on, len) = (on + 1, MAX_DOC_CHARS);
+        assert!(on < 30, "more than any person would");
+    };
+    assert!(on >= 5, "a few big pastes are fine: {on}");
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers().contains_key("retry-after"));
+    // It's the same as a whole page or as a new one, and nobody else waits for that.
+    let body = json!({ "title": "Plan", "text": whole, "version": 1 });
+    let save = c
+        .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
+        .await;
+    assert_eq!(save.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = json!({ "title": "Another", "text": whole });
+    let make = c
+        .post_json(&f.alice, &format!("/v1/workspaces/{}/docs", f.ws), &body)
+        .await;
+    assert_eq!(make.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = json!({ "id": DocEditId::new(), "on": on, "edit": DocEdit::replacing(0, 1, "x") });
+    assert_eq!(c.send(&f.mo.1, f.doc, body).await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_who_paste_much_and_type_fast_are_never_held_up(pool: PgPool) {
+    let f = Fx::new(pool, "").await;
+    let c = &f.c;
+    let much = "word ".repeat(4_000);
+    let write = async |token: &str| {
+        let mut on = c.open(token, f.doc, None).await.number;
+        for n in 0..150 {
+            // `types` says that each was taken.
+            let edits = match n % 50 {
+                0 => {
+                    let edits = c.types(token, f.doc, on, 0, &much).await;
+                    on = edits.last().unwrap().number;
+                    let undo = DocEdit::replacing(0, much.len(), "");
+                    let body = json!({ "id": DocEditId::new(), "on": on, "edit": undo });
+                    let r = c.send(token, f.doc, body).await;
+                    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+                    r.json::<DocEditsResponse>().await.unwrap().edits
+                }
+                _ => c.types(token, f.doc, on, 0, "a").await,
+            };
+            on = edits.last().unwrap().number;
+        }
+    };
+    tokio::join!(write(&f.alice), write(&f.mo.1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn edits_are_kept_up_to_a_size_and_whoever_needs_older_ones_starts_anew(pool: PgPool) {
+    let config = Config {
+        doc_upkeep_every: Duration::from_millis(50),
+        ..Config::default()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
+    let c = &f.c;
+    let many: u64 = 300;
+    let page = json!([{ "at": 0, "removed": 1, "text": "h".repeat(MAX_DOC_CHARS) }]);
+    f.mo_made(many as i64, &page, "hello").await;
+    let kept = async || -> (i64, i64, i64) {
+        let sql = "SELECT sum(octet_length(edit::text)), min(number), max(number) \
+                   FROM workspace_doc_edits";
+        sqlx::query_as(sql).fetch_one(&c.pool).await.unwrap()
+    };
+    assert!(comes_true(async || kept().await.0 <= 4 * 1024 * 1024).await);
+    let (_, first, last) = kept().await;
+    assert!(first > 1 && last == many as i64, "the newest are there");
+
+    // As when they're too old: the whole text, and what they wrote isn't put in by guessing.
+    let back = c.open(&f.alice, f.doc, Some(5)).await;
+    assert_eq!((back.edits.len(), back.text.as_deref()), (0, Some("hello")));
+    let edit = json!({ "id": DocEditId::new(), "on": 5, "edit": DocEdit::replacing(5, 0, "!") });
+    let r = c.send(&f.alice, f.doc, edit).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let body = json!({ "title": "Plan", "text": "hello!", "version": 1 });
+    let r = c
+        .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let near = c.open(&f.alice, f.doc, Some(many - 3)).await;
+    assert_eq!((near.edits.len(), near.text), (3, None));
+    c.types(&f.alice, f.doc, many, 5, "!").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn many_who_type_at_once_all_end_with_the_same_text(pool: PgPool) {
     let f = Fx::new(pool, "start").await;
     let c = &f.c;

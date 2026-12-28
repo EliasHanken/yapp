@@ -505,6 +505,8 @@ pub async fn post_doc(
 ) -> Result<(StatusCode, Json<DocDto>), AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    state.limit_doc_chars(session.user.id, req.text.chars().count())?;
     to_the_end(async move {
         let made = add(&state, session.user.id, workspace, &req).await?;
         Ok((StatusCode::CREATED, Json(made)))
@@ -541,6 +543,8 @@ pub async fn put_doc(
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    state.limit_doc_chars(session.user.id, req.text.chars().count())?;
     to_the_end(async move { Ok(Json(save(&state, session.user.id, id, &req).await?)) }).await
 }
 
@@ -553,6 +557,7 @@ pub async fn put_place(
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
     to_the_end(async move {
         move_to(&state, session.user.id, id, req.parent).await?;
         Ok(StatusCode::NO_CONTENT)
@@ -570,6 +575,7 @@ pub async fn delete_doc(
     let id = parse_id::<DocId>(&id)?;
     let Query(DeleteDocQuery { inside }) =
         query.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     to_the_end(async move {
         delete(&state, session.user.id, id, inside).await?;
         Ok(StatusCode::NO_CONTENT)

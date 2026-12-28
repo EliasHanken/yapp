@@ -276,6 +276,29 @@ pub(super) async fn due_for_a_version(
     Ok(ids.into_iter().map(DocId::from_uuid).collect())
 }
 
+/// Let go of the oldest edits of each doc that has more than weigh `bytes`, if it was written in
+/// lately: nothing else makes them more. Those that aren't in the stored text yet stay. They may be
+/// in no version yet: what an older app saves on the one before them is refused then, as when
+/// someone else saved first.
+pub(super) async fn forget_most_edits(db: &mut PgConnection, bytes: i64) -> Result<u64, AppError> {
+    let gone = sqlx::query(
+        "DELETE FROM workspace_doc_edits e USING ( \
+             SELECT t.doc_id, t.number AS stored, ( \
+                 SELECT max(number) FROM ( \
+                     SELECT number, sum(octet_length(edit::text)) \
+                         OVER (ORDER BY number DESC ROWS UNBOUNDED PRECEDING) AS so_far \
+                     FROM workspace_doc_edits WHERE doc_id = t.doc_id \
+                 ) newest WHERE so_far > $1 \
+             ) AS last \
+             FROM workspace_doc_texts t WHERE t.changed_at > now() - interval '10 minutes' \
+         ) d WHERE e.doc_id = d.doc_id AND e.number <= d.last AND e.number <= d.stored",
+    )
+    .bind(bytes)
+    .execute(db)
+    .await?;
+    Ok(gone.rows_affected())
+}
+
 /// Let go of edits older than `days`, but for those that aren't in a version or in the stored text
 /// yet.
 pub(super) async fn forget_old_edits(db: &mut PgConnection, days: i64) -> Result<u64, AppError> {

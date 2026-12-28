@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 use sqlx::PgConnection;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use yapp_domain::{
-    DocEdit, DocEditId, DocId, DocText, DocTitle, SessionId, Stays, UserId, WorkspaceId,
+    DocEdit, DocEditId, DocEditPart, DocId, DocText, DocTitle, SessionId, Stays, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::docs::{DocDto, SaveDocRequest};
 use yapp_protocol::docs_live::{
@@ -53,16 +54,21 @@ const VERSION_PAUSE: Duration = Duration::from_secs(5 * 60);
 const VERSION_LONGEST: Duration = Duration::from_secs(30 * 60);
 /// An older app that asks for a doc gets a version of its own at most this often.
 const VERSION_FOR_READING: Duration = Duration::from_secs(60);
-/// So many of a doc's edits are held in memory, for devices that are a little behind.
+/// So many of a doc's edits are held in memory, for devices that are a little behind, and no more
+/// than weigh this.
 const HELD: usize = 200;
+const HELD_BYTES: usize = 1024 * 1024;
 /// A device that has a doc open and is further behind than this is told to open it again.
 const MOST_BEHIND: u64 = 1_000;
 /// One that opens a doc, and was away for longer than this, is sent the whole text: what was
 /// written there meanwhile can't be joined then. It's two hours of one person who types without a
 /// pause.
 const MOST_MISSED: u64 = 50_000;
-/// The same if what it missed weighs more, as it's stored.
+/// The same if what it missed weighs more, as it's stored. No more of a doc's edits is kept.
 const MOST_MISSED_BYTES: i64 = 4 * 1024 * 1024;
+/// A part of an edit counts as so many characters, besides those it puts there
+/// ([`LiveDocs::limit_sent`]).
+const PART_COUNTS_AS: usize = 20;
 /// How many parts are gone through at the most to move an edit past others: everyone else who
 /// writes in the doc waits for it.
 const MOST_MOVED_PAST: usize = 200_000;
@@ -73,6 +79,14 @@ pub struct LiveDocs {
     docs: StdMutex<HashMap<DocId, Arc<Mutex<Held>>>>,
     /// Whoever finds out who sees what, and has it take hold ([`LiveDocs::deciding`]).
     deciding: Mutex<()>,
+    /// How many characters each person sent since when their count began ([`LiveDocs::limit_sent`]).
+    sent: StdMutex<HashMap<UserId, Sent>>,
+}
+
+/// What somebody sent, until the count begins anew.
+struct Sent {
+    until: Instant,
+    chars: usize,
 }
 
 /// A doc in memory, once it was read.
@@ -86,6 +100,8 @@ struct Live {
     number: u64,
     /// The newest edits, in order.
     recent: VecDeque<DocEditedDto>,
+    /// What those weigh.
+    recent_bytes: usize,
     /// How far the stored text goes, and the newest version.
     stored: u64,
     in_version: u64,
@@ -131,8 +147,41 @@ impl LiveDocs {
         held.lock_owned().await
     }
 
+    /// Count `chars` that `user` sends to be kept in docs, `most` of them in each `window`, or
+    /// refuse them. How often they send is limited apart from that: a letter and a whole page are
+    /// one edit each, and every one is kept for days.
+    pub(crate) fn limit_sent(
+        &self,
+        user: UserId,
+        chars: usize,
+        (most, window): (usize, Duration),
+    ) -> Result<(), AppError> {
+        let now = Instant::now();
+        let mut all = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let anew = || Sent {
+            until: now + window,
+            chars: 0,
+        };
+        let sent = all.entry(user).or_insert_with(anew);
+        if sent.until <= now {
+            *sent = anew();
+        }
+        if sent.chars.saturating_add(chars) > most {
+            return Err(AppError::RateLimited {
+                retry_after_s: sent.until.duration_since(now).as_secs() + 1,
+                limit: None,
+            });
+        }
+        sent.chars += chars;
+        Ok(())
+    }
+
     /// Let go of what nobody uses.
     fn forget_idle(&self) {
+        let now = Instant::now();
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.retain(|_, sent| sent.until > now);
+        drop(sent);
         self.all().retain(|_, held| {
             // Nobody else can get at it while the list is locked.
             if Arc::strong_count(held) > 1 {
@@ -167,6 +216,7 @@ impl Held {
                 text: was.body,
                 number: unsigned(was.number),
                 recent: VecDeque::new(),
+                recent_bytes: 0,
                 stored: unsigned(was.number),
                 in_version: unsigned(was.in_version),
                 edited_at: Instant::now(),
@@ -189,14 +239,24 @@ impl Held {
     }
 }
 
+/// What `edit` takes up in memory, about.
+fn weight(edit: &DocEditedDto) -> usize {
+    let parts = edit.edit.parts().iter();
+    parts.map(|p| size_of::<DocEditPart>() + p.text.len()).sum()
+}
+
 impl Live {
     /// `edit` is its newest.
     fn keep(&mut self, edit: DocEditedDto) {
         self.number = edit.number;
         self.edited_by = edit.user_id.or(self.edited_by);
+        self.recent_bytes += weight(&edit);
         self.recent.push_back(edit);
-        if self.recent.len() > HELD {
-            self.recent.pop_front();
+        while self.recent.len() > HELD || self.recent_bytes > HELD_BYTES {
+            let Some(gone) = self.recent.pop_front() else {
+                return;
+            };
+            self.recent_bytes -= weight(&gone);
         }
     }
 
@@ -763,6 +823,7 @@ async fn make_versions(state: &AppState) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     let due = store::due_for_a_version(&mut conn, VERSION_PAUSE, VERSION_LONGEST).await?;
     store::forget_old_edits(&mut conn, DOC_EDITS_KEPT_DAYS).await?;
+    store::forget_most_edits(&mut conn, MOST_MISSED_BYTES).await?;
     drop(conn);
     for doc in due {
         match version_now(state, doc).await {
@@ -816,4 +877,86 @@ pub fn spawn(state: AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live() -> Live {
+        Live {
+            text: String::new(),
+            number: 0,
+            recent: VecDeque::new(),
+            recent_bytes: 0,
+            stored: 0,
+            in_version: 0,
+            edited_at: Instant::now(),
+            edited_by: None,
+            untold: false,
+        }
+    }
+
+    fn putting(number: u64, text: &str) -> DocEditedDto {
+        DocEditedDto {
+            number,
+            id: DocEditId::new(),
+            user_id: None,
+            edit: DocEdit::replacing(0, 0, text),
+        }
+    }
+
+    #[test]
+    fn many_letters_are_held_in_memory_and_few_whole_pages() {
+        let mut live = live();
+        for n in 1..=500 {
+            live.keep(putting(n, "a"));
+        }
+        assert_eq!(live.recent.len(), HELD);
+        let page = "漢".repeat(yapp_domain::MAX_DOC_CHARS);
+        for n in 501..=600 {
+            live.keep(putting(n, &page));
+        }
+        let held: usize = live.recent.iter().map(weight).sum();
+        assert_eq!(held, live.recent_bytes);
+        assert!(held <= HELD_BYTES && live.recent.len() >= 5);
+        assert!(live.remembers(599) && !live.remembers(500));
+    }
+
+    #[test]
+    fn what_was_read_ahead_joins_what_is_in_memory_or_isnt_used() {
+        let mut live = live();
+        for n in 1..=500 {
+            live.keep(putting(n, "a"));
+        }
+        let ahead =
+            |to: u64| -> Vec<DocEditedDto> { (101..=to).map(|n| putting(n, "a")).collect() };
+        let numbers = |after, ahead| -> Option<Vec<u64>> {
+            Some(live.after(after, ahead)?.iter().map(|e| e.number).collect())
+        };
+        // Some of those that were read are in memory too, or more came meanwhile.
+        for to in [300, 301, 400, 500] {
+            assert_eq!(numbers(100, ahead(to)), Some((101..=500).collect()));
+        }
+        assert_eq!(numbers(100, ahead(299)), None, "one is missing");
+        assert_eq!(numbers(99, ahead(500)), None);
+        assert_eq!(numbers(480, Vec::new()), Some((481..=500).collect()));
+        assert_eq!(numbers(500, Vec::new()), Some(Vec::new()));
+        assert_eq!(numbers(501, Vec::new()), None, "it never was");
+    }
+
+    #[test]
+    fn an_edit_that_would_take_long_to_move_isnt_moved() {
+        let part = |i: usize| DocEditPart {
+            at: i * 2,
+            removed: 1,
+            text: String::new(),
+        };
+        let own =
+            |parts: usize| DocEdit::try_from((0..parts).map(part).collect::<Vec<_>>()).unwrap();
+        let since: Vec<DocEditedDto> = (1..=1_000).map(|n| putting(n, "a")).collect();
+        assert!(moved_past(own(1), None, &since).is_some());
+        assert!(moved_past(own(2_000), None, &since[..50]).is_some());
+        assert!(moved_past(own(2_000), None, &since).is_none());
+    }
 }

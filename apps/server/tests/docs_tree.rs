@@ -170,6 +170,34 @@ async fn deleting_takes_whats_inside_only_if_you_were_told_how_much(pool: PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn nobody_makes_moves_renames_and_deletes_docs_without_end(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let rules = c.page(&alice, ws, "Rules", None).await;
+    let mut moved = 0;
+    while c.moved(&alice, rules, Some(raids)).await == StatusCode::NO_CONTENT {
+        moved += 1;
+        assert!(moved < 200, "more than any person would");
+    }
+    assert!(moved >= 30, "someone tidying up isn't stopped: {moved}");
+    let limited = StatusCode::TOO_MANY_REQUESTS;
+    assert_eq!(c.moved(&alice, rules, None).await, limited);
+    assert_eq!(c.deleted(&alice, rules, 0).await, limited);
+    let name = json!({ "title": "Raiding", "text": "", "version": 1 });
+    let r = c
+        .put_json(&alice, &format!("/v1/docs/{raids}"), &name)
+        .await;
+    assert_eq!(r.status(), limited);
+    let new = json!({ "title": "Raiding" });
+    let r = c
+        .post_json(&alice, &format!("/v1/workspaces/{ws}/docs"), &new)
+        .await;
+    assert_eq!(r.status(), limited);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn only_those_who_may_change_a_place_arrange_it(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let (alice, bob, carol) = (
