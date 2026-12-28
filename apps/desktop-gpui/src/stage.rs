@@ -35,6 +35,7 @@ use crate::small_moves;
 use crate::small_moves::glide::Gliding;
 use crate::theme::Theme;
 use crate::ui::in_view::{follow, in_view};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::voice::speaking_ring;
 
 mod arrange;
@@ -732,13 +733,12 @@ impl Shell {
                 .into_any_element(),
             // A crowd that doesn't fit scrolls, from the top.
             false => list
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
                 .child(
                     self.takes_tiles(div().relative().w_full().h(px(grid.height())), cx)
                         .child(gliding.top_mark())
                         .children(placed),
                 )
+                .scrolls_with(&scroll, &self.theme)
                 .into_any_element(),
         }
     }

@@ -27,6 +27,7 @@ use crate::icons::{Icon, icon};
 use crate::paged::find::Findable as _;
 use crate::popover;
 use crate::theme::Theme;
+use crate::ui::scrollbar::Scrolls as _;
 
 actions!(
     yapp_dropdown,
@@ -208,7 +209,6 @@ impl Dropdown {
                         .track_focus(&self.list_focus)
                         .w_full()
                         .max_h(px(LIST_MAX_HEIGHT))
-                        .overflow_y_scroll()
                         .p(px(4.0))
                         .flex()
                         .flex_col()
@@ -225,7 +225,8 @@ impl Dropdown {
                                 this.after(None, window, cx);
                             },
                         ))
-                        .children(rows),
+                        .children(rows)
+                        .scrolls(&t),
                 )
                 .with_priority(1),
             )

@@ -22,6 +22,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
 
@@ -402,12 +403,11 @@ impl Render for SharePickerDialog {
                     )
                     .role(Role::RadioGroup)
                     .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
-                    .children(list),
+                    .children(list)
+                    .scrolls_with(&self.scroll, &t),
             )
             .children(self.render_sound(cx))
             .child(

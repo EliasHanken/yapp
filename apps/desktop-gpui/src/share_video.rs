@@ -161,7 +161,7 @@ impl<K: Copy + Eq + Hash> Videos<K> {
         is_first
     }
 
-    /// the video of `of`, filling its place as `fit` says, if a picture came.
+    /// The video of `of`, filling its place as `fit` says, if a picture came.
     pub(crate) fn draw(&self, of: K, fit: Fit, cx: &mut App) -> Option<Entity<Video>> {
         let video = self.0.get(&of)?.clone();
         // Drawn right after, by the caller: no need to say so.
