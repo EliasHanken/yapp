@@ -851,6 +851,10 @@ struct Served {
 impl Served {
     /// Alice's app, which is no game's program yet.
     async fn new(here: &Here) -> Served {
+        Served::app(here, "com.example.snake").await
+    }
+
+    async fn app(here: &Here, id: &str) -> Served {
         let sql = "UPDATE users SET instance_admin = true WHERE username = 'alice'";
         sqlx::query(sql).execute(&here.env.pool).await.unwrap();
         let mut it = Served {
@@ -859,8 +863,10 @@ impl Served {
             token: String::new(),
         };
         let alice = it.signs_in(here, "alice").await;
-        let manifest = "manifest = 1\nid = \"com.example.snake\"\nname = \"Snake\"\n\
-                        version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"games\"]\n";
+        let manifest = format!(
+            "manifest = 1\nid = \"{id}\"\nname = \"Snake\"\n\
+             version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"games\"]\n"
+        );
         let body = json!({ "manifest": manifest });
         let app = it.asks(here, Method::POST, &alice, "/v1/apps", body).await;
         it.app = serde_json::from_value(app["app"]["id"].clone()).unwrap();
@@ -1147,6 +1153,53 @@ async fn a_yes_in_the_middle_of_a_game_keeps_its_page(pool: PgPool) {
     becomes(&alice, game, GameNow::Open).await;
     page.says(r#""listens""#);
     page.sits().await;
+}
+
+/// Another program was named for the game while she plays, and her app heard of it before the
+/// server closed the table: the page that one app knows doesn't come back to the other's.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_page_doesnt_come_back_to_another_program(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    served.may_know_alice(&here, true).await;
+    let [alice, bob] = [here.env.client("alice").await, here.env.client("bob").await];
+    back_online(&[&alice, &bob]).await;
+    let (game, channel) = (the_game(&alice).await, here.env.s.a_general);
+    the_game(&bob).await;
+    let place = GamePlace { game, channel };
+    let [mut hers, mut his] = [Page::new(&here, "alice"), Page::new(&here, "bob")];
+    let mut players = Vec::new();
+    for (client, page) in [(&alice, &mut hers), (&bob, &mut his)] {
+        let plays = client.play_game_in(place, page.window.clone());
+        plays.await.unwrap();
+        players.push(client.user_id());
+        sees(&alice, channel, &[(game, players.clone())]).await;
+        becomes(client, game, GameNow::Open).await;
+        page.says(r#""listens""#);
+        page.sits().await;
+    }
+    let both = self::here(1, 1, &[(1, "Guest 1"), (2, "Guest 2")]);
+    hers.hears(&both).await;
+    let stores = hers.window.data_dir.join("game-stores");
+    let before = names(&stores);
+
+    let other = Served::app(&here, "com.example.other").await;
+    other.is_named(&here).await;
+    alice.fetch_games().await.unwrap();
+    bob.stop_game(game);
+    hers.hears(&self::here(1, 1, &[(1, "Guest 1")])).await;
+    let plays = bob.play_game_in(place, his.window.clone());
+    plays.await.unwrap();
+    becomes(&bob, game, GameNow::Open).await;
+    his.says(r#""listens""#);
+    let new = || names(&stores).iter().any(|name| !before.contains(name));
+    let afresh = eventually(T, || async { new() }).await;
+    assert!(afresh, "the old page is there still: {:?}", hers.heard());
+    becomes(&alice, game, GameNow::Open).await;
+    hers.says(r#""listens""#);
+    hers.sits().await;
 }
 
 /// The server did it, and only what's asked after that fails: it isn't said to have failed.

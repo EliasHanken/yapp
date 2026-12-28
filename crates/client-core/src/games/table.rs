@@ -151,7 +151,7 @@ impl Table for Talks {
 struct Place {
     table: GameTableId,
     seat: u8,
-    /// The game's, as last listed.
+    /// The game's, as listed when the page came there.
     program: Option<AppId>,
 }
 
@@ -292,10 +292,17 @@ impl Line {
             // The seat it had before is the server's to end: whoever still has it is to the
             // program who they were, whatever they said since.
             let mut asks_who = super::has_program(sh, at.game);
+            let mut began = false;
             loop {
                 match timeout(sh.link_check * 2, from.next()).await {
                     Ok(Some(Ok(Message::Text(text)))) => {
-                        let still = was_there.is_some() && self.place_in(at, &text) == *was_there;
+                        // Once for each line, and before it's asked who this is: the list may
+                        // name another program any time after that.
+                        let place = match began {
+                            true => None,
+                            false => self.place_in(at, &text),
+                        };
+                        let still = place.is_some() && place == *was_there;
                         if std::mem::take(&mut asks_who) && !still {
                             match super::is_who_it_was(sh, at.game).await {
                                 Ok(true) => {}
@@ -310,7 +317,10 @@ impl Line {
                             }
                         }
                         text.split('\n')
-                            .for_each(|line| self.heard(at, line, was_there));
+                            .for_each(|line| self.heard(at.game, line, was_there.is_some()));
+                        if place.is_some() && self.lock().here.is_some() {
+                            (began, *was_there) = (true, place);
+                        }
                     }
                     Ok(Some(Ok(Message::Close(frame)))) => {
                         return match frame.map(|f| u16::from(f.code)) {
@@ -341,21 +351,16 @@ impl Line {
     /// The place that `text` gives at the table of `at`.
     fn place_in(&self, at: Seated, text: &str) -> Option<Place> {
         let here = text.split('\n').find_map(TableHere::read)?;
-        Some(self.place(at, &here))
-    }
-
-    fn place(&self, at: Seated, here: &TableHere) -> Place {
-        Place {
+        Some(Place {
             table: at.table,
             seat: here.me,
             program: super::program_of(&self.sh, at.game),
-        }
+        })
     }
 
     /// A line of the server's. One this app doesn't know is passed over.
-    fn heard(&self, at: Seated, line: &str, was_there: &mut Option<Place>) {
+    fn heard(&self, game: GameId, line: &str, was_there: bool) {
         if let Some(here) = TableHere::read(line) {
-            let game = at.game;
             if here.program && !super::has_program(&self.sh, game) {
                 return super::got_a_program(&self.sh, game);
             }
@@ -363,11 +368,10 @@ impl Line {
             let mut now = self.lock();
             if now.here.is_none() {
                 now.waits = Some(Waits::new(MOST_WAITS));
-                if was_there.is_some() {
+                if was_there {
                     self.ears.hear(Heard::Missed);
                 }
             }
-            *was_there = Some(self.place(at, &here));
             now.here = Some(here);
             return self.tell_who_is_here(&now);
         }
