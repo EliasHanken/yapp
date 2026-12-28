@@ -9,7 +9,7 @@ mod support;
 #[path = "support/tree.rs"]
 mod tree;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -438,6 +438,42 @@ async fn nobody_is_told_of_a_name_when_it_isnt_known_who_wrote_it(pool: PgPool) 
     let old = old.bind(f.cy.0.as_uuid()).execute(&f.c.pool).await;
     assert_eq!(old.unwrap().rows_affected(), 1);
     assert!(f.mentions(&f.cy.1).await.is_empty());
+}
+
+/// Reading what's said of a page with much written since takes a while, and nobody waits for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn finding_where_many_comments_stand_holds_nobody_up(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    for sql in [
+        "INSERT INTO workspace_doc_edits (doc_id, number, user_id, edit_id, edit) \
+         SELECT $1, n, $2, gen_random_uuid(), '[{\"at\": 0, \"removed\": 1, \"text\": \"h\"}]' \
+         FROM generate_series(1, 40000) n",
+        "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since) \
+         SELECT $1, 40000, 'hello', 0, now() WHERE $2::uuid IS NOT NULL",
+        "INSERT INTO doc_comments (id, doc_id, author_id, text, words, from_char, to_char, as_of) \
+         SELECT gen_random_uuid(), $1, $2, 'Which?', 'llo', 2, 5, 0 FROM generate_series(1, 499)",
+    ] {
+        let sql = sqlx::query(sql).bind(f.doc.as_uuid());
+        let sql = sql.bind(f.c.s.alice.as_uuid());
+        sql.execute(&f.c.pool).await.unwrap();
+    }
+    // The server is on this thread as well: what it does there lets no tick through.
+    let (mut longest, mut last) = (Duration::ZERO, Instant::now());
+    let began = last;
+    let threads = f.threads(&f.bob);
+    tokio::pin!(threads);
+    let threads = loop {
+        tokio::select! {
+            threads = &mut threads => break threads,
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+        longest = longest.max(last.elapsed());
+        last = Instant::now();
+    };
+    longest = longest.max(last.elapsed());
+    println!("read in {:?}, held up for {longest:?}", began.elapsed());
+    assert_eq!((threads.len(), threads[0].at), (499, at(2, 5)));
+    assert!(longest < began.elapsed() / 2, "{longest:?}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

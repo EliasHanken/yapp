@@ -808,7 +808,7 @@ impl Live {
         {
             // Edits up to here may go from now on.
             let edits = self.since(&mut *tx, doc, oldest).await?;
-            comments::bring_along(&mut *tx, doc, self.number, edits.as_deref()).await?;
+            comments::bring_along(&mut *tx, doc, self.number, edits).await?;
         }
         self.in_version = self.number;
         if self.number > 0 {
