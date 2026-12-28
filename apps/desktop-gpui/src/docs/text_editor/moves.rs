@@ -8,8 +8,8 @@ use gpui::{
     MouseUpEvent, Pixels, Point, Stateful, Window, actions, point, px,
 };
 
-use super::TextEditor;
 use super::text::Place;
+use super::{PressedOn, TextEditor};
 use crate::text_input::history::How;
 use crate::text_input::{
     Backspace, Delete, Down, End, Home, Left, Right, SelectDown, SelectLeft, SelectRight, SelectUp,
@@ -310,6 +310,9 @@ impl TextEditor {
         window.request_virtual_keyboard();
         let (place, ends_row) = self.place_at(event.position, window);
         let shift = event.modifiers.shift;
+        if let Some(id) = self.noted_at(place).filter(|_| !shift) {
+            cx.emit(PressedOn(id));
+        }
         let pressed = match event.click_count {
             2 if !shift => self.word_at(event.position, window),
             // A third press takes the paragraph.

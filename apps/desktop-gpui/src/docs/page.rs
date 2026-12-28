@@ -20,23 +20,26 @@ use std::collections::HashSet;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ScrollHandle, SharedString, Subscription, Task, Window, actions,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
-use yapp_domain::{DocId, UserId, WorkspaceId};
+use yapp_domain::{DocCommentId, DocId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 use yapp_protocol::http::UserDto;
 
 use self::copies::Seeing;
 use super::access::AccessTarget;
+use super::comments::Comments;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
 use super::here::{Known, Watching};
 use super::moving::Target;
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
+#[cfg(test)]
+use super::text_editor::TextEditor;
 use super::together::{Together, TogetherEvent};
 use crate::avatar::ProfileImages;
 use crate::job::Answer;
@@ -58,6 +61,7 @@ actions!(
         OpenBranch,
         CloseBranch,
         CopyFromDoc,
+        CommentOnDoc,
         BackInDocs
     ]
 );
@@ -75,6 +79,8 @@ pub(crate) enum DocsAsk {
     Name(Naming),
     /// Ask first, then [`DocsPage::discard_copy`].
     DiscardCopy(Box<DocCopy>),
+    /// Ask first, saying how many answers go with it, then [`Comments::delete`].
+    DeleteComment(WeakEntity<Comments>, DocCommentId, usize),
     /// Ask first, then [`DocsPage::stop_writing`].
     Discard,
     Say(SharedString),
@@ -196,6 +202,8 @@ pub(crate) struct DocsPage {
     refocus: bool,
     list_scroll: ScrollHandle,
     text_scroll: ScrollHandle,
+    /// The comments are shown beside a page, until YAPP quits.
+    shows_comments: bool,
     /// Of who has a page open.
     images: ProfileImages,
     known: Known,
@@ -248,6 +256,7 @@ impl DocsPage {
             refocus: false,
             list_scroll: ScrollHandle::new(),
             text_scroll: ScrollHandle::new(),
+            shows_comments: false,
             images: ProfileImages::default(),
             known: Known::default(),
         }
@@ -363,6 +372,14 @@ impl DocsPage {
         }
     }
 
+    /// Write a comment on the page that's open. Whether that can be done here.
+    fn comment(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let live = self.inside.as_ref().and_then(Inside::live);
+        let is_covered = self.writing.is_some() || self.seeing.is_some();
+        let live = live.filter(|_| !is_covered).cloned();
+        live.is_some_and(|live| live.update(cx, |live, cx| live.comment(window, cx)))
+    }
+
     /// Hear who has which docs open while the list is what's shown, and only then.
     fn mind_the_list(&mut self) {
         let shows_list = self.writing.is_none() && self.inside.is_none();
@@ -427,6 +444,16 @@ impl DocsPage {
     }
 
     #[cfg(test)]
+    pub(crate) fn editor_for_tests(&self, cx: &App) -> Option<Entity<TextEditor>> {
+        self.inside.as_ref()?.live()?.read(cx).editor_for_tests()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn comments_for_tests(&self, cx: &App) -> Option<Entity<Comments>> {
+        self.inside.as_ref()?.live()?.read(cx).comments().cloned()
+    }
+
+    #[cfg(test)]
     pub(crate) fn scroll_for_tests(&self, cx: &App) -> ScrollHandle {
         let live = self.inside.as_ref().and_then(Inside::live);
         live.map_or(self.text_scroll.clone(), |l| l.read(cx).scroll().clone())
@@ -437,7 +464,11 @@ impl DocsPage {
         if !self.client.server_has_live_docs() {
             return None;
         }
-        let live = cx.new(|cx| Together::open(&self.rt, &self.client, doc, self.theme, cx));
+        let live = cx.new(|cx| {
+            let mut live = Together::open(&self.rt, &self.client, doc, self.theme, cx);
+            live.show_comments(self.shows_comments, cx);
+            live
+        });
         // Also once it's left: a picture may still be on its way into it.
         cx.subscribe(&live, Self::live_told).detach();
         Some(live)
@@ -446,20 +477,30 @@ impl DocsPage {
     fn live_told(&mut self, live: Entity<Together>, event: &TogetherEvent, cx: &mut Context<Self>) {
         let open = self.inside.as_ref().and_then(|i| i.live.as_ref());
         if open != Some(&live) {
-            if let TogetherEvent::NotAdded(why) = event {
-                let title = live
-                    .read(cx)
-                    .about()
-                    .map_or("the page", |doc| doc.title.as_str());
-                let says = format!("A picture wasn’t added to {title}. {why}");
-                cx.emit(DocsAsk::Say(says.into()));
-            }
+            let title = live.read(cx).about().map(|doc| doc.title.clone());
+            let title = title.unwrap_or_else(|| "the page".to_owned());
+            let says = match event {
+                TogetherEvent::NotAdded(why) => {
+                    format!("A picture wasn’t added to {title}. {why}")
+                }
+                TogetherEvent::NotSaid(why) => format!(
+                    "Your comment on {title} may not be sent. {why} It’s still in the box there."
+                ),
+                _ => return,
+            };
+            cx.emit(DocsAsk::Say(says.into()));
             return;
         }
         match event {
             // It says so itself.
-            TogetherEvent::NotAdded(_) => {}
+            TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
+            TogetherEvent::DeleteComment(id, answers) => {
+                if let Some(comments) = live.read(cx).comments().map(|c| c.downgrade()) {
+                    cx.emit(DocsAsk::DeleteComment(comments, *id, *answers));
+                }
+            }
             TogetherEvent::Changed => {
+                self.shows_comments = live.read(cx).shows_comments();
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
                     // Who sees it and where it is, the list knows better.
                     let (closed, parent) = (inside.about.closed, inside.about.parent);

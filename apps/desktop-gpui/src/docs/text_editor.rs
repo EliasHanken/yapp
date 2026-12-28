@@ -12,6 +12,7 @@
 //!   what isn't taken never was in it.
 //! - [`TextEditor::set_others`] has the cursors and selections of others. They move with
 //!   every edit until they're told anew.
+//! - [`TextEditor::set_noted`] has the words with comments, which move along as well.
 //!
 //! The keys and the events are those of [`crate::text_input`], with moves by word and page
 //! on top.
@@ -20,6 +21,7 @@ mod element;
 mod flags;
 mod input;
 mod moves;
+mod noted;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -39,6 +41,7 @@ use yapp_client_core::format::{self, Format};
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
 pub(crate) use self::moves::*;
+pub(crate) use self::noted::{Noted, PressedOn};
 use self::shape::{Look, Seen};
 use self::text::{Count, PageText, Place};
 use crate::rich_text::RichColors;
@@ -139,6 +142,10 @@ pub(crate) struct TextEditor {
     named: HashMap<u32, Task<()>>,
     /// Whose cursor the pointer is on, which shows their name too.
     pointed: Option<u32>,
+    /// Words with comments.
+    noted: Vec<Noted>,
+    /// Words somebody is about to say something about, in characters. Empty once they're gone.
+    held_words: Option<Range<usize>>,
     /// Where something is to go that isn't here yet, in characters from the start.
     place: Option<usize>,
     /// The page it's in.
@@ -158,6 +165,7 @@ pub(crate) struct TextEditor {
 }
 
 impl EventEmitter<Edited> for TextEditor {}
+impl EventEmitter<PressedOn> for TextEditor {}
 impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
@@ -203,6 +211,8 @@ impl TextEditor {
             others: Vec::new(),
             named: HashMap::new(),
             pointed: None,
+            noted: Vec::new(),
+            held_words: None,
             place: None,
             scroll,
             reveal: false,
@@ -474,6 +484,10 @@ impl TextEditor {
             other.anchor = edit.place(other.anchor, Stays::Before);
             other.cursor = edit.place(other.cursor, Stays::Before);
         }
+        for noted in &mut self.noted {
+            noted.words = edit.stretch(noted.words.clone());
+        }
+        self.held_words = self.held_words.take().map(|words| edit.stretch(words));
         // What's typed there goes on after it.
         self.place = self.place.map(|at| edit.place(at, Stays::Before));
         if let Some(held) = &mut self.held {

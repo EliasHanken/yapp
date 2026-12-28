@@ -128,6 +128,8 @@ pub(super) struct Page {
     anew: u64,
     /// What's said about the page, its places in `theirs`.
     threads: Vec<DocThreadDto>,
+    /// That was heard, and isn't of a page read anew since.
+    knows_threads: bool,
     /// Words somebody chose to write about, in `text`.
     marks: HashMap<u64, Option<DocSelection>>,
 }
@@ -406,13 +408,17 @@ impl Page {
         let Some(skipped) = self.recent.len().checked_sub(missed) else {
             return false;
         };
-        self.threads = said.threads;
+        (self.threads, self.knows_threads) = (said.threads, true);
         for thread in &mut self.threads {
             for (_, edit) in self.recent.iter().skip(skipped) {
                 thread.at = thread.at.and_then(|at| words_after(at, edit));
             }
         }
         true
+    }
+
+    pub(super) fn knows_threads(&self) -> bool {
+        self.knows_threads
     }
 
     /// What's said about the page, in the text a view shows once it took what's there for it.
@@ -440,6 +446,7 @@ impl Page {
         self.early.clear();
         self.later.clear();
         self.threads.clear();
+        self.knows_threads = false;
         (self.known, self.own_cursor) = (0, None);
         had
     }

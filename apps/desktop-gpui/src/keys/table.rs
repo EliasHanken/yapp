@@ -1076,6 +1076,12 @@ const USUAL_IN_LISTS: &[Key] = &[
         docs::PAGE_CONTEXT,
         || Box::new(docs::CopyFromDoc),
     ),
+    Key::new(
+        &["mod-shift-k"],
+        "Comment on what’s selected, in Docs",
+        docs::PAGE_CONTEXT,
+        || Box::new(docs::CommentOnDoc),
+    ),
     Key::new(&["mod-s"], "Save the doc", docs::EDITOR_CONTEXT, || {
         Box::new(docs::SaveDoc)
     }),

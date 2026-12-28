@@ -12,6 +12,7 @@
 
 mod access;
 mod adding;
+mod comments;
 mod editor;
 mod here;
 mod in_place;
@@ -48,8 +49,8 @@ pub(crate) use self::moving::pretend_moving;
 #[cfg(test)]
 pub(crate) use self::naming::pretend_naming;
 pub(crate) use self::page::{
-    BackInDocs, CloseBranch, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc, OpenBranch,
-    OpenDoc, PAGE_CONTEXT, PreviousDoc,
+    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc,
+    OpenBranch, OpenDoc, PAGE_CONTEXT, PreviousDoc,
 };
 use self::page::{DocsAsk, DocsPage};
 use crate::blocking::shown_name;
@@ -272,6 +273,14 @@ impl Shell {
                     let _ = page.update(cx, |p, cx| p.discard_copy(id, cx));
                 })
                 .or_stay("Keep it");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::DeleteComment(comments, id, answers) => {
+                let (comments, id) = (comments.clone(), *id);
+                let ask = asks::delete_doc_comment(*answers);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = comments.update(cx, |c, cx| c.delete(id, cx));
+                });
                 self.ask(sure, window, cx);
             }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),

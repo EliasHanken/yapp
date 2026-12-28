@@ -8,8 +8,9 @@ use reqwest::Method;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_domain::{DocCommentId, DocId, DocMentionId};
 use yapp_protocol::docs_comments::{
-    CantSeeResponse, DocMentionDoneRequest, DocMentionDto, DocMentionsResponse,
-    DocThreadDoneRequest, DocThreadDto, DocWords, NewDocCommentRequest, NewDocCommentResponse,
+    CantSeeResponse, DocCommentsResponse, DocMentionDoneRequest, DocMentionDto,
+    DocMentionsResponse, DocThreadDoneRequest, DocThreadDto, DocWords, NewDocCommentRequest,
+    NewDocCommentResponse,
 };
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
@@ -39,6 +40,12 @@ impl LiveDoc {
     /// you put in what [`LiveDoc::take`] gives.
     pub fn threads(&self) -> Vec<DocThreadDto> {
         self.open.lock().page.threads()
+    }
+
+    /// Whether the server said yet what's said about the page. Until then [`Self::threads`] is
+    /// empty.
+    pub fn knows_threads(&self) -> bool {
+        self.open.lock().page.knows_threads()
     }
 
     /// Say `text` about the words `at` in the text you show, or about the page. It answers whom
@@ -140,6 +147,18 @@ impl ClientHandle {
     /// Whether pages can be commented on, and people mentioned in them (`docs.comments.v1`).
     pub fn server_has_doc_comments(&self) -> bool {
         self.shared.server_doc_comments.load(Ordering::Relaxed)
+    }
+
+    /// Pretend that the server has comments on docs, and answered `said` for `doc`: for an app's
+    /// tests, whose offline client doesn't ask by itself.
+    #[cfg(feature = "testing")]
+    pub fn pretend_doc_comments(&self, doc: DocId, said: DocCommentsResponse) {
+        self.shared
+            .server_doc_comments
+            .store(true, Ordering::Relaxed);
+        super::LiveDocs::tell(&self.shared, doc, |going| {
+            going.page.set_threads(said);
+        });
     }
 
     /// Where you were mentioned in docs you see, the newest first. Ask again on

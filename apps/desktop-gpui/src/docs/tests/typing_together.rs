@@ -1,6 +1,8 @@
 //! The page people type in together, through the whole app: the server's answers are pretended
 //! (`pretend_doc_opened`), so what's written here stays unsent.
 
+mod comments;
+
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::WhyCopied;
