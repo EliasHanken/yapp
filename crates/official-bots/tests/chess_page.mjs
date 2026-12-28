@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
-const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
+const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
@@ -136,6 +136,52 @@ const tests = {
     restart(another, [bo, ada], 2);
     another.state.hear(game({ ...now, moves: ["d4"], ply: 1 }));
     assert.deepEqual(another.state.game.names, ["Guest 2", "Ada"]);
+  },
+  "a guest who was away in the restart keeps their name, though nobody had moved"() {
+    const begins = { you: "b", names: ["Guest 2", "Guest 1"], seats: [2, 1], moves: [] };
+    const now = { ...begins, names: ["Guest 2", "Guest 2"], seats: [null, 2], awaited: true };
+    const restarts = (before) => {
+      const { state } = before;
+      state.here(null);
+      state.here(at(2), [{ seat: 1, name: "Bo" }, { seat: 2, name: "Ada" }]);
+      return state;
+    };
+    const state = restarts(page(begins));
+    state.hear(game(now));
+    assert.deepEqual(state.game.names, ["Bo", "Ada"]);
+    assert.match(state.news.join(), /Bo isn't back yet/);
+    // The first move was made as the server stopped, and this page missed it.
+    const missed = restarts(page(begins));
+    missed.hear(game({ ...now, ply: 1, moves: ["e4"], said: "e4" }));
+    assert.deepEqual(missed.game.names, ["Bo", "Ada"]);
+    // One that was called off is over: the next is another, with nobody this page knows.
+    const over = restarts(page({ ...begins, over: true, end: { why: "called_off" } }));
+    over.hear(game(now));
+    assert.deepEqual(over.game.names, ["Guest 2", "Ada"]);
+    // As is one that began since, which the bot wasn't away from: only the colour is the same.
+    const later = restarts(page(begins));
+    later.hear(game({ ...now, awaited: false, gone: true }));
+    assert.deepEqual(later.game.names, ["Guest 2", "Ada"]);
+    // What's known of this one stays, once the bot doesn't wait for him any more.
+    state.hear(game({ ...now, awaited: false, gone: true }));
+    assert.deepEqual(state.game.names, ["Bo", "Ada"]);
+  },
+  "whoever was away from the computer reads that, and not that the line is gone"() {
+    const { state, said } = page();
+    const words = () => state.beside("w").text;
+    state.here(null, [], true);
+    assert.deepEqual([state.leftAlone, words()], [true, LEFT_ALONE]);
+    assert.equal(state.program(true), false);
+    assert.deepEqual([state.away, said], [true, []], "nothing can be played or said meanwhile");
+    // The line breaks as well.
+    state.here(null, [], false);
+    assert.deepEqual([state.leftAlone, words()], [false, "Trying to reach YAPP…"]);
+    state.here(null, [], true);
+    state.here(at(1), PEOPLE, true);
+    assert.equal(state.leftAlone, false);
+    assert.deepEqual(said, ["hi"], "back, it asks how the game is");
+    state.hear(game({ moves: [] }));
+    assert.equal(state.beside("w"), null);
   },
   "a guest who isn't found again hears that the game went on"() {
     const plays = () => page({ ply: 2, moves: ["e4", "e5"] }).state;

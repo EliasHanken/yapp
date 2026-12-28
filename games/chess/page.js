@@ -121,7 +121,7 @@ function draw() {
   } else {
     const silent = state.silentSince !== null;
     const says = !state.there
-      ? "Trying to reach YAPP…"
+      ? state.noTable
       : silent
         ? "Chess isn't answering"
         : state.wentOn
@@ -446,7 +446,7 @@ function tellItsSilent() {
 }
 
 function here(me, people, program) {
-  state.here(me, people);
+  state.here(me, people, program);
   if (state.program(program)) tellItsSilent();
 }
 
