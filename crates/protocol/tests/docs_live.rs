@@ -84,6 +84,8 @@ fn golden_what_a_device_with_a_doc_open_asks_and_is_told() {
             version: 2,
             changed_by: None,
             changed_at: time::macros::datetime!(2026-12-27 18:00 UTC),
+            authors: Vec::new(),
+            more_authors: 0,
         },
         number: 42,
         text: Some("- snacks\n".into()),

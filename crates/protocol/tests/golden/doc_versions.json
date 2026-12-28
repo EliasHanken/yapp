@@ -2,6 +2,18 @@
   "changed_since": true,
   "versions": [
     {
+      "authors": [
+        {
+          "display_name": "Alice",
+          "id": "01900000-0000-7000-8000-000000000001",
+          "username": "alice"
+        },
+        {
+          "display_name": "Tom",
+          "id": "01900000-0000-7000-8000-000000000003",
+          "username": "tom"
+        }
+      ],
       "changed_at": "2026-12-27T10:00:00Z",
       "changed_by": {
         "display_name": "Alice",
@@ -9,6 +21,7 @@
         "username": "alice"
       },
       "id": "01900000-0000-7000-8000-000000000009",
+      "more_authors": 2,
       "title": "House rules",
       "version": 2,
       "workspace_id": "01900000-0000-7000-8000-000000000002"

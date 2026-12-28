@@ -20,12 +20,13 @@ use sqlx::PgPool;
 use support::{Ctx, PATIENCE, Ws, comes_true, next_matching, with_docs};
 use tokio::time::timeout;
 use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, UserId, WorkspaceId};
-use yapp_protocol::docs::{DocDto, DocVersionsResponse};
+use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse};
 use yapp_protocol::docs_live::{
     DocCursors, DocEdited, DocEditedDto, DocEditsResponse, DocOpenDto, DocSelection,
     OpenDocResponse,
 };
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{AuditAction, AuditLogResponse};
 use yapp_server::app::Config;
 
 const LIVE: [&str; 4] = ["docs.v1", "docs.tree.v1", "docs.access.v1", "docs.live.v1"];
@@ -449,6 +450,74 @@ async fn an_app_that_saves_whole_pages_saves_past_whats_typed(pool: PgPool) {
     assert_eq!((open.number, open.text.unwrap()), (3, saved.text));
     let kept = c.doc_versions(&f.alice, f.doc).await;
     assert_eq!((kept.versions.len(), kept.changed_since), (3, false));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_version_names_everybody_who_wrote_it(pool: PgPool) {
+    let config = Config {
+        doc_upkeep_every: Duration::from_millis(50),
+        ..with_docs()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "").await;
+    let c = &f.c;
+    let mut writers = vec![(c.s.alice, f.alice.clone()), f.mo.clone()];
+    for name in ["ada", "tom", "kim"] {
+        writers.push(c.joined(name, f.ws, "admin").await);
+    }
+    for (n, (_, token)) in writers.iter().enumerate() {
+        c.open(token, f.doc, None).await;
+        c.types(token, f.doc, n as u64, n, "x").await;
+    }
+    // Kim last, and Alice once more: she's there once.
+    c.types(&f.alice, f.doc, 5, 5, "y").await;
+    let who = |doc: &DocSummaryDto| {
+        let named: Vec<UserId> = doc.authors.iter().map(|user| user.id).collect();
+        (
+            doc.changed_by.as_ref().map(|by| by.id),
+            named,
+            doc.more_authors,
+        )
+    };
+    let (alice, mo, ada) = (writers[0].0, writers[1].0, writers[2].0);
+    let all = (Some(alice), vec![alice, mo, ada], 2);
+    let is = async |n: usize| c.doc_versions(&f.alice, f.doc).await.versions.len() == n;
+    c.later("6 minutes").await;
+    assert!(comes_true(async || is(2).await).await, "writing paused");
+    let kept = c.doc_versions(&f.alice, f.doc).await.versions;
+    assert_eq!(who(&kept[0]), all);
+    assert_eq!(who(&kept[1]), (Some(alice), vec![], 0), "just her");
+    assert_eq!(who(&c.read_doc(&f.bob, f.doc).await.summary), all);
+
+    // The log has each of them, once.
+    let log = c
+        .get(&f.alice, &format!("/v1/workspaces/{}/audit", f.ws))
+        .await;
+    let log: AuditLogResponse = log.json().await.unwrap();
+    let changed = log
+        .entries
+        .iter()
+        .filter(|e| e.action == AuditAction::DocChanged);
+    let mut changed: Vec<UserId> = changed.map(|e| e.actor.as_ref().unwrap().id).collect();
+    changed.sort();
+    let mut those: Vec<UserId> = writers.iter().map(|(id, _)| *id).collect();
+    those.sort();
+    assert_eq!(changed, those);
+
+    // Then it begins anew, and what's undone is nobody's.
+    c.types(&writers[3].1, f.doc, 6, 0, "z").await;
+    let edit = DocEdit::replacing(0, 1, "");
+    let body = json!({ "id": DocEditId::new(), "on": 7, "edit": edit });
+    let r = c.send(&writers[3].1, f.doc, body).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    c.later("6 minutes").await;
+    let seen_to = async || !c.doc_versions(&f.alice, f.doc).await.changed_since;
+    assert!(comes_true(seen_to).await);
+    assert!(is(2).await, "it says what it did");
+    c.types(&f.mo.1, f.doc, 8, 0, "m").await;
+    c.later("6 minutes").await;
+    assert!(comes_true(async || is(3).await).await);
+    let kept = c.doc_versions(&f.alice, f.doc).await.versions;
+    assert_eq!(who(&kept[0]), (Some(mo), vec![], 0));
 }
 
 #[sqlx::test(migrations = "./migrations")]

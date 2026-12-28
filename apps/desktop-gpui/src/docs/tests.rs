@@ -120,6 +120,8 @@ impl Kept {
                 version: 1,
                 changed_by: Some(person("Ada")),
                 changed_at: OffsetDateTime::now_utc(),
+                authors: Vec::new(),
+                more_authors: 0,
             },
             text: text.into(),
             number: None,
@@ -448,6 +450,28 @@ fn in_the_narrowest_window_every_button_is_inside_it(cx: &mut TestAppContext) {
     f.click("doc-leave");
     f.click("docs-history");
     f.sees("Heading", "History of House rules");
+}
+
+#[gpui::test]
+fn a_version_names_those_who_wrote_it(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    {
+        let mut kept = f.kept.lock().unwrap();
+        let rules = kept
+            .docs
+            .iter_mut()
+            .flatten()
+            .find(|d| d.summary.title == "House rules");
+        let about = &mut rules.unwrap().summary;
+        about.authors = ["Ada", "Tom", "Mo"].map(person).to_vec();
+        about.more_authors = 2;
+    }
+    f.click("docs-history");
+    f.sees(
+        "ListItem",
+        "Version 1, the newest. Ada, Tom, Mo +2, just now",
+    );
 }
 
 #[gpui::test]

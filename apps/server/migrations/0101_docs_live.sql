@@ -33,3 +33,14 @@ CREATE TABLE workspace_doc_texts (
 CREATE INDEX workspace_doc_texts_since ON workspace_doc_texts (since) WHERE since IS NOT NULL;
 CREATE INDEX workspace_doc_texts_changed_by ON workspace_doc_texts (changed_by)
     WHERE changed_by IS NOT NULL;
+
+-- Everybody who wrote a version, not only who wrote in it last. Those of the version to come stand
+-- under its number before it's made.
+CREATE TABLE workspace_doc_authors (
+    doc_id  uuid NOT NULL REFERENCES workspace_docs (id) ON DELETE CASCADE,
+    version integer NOT NULL CHECK (version > 0),
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (doc_id, version, user_id)
+);
+CREATE INDEX workspace_doc_authors_user ON workspace_doc_authors (user_id);

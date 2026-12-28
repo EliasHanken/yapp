@@ -40,7 +40,7 @@ use yapp_protocol::docs_live::{
 use yapp_protocol::http::AuditAction;
 
 use super::tree::View;
-use super::{parsed, read, read_as};
+use super::{parsed, read, read_as, versions};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::{DocListsNow, DocReader, DocRefused, Opening, WriteRefused};
@@ -110,6 +110,8 @@ struct Live {
     in_version: u64,
     edited_at: Instant,
     edited_by: Option<UserId>,
+    /// Those who are noted already as authors of the next version ([`versions::wrote`]).
+    authors: HashSet<UserId>,
     /// Lists haven't heard of the last change.
     untold: bool,
 }
@@ -232,6 +234,7 @@ impl Held {
                 in_version: unsigned(was.in_version),
                 edited_at: Instant::now(),
                 edited_by: None,
+                authors: HashSet::new(),
                 untold: false,
             };
             // Never many: the text is stored after so few.
@@ -326,6 +329,10 @@ impl Live {
     ) -> Result<bool, AppError> {
         if !store::add_edit(&mut *db, doc, &edit).await? {
             return Ok(false);
+        }
+        if let Some(by) = edit.user_id.filter(|by| !self.authors.contains(by)) {
+            versions::wrote(&mut *db, doc, by).await?;
+            self.authors.insert(by);
         }
         self.keep(edit);
         self.text = text;
@@ -616,17 +623,24 @@ impl Live {
         let (newest, was, body) = store::newest_version(&mut *tx, doc).await?;
         let title = title.unwrap_or(&was);
         if *title != was || body != self.text {
-            store::add_version(&mut *tx, doc, newest, (title, &self.text), by).await?;
+            let written = (title, self.text.as_str());
+            let authors = versions::add(&mut *tx, doc, newest, written, by).await?;
+            let workspace = store::workspace_of(&mut *tx, doc).await?;
+            let action = AuditAction::DocChanged;
+            for other in authors.into_iter().filter(|author| Some(*author) != by) {
+                record_doc(&mut *tx, workspace, other, action, was.as_str(), doc).await?;
+            }
             if let Some(by) = by {
-                let workspace = store::workspace_of(&mut *tx, doc).await?;
                 let detail = match *title == was {
                     true => title.as_str().to_owned(),
                     false => format!("{} to {}", was.as_str(), title.as_str()),
                 };
-                let action = AuditAction::DocChanged;
                 record_doc(&mut *tx, workspace, by, action, &detail, doc).await?;
             }
+        } else {
+            versions::wrote_nothing(&mut *tx, doc, newest).await?;
         }
+        self.authors.clear();
         self.in_version = self.number;
         if self.number > 0 {
             store::keep_text(tx, doc, &self.text_now()).await?;
@@ -1010,6 +1024,7 @@ mod tests {
             in_version: 0,
             edited_at: Instant::now(),
             edited_by: None,
+            authors: HashSet::new(),
             untold: false,
         }
     }

@@ -89,11 +89,16 @@ fn kind_in_words(kind: DocKind) -> &'static str {
     }
 }
 
-/// Who saved this version, in words.
+/// Who wrote this version, in words: "Ada, Tom, Mo +2".
 fn who_changed(version: &DocSummaryDto) -> String {
-    match &version.changed_by {
-        Some(user) => shown_name(user).to_owned(),
-        None => "Someone".to_owned(),
+    let names: Vec<&str> = match version.authors.is_empty() {
+        true => version.changed_by.iter().map(shown_name).collect(),
+        false => version.authors.iter().map(shown_name).collect(),
+    };
+    match (names.join(", "), version.more_authors) {
+        (names, _) if names.is_empty() => "Someone".to_owned(),
+        (names, 0) => names,
+        (names, more) => format!("{names} +{more}"),
     }
 }
 

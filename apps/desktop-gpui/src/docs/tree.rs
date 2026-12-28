@@ -131,6 +131,8 @@ pub(super) mod tests {
             version: 1,
             changed_by: None,
             changed_at: OffsetDateTime::UNIX_EPOCH,
+            authors: Vec::new(),
+            more_authors: 0,
         }
     }
 

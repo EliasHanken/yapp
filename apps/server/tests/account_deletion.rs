@@ -641,6 +641,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("temporary_rooms", "made_by"),
     // A panel stays for the channel, whoever added it.
     ("app_panels", "added_by"),
+    // That they were among those who wrote a doc's version. The version stays.
+    ("workspace_doc_authors", "user_id"),
 ];
 
 /// A temporary room that ends while someone who was in it is being deleted ends first,

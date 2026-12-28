@@ -58,11 +58,25 @@ pub struct DocSummaryDto {
     pub title: String,
     /// 1 for a new doc, and one more with each save.
     pub version: u32,
-    /// Who saved this version; missing if their account is gone.
+    /// Who saved this version, or wrote in it last; missing if their account is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_by: Option<UserDto>,
     #[serde(with = "time::serde::rfc3339")]
     pub changed_at: OffsetDateTime,
+    /// Everybody who wrote since the version before, if that's more than `changed_by`: them first,
+    /// and no more than [`MAX_AUTHORS_NAMED`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<UserDto>,
+    /// How many wrote besides `authors`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_authors: u32,
+}
+
+/// How many of those who wrote a version are named.
+pub const MAX_AUTHORS_NAMED: usize = 3;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A doc with its text.

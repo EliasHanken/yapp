@@ -343,6 +343,8 @@ fn whats_kept_and_cant_be_read_becomes_a_copy_of_its_words() {
         version: 1,
         changed_by: None,
         changed_at: time::OffsetDateTime::UNIX_EPOCH,
+        authors: Vec::new(),
+        more_authors: 0,
     };
     let title = serde_json::to_string(&doc).unwrap();
     // The number is missing; the edit is outside the text; not JSON; and a doc that isn't one.

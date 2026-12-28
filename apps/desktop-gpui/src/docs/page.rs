@@ -123,7 +123,7 @@ enum Part {
     /// The kept versions, and the one the keys are on.
     History,
     /// An older one, from its history.
-    Old(DocSummaryDto),
+    Old(Box<DocSummaryDto>),
 }
 
 /// The doc open inside the page.
@@ -705,7 +705,7 @@ impl DocsPage {
             .map(|v| v.version);
         inside.part = match newest == Some(version.version) {
             true => Part::Newest,
-            false => Part::Old(version),
+            false => Part::Old(Box::new(version)),
         };
         self.load_text(cx);
         self.turned(cx);

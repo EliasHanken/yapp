@@ -21,6 +21,7 @@ pub(crate) mod access;
 pub mod live;
 pub(crate) mod pictures;
 mod tree;
+mod versions;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -31,8 +32,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, MAX_DOCS_IN_ALL,
-    UserId, WorkspaceId,
+    DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOCS, MAX_DOCS_IN_ALL, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::docs::{
     DeleteDocQuery, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
@@ -60,7 +61,8 @@ macro_rules! doc_columns {
     () => {
         "SELECT d.id, d.workspace_id, d.kind, d.parent_id, v.version, v.title, \
          coalesce(t.changed_at, v.changed_at) AS changed_at, u.id AS by_id, \
-         u.username, u.display_name, u.avatar_id, u.kind = 'bot' AS bot"
+         u.username, u.display_name, u.avatar_id, u.kind = 'bot' AS bot, \
+         t.doc_id IS NOT NULL AS changed_since"
     };
 }
 
@@ -92,6 +94,8 @@ struct DocRow {
     display_name: Option<String>,
     avatar_id: Option<Uuid>,
     bot: Option<bool>,
+    /// Those say who wrote after `version`, and when.
+    changed_since: bool,
 }
 
 impl From<DocRow> for DocSummaryDto {
@@ -115,10 +119,23 @@ impl From<DocRow> for DocSummaryDto {
             version: u32::try_from(r.version).unwrap_or(0),
             changed_by,
             changed_at: r.changed_at,
+            authors: Vec::new(),
+            more_authors: 0,
             closed: false,
             may_change: None,
         }
     }
+}
+
+/// `rows`, with everybody who wrote each.
+async fn summaries(
+    db: &mut PgConnection,
+    rows: Vec<DocRow>,
+) -> Result<Vec<DocSummaryDto>, AppError> {
+    let since = rows.iter().map(|row| row.changed_since).collect();
+    let mut docs: Vec<DocSummaryDto> = rows.into_iter().map(DocSummaryDto::from).collect();
+    versions::name_authors(db, &mut docs, since).await?;
+    Ok(docs)
 }
 
 #[derive(sqlx::FromRow)]
@@ -126,16 +143,6 @@ struct WholeDocRow {
     #[sqlx(flatten)]
     row: DocRow,
     body: String,
-}
-
-impl From<WholeDocRow> for DocDto {
-    fn from(r: WholeDocRow) -> DocDto {
-        DocDto {
-            summary: r.row.into(),
-            text: r.body,
-            number: None,
-        }
-    }
 }
 
 impl View {
@@ -169,7 +176,7 @@ pub async fn docs(
     .fetch_all(&mut *conn)
     .await?;
     Ok(DocsResponse {
-        docs: (rows.into_iter().map(DocSummaryDto::from))
+        docs: (summaries(&mut conn, rows).await?.into_iter())
             .filter(|doc| view.item(doc.id).is_ok())
             .filter(|doc| knows_trees || doc.kind.is_page())
             .map(|doc| view.told(doc))
@@ -208,9 +215,15 @@ async fn read(db: &mut PgConnection, doc: DocId, version: Option<i32>) -> Result
     ))
     .bind(doc.as_uuid())
     .bind(version)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
-    row.map(DocDto::from).ok_or(AppError::NotFound)
+    let WholeDocRow { row, body } = row.ok_or(AppError::NotFound)?;
+    let summary = summaries(db, vec![row]).await?.pop();
+    Ok(DocDto {
+        summary: summary.ok_or(AppError::NotFound)?,
+        text: body,
+        number: None,
+    })
 }
 
 /// `doc` as it is now, for `viewer`. Reading makes no version.
@@ -264,7 +277,7 @@ pub async fn versions(
     .fetch_one(&mut *conn)
     .await?;
     Ok(DocVersionsResponse {
-        versions: rows.into_iter().map(DocSummaryDto::from).collect(),
+        versions: summaries(&mut conn, rows).await?,
         changed_since,
     })
 }
@@ -273,27 +286,6 @@ fn parsed(title: &str, text: &str) -> Result<(DocTitle, DocText), AppError> {
     let title = DocTitle::parse(title).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let text = DocText::parse(text).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     Ok((title, text))
-}
-
-async fn keep_version(
-    db: &mut PgConnection,
-    doc: DocId,
-    version: i32,
-    (title, text): (&DocTitle, &DocText),
-    by: UserId,
-) -> Result<(), AppError> {
-    sqlx::query(
-        "INSERT INTO workspace_doc_versions (doc_id, version, title, body, changed_by) \
-         VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(doc.as_uuid())
-    .bind(version)
-    .bind(title.as_str())
-    .bind(text.as_str())
-    .bind(by.as_uuid())
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 /// A folder has no text of its own.
@@ -345,7 +337,7 @@ pub async fn add(
     .bind(req.parent.map(|p| p.as_uuid()))
     .execute(&mut *tx)
     .await?;
-    keep_version(&mut tx, doc, 1, (&title, &text), actor).await?;
+    versions::add(&mut tx, doc, 0, (&title, text.as_str()), Some(actor)).await?;
     let action = AuditAction::DocAdded;
     record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
@@ -393,19 +385,7 @@ pub async fn save(
     if was.summary.title == title.as_str() && was.text == text.as_str() {
         return Ok(was);
     }
-    let next = newest + 1;
-    keep_version(&mut tx, doc, next, (&title, &text), actor).await?;
-    sqlx::query("UPDATE workspace_docs SET version = $2 WHERE id = $1")
-        .bind(doc.as_uuid())
-        .bind(next)
-        .execute(&mut *tx)
-        .await?;
-    let kept = i32::try_from(MAX_DOC_VERSIONS).unwrap_or(i32::MAX);
-    sqlx::query("DELETE FROM workspace_doc_versions WHERE doc_id = $1 AND version <= $2")
-        .bind(doc.as_uuid())
-        .bind(next - kept)
-        .execute(&mut *tx)
-        .await?;
+    versions::add(&mut tx, doc, newest, (&title, text.as_str()), Some(actor)).await?;
     let detail = match was.summary.title == title.as_str() {
         true => title.as_str().to_owned(),
         false => format!("{} to {}", was.summary.title, title.as_str()),

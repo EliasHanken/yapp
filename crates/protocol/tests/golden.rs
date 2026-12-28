@@ -4206,10 +4206,22 @@ fn golden_docs() {
         version: 2,
         changed_by: Some(user()),
         changed_at: datetime!(2026-12-27 10:00:00 UTC),
+        authors: vec![
+            user(),
+            UserDto {
+                id: UserId::from_uuid(uid(3)),
+                username: "tom".into(),
+                display_name: "Tom".into(),
+                ..user()
+            },
+        ],
+        more_authors: 2,
     };
     let first = DocSummaryDto {
         version: 1,
         changed_by: None,
+        authors: Vec::new(),
+        more_authors: 0,
         ..summary.clone()
     };
     check(

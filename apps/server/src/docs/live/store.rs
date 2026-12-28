@@ -4,9 +4,7 @@
 use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
-use yapp_domain::{
-    DocEdit, DocEditId, DocId, DocKind, DocText, DocTitle, MAX_DOC_VERSIONS, UserId, WorkspaceId,
-};
+use yapp_domain::{DocEdit, DocEditId, DocId, DocKind, DocText, DocTitle, UserId, WorkspaceId};
 use yapp_protocol::docs_live::DocEditedDto;
 
 use crate::error::AppError;
@@ -216,40 +214,6 @@ pub(super) async fn newest_version(
     .await?;
     let title = DocTitle::parse(&title).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     Ok((version, title, body))
-}
-
-/// Add a version to `doc`, after `newest`, and let go of the oldest.
-pub(super) async fn add_version(
-    tx: &mut PgConnection,
-    doc: DocId,
-    newest: i32,
-    (title, body): (&DocTitle, &str),
-    by: Option<UserId>,
-) -> Result<(), AppError> {
-    let next = newest + 1;
-    sqlx::query(
-        "INSERT INTO workspace_doc_versions (doc_id, version, title, body, changed_by) \
-         VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(doc.as_uuid())
-    .bind(next)
-    .bind(title.as_str())
-    .bind(body)
-    .bind(by.map(|by| by.as_uuid()))
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("UPDATE workspace_docs SET version = $2 WHERE id = $1")
-        .bind(doc.as_uuid())
-        .bind(next)
-        .execute(&mut *tx)
-        .await?;
-    let kept = i32::try_from(MAX_DOC_VERSIONS).unwrap_or(i32::MAX);
-    sqlx::query("DELETE FROM workspace_doc_versions WHERE doc_id = $1 AND version <= $2")
-        .bind(doc.as_uuid())
-        .bind(next - kept)
-        .execute(tx)
-        .await?;
-    Ok(())
 }
 
 /// Whether `stored`, a text as people left it, says the same as `text`, which is tidied up.

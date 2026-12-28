@@ -149,6 +149,8 @@ fn doc(text: &str) -> DocDto {
             version: 1,
             changed_by: None,
             changed_at: time::OffsetDateTime::UNIX_EPOCH,
+            authors: Vec::new(),
+            more_authors: 0,
         },
         text: text.into(),
         number: None,
