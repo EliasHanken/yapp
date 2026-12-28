@@ -970,6 +970,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         ServerFrame::UserUpdated { user } => {
             let user_id = user.id;
+            if user_id == sh.user.id {
+                sh.extras.changed();
+            }
             match sh.cache.store_user(user).await {
                 Ok(()) => {
                     let _ = sh.events.send(ClientEvent::UserChanged { user_id });
@@ -1053,6 +1056,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             Ok(()) => {
                 // It hides what's in a channel you lost, and shows it again.
                 sh.inbox.want_read();
+                crate::games::communities_changed(sh);
                 if let Err(e) = sh.catch_up_new_directs().await {
                     // The next connection's resume brings them instead.
                     tracing::debug!(error = %e, "fetching a new conversation's messages failed");

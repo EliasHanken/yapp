@@ -18,9 +18,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::watch;
-use yapp_domain::{AppId, ChannelId, GameId, UserId};
+use yapp_domain::{AppId, ChannelId, GameId, UserId, WorkspaceId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
@@ -101,9 +102,14 @@ struct Held {
     /// `None` until the server said.
     list: Option<Listed>,
     plays: HashMap<GameId, Playing>,
+    /// It's about to be asked for again ([`communities_changed`]).
+    looks_soon: bool,
     /// The tables games talk at instead of the server's, in tests.
     tables: Option<Arc<dyn talk::Tables>>,
 }
+
+/// Before the list is asked for again as communities changed.
+const GATHERS: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct Listed {
@@ -216,6 +222,21 @@ pub(crate) fn look_again(sh: &Arc<Shared>) {
         if let Err(e) = fetch_list(&sh).await {
             tracing::debug!(error = %e, "fetching the games failed");
         }
+    });
+}
+
+/// Somebody or an app came to one of your communities, or went, or you did: games that come with
+/// the server are offered where their bot is. One request for all that happens in a moment.
+pub(crate) fn communities_changed(sh: &Arc<Shared>) {
+    if !sh.server_games.load(Ordering::Relaxed) || sh.games.lock().looks_soon {
+        return;
+    }
+    sh.games.lock().looks_soon = true;
+    let sh = sh.clone();
+    crate::spawning::spawn(async move {
+        tokio::time::sleep(GATHERS).await;
+        sh.games.lock().looks_soon = false;
+        look_again(&sh);
     });
 }
 
@@ -433,6 +454,13 @@ impl ClientHandle {
     pub fn games(&self) -> GameList {
         let list = self.shared.games.lock().list.clone();
         list.map(|list| list.playable).unwrap_or_default()
+    }
+
+    /// Those of [`Self::games`] to offer in `community`, or in a conversation for `None`.
+    /// One that's open is there wherever you are, to be shown and stopped.
+    pub fn games_in(&self, community: Option<WorkspaceId>) -> GameList {
+        let offers = |game: &&GameDto| game.is_in(community) || self.game_now(game.id).is_on();
+        Arc::new(self.games().iter().filter(offers).cloned().collect())
     }
 
     /// Fetch [`Self::games`] again. [`ClientEvent::GamesChanged`] says they're there.

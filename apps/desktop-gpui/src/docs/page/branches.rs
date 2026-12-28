@@ -250,7 +250,7 @@ impl DocsPage {
 
     /// Put `doc` where someone chose, with what's in it.
     pub(crate) fn move_to(&mut self, doc: &DocSummaryDto, to: &Target, cx: &mut Context<Self>) {
-        if self.asking.is_some() {
+        if self.is_asking(&format!("{} isn’t moved", doc.title), cx) {
             return;
         }
         let (client, id, into) = (self.client.clone(), doc.id, to.into);

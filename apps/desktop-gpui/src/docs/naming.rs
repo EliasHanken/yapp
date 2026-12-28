@@ -4,13 +4,13 @@
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use yapp_client_core::{ClientHandle, DocSaved};
 use yapp_domain::DocTitle;
 use yapp_protocol::docs::{DocDto, DocSummaryDto};
 
-use super::page::DocsPage;
+use super::page::{DocsAsk, DocsPage};
 use super::{Spot, kind_in_words};
 use crate::errors;
 use crate::form;
@@ -22,6 +22,8 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+
+const MEANWHILE: &str = "Someone saved it at the same moment. Try again.";
 
 /// What gets a name.
 #[derive(Debug, Clone)]
@@ -44,12 +46,13 @@ struct NamingDialog {
     rt: crate::job::Jobs,
     client: ClientHandle,
     naming: Naming,
+    /// It lists what gets a name.
+    page: WeakEntity<DocsPage>,
     name: Entity<TextInput>,
     went_wrong: Option<String>,
     busy: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
-    _save: Option<Task<()>>,
 }
 
 impl NamingDialog {
@@ -58,6 +61,7 @@ impl NamingDialog {
         client: ClientHandle,
         theme: Theme,
         naming: Naming,
+        page: WeakEntity<DocsPage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -80,12 +84,12 @@ impl NamingDialog {
             rt,
             client,
             naming,
+            page,
             name,
             went_wrong: None,
             busy: false,
             focus: cx.focus_handle(),
             _subs: subs,
-            _save: None,
         }
     }
 
@@ -101,6 +105,7 @@ impl NamingDialog {
             }
         };
         let (client, naming) = (self.client.clone(), self.naming.clone());
+        let (page, about) = (self.page.clone(), naming.clone());
         let job = self.rt.spawn(async move {
             match naming {
                 Naming::Folder(at) => {
@@ -111,22 +116,43 @@ impl NamingDialog {
             }
         });
         (self.busy, self.went_wrong) = (true, None);
-        self._save = Some(cx.spawn(async move |this, cx| {
+        // Left to run: it gets its name though the dialog is closed, and then the list has it.
+        cx.spawn(async move |this, cx| {
             let result = Remote::from_result(job.await);
+            if this.upgrade().is_none() {
+                let _ = page.update(cx, |page, cx| {
+                    let (workspace, not) = match &about {
+                        Naming::Folder(at) => (at.workspace, "The folder isn’t made".to_owned()),
+                        Naming::Rename(doc) => {
+                            (doc.workspace_id, format!("{} isn’t renamed", doc.title))
+                        }
+                    };
+                    let why = match result {
+                        Remote::Loaded(DocSaved::ChangedMeanwhile) => Some(MEANWHILE.to_owned()),
+                        Remote::Failed(why) => Some(why),
+                        Remote::Loaded(DocSaved::Saved(_)) | Remote::Loading => None,
+                    };
+                    if let Some(why) = why {
+                        cx.emit(DocsAsk::Say(format!("{not}. {why}").into()));
+                    }
+                    page.reload(workspace, cx);
+                });
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
                     Remote::Loaded(DocSaved::Saved(doc)) => cx.emit(NamingEvent::Named(doc)),
                     Remote::Loaded(DocSaved::ChangedMeanwhile) => {
-                        let why = "Someone saved it at the same moment. Try again.";
-                        this.went_wrong = Some(why.to_owned());
+                        this.went_wrong = Some(MEANWHILE.to_owned());
                     }
                     Remote::Failed(why) => this.went_wrong = Some(why),
                     Remote::Loading => {}
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -205,7 +231,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| NamingDialog::new(rt, client, theme, naming, window, cx));
+        let its = page.clone();
+        let dialog = cx.new(|cx| NamingDialog::new(rt, client, theme, naming, its, window, cx));
         let sub = cx.subscribe_in(&dialog, window, move |this, _, event, window, cx| {
             this.close_modal(window, cx);
             if let NamingEvent::Named(doc) = event {

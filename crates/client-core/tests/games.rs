@@ -361,8 +361,8 @@ async fn a_game_that_was_taken_away_is_forgotten(pool: PgPool) {
     assert_eq!(names(&here.stores()), store, "it's still offered");
     assert_eq!(alice.game_now(game), GameNow::Open);
 
-    let removed = operator::remove(&here.env.pool, &here.store, "Snake").await;
-    assert_eq!(removed.unwrap(), Some(game));
+    let removed = operator::remove(&here.env.pool, &here.store, &[], "Snake").await;
+    assert_eq!(removed.unwrap().map(|gone| gone.id), Some(game));
     alice.fetch_games().await.unwrap();
     assert!(alice.games().is_empty());
     alice.forget_gone_games(&here.window).await.unwrap();
@@ -1125,4 +1125,43 @@ async fn a_game_that_gets_a_program_starts_with_a_new_store(pool: PgPool) {
     };
     alice.forget_gone_games(&window).await.unwrap();
     assert!(!names(&stores).contains(&before[0]));
+}
+
+/// An admin adds the bot of a game that comes with the server: whoever is there is offered the
+/// game without signing in again, and no more once it's gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_game_comes_and_goes_with_its_bot(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Chess", "<p>chess").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    let officially =
+        "UPDATE apps SET official = true, developer_id = NULL, manifest_id = 'yapp.snake'";
+    sqlx::query(officially)
+        .execute(&here.env.pool)
+        .await
+        .unwrap();
+    let bob = here.env.client("bob").await;
+    let game = the_game(&bob).await;
+    let ws = here.env.s.ws_a;
+    assert_eq!(bob.games_in(Some(ws)).len(), 1);
+    assert_eq!(bob.games_in(None).len(), 0, "not in a conversation");
+
+    let alice = served.signs_in(&here, "alice").await;
+    let path = format!("/v1/workspaces/{ws}/apps");
+    let added = served
+        .asks(&here, Method::GET, &alice, &path, Value::Null)
+        .await;
+    let id = added["installations"][0]["id"].as_str().unwrap();
+    let path = format!("/v1/installations/{id}");
+    served
+        .asks(&here, Method::DELETE, &alice, &path, Value::Null)
+        .await;
+    let gone = eventually(T, || async { bob.games().is_empty() }).await;
+    assert!(gone, "it's still offered");
+
+    let path = format!("/v1/workspaces/{ws}/apps");
+    let body = json!({ "app_id": served.app, "version": "1.0.0", "scopes": ["games"] });
+    served.asks(&here, Method::POST, &alice, &path, body).await;
+    assert_eq!(the_game(&bob).await, game);
 }

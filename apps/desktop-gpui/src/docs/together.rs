@@ -328,7 +328,13 @@ impl Together {
         if named != self.named {
             self.named = named.clone();
             let doc = self.live.id();
-            (self.pictures).update(cx, |pictures, cx| pictures.show(doc, named, cx));
+            let workspace = self.about().map(|about| about.workspace_id);
+            self.pictures.update(cx, |pictures, cx| {
+                if let Some(workspace) = workspace {
+                    pictures.are_in(workspace);
+                }
+                pictures.show(doc, named, cx)
+            });
         }
     }
 

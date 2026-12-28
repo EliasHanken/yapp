@@ -37,7 +37,7 @@ CREATE INDEX workspace_doc_access_user ON workspace_doc_access (user_id) WHERE u
 ALTER TABLE audit_log ADD COLUMN doc_id uuid;
 CREATE INDEX audit_log_doc ON audit_log (doc_id) WHERE doc_id IS NOT NULL;
 
--- The list from 0097_docs_tree.sql, plus one.
+-- The list from 0098_docs_tree.sql, plus one.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',

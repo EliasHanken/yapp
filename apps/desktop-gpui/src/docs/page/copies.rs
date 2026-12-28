@@ -68,11 +68,12 @@ impl DocsPage {
 
     pub(super) fn see_copy(&mut self, id: i64, cx: &mut Context<Self>) {
         if let Some(copy) = self.copies.iter().find(|copy| copy.id == id).cloned() {
+            // First: over the list it lets go of all pictures.
+            self.turned(cx);
             let reader = (self.pictures).update(cx, |pictures, cx| {
                 read_with(pictures, copy.doc, &copy.text, cx)
             });
             self.seeing = Some(Seeing { copy, reader });
-            self.turned(cx);
         }
     }
 

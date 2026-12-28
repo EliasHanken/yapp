@@ -9,7 +9,7 @@ ALTER TABLE workspace_docs
     ADD FOREIGN KEY (workspace_id, parent_id) REFERENCES workspace_docs (workspace_id, id);
 CREATE INDEX workspace_docs_parent ON workspace_docs (parent_id) WHERE parent_id IS NOT NULL;
 
--- The list from 0096_workspace_docs.sql, plus one.
+-- The list from 0097_workspace_docs.sql, plus one.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
