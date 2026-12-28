@@ -22,6 +22,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::empty_state;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::unsent;
 use crate::voice::prose_name;
 
@@ -348,12 +349,12 @@ fn unsent_text(gone: &ChannelGone, t: &Theme, cx: &mut Context<Shell>) -> AnyEle
                 .aria_label(format!("You hadn't sent this: {}", gone.unsent))
                 .w_full()
                 .max_h(px(200.0))
-                .overflow_y_scroll()
                 .p(Theme::space(3))
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .child(gone.unsent.clone()),
+                .child(gone.unsent.clone())
+                .scrolls(&t),
         )
         .child(
             secondary_button("copy-unsent", label, t).on_click(cx.listener(|this, _, _, cx| {

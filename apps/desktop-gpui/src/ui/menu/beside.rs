@@ -6,10 +6,11 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Length, Pixels, Position, ScrollHandle, Stateful,
-    StatefulInteractiveElement as _, Style, Styled as _, Window,
+    Style, Styled as _, Window,
 };
 
 use super::aim::{self, MARGIN, Side};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// The room there is for a menu, from the top of the window to its bottom.
 pub(super) fn highest(window: &Window) -> Pixels {
@@ -20,6 +21,8 @@ pub(super) fn highest(window: &Window) -> Pixels {
 /// known only once the menu with the row has been laid out.
 pub(super) struct Beside {
     submenu: Option<Stateful<Div>>,
+    /// Where that is scrolled to.
+    scroll: ScrollHandle,
     /// The menu with the row.
     pub(super) menu: ScrollHandle,
     /// The only side it may be on, if it's not to cover the menu before that.
@@ -33,6 +36,7 @@ pub(super) struct Beside {
 impl Beside {
     pub(super) fn new(
         submenu: Stateful<Div>,
+        scroll: ScrollHandle,
         menu: ScrollHandle,
         only: Option<Side>,
         side: Rc<Cell<Option<Side>>>,
@@ -40,6 +44,7 @@ impl Beside {
     ) -> Self {
         Beside {
             submenu: Some(submenu),
+            scroll,
             menu,
             only,
             side,
@@ -86,7 +91,9 @@ impl Element for Beside {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let submenu = self.submenu.take()?;
-        let submenu = submenu.max_h(highest(window)).overflow_y_scroll();
+        let t = crate::appearance::theme(window, cx);
+        let submenu = submenu.max_h(highest(window));
+        let submenu = submenu.scrolls_with(&self.scroll, &t);
         let mut submenu = submenu.into_any_element();
         let its = submenu.layout_as_root(AvailableSpace::min_size(), window, cx);
         let (menu, room) = (self.menu.bounds(), window.viewport_size());
