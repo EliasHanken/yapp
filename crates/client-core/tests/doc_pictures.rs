@@ -9,6 +9,7 @@ use support::{Env, eventually};
 use yapp_client_core::ClientError;
 use yapp_picture_notes::samples::with_notes;
 use yapp_picture_notes::{Kind, without_notes};
+use yapp_protocol::docs::picture_address;
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_picture_goes_into_a_doc_without_its_notes_and_comes_back(pool: PgPool) {
@@ -19,11 +20,17 @@ async fn a_picture_goes_into_a_doc_without_its_notes_and_comes_back(pool: PgPool
     });
     assert!(has.await);
     let ws = env.s.ws_a;
-    let map = alice.new_doc(ws, None, "Map", "").await.unwrap().summary.id;
+    let page = alice.new_doc(ws, None, "Map", "").await.unwrap();
+    let map = page.summary.id;
     let dir = tempfile::tempdir().unwrap();
     let photo = dir.path().join("cave.png");
     std::fs::write(&photo, with_notes(Kind::Png)).unwrap();
     let sent = alice.add_doc_picture(map, &photo).await.unwrap();
+    // Bob only reads: it's there for him once the page shows it.
+    let early = bob.doc_picture(map, sent.id).await;
+    assert!(matches!(early, Err(ClientError::NotFound)), "{early:?}");
+    let text = format!("![The cave]({})", picture_address(sent.id));
+    alice.save_doc(&page, "Map", &text).await.unwrap();
     for reader in [&alice, &bob] {
         let shown = reader.doc_picture(map, sent.id).await.unwrap();
         let size = (shown.size.width, shown.size.height);
