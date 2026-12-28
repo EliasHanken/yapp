@@ -31,6 +31,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// What each "Who can message me" choice is called, what it means, its icon, and its
 /// element id. With `friends` (a server with them), each says what friends get: they
@@ -523,13 +524,13 @@ impl SettingsPanel {
                         .role(Role::Document)
                         .aria_label("What's sent")
                         .max_h(px(320.0))
-                        .overflow_y_scroll()
                         .p(Theme::space(3))
                         .rounded(px(t.radius.sm))
                         .bg(c.hover)
                         .font_family("monospace")
                         .text_size(px(t.size.caption))
-                        .child(sent_text(&page.waiting)),
+                        .child(sent_text(&page.waiting))
+                        .scrolls(&t),
                 )
             })
             .when_some(page.result.clone(), |d, result| {

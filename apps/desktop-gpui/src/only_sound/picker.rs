@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::watchers::{Doing, Watchers, name_of};
 
 const TITLE: &str = "Share only sound";
@@ -386,12 +387,11 @@ impl Render for SoundPickerDialog {
                 )
                 .role(Role::RadioGroup)
                 .max_h(px(240.0))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
                 .children(self.render_programs(window, cx))
+                .scrolls_with(&self.scroll, &t)
         });
         let look_again = here.then(|| {
             let again = form::link("sound-picker-again", "Look again", c.accent_text, &t)

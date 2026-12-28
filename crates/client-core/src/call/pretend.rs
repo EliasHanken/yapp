@@ -2,6 +2,7 @@
 
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::share::ShareSlot;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
     ChosenCamera, MicrophoneState, OnlySound, PreviewOf, PreviewSize, ScreenShare, ShareError,
-    ShareFrame, ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
+    ShareFrame, ShareId, ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -39,7 +40,7 @@ impl ClientHandle {
     /// The size your own share is drawn at for you, as the app last said it
     /// ([`Self::show_your_share`]); none while it isn't shown.
     pub fn your_share_preview(&self) -> Option<PreviewSize> {
-        self.shared.calls.preview()
+        self.shared.calls.preview(ShareSlot::First)
     }
 
     /// This device knows `people` by name, as if the server had told of them.
@@ -119,16 +120,24 @@ impl ClientHandle {
 
     /// Your share got as far as `share`, which isn't on.
     pub fn pretend_share(&self, share: ScreenShare) {
-        self.shared.calls.set_share(share, ShareStarted::default());
+        self.pretend_share_in(ShareSlot::First, share, ShareStarted::default());
+    }
+
+    /// Your share in `slot` got as far as `share`, which captures of this app what `started`
+    /// says.
+    pub fn pretend_share_in(&self, slot: ShareSlot, share: ScreenShare, started: ShareStarted) {
+        self.shared.calls.set_share(slot, share, started);
         let _ = self.shared.events.send(ClientEvent::ShareChanged);
+    }
+
+    /// The server lets a person share two at once, or it's one from before that.
+    pub fn pretend_server_lets_two_share(&self, lets: bool) {
+        self.shared.calls.company.let_two_share(lets);
     }
 
     /// You share `target`, which captures of this app what `started` says.
     pub fn pretend_sharing(&self, target: ShareTarget, started: ShareStarted) {
-        self.shared
-            .calls
-            .set_share(ScreenShare::On(target), started);
-        let _ = self.shared.events.send(ClientEvent::ShareChanged);
+        self.pretend_share_in(ShareSlot::First, ScreenShare::On(target), started);
     }
 
     /// Whose cameras the call you're in ([`Self::pretend_in_call`]) would receive, and at
@@ -169,11 +178,11 @@ impl ClientHandle {
         });
     }
 
-    /// The next picture of `user`'s share is `frame`.
-    pub fn pretend_share_frame(&self, user: UserId, frame: ShareFrame) {
-        let frames = &self.shared.calls.frames;
-        let watch = frames.open(user);
-        frames.put(user, watch, frame);
+    /// The next picture of the share `of` is `frame`.
+    pub fn pretend_share_frame(&self, of: impl Into<ShareId>, frame: ShareFrame) {
+        let (frames, of) = (&self.shared.calls.frames, of.into());
+        let watch = frames.open(of);
+        frames.put(of, watch, frame);
     }
 }
 
@@ -231,15 +240,17 @@ impl PretendCall {
                 CallCommand::Start(ask, reply) if sh.calls.wants_share(&ask) => {
                     self.shares_started += 1;
                     let started = ShareStarted::default();
-                    self.client.pretend_sharing(ask.target, started);
+                    let on = ScreenShare::On(ask.target);
+                    self.client.pretend_share_in(ask.slot, on, started);
                     let _ = reply.send(Ok(()));
                 }
                 CallCommand::Start(_, reply) => {
                     let _ = reply.send(Err(ShareError::Stopped));
                 }
-                CallCommand::Stop(reply) => {
-                    if sh.calls.share().target().is_some() {
-                        (self.client).pretend_share(ScreenShare::Stopped(ShareStop::You));
+                CallCommand::Stop(slot, reply) => {
+                    if sh.calls.share(slot).target().is_some() {
+                        let stopped = ScreenShare::Stopped(ShareStop::You);
+                        (self.client).pretend_share_in(slot, stopped, ShareStarted::default());
                     }
                     let _ = reply.send(());
                 }

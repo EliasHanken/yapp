@@ -25,6 +25,7 @@ use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::focus::reachable;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::voice;
 
@@ -237,13 +238,13 @@ impl Shell {
                     .id("details-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .p(Theme::space(4))
                     .flex()
                     .flex_col()
                     .gap(Theme::space(5))
                     .text_size(px(t.size.body))
-                    .children(sections),
+                    .children(sections)
+                    .scrolls(&t),
             )
             .into_any_element()
     }

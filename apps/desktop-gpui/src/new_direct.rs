@@ -26,6 +26,7 @@ use crate::ui::check_box::check_box;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 pub enum NewDirectEvent {
     Dismiss,
@@ -315,8 +316,8 @@ impl Render for NewDirectDialog {
                     .role(Role::List)
                     .aria_label("People")
                     .max_h(px(280.0))
-                    .overflow_y_scroll()
-                    .child(body),
+                    .child(body)
+                    .scrolls(&t),
             )
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))

@@ -176,7 +176,7 @@ impl Call<'_> {
     fn watching(&mut self) -> bool {
         let a = self.others[0];
         self.o
-            .shell(|s, _, _| s.client.watched_shares().contains(&a))
+            .shell(|s, _, _| s.client.watched_shares().contains(&a.into()))
     }
 
     /// The names in the call, of people with these (username, display name).

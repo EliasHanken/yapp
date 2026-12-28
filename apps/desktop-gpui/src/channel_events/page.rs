@@ -43,6 +43,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, MenuEvent};
 use crate::ui::pill;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::steady_button;
 use crate::ui::way_back::{self, GoBack, back_to};
 
@@ -598,12 +599,11 @@ impl EventsPage {
                 div()
                     .id("events-scroll")
                     .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .p(Theme::space(2))
                     .flex()
                     .flex_col()
                     .children(rows)
+                    .scrolls_with(&self.scroll, &t)
                     .into_any_element()
             }
         };
@@ -702,7 +702,6 @@ impl EventsPage {
             .id("event-inside")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p(Theme::space(5))
             .child(
                 div()
@@ -733,6 +732,7 @@ impl EventsPage {
                     )
                     .children(people),
             )
+            .scrolls(&t)
             .into_any_element()
     }
 

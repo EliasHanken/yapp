@@ -546,16 +546,34 @@ Pro 26300, Rust 1.100.0, the same commands, nothing else running):
 | RNNoise per frame | median 0.03 ms, p99 0.04 ms, max 0.18 ms |
 | DFN3 set-up, off the audio path | 225 ms |
 
-Not yet measured there: the same while a game loads the CPU and GPU, when people need
-noise suppression most (#85).
+Strong's row is from before Fast voice slice 4 (#343): since then the audio thread waits
+for DFN3's result for the same frame, so it spends about DFN3's own time.
+
+**While a game runs** (#85; the same PC with an NVIDIA GeForce RTX 2080 Ti, commit
+`2dc6fdf9`, release, 2026-12-28, Counter-Strike 2 in full screen; before each round the whole
+computer was at 29 to 46 % of the processor and 96 to 98 % of the graphics card, and without the
+game at 5 to 6 % and 1 to 9 %; three rounds each, the slowest of each number):
+
+| | With the game | Without |
+|---|---|---|
+| Hardware checks (`noise::offload::hardware`) | 3 of 3 pass in every round | 3 of 3 pass in every round |
+| DFN3 per 10 ms frame, on its thread | median 0.40 ms, p99 0.73 ms, max 1.20 ms | median 0.34 ms, p99 0.76 ms, max 2.52 ms |
+| Strong on the audio thread (hand-over, waiting for DFN3, gain) | median 0.71 ms, p99 1.11 ms, max 4.19 ms | median 0.54 ms, p99 1.01 ms, max 4.14 ms |
+| RNNoise per frame | median 0.03 ms, p99 0.05 ms, max 0.17 ms | median 0.03 ms, p99 0.04 ms, max 0.13 ms |
+| DFN3 set-up, off the audio path | 189 ms | 170 ms |
+| `hand_over_timing`, once, 3,000 frames, one each 10 ms | none late; median 0.67 ms, p99 1.01 ms, max 1.27 ms | none late; median 0.50 ms, p99 0.91 ms, max 1.36 ms |
+| `hand_over_timing`, once, 3,000 frames, pairs each 20 ms | none late; median 0.64 ms, p99 1.07 ms, max 1.34 ms | none late; median 0.49 ms, p99 0.99 ms, max 1.60 ms |
+
+Every frame stayed under 5 ms, and none missed the 4 ms wait. Strong's row is timed on a thread at
+normal priority, which other programs can interrupt; `hand_over_timing` has the audio thread's.
 
 **Not tested**: a real microphone through the hook in the device module's audio
 processing (the hook itself is tested in a standalone module, and a call's switching
 headless); a real Bluetooth headset at 16 or 8 kHz (the resampling path is tested on
 WAVs); the gain after DFN3 on real voices; slower machines, where the fallback
 thresholds are guesses; a real Linux machine, and Windows under load (CI builds and tests
-the patch, tract 0.22 and the model on both, on a shared runner, not a real call; an idle
-Windows PC passes the timing checks, above).
+the patch, tract 0.22 and the model on both, on a shared runner, not a real call; one
+Windows PC passes the timing checks, idle and with a game, above).
 
 ## After the first real call
 

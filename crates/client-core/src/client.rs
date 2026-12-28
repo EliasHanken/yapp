@@ -365,7 +365,7 @@ pub enum ClientEvent {
     /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
     /// Said once until it's taken, however many frames come meanwhile.
     ShareFrame {
-        user_id: UserId,
+        share: crate::call::ShareId,
     },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
