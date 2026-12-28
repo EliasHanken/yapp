@@ -207,6 +207,28 @@ fn writing_deleting_and_undoing_with_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_goes_on_with_a_list_until_a_point_stays_empty(cx: &mut TestAppContext) {
+    let mut o = open(cx, "");
+    o.types("- [x] milk");
+    o.press("enter");
+    o.types("eggs");
+    assert_eq!(o.text(), "- [x] milk\n- [ ] eggs");
+    o.press("enter enter");
+    assert_eq!(o.text(), "- [x] milk\n- [ ] eggs\n");
+    assert_eq!(o.caret(), (2, 0));
+    o.press("secondary-z");
+    assert_eq!(o.text(), "- [x] milk\n- [ ] eggs\n- [ ] ", "one step back");
+    o.press("secondary-z shift-enter");
+    assert_eq!(o.text(), "- [x] milk\n- [ ] eggs\n", "just a new line");
+    // In code it's code.
+    o.types("```");
+    o.press("enter");
+    o.types("- a");
+    o.press("enter");
+    assert!(o.text().ends_with("```\n- a\n"), "{}", o.text());
+}
+
+#[gpui::test]
 fn every_change_comes_out_as_an_edit_of_the_text_before(cx: &mut TestAppContext) {
     let before = "# Räume\n\n- 👍🏽 one\n- two";
     let mut o = open(cx, before);

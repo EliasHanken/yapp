@@ -319,8 +319,11 @@ impl DocsPage {
         role: Role,
         label: String,
         body: AnyElement,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // On a button inside it, Enter presses that button.
+        let own_keys = self.rows.is_focused(window);
         div()
             .id("docs-list")
             .debug_selector(|| "docs-list".to_owned())
@@ -338,7 +341,9 @@ impl DocsPage {
             }))
             .on_action(cx.listener(|this, _: &FirstDoc, _, cx| this.step(|_, _| 0, cx)))
             .on_action(cx.listener(|this, _: &LastDoc, _, cx| this.step(|_, last| last, cx)))
-            .on_action(cx.listener(|this, _: &OpenDoc, _, cx| this.open_at_keys(cx)))
+            .when(own_keys, |d| {
+                d.on_action(cx.listener(|this, _: &OpenDoc, _, cx| this.open_at_keys(cx)))
+            })
             .when(role == Role::Tree, |d| {
                 d.on_action(cx.listener(|this, _: &OpenBranch, _, cx| this.go_in(cx)))
                     .on_action(cx.listener(|this, _: &CloseBranch, _, cx| this.go_out(cx)))
@@ -644,7 +649,7 @@ impl Render for DocsPage {
                     Part::History => {
                         let rows = self.render_history(inside, window, cx);
                         let label = format!("Versions of {}. {KEYS}", inside.about.title);
-                        self.walked(Role::List, label, rows, cx)
+                        self.walked(Role::List, label, rows, window, cx)
                     }
                     Part::Newest | Part::Old(_) => match inside.live() {
                         Some(live) => self.render_live(inside, live, cx),
@@ -658,7 +663,7 @@ impl Render for DocsPage {
                 let header = self.header().child(self.heading("Docs".into()));
                 let list = self.render_list(window, cx);
                 let label = format!("Docs of your workspaces. {TREE_KEYS}");
-                let list = self.walked(Role::Tree, label, list, cx);
+                let list = self.walked(Role::Tree, label, list, window, cx);
                 let header = header.into_any_element();
                 let copies = self.render_copies(cx);
                 [header].into_iter().chain(copies).chain([list]).collect()
