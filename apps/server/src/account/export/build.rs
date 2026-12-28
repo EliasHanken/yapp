@@ -1,12 +1,12 @@
 //! What goes in an export: read from the database as of now, for one person, and
-//! nothing they couldn't read in the app now. Messages and files, which may be many, are
+//! nothing they couldn't read in the app now. Messages, pages and files, which may be many, are
 //! read a few at a time and written as they come; the rest are short lists.
 //!
 //! Every query here is the owner's own: their account row, their messages in channels
 //! they can read (the same `readable_predicate` as everywhere), both sides only of their
-//! own conversations, and lists the app already shows them. No column holding a secret
-//! is ever selected: not the password hash, session, bot or AI tokens, recovery codes or
-//! app secrets.
+//! own conversations, what they wrote in docs ([`crate::docs::export`]), and lists the app
+//! already shows them. No column holding a secret is ever selected: not the password hash,
+//! session, bot or AI tokens, recovery codes or app secrets.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -21,11 +21,12 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::http::{MessageDto, UserDto};
 
-use super::files::StoredFile;
+use super::files::{StoredFile, extension};
 use super::names::{Names, part};
 use super::zipfile::ExportZip;
 use crate::app::AppState;
 use crate::authz::readable_predicate;
+use crate::docs::export as docs;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::messaging::{MessageRow, select_messages};
@@ -44,6 +45,9 @@ fn every_feature() -> ClientFeatures {
 
 /// Messages read and written at a time.
 const BATCH: usize = 100;
+
+/// Bytes of short things written at a time.
+const PIECE: usize = 64 * 1024;
 
 /// Build `user`'s export as `id`. Its zip's size in bytes; nothing is left behind on
 /// failure.
@@ -68,6 +72,13 @@ pub(super) async fn build(state: &AppState, id: Uuid, user: UserId) -> Result<u6
     }
     for sticker in stickers(pool, user).await? {
         zip.add_file(sticker).await.map_err(internal)?;
+    }
+    // Without docs nobody can read them in the app.
+    if state.config.docs {
+        write_pages(pool, &mut zip, user).await?;
+        write_docs(pool, &mut zip, user, made_at).await?;
+        let mentioned = docs::mentioned(state, user).await?;
+        json_file(&mut zip, made_at, "doc_mentions", mentioned).await?;
     }
 
     let saved = crate::saved::list(pool, user, every_feature()).await?;
@@ -195,6 +206,84 @@ async fn write_messages(
             zip.write(std::mem::take(&mut json))
                 .await
                 .map_err(internal)?;
+        }
+        json.extend_from_slice(b"\n]}");
+    }
+    json.extend_from_slice(b"\n]}\n");
+    zip.write(json).await.map_err(internal)
+}
+
+/// Write one Markdown file for each page `user` wrote in, and copy in the pictures they added to it.
+async fn write_pages(pool: &PgPool, zip: &mut ExportZip, user: UserId) -> Result<(), AppError> {
+    let mut names = Names::default();
+    for place in docs::places(pool, user).await? {
+        let Some(mut wrote) = docs::Wrote::open(pool, user, &place).await? else {
+            continue;
+        };
+        let dir = format!("docs/{}", part(&place.name));
+        while let Some(page) = wrote.next_page().await? {
+            if page.unreadable || !page.doc.summary.kind.is_page() {
+                continue;
+            }
+            for picture in wrote.pictures(&page).await? {
+                let file = StoredFile {
+                    id: picture.id,
+                    kind: "doc_picture",
+                    name: format!("picture{}", extension(&picture.content_type)),
+                    size: picture.size.try_into().unwrap_or(0),
+                    content_type: picture.content_type,
+                    message_id: None,
+                };
+                zip.add_file(file).await.map_err(internal)?;
+            }
+            let name = names.claim(&dir, &page.doc.summary.title, ".md");
+            zip.start(name).await.map_err(internal)?;
+            let text = page.doc.text.into_bytes();
+            zip.write(text).await.map_err(internal)?;
+        }
+    }
+    Ok(())
+}
+
+/// Write `docs.json`: by workspace, the pages `user` wrote in and their comments.
+async fn write_docs(
+    pool: &PgPool,
+    zip: &mut ExportZip,
+    user: UserId,
+    made_at: OffsetDateTime,
+) -> Result<(), AppError> {
+    zip.start("docs.json".to_owned()).await.map_err(internal)?;
+    let head = json!({ "format": FORMAT, "made_at": rfc3339(made_at) });
+    let mut json = with_open_list(head, "workspaces")?;
+    let mut first_place = true;
+    for place in docs::places(pool, user).await? {
+        let Some(mut wrote) = docs::Wrote::open(pool, user, &place).await? else {
+            continue;
+        };
+        json.extend_from_slice(if first_place { b"\n" } else { b",\n" });
+        first_place = false;
+        json.append(&mut with_open_list(place, "pages")?);
+        let mut first = true;
+        while let Some(page) = wrote.next_page().await? {
+            json.extend_from_slice(if first { b"\n" } else { b",\n" });
+            first = false;
+            serde_json::to_writer(&mut json, &page).map_err(internal)?;
+            zip.write(std::mem::take(&mut json))
+                .await
+                .map_err(internal)?;
+        }
+        json.extend_from_slice(b"\n],\"comments\":[");
+        let mut comments = wrote.comments();
+        let mut first = true;
+        while let Some(comment) = comments.try_next().await? {
+            json.extend_from_slice(if first { b"\n" } else { b",\n" });
+            first = false;
+            serde_json::to_writer(&mut json, &comment).map_err(internal)?;
+            if json.len() >= PIECE {
+                zip.write(std::mem::take(&mut json))
+                    .await
+                    .map_err(internal)?;
+            }
         }
         json.extend_from_slice(b"\n]}");
     }

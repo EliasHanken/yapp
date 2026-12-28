@@ -360,6 +360,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM message_reminders WHERE user_id = $1",
         "DELETE FROM doc_mentions WHERE user_id = $1",
         "DELETE FROM doc_names WHERE user_id = $1 OR by_id = $1",
+        "DELETE FROM workspace_doc_authors WHERE user_id = $1",
+        "UPDATE workspace_doc_pictures SET added_by = NULL WHERE added_by = $1",
         "DELETE FROM inbox_items WHERE user_id = $1",
         "DELETE FROM scheduled_messages WHERE author_id = $1",
         "DELETE FROM channel_mutes WHERE user_id = $1",

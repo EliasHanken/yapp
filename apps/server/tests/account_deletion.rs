@@ -653,6 +653,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("app_panels", "added_by"),
     // That they were among those who wrote a doc's version. The version stays.
     ("workspace_doc_authors", "user_id"),
+    // Who added a picture to a page, which only their export asks. The picture stays.
+    ("workspace_doc_pictures", "added_by"),
 ];
 
 /// A temporary room that ends while someone who was in it is being deleted ends first,
@@ -733,6 +735,12 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          SELECT gen_random_uuid(), $3 WHERE $2::uuid IS NOT NULL RETURNING id) \
          INSERT INTO doc_names (doc_id, user_id, by_id, at_char, as_of) \
          SELECT id, $1, $1, 3, 0 FROM doc",
+        "WITH doc AS (INSERT INTO workspace_docs (id, workspace_id) \
+         SELECT gen_random_uuid(), $3 WHERE $2::uuid IS NOT NULL RETURNING id), \
+         picture AS (INSERT INTO workspace_doc_pictures \
+         (id, doc_id, size, content_type, width, height, added_by) \
+         SELECT gen_random_uuid(), id, 1, 'image/png', 1, 1, $1 FROM doc) \
+         INSERT INTO workspace_doc_authors (doc_id, version, user_id) SELECT id, 1, $1 FROM doc",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
          SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
         "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \

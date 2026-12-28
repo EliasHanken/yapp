@@ -41,8 +41,8 @@ impl StoredFile {
     }
 }
 
-/// A file extension for a profile picture's type.
-fn extension(content_type: &str) -> &'static str {
+/// A file extension for a picture's type.
+pub(super) fn extension(content_type: &str) -> &'static str {
     match content_type {
         "image/png" => ".png",
         "image/jpeg" => ".jpg",

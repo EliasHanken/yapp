@@ -243,7 +243,15 @@ const README: &str = "## What each file is\n\n\
      - `messages.json`: every message you wrote in channels you can read now, and \
      both sides of your direct conversations, with reactions and replies' context.\n\
      - `markdown/`: the same, one readable file per channel or conversation.\n\
-     - `files/`: files you sent with your messages. `stickers/`: your own stickers.\n\
+     - `docs.json`: where this server has Docs, by workspace: the pages you wrote in \
+     and can read now, whole and as they are now, whoever else wrote in them, with \
+     the versions you wrote in; and the comments you wrote on pages you can read now.\n\
+     - `docs/`: the same pages, one Markdown file each.\n\
+     - `doc_mentions.json`: where you were mentioned in Docs, as Activity lists it: \
+     which page, by whom and when. Not the words, which other people wrote.\n\
+     - `files/`: files you sent with your messages, and pictures you added to pages \
+     that show them (`yapp:` and the file's id in a page). `stickers/`: your own \
+     stickers.\n\
      - `files.json`: every file the export names, and where it is in this zip.\n\
      - `saved.json`, `scheduled.json`, `reminders.json`: as listed in the app.\n\
      - `inbox.json`: the messages in your Activity, finished ones too: which message, \
@@ -267,4 +275,9 @@ const README: &str = "## What each file is\n\n\
      - Messages in channels or workspaces you've left, and other people's \
      conversations: you can't read them now.\n\
      - Deleted messages and calls' records.\n\
+     - Pages, and comments on them, that you can't read now: closed to you, deleted, \
+     or in a workspace you've left. Pages you only read, and what others said about \
+     one.\n\
+     - Older versions of pages, and what was typed letter by letter, which the server \
+     keeps for a week: what was taken out of a page isn't here.\n\
      - Reports and the audit log: they belong to the moderators' process.\n";

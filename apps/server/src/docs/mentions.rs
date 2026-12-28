@@ -374,7 +374,10 @@ pub(super) fn announce(state: &AppState, users: &[UserId]) {
 
 /// Where `me` was mentioned, in docs they see. One that doesn't say by whom isn't among them: there
 /// could be a block.
-async fn mentions(state: &AppState, me: UserId) -> Result<DocMentionsResponse, AppError> {
+pub(super) async fn mentions(
+    state: &AppState,
+    me: UserId,
+) -> Result<DocMentionsResponse, AppError> {
     #[derive(FromRow)]
     struct Row {
         id: Uuid,

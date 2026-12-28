@@ -41,6 +41,7 @@ mod dms;
 mod doc_pictures;
 mod docs;
 mod docs_access;
+mod docs_account;
 mod docs_comments;
 mod docs_crowd;
 mod docs_live;
