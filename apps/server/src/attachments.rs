@@ -319,13 +319,15 @@ pub(crate) async fn delete_unlisted(state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Delete uploads older than [`UNSENT_TTL_HOURS`] that were never sent, and staging
-/// files a crash left. Returns how many uploads.
+/// Delete uploads older than [`UNSENT_TTL_HOURS`] that were never sent, pictures as old that
+/// no doc shows ([`crate::docs::pictures`]), and staging files a crash left. Returns how many
+/// uploads.
 pub async fn sweep_unsent(state: &AppState) -> Result<u64, AppError> {
     sweep_staging(state).await;
     let ids = sweep_rows(&state.pool).await?;
     delete_objects(state, &ids).await;
-    Ok(ids.len() as u64)
+    let pictures = crate::docs::pictures::sweep(state).await?;
+    Ok((ids.len() + pictures) as u64)
 }
 
 async fn sweep_staging(state: &AppState) {

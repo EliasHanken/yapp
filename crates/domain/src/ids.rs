@@ -127,6 +127,10 @@ id_type!(
     DocId
 );
 id_type!(
+    /// A picture in one of a workspace's docs.
+    DocPictureId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );

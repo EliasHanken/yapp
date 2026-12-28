@@ -82,6 +82,8 @@ pub struct SelectableText {
     links: Vec<(Range<usize>, SharedString)>,
     /// Where a press on a link goes; none and links are only drawn.
     on_link: Option<LinkHandler>,
+    /// Only as wide as its words, instead of all the width there is.
+    hugs: bool,
 }
 
 impl SelectableText {
@@ -101,7 +103,15 @@ impl SelectableText {
             styles: None,
             links: Vec::new(),
             on_link: None,
+            hugs: false,
         }
+    }
+
+    /// Only as wide as its words need, as in a table's cell. Otherwise it takes all the width
+    /// there is.
+    pub fn hugging(mut self) -> Self {
+        self.hugs = true;
+        self
     }
 
     /// The same text, drawn alike (mentions included), but not for selecting.
@@ -236,8 +246,11 @@ impl Element for SelectableText {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, ()) {
+        let hugs = self.hugs;
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
+        if !hugs {
+            style.size.width = relative(1.).into();
+        }
         let text = self.text.clone();
         let runs = self.runs(window);
         let key = MeasureKey::new(text.clone(), usize::MAX, window);
@@ -248,9 +261,18 @@ impl Element for SelectableText {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (_, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let (lines, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let words = || {
+                    let widths = lines.iter().map(|l| l.line.size(metrics.line_height).width);
+                    // A whole pixel, so that rounding doesn't break the last word off.
+                    widths.fold(px(0.), Pixels::max).ceil()
+                };
                 Size {
-                    width: width.unwrap_or_default(),
+                    width: match (known.width, width) {
+                        (None, Some(room)) if hugs => words().min(room),
+                        (None, None) if hugs => words(),
+                        _ => width.unwrap_or_default(),
+                    },
                     height,
                 }
             });

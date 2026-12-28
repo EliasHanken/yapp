@@ -16,6 +16,7 @@ mod moving;
 mod naming;
 mod page;
 mod reader;
+mod table;
 #[cfg(test)]
 mod tests;
 pub(crate) mod text_editor;

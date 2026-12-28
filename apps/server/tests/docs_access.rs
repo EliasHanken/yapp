@@ -132,10 +132,16 @@ async fn every_door(c: &Ctx, token: &str, doc: DocId, other: DocId) -> Vec<(Stri
     let save = json!({ "title": "x", "text": "", "version": 1 });
     let access = json!({ "from": 1, "everyone": true });
     let mut said = Vec::new();
-    for path in ["", "/versions", "/versions/1", "/access"] {
+    let picture = "/pictures/01900000-0000-7000-8000-00000000000a";
+    for path in ["", "/versions", "/versions/1", "/access", picture] {
         let r = c.get(token, &format!("{one}{path}")).await;
         said.push((format!("GET {path}"), r));
     }
+    let pictures = format!("{one}/pictures");
+    said.push((
+        "POST /pictures".into(),
+        c.post_json(token, &pictures, &json!({})).await,
+    ));
     said.push(("PUT".into(), c.put_json(token, &one, &save).await));
     let r = c.put_json(token, &format!("{one}/access"), &access).await;
     said.push(("PUT /access".into(), r));

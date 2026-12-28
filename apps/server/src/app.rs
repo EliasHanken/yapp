@@ -1124,6 +1124,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/docs/{id}/access",
             get(crate::docs::access::get).put(crate::docs::access::put),
         )
+        .route(
+            "/v1/docs/{id}/pictures/{picture}",
+            get(crate::docs::pictures::get),
+        )
         .route("/v1/docs/{id}/versions", get(crate::docs::get_versions))
         .route(
             "/v1/docs/{id}/versions/{version}",
@@ -1572,6 +1576,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/attachments",
             post(http::upload_attachment),
         )
+        .route("/v1/docs/{id}/pictures", post(crate::docs::pictures::post))
         .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
         .route("/v1/account/banner", axum::routing::put(http::set_banner))
         .route(

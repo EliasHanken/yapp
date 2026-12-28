@@ -38,6 +38,7 @@ mod direct_calls;
 mod directory;
 mod dm_requests;
 mod dms;
+mod doc_pictures;
 mod docs;
 mod docs_access;
 mod docs_tree;

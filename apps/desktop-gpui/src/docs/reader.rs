@@ -1,19 +1,21 @@
 //! A doc as it reads: its blocks ([`markdown`]) drawn in a column of a comfortable width.
-//! Its words can be selected, a block at a time, and its links pressed; whoever shows it
+//! Its words can be selected, a block or a cell at a time, and its links pressed; whoever shows it
 //! hears both ([`Heard`]).
 
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    KeyDownEvent, ParentElement as _, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::format::{Rendered, Segment, Style, rendered};
 
 use super::markdown::{self, Kind, Mark};
+use super::table::Side;
 use crate::message_body::code_box;
+use crate::panels::soft_ends;
 use crate::rich_text::RichColors;
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::shell::input_colors;
@@ -24,11 +26,23 @@ use crate::ui::check_box::check_box;
 pub(crate) const COLUMN: f32 = 680.0;
 /// The room for an item's mark, and how much further in each list stands.
 const MARK_WIDTH: f32 = 22.0;
+/// How wide a table's column gets before its words go on below.
+const CELL_WIDTH: f32 = 280.0;
+/// How far an arrow key moves a table that's wider than the page.
+const TABLE_STEP: f32 = 80.0;
+
+/// A text of a doc that's selected by itself: its block, and its cell in that. What's not a
+/// table has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    block: usize,
+    cell: usize,
+}
 
 /// What the pointer did to a doc.
 pub(crate) enum Heard {
-    /// Selected in this block.
-    Select(usize, SelectEvent),
+    /// Selected in this text.
+    Select(Place, SelectEvent),
     /// Pressed a link: its text and its address.
     Link(SharedString, SharedString),
 }
@@ -38,12 +52,30 @@ pub(crate) type OnHeard = Rc<dyn Fn(Heard, &mut Window, &mut App)>;
 struct Shown {
     kind: Kind,
     language: Option<String>,
+    /// A table's cells, or the one text that anything else has.
+    texts: Vec<Words>,
+    /// A table's, one for each.
+    columns: Vec<Side>,
+    /// How far a table is moved sideways.
+    scroll: ScrollHandle,
+}
+
+struct Words {
     text: SharedString,
     segments: Vec<Segment>,
 }
 
+impl From<Rendered> for Words {
+    fn from(rendered: Rendered) -> Words {
+        Words {
+            text: rendered.text.into(),
+            segments: rendered.segments,
+        }
+    }
+}
+
 struct Selected {
-    block: usize,
+    at: Place,
     /// Where it began, and where it is now.
     from: usize,
     to: usize,
@@ -65,15 +97,20 @@ pub(crate) struct Reader {
 impl Reader {
     pub(crate) fn new(markdown: &str) -> Reader {
         let blocks = markdown::blocks(markdown).into_iter().map(|b| {
-            let Rendered { text, segments, .. } = match b.kind {
-                Kind::Code => as_code(b.text),
-                _ => rendered(&b.text),
+            let (texts, columns) = match (b.kind, b.table) {
+                (_, Some(table)) => {
+                    let cells = table.cells.iter().map(|cell| rendered(cell).into());
+                    (cells.collect(), table.columns)
+                }
+                (Kind::Code, None) => (vec![as_code(b.text).into()], Vec::new()),
+                (_, None) => (vec![rendered(&b.text).into()], Vec::new()),
             };
             Shown {
                 kind: b.kind,
                 language: b.language,
-                text: text.into(),
-                segments,
+                texts,
+                columns,
+                scroll: ScrollHandle::new(),
             }
         });
         Reader {
@@ -86,11 +123,11 @@ impl Reader {
         self.blocks.is_empty()
     }
 
-    /// The pointer did `event` in `block`.
-    pub(crate) fn select(&mut self, block: usize, event: SelectEvent) {
+    /// The pointer did `event` in the text at `place`.
+    pub(crate) fn select(&mut self, place: Place, event: SelectEvent) {
         let at = |from, to, dragging| {
             Some(Selected {
-                block,
+                at: place,
                 from,
                 to,
                 dragging,
@@ -100,7 +137,7 @@ impl Reader {
             SelectEvent::Start(from) => self.selected = at(from, from, true),
             SelectEvent::Select(range) => self.selected = at(range.start, range.end, false),
             SelectEvent::Extend(to) => {
-                if let Some(s) = self.selected.as_mut().filter(|s| s.block == block) {
+                if let Some(s) = self.selected.as_mut().filter(|s| s.at == place) {
                     s.to = to;
                 }
             }
@@ -115,7 +152,8 @@ impl Reader {
     /// The selected words, if any are.
     pub(crate) fn selection(&self) -> Option<&str> {
         let s = self.selected.as_ref()?;
-        let words = self.blocks.get(s.block)?.text.get(s.range())?;
+        let texts = &self.blocks.get(s.at.block)?.texts;
+        let words = texts.get(s.at.cell)?.text.get(s.range())?;
         (!words.is_empty()).then_some(words)
     }
 
@@ -150,6 +188,124 @@ impl Reader {
         }
     }
 
+    /// The words at `place`, to select and with links to press.
+    fn render_words(
+        &self,
+        place: Place,
+        words: &Words,
+        ink: Hsla,
+        t: &Theme,
+        on: &OnHeard,
+    ) -> SelectableText {
+        let (select, link) = (on.clone(), on.clone());
+        let here = self.selected.as_ref().filter(|s| s.at == place);
+        SelectableText::new(words.text.clone(), ink, move |event, window, cx| {
+            select(Heard::Select(place, event), window, cx)
+        })
+        .highlight(here.map(Selected::range), input_colors(t).selection)
+        .drag_active(here.is_some_and(|s| s.dragging))
+        .formatted(words.segments.clone(), RichColors::of(t, ink))
+        .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx))
+    }
+
+    /// A table, as wide as its words need. One wider than the page moves sideways by itself:
+    /// by the wheel, by a trackpad, and by the arrow keys once Tab came to it.
+    fn render_table(&self, ix: usize, block: &Shown, t: &Theme, on: &OnHeard) -> AnyElement {
+        let c = t.colors;
+        let width = block.columns.len();
+        let rows = block.texts.len() / width.max(1);
+        let cells = block.texts.iter().enumerate().map(|(cell, words)| {
+            let (row, column) = (cell / width, cell % width);
+            let names = row == 0;
+            let name = match (&block.texts[column].text, &words.text) {
+                (named, text) if names || named.is_empty() => text.clone(),
+                (named, text) => format!("{named}: {text}").into(),
+            };
+            let role = match names {
+                true => Role::ColumnHeader,
+                false => Role::Cell,
+            };
+            div()
+                .id(("doc-cell", cell))
+                .debug_selector(move || format!("doc-cell-{ix}-{cell}"))
+                .role(role)
+                .aria_label(name)
+                .aria_row_index(row)
+                .aria_column_index(column)
+                .flex()
+                .map(|d| match block.columns[column] {
+                    Side::Left => d,
+                    Side::Middle => d.justify_center(),
+                    Side::Right => d.justify_end(),
+                })
+                .px(Theme::space(3))
+                .py(px(6.0))
+                .border_color(c.line)
+                .when(row > 0, |d| d.border_t_1())
+                .when(column > 0, |d| d.border_l_1())
+                .when(names, |d| d.bg(c.hover).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    div().max_w(px(CELL_WIDTH)).child(
+                        self.render_words(Place { block: ix, cell }, words, c.text, t, on)
+                            .hugging(),
+                    ),
+                )
+        });
+        let is_wide = is_wide(&block.scroll);
+        let scroll = block.scroll.clone();
+        let table = div()
+            .id(("doc-block", ix))
+            .debug_selector(move || format!("doc-table-{ix}"))
+            .role(Role::Table)
+            .aria_label("Table")
+            .aria_row_count(rows)
+            .aria_column_count(width)
+            .when(is_wide, |d| d.focusable().tab_stop(true))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let step = match event.keystroke.key.as_str() {
+                    "left" => TABLE_STEP,
+                    "right" => -TABLE_STEP,
+                    _ => return,
+                };
+                let mut at = scroll.offset();
+                at.x = (at.x + px(step)).clamp(-scroll.max_offset().x, px(0.0));
+                scroll.set_offset(at);
+                window.refresh();
+                cx.stop_propagation();
+            })
+            .max_w_full()
+            .flex()
+            .overflow_x_scroll()
+            // The wheel over it still moves the page; with Shift it moves the table.
+            .restrict_scroll_to_axis()
+            .track_scroll(&block.scroll)
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(c.line)
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .child(
+                div()
+                    .flex_none()
+                    .grid()
+                    .grid_cols_max_content(u16::try_from(width).unwrap_or(u16::MAX))
+                    .children(cells),
+            );
+        div()
+            .my(Theme::space(2))
+            .flex()
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .child(table)
+                    .child(soft_ends(&block.scroll, t)),
+            )
+            .into_any_element()
+    }
+
     fn render_block(&self, ix: usize, block: &Shown, t: &Theme, on: &OnHeard) -> AnyElement {
         let c = t.colors;
         let ink = match block.kind {
@@ -160,19 +316,17 @@ impl Reader {
             } => c.soft,
             _ => c.text,
         };
-        let (select, link) = (on.clone(), on.clone());
-        let here = self.selected.as_ref().filter(|s| s.block == ix);
-        let text = SelectableText::new(block.text.clone(), ink, move |event, window, cx| {
-            select(Heard::Select(ix, event), window, cx)
-        })
-        .highlight(here.map(Selected::range), input_colors(t).selection)
-        .drag_active(here.is_some_and(|s| s.dragging))
-        .formatted(block.segments.clone(), RichColors::of(t, ink))
-        .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx));
+        if block.kind == Kind::Table {
+            return self.render_table(ix, block, t, on);
+        }
+        let Some(own) = block.texts.first() else {
+            return div().into_any_element();
+        };
+        let text = self.render_words(Place { block: ix, cell: 0 }, own, ink, t, on);
         let named = |role: Role, name: SharedString| {
             div().id(("doc-block", ix)).role(role).aria_label(name)
         };
-        let words = block.text.clone();
+        let words = own.text.clone();
         match block.kind {
             Kind::Heading(level) => {
                 let (size, over) = match level {
@@ -231,13 +385,14 @@ impl Reader {
                 .child(text)
                 .into_any_element(),
             Kind::Code => {
-                let (code, language) = (block.text.to_string(), block.language.clone());
+                let (code, language) = (own.text.to_string(), block.language.clone());
                 div()
                     .my(Theme::space(1))
                     .child(code_box(text, code, language, (usize::MAX, ix), t))
                     .into_any_element()
             }
-            Kind::Line => div()
+            // A table is drawn above.
+            Kind::Line | Kind::Table => div()
                 .my(Theme::space(4))
                 .h(px(1.0))
                 .bg(c.line)
@@ -248,6 +403,11 @@ impl Reader {
                 .into_any_element(),
         }
     }
+}
+
+/// Whether it's wider than the page: known once it's been laid out.
+fn is_wide(scroll: &ScrollHandle) -> bool {
+    scroll.max_offset().x > px(1.0)
 }
 
 /// `code`, all of it as it's written.
@@ -275,18 +435,32 @@ fn as_code(code: String) -> Rendered {
 mod tests {
     use super::*;
 
+    fn text(block: usize) -> Place {
+        Place { block, cell: 0 }
+    }
+
     #[test]
     fn whats_selected_is_what_shows_without_its_markup() {
         let mut reader = Reader::new("# Join\n\nThe address is `mc.example:25565`");
         assert_eq!(reader.selection(), None);
-        reader.select(1, SelectEvent::Start(15));
+        reader.select(text(1), SelectEvent::Start(15));
         assert_eq!(reader.selection(), None, "a click selects nothing");
-        reader.select(1, SelectEvent::Extend(30));
-        reader.select(0, SelectEvent::Extend(2));
-        reader.select(1, SelectEvent::Finish);
+        reader.select(text(1), SelectEvent::Extend(30));
+        reader.select(text(0), SelectEvent::Extend(2));
+        reader.select(text(1), SelectEvent::Finish);
         assert_eq!(reader.selection(), Some("mc.example:2556"));
-        reader.select(0, SelectEvent::Select(0..4));
+        reader.select(text(0), SelectEvent::Select(0..4));
         assert_eq!(reader.selection(), Some("Join"));
+    }
+
+    #[test]
+    fn a_cell_is_selected_by_itself() {
+        let mut reader = Reader::new("|Boss|Tries|\n|--|--|\n|**Zul**|12|");
+        reader.select(Place { block: 0, cell: 2 }, SelectEvent::Start(0));
+        reader.select(Place { block: 0, cell: 3 }, SelectEvent::Extend(2));
+        assert_eq!(reader.selection(), None, "not from one to another");
+        reader.select(Place { block: 0, cell: 2 }, SelectEvent::Extend(3));
+        assert_eq!(reader.selection(), Some("Zul"));
     }
 
     #[test]
@@ -301,6 +475,6 @@ mod tests {
     #[test]
     fn markup_in_code_is_left_alone() {
         let reader = Reader::new("```\n**not bold**\n```");
-        assert_eq!(reader.blocks[0].text, "**not bold**");
+        assert_eq!(reader.blocks[0].texts[0].text, "**not bold**");
     }
 }

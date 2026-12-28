@@ -447,7 +447,8 @@ impl DocEditor {
                             .text_color(c.muted)
                             .child(
                                 "Markdown: # Heading, - point, - [ ] to do, > quote, **bold**, \
-                                 [link](https://…)",
+                                 [link](https://…). A table: | Boss | Tries |, and \
+                                 |---|---| on the line below.",
                             )
                             .children(count),
                     ),

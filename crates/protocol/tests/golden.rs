@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DOCS_ACCESS),
+        Some(&yapp_protocol::version::DOCS_PICTURES),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4054,10 +4054,10 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
-        VOICE_ASIDE, app_features,
+        CALLS_DIRECT, DOCS_PICTURES, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
+        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, DOCS_PICTURES]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
@@ -4283,6 +4283,24 @@ fn golden_docs() {
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());
     assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","x":1}"#).is_err());
     assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","kind":"sheet"}"#).is_err());
+}
+
+/// A picture for a doc (`docs.pictures.v1`).
+#[test]
+fn golden_doc_picture() {
+    let id = yapp_domain::DocPictureId::from_uuid(uid(10));
+    check(
+        "doc_picture",
+        &yapp_protocol::docs::DocPictureDto {
+            id,
+            width: 640,
+            height: 480,
+        },
+    );
+    assert_eq!(
+        yapp_protocol::docs::picture_address(id),
+        "yapp:01900000-0000-7000-8000-00000000000a"
+    );
 }
 
 /// Who sees and who changes a doc (`docs.access.v1`).
