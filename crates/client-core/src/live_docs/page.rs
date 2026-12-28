@@ -67,6 +67,13 @@ pub(super) struct Page {
     cursor_told: bool,
 }
 
+impl Unsent {
+    /// Of the edit that was sent, or is about to be.
+    pub(super) fn sent_id(&self) -> Option<DocEditId> {
+        self.sent.as_ref().map(|sent| sent.id)
+    }
+}
+
 impl Page {
     /// As it was kept. `None` if it doesn't fit together.
     pub(super) fn kept(unsent: Unsent) -> Option<Page> {

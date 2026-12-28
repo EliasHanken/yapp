@@ -6,13 +6,15 @@
 mod support;
 
 use std::cell::RefCell;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, back_online, cut_off, eventually};
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
+use yapp_client_core::paths::cache_path;
 use yapp_domain::{DocEdit, DocId, UserId};
 use yapp_protocol::docs_live::DocSelection;
 use yapp_server::testing::add_member;
@@ -66,7 +68,9 @@ impl Screen {
             self.take();
             *self.shows.borrow() == text
         });
-        assert!(shows.await, "{text:?} and not {:?}", self.shows.borrow());
+        let shows = shows.await;
+        let now = self.doc.now();
+        assert!(shows, "{text:?} and not {:?}: {now:?}", self.shows.borrow());
     }
 
     async fn all_sent(&self) {
@@ -100,9 +104,32 @@ impl Two {
         Two { env, alice, doc }
     }
 
+    /// What the page says, as the server has it stored.
     async fn text(&self) -> String {
-        let screen = Screen::of(&self.alice, self.doc).await;
-        screen.shows.take()
+        let id = self.doc.as_uuid();
+        let (mut text, number): (String, i64) = sqlx::query_as(
+            "SELECT coalesce(t.body, v.body), coalesce(t.number, 0) FROM workspace_docs d \
+             JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
+             LEFT JOIN workspace_doc_texts t ON t.doc_id = d.id WHERE d.id = $1",
+        )
+        .bind(id)
+        .fetch_one(&self.env.pool)
+        .await
+        .unwrap();
+        let edits: Vec<String> = sqlx::query_scalar(
+            "SELECT edit::text FROM workspace_doc_edits \
+             WHERE doc_id = $1 AND number > $2 ORDER BY number",
+        )
+        .bind(id)
+        .bind(number)
+        .fetch_all(&self.env.pool)
+        .await
+        .unwrap();
+        for edit in edits {
+            let edit: DocEdit = serde_json::from_str(&edit).unwrap();
+            text = edit.apply(&text).unwrap();
+        }
+        text
     }
 }
 
@@ -111,6 +138,12 @@ async fn again(env: &Env, proxy: &FaultProxy, user: &str) -> ClientHandle {
     let origin = format!("http://{}", proxy.addr()).parse().unwrap();
     let client = ClientHandle::restore(env.config(origin, user)).await;
     client.unwrap().expect("still signed in")
+}
+
+/// `user`'s cache on disk, through `proxy`.
+fn cache_of(env: &Env, proxy: &FaultProxy, user: &str, id: UserId) -> PathBuf {
+    let origin: url::Url = format!("http://{}", proxy.addr()).parse().unwrap();
+    cache_path(&env.config(origin.clone(), user).data_dir, &origin, id)
 }
 
 fn at(place: usize) -> DocSelection {
@@ -232,8 +265,9 @@ async fn three_who_type_while_answers_get_lost_end_with_the_same_text(pool: PgPo
     let theirs = t.text().await;
     assert_eq!(*screens[0].shows.borrow(), theirs, "as the server has it");
     assert!(theirs.matches('!').count() <= lost, "each done once");
-    assert!(t.alice.doc_copies().unwrap().is_empty());
-    assert!(bob.doc_copies().unwrap().is_empty() && dan.doc_copies().unwrap().is_empty());
+    for client in [&t.alice, &bob, &dan] {
+        assert_eq!(client.doc_copies().unwrap(), [], "everything was joined");
+    }
     drop(screens);
     for client in [bob, dan, t.alice] {
         client.shutdown().await;
@@ -360,5 +394,183 @@ async fn a_page_you_may_only_read_by_now_keeps_what_you_wrote_as_a_copy(pool: Pg
     assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
     assert_eq!(bobs.doc.now().state, LiveState::Live, "and reads on");
     bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+/// What an app that ended just now would find on disk at its next start.
+fn as_it_is(cache: &Path) -> PathBuf {
+    let copy = cache.with_extension("as_it_was");
+    let _ = std::fs::remove_file(&copy);
+    let conn = rusqlite::Connection::open(cache).unwrap();
+    let to = copy.to_str().unwrap();
+    conn.execute("VACUUM INTO ?1", [to]).unwrap();
+    copy
+}
+
+/// What's written in docs that `cache` keeps as unsent.
+fn unsent_in(cache: &Path) -> String {
+    let conn = rusqlite::Connection::open(cache).unwrap();
+    let mut stmt = conn.prepare("SELECT unsent FROM doc_unsent").unwrap();
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// `client` ended when its disk was `as_it_was`: with nothing it did after that.
+async fn ended(client: ClientHandle, cache: &Path, as_it_was: &Path) {
+    client.shutdown().await;
+    for end in ["-wal", "-shm"] {
+        let mut beside = cache.as_os_str().to_owned();
+        beside.push(end);
+        let _ = std::fs::remove_file(PathBuf::from(beside));
+    }
+    std::fs::copy(as_it_was, cache).unwrap();
+}
+
+/// Where the app ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ends {
+    BeforeSending,
+    ServerHasIt,
+    Answered,
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_app_that_ends_at_any_moment_sent_everything_once(pool: PgPool) {
+    let t = Two::new(pool, "start").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let mut bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let cache = cache_of(&t.env, &proxy, "bob", t.env.s.bob);
+    let alices = Screen::of(&t.alice, t.doc).await;
+    let mut expected = "start".to_owned();
+    let ways = [
+        // On disk already when it's sent, since it was written without a connection.
+        (true, Ends::BeforeSending),
+        (true, Ends::ServerHasIt),
+        (true, Ends::Answered),
+        // Sent as it was written.
+        (false, Ends::ServerHasIt),
+        (false, Ends::Answered),
+    ];
+    for (n, (offline, ends)) in ways.into_iter().enumerate() {
+        let what = format!("{ends:?}, offline: {offline}");
+        let bobs = Screen::of(&bob, t.doc).await;
+        bobs.shows(&expected).await;
+        if ends == Ends::ServerHasIt {
+            proxy.hold_answers(Some("/edits"));
+        }
+        if offline {
+            cut_off(&proxy, &bob).await;
+        }
+        let new = format!(" new{n}");
+        bobs.write(bobs.len(), 0, &new);
+        expected.push_str(&new);
+        let kept = async |text: &str| {
+            let kept = eventually(T, || async { unsent_in(&cache).contains(text) }).await;
+            assert!(kept, "{what}: {text:?} is on disk");
+        };
+        if offline {
+            kept(&new).await;
+        }
+        let mut disk = as_it_is(&cache);
+        proxy.set_accepting(ends != Ends::BeforeSending);
+        match ends {
+            Ends::BeforeSending => {}
+            Ends::ServerHasIt => {
+                let has = eventually(T, || proxy.holds_answer("/edits")).await;
+                assert!(has, "{what}");
+                disk = as_it_is(&cache);
+            }
+            Ends::Answered => {
+                bobs.all_sent().await;
+                disk = as_it_is(&cache);
+            }
+        }
+        drop(bobs);
+        ended(bob, &cache, &disk).await;
+        proxy.cut_all().await;
+        proxy.hold_answers(None);
+        proxy.set_accepting(true);
+
+        bob = again(&t.env, &proxy, "bob").await;
+        back_online(&[&bob]).await;
+        let left = || async { bob.keeps_unsent_docs() == 0 };
+        assert!(eventually(T, left).await, "{what}: the next start sends it");
+        alices.take();
+        assert_eq!(t.text().await, expected, "{what}: once");
+        assert_eq!(bob.doc_copies().unwrap(), [], "{what}");
+    }
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whats_written_while_the_server_is_silent_is_kept(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let cache = cache_of(&t.env, &proxy, "bob", t.env.s.bob);
+    let bobs = Screen::of(&bob, t.doc).await;
+    proxy.hold_answers(Some("/edits"));
+    bobs.write(4, 0, " one");
+    assert!(eventually(T, || proxy.holds_answer("/edits")).await);
+    bobs.write(8, 0, " two");
+    let kept = eventually(T, || async { unsent_in(&cache).contains(" two") }).await;
+    assert!(kept, "on disk while the request is under way");
+
+    // Closing waits for no answer, and keeps what was written just now.
+    bobs.write(12, 0, " three");
+    let began = Instant::now();
+    bob.shutdown().await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(5), "closing took {took:?}");
+    assert!(unsent_in(&cache).contains(" three"));
+    drop(bobs);
+    proxy.cut_all().await;
+    proxy.hold_answers(None);
+    let bob = again(&t.env, &proxy, "bob").await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    bobs.shows("text one two three").await;
+    bobs.all_sent().await;
+    assert_eq!(t.text().await, "text one two three");
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_out_sends_whats_written_first_and_doesnt_wait_forever(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    assert_eq!(bob.unsent_docs(), 0);
+    bobs.write(4, 0, " one");
+    assert_eq!(bob.unsent_docs(), 1);
+    drop(bobs);
+    bob.logout().await.unwrap();
+    assert_eq!(t.text().await, "text one");
+
+    // Not opened since the start, it counts too.
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    cut_off(&proxy, &bob).await;
+    bobs.write(8, 0, " two");
+    drop(bobs);
+    bob.shutdown().await;
+    let bob = again(&t.env, &proxy, "bob").await;
+    assert_eq!(bob.unsent_docs(), 1);
+
+    proxy.hold_answers(Some("/edits"));
+    proxy.set_accepting(true);
+    back_online(&[&bob]).await;
+    assert!(eventually(T, || proxy.holds_answer("/edits")).await);
+    let began = Instant::now();
+    bob.logout().await.unwrap();
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(10), "signing out took {took:?}");
+    assert_eq!(t.text().await, "text one two");
     t.alice.shutdown().await;
 }
