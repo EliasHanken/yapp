@@ -353,8 +353,18 @@ impl TextEditor {
         let Some(pressed) = self.pressed.clone() else {
             return;
         };
-        if beyond != 0 {
-            // A row further than what's in view, which brings it there.
+        let mut position = position;
+        if let Some(seen) = self.seen.as_ref().filter(|_| beyond != 0) {
+            position.y = match beyond < 0 {
+                true => seen.view.top() + px(1.),
+                false => seen.view.bottom() - px(1.),
+            };
+        }
+        // Past the edge: first as far as is in view.
+        let edge = self.place_at(position, window).0;
+        let caret = self.selection.caret;
+        if beyond < 0 && caret <= edge || beyond > 0 && caret >= edge {
+            // Then a row further, which brings it there.
             let to = if beyond < 0 { To::Up } else { To::Down };
             let along = position.x - self.seen.as_ref().map_or(px(0.), |s| s.bounds.left());
             self.along = Some(along.max(px(0.)));
@@ -375,7 +385,7 @@ impl TextEditor {
             self.selection.anchor = anchor;
             self.moved(caret, true, window, cx);
             self.ends_row = ends_row && caret == at;
-            self.reveal = false;
+            self.reveal = beyond != 0;
         }
     }
 

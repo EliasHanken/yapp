@@ -430,6 +430,7 @@ fn a_drag_held_under_the_page_goes_on(cx: &mut TestAppContext) {
     let under = point(px(30.), px(305.));
     o.cx.simulate_mouse_move(under, MouseButton::Left, Modifiers::none());
     let first = o.caret().0;
+    assert!(first >= 9, "at once as far as is in view, not {first}");
     for _ in 0..20 {
         o.cx.executor()
             .advance_clock(std::time::Duration::from_millis(60));
@@ -438,6 +439,13 @@ fn a_drag_held_under_the_page_goes_on(cx: &mut TestAppContext) {
     assert!(o.caret().0 >= first + 15, "{first} to {}", o.caret().0);
     o.mouse_up();
     assert!(o.selected().starts_with("line 0\nline 1\n"));
+    // And from the last in view up to the first.
+    let last = o.caret().0;
+    o.mouse(last - 1, 0, 1, false);
+    let over = point(px(30.), px(-5.));
+    o.cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::none());
+    assert!(o.caret().0 <= last - 8, "{last} to {}", o.caret().0);
+    o.mouse_up();
 }
 
 #[gpui::test]

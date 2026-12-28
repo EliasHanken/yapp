@@ -21,7 +21,9 @@ pub(super) struct Text(pub Entity<TextEditor>);
 /// What a frame shows, ready to paint.
 #[derive(Default)]
 pub(super) struct Frame {
-    /// Behind the words, the lowest first: code's, what others have selected, what you have.
+    /// Under all of it: behind blocks of code.
+    code: Vec<Bounds<Pixels>>,
+    /// Behind the words: what others have selected, and over that what you have.
     boxes: Vec<(Bounds<Pixels>, Hsla)>,
     lines: Vec<(Point<Pixels>, Shaped)>,
     placeholder: Option<(Point<Pixels>, ShapedLine, Pixels)>,
@@ -33,7 +35,7 @@ impl Frame {
     /// How many boxes and carets it has.
     #[cfg(test)]
     pub(super) fn counts(&self) -> (usize, usize) {
-        (self.boxes.len(), self.carets.len())
+        (self.code.len() + self.boxes.len(), self.carets.len())
     }
 }
 
@@ -116,12 +118,19 @@ impl Element for Text {
         follow_drag(&self.0, window);
         let input = ElementInputHandler::new(bounds, self.0.clone());
         window.handle_input(&focus, input, cx);
+        let left = TextAlign::Left;
+        let behind_code = self.0.read(cx).colors().1.code_fill;
+        for bounds in frame.code.drain(..) {
+            window.paint_quad(fill(bounds, behind_code));
+        }
+        // Code among words has a colour behind it too, which must not hide what's selected.
+        for (at, shaped) in &frame.lines {
+            let _ = (shaped.line).paint_background(*at, shaped.row, left, None, window, cx);
+        }
         for (bounds, color) in frame.boxes.drain(..) {
             window.paint_quad(fill(bounds, color));
         }
-        let left = TextAlign::Left;
         for (at, shaped) in frame.lines.drain(..) {
-            let _ = (shaped.line).paint_background(at, shaped.row, left, None, window, cx);
             let _ = shaped.line.paint(at, shaped.row, left, None, window, cx);
         }
         if let Some((at, line, row)) = frame.placeholder.take() {
@@ -240,7 +249,7 @@ impl TextEditor {
         caret: Option<Bounds<Pixels>>,
         window: &mut Window,
     ) -> Frame {
-        let (colors, rich) = self.colors();
+        let colors = self.colors().0;
         let mut frame = Frame::default();
         let place = |at| self.text.place(Count::Chars, at);
         let others = self.others.iter();
@@ -262,7 +271,7 @@ impl TextEditor {
             let at = origin + point(px(0.), *y);
             if self.text.paragraphs()[*ix].part != Part::Words {
                 let all = Bounds::new(at, size(width, shaped.height()));
-                frame.boxes.push((all, rich.code_fill));
+                frame.code.push(all);
             }
             let len = shaped.line.len();
             let (start, end) = (Place::new(*ix, 0), Place::new(*ix, len));
