@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use gpui::{Modifiers, TestAppContext, point, px, size};
 use serde_json::json;
 use yapp_client_core::ClientEvent;
-use yapp_domain::Role;
+use yapp_domain::{Role, Standing};
+use yapp_protocol::apps::WorkspaceAppDto;
 
 use super::*;
 use crate::form::testing::Asked as Request;
@@ -17,6 +18,10 @@ struct Told {
     most: usize,
     /// Every answer to asking who reads a channel is a failure.
     broken: bool,
+    /// Who reads each channel now, if it's no longer Ida.
+    reads: Option<UserDto>,
+    /// The apps of the workspace.
+    apps: Vec<WorkspaceAppDto>,
 }
 
 /// What the server was asked, and how many questions were under way at once.
@@ -32,12 +37,17 @@ impl Server {
     }
 
     fn answer(&self, path: &str, ida: &UserDto) -> (u16, Vec<u8>) {
-        let broken = self.0.lock().unwrap().broken;
+        let (broken, reads, apps) = {
+            let told = self.0.lock().unwrap();
+            let reads = told.reads.clone().unwrap_or_else(|| ida.clone());
+            (told.broken, reads, told.apps.clone())
+        };
         let answer = match path.rsplit('/').next().unwrap() {
             "members" if broken => return (500, b"{}".to_vec()),
-            "members" => json!({ "members": [ida] }),
+            "members" => json!({ "members": [reads] }),
             "panels" => json!({ "panels": [] }),
             "widgets" => json!({ "widgets": [] }),
+            "summary" => json!({ "apps": apps, "official_bots": [] }),
             "profile" => json!(yapp_protocol::http::ProfileDto {
                 bio: "Paints boats.".into(),
                 banner: Some(yapp_domain::ProfileImageId::new()),
@@ -218,13 +228,24 @@ fn no_more_than_two_at_once_and_the_rest_is_dropped_when_you_move_on(cx: &mut Te
     assert!(asked.len() < 2 * ALL.len(), "asked for {asked:?}");
 }
 
-/// The click comes while the first answer is still on its way.
+/// The button is down on the row, and hasn't come up.
 #[gpui::test]
 fn a_press_asks_at_once_and_the_click_waits_for_that(cx: &mut TestAppContext) {
     let mut h = here(cx);
-    let channel = h.channels[1];
-    h.o.shell(|s, _, cx| s.channel_ahead(channel, cx));
-    h.open(1);
+    let row = h.o.cx.debug_bounds("row-boats").expect("its row").center();
+    let none = Modifiers::default();
+    h.o.cx.simulate_mouse_down(row, MouseButton::Left, none);
+    let open = |h: &mut Here<'_>| h.o.shell(|s, _, _| s.channel);
+    assert_eq!(open(&mut h), Some(h.channels[0]), "not clicked yet");
+    assert_eq!(h.asked(), ALL);
+    h.o.cx.simulate_mouse_up(row, MouseButton::Left, none);
+    assert_eq!(open(&mut h), Some(h.channels[1]));
+    assert!(h.asked().is_empty(), "the press asked");
+
+    // It comes up while the first answer is still on its way.
+    let row = h.o.cx.debug_bounds("row-trees").expect("its row").center();
+    h.o.cx.simulate_click(row, none);
+    assert_eq!(open(&mut h), Some(h.channels[2]));
     assert_eq!(h.asked(), ALL);
 }
 
@@ -273,6 +294,142 @@ fn an_answer_from_before_a_change_never_stands_for_the_new_one(cx: &mut TestAppC
     h.o.run_jobs();
     let people = h.o.shell(|s, _, _| s.channel_people.get(&channel).cloned());
     assert_eq!(people, Some(vec![h.ida.clone()]));
+}
+
+/// Something changed while the one question about it was on its way.
+#[gpui::test]
+fn an_answer_from_before_a_change_is_not_kept(cx: &mut TestAppContext) {
+    let mut h = here(cx);
+    let channel = h.channels[1];
+    h.o.shell(|s, _, cx| {
+        s.ask_part(channel, Part::People, cx);
+        s.ahead.changed(Some(channel));
+    });
+    assert_eq!(h.asked(), ["members"], "and it came");
+    h.o.shell(|s, _, cx| {
+        assert!(s.ahead.asked.is_empty());
+        assert_eq!(s.channel_people.get(&channel), None);
+        let now = cx.background_executor().now();
+        assert_eq!(s.ahead.ready(channel, Part::People, now), Ready::No);
+    });
+}
+
+/// While you try out a role the client remembers nothing, so what it has is from before.
+#[gpui::test]
+fn trying_out_a_role_the_details_show_who_reads_it_now(cx: &mut TestAppContext) {
+    let mut h = here(cx);
+    h.open(1);
+    h.o.run_jobs();
+    h.open(0);
+    h.after(AGAIN);
+    h.o.run_jobs();
+    h.server.0.lock().unwrap().reads = Some(person("Tom"));
+    h.o.shell(|s, _, _| {
+        let standing = Standing::before_roles(Role::Member);
+        (s.client).try_out(s.workspaces[0].id, standing, Vec::new());
+    });
+    h.asked();
+    h.point_at(1);
+    h.after(RESTS);
+    assert_eq!(h.asked(), ALL);
+    h.open(1);
+    let shown = |h: &mut Here<'_>, who: &'static str| h.o.cx.debug_bounds(who).is_some();
+    assert!(shown(&mut h, "details-person-tom"));
+    assert!(!shown(&mut h, "details-person-ida"));
+}
+
+/// Somebody took another name after they were fetched, and before the click.
+#[gpui::test]
+fn a_name_changed_since_is_asked_for_again(cx: &mut TestAppContext) {
+    let mut h = here(cx);
+    h.point_at(1);
+    h.after(RESTS);
+    assert_eq!(h.asked(), ALL);
+    let changed = ClientEvent::UserChanged { user_id: h.ida.id };
+    h.o.shell(|s, _, cx| s.on_event(Some(changed), cx));
+    h.asked();
+    h.open(1);
+    assert!(h.asked().contains(&"members".to_owned()));
+}
+
+/// Someone's profile changes while the answer about them is on its way, with no card open.
+#[gpui::test]
+fn a_profile_that_changed_meanwhile_is_asked_for_again(cx: &mut TestAppContext) {
+    let mut h = here(cx);
+    let ida = h.ida.clone();
+    let profiles = |h: &mut Here<'_>| h.asked().iter().filter(|a| *a == "profile").count();
+    for other in [true, false] {
+        let user_id = match other {
+            true => UserId::new(),
+            false => ida.id,
+        };
+        h.o.shell(|s, _, cx| {
+            s.card_ahead(&ida, cx);
+            s.on_event(Some(ClientEvent::UserChanged { user_id }), cx);
+            // Pressed again meanwhile.
+            s.card_ahead(&ida, cx);
+        });
+        assert_eq!(profiles(&mut h), if other { 1 } else { 2 });
+        h.after(JUST_NOW);
+    }
+    // Once you've moved on, it's left.
+    h.after(AGAIN);
+    let named = Place::Person(ida.clone());
+    h.o.shell(|s, _, cx| s.points_at(named.clone(), true, cx));
+    h.after(RESTS);
+    h.o.shell(|s, _, cx| {
+        let user_id = ida.id;
+        s.on_event(Some(ClientEvent::UserChanged { user_id }), cx);
+        s.points_at(named, false, cx);
+    });
+    assert_eq!(profiles(&mut h), 1);
+    // And what came doesn't pass for the newest.
+    h.o.shell(|s, _, cx| s.card_ahead(&ida, cx));
+    assert_eq!(profiles(&mut h), 1);
+}
+
+/// The name of YAPP's own bot opens its app's card, which needs no profile. Another bot's
+/// opens its profile.
+#[gpui::test]
+fn an_official_bots_name_asks_for_nothing(cx: &mut TestAppContext) {
+    let mut h = here(cx);
+    let bot = |name| UserDto {
+        bot: true,
+        ..person(name)
+    };
+    let (ours, other) = (bot("Quizzer"), bot("Helper"));
+    let app = |bot: &UserDto, official| WorkspaceAppDto {
+        app_id: None,
+        bot: bot.clone(),
+        name: bot.display_name.clone(),
+        description: None,
+        added_by: None,
+        added_at: time::macros::datetime!(2026-12-22 10:00 UTC),
+        commands: Vec::new(),
+        scopes: Vec::new(),
+        official,
+        made_by_you: false,
+    };
+    h.server.0.lock().unwrap().apps = vec![app(&ours, true), app(&other, false)];
+    let home = h.channels[0];
+    let said = vec![
+        message(home, 2, &ours, "Ready?"),
+        message(home, 3, &other, "Hi"),
+    ];
+    (h.o.rt.block_on(h.o.cache.apply_messages(said))).expect("kept");
+    h.o.shell(|s, _, cx| {
+        s.client.pretend_server_has_official_apps(true);
+        s.workspace_apps.forget();
+        s.refresh_list();
+        cx.notify();
+    });
+    h.asked();
+    for (name, asks) in [("Quizzer's profile", 0), ("Helper's profile", 1)] {
+        h.o.tab_to(name);
+        // Down, and not up: nothing opens yet.
+        h.o.cx.simulate_keystrokes("enter");
+        assert_eq!(h.asked().len(), asks, "{name}");
+    }
 }
 
 /// What was asked ahead failed after the channel opened: it's asked for as if it hadn't been.

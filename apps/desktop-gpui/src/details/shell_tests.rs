@@ -237,7 +237,7 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
                 &handle,
                 cx,
                 |l| &mut l.0,
-                crate::ahead::Ready::No,
+                (crate::ahead::Ready::No, None),
             );
             let people = people.value().into_iter().flatten();
             people.map(|p| p.display_name.clone()).collect()

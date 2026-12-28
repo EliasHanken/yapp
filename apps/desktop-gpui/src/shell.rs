@@ -1037,6 +1037,7 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        self.going_on.keep_only(|_| false);
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         // Nor does anyone's face or screen stay over other apps meanwhile.
@@ -1186,6 +1187,7 @@ impl Shell {
                     self.you_changed(cx);
                 }
                 self.channel_members.may_be_old();
+                self.ahead.changed(None);
                 self.workspace_apps.forget();
                 self.refresh_list();
             }
@@ -1494,6 +1496,7 @@ impl Shell {
         // Drop kept views of channels that are gone (their cache rows are purged).
         let known: HashSet<ChannelId> = self.known_channels().collect();
         self.views.retain(|id, _| known.contains(id));
+        self.going_on.keep_only(|ch| known.contains(&ch));
         self.notice_gone(&before, |ch| known.contains(&ch), cx);
         self.reopen_if_back(|ch| known.contains(&ch), cx);
         self.tell_if_shut_out(cx);

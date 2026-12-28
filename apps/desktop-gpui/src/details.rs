@@ -86,9 +86,9 @@ impl ChannelMembers {
         }
     }
 
-    /// `channel`'s members as far as they're here (`ahead`: were they asked for before it
-    /// opened); starts fetching them, and redraws the
-    /// view (whose cache `slot` finds) when they arrive.
+    /// `channel`'s members as far as they're here; starts fetching them, and redraws the
+    /// view (whose cache `slot` finds) when they arrive. `ahead`: were they asked for before
+    /// it opened, and who `came` then.
     fn get<V: 'static>(
         &mut self,
         channel: ChannelId,
@@ -96,22 +96,21 @@ impl ChannelMembers {
         rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ChannelMembers,
-        ahead: Ready,
+        (ahead, came): (Ready, Option<&Vec<UserDto>>),
     ) -> &Known<Vec<UserDto>> {
         if self.channel != Some(channel) {
             self.channel = Some(channel);
-            // Who could read it when last asked, until the newest is here.
-            let seen = client.remembered_readers(channel);
-            self.members = match (ahead, seen) {
-                (Ready::Here, Some(now)) => Known::Here(now),
-                (_, seen) => Known::from_seen(seen),
+            self.members = match (ahead, came) {
+                (Ready::Here, Some(now)) => Known::Here(now.clone()),
+                // Who could read it when last asked, until the newest is here.
+                _ => Known::from_seen(client.remembered_readers(channel)),
             };
             self.not_refreshed = None;
             self.asks += 1;
             self.old = match ahead {
                 Ready::No => true,
                 Ready::Coming => false,
-                Ready::Here => self.members.value().is_none(),
+                Ready::Here => came.is_none(),
             };
         }
         if std::mem::take(&mut self.old) {
@@ -263,6 +262,7 @@ impl Shell {
         let (client, rt) = (self.client.clone(), self.rt.clone());
         let now = cx.background_executor().now();
         let ahead = self.ahead.ready(ch.id, Part::People, now);
+        let ahead = (ahead, self.channel_people.get(&ch.id));
         let members = self
             .channel_members
             .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members, ahead)

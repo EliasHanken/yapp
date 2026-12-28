@@ -54,14 +54,15 @@ impl Shell {
         answer: Result<ProfileDto, ClientError>,
         cx: &mut Context<Self>,
     ) {
-        let again = self.profile_card.asks.profiles.remove(&who);
+        let again = self.profile_card.asks.profiles.remove(&who) == Some(true);
+        let wanted = !self.ahead.moved_on_from(who) || self.card_of(who).is_some();
         if let Some((pressed, here)) = &mut self.profile_card.asks.pressed
             && *pressed == who
         {
-            *here = answer.is_ok().then(|| cx.background_executor().now());
+            *here = (answer.is_ok() && !again).then(|| cx.background_executor().now());
         }
         if let Ok(profile) = &answer
-            && !self.ahead.moved_on_from(who)
+            && wanted
         {
             self.make_card_pictures(profile, cx);
         }
@@ -71,7 +72,7 @@ impl Shell {
             card.not_refreshed = failed && card.profile.value().is_some();
             cx.notify();
         }
-        if again == Some(true) {
+        if again && wanted {
             self.ask_profile(who, false, cx);
         }
     }
@@ -145,10 +146,14 @@ impl Shell {
         came
     }
 
-    /// Someone changed (`None`: anyone may have): what the press brought may be from before.
-    pub(super) fn press_may_be_old(&mut self, whose: Option<UserId>) {
-        let pressed = &mut self.profile_card.asks.pressed;
-        pressed.take_if(|(who, _)| whose.is_none_or(|whose| whose == *who));
+    /// Someone changed (`None`: anyone may have): what the press brought may be from before,
+    /// and an answer on its way too, so that's asked for again.
+    pub(super) fn asked_may_be_old(&mut self, whose: Option<UserId>) {
+        let is = |who: &UserId| whose.is_none_or(|whose| whose == *who);
+        let asks = &mut self.profile_card.asks;
+        let profiles = asks.profiles.iter_mut().filter(|(who, _)| is(who));
+        profiles.for_each(|(_, again)| *again = true);
+        (asks.pressed).take_if(|(who, here)| here.is_some() && is(who));
     }
 
     /// Your own card is opened most: its pictures are there before, made for a display of
