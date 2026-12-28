@@ -380,6 +380,11 @@ impl View {
         self.who.runs_it
     }
 
+    /// They may change the workspace's settings.
+    pub(super) fn manages(&self) -> bool {
+        self.standing.may(Power::ManageSettings).is_ok()
+    }
+
     pub(super) fn is_among(&self, named: &Named) -> bool {
         self.who.is_among(named)
     }
@@ -501,17 +506,6 @@ impl View {
             && docs
                 .iter()
                 .all(|doc| self.tree.depth(*doc) <= MAX_DOC_DEPTH)
-    }
-
-    /// What stands right in one of `going` and isn't one of them, whoever sees it, with the setting
-    /// it needs at the top once they're gone: [`Item::closed`].
-    pub(super) fn left_by(&self, going: &[DocId]) -> Vec<(DocId, Item)> {
-        let docs = self.tree.items.iter();
-        docs.filter(|(doc, item)| {
-            !going.contains(doc) && item.parent.is_some_and(|p| going.contains(&p))
-        })
-        .map(|(doc, item)| (*doc, item.closed()))
-        .collect()
     }
 
     /// Everything they see in `doc`, at any depth.
