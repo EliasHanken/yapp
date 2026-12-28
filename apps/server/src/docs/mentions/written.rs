@@ -5,8 +5,8 @@
 //! So the text is taken back edit by edit, and it's looked at what stood there.
 //!
 //! An edit doesn't say what it took out, so that's unknown further back. Where it stood right beside
-//! a name, whoever took it out may have made the name: only if everybody it can be is the same
-//! person it's known who wrote it. A code block of which something unknown was taken out isn't
+//! a name, whoever took it out may have made the name, and so may whoever else did something there:
+//! only if everybody it can be is the same person it's known who wrote it. A code block of which something unknown was taken out isn't
 //! noticed: whoever wrote the name counts then.
 
 use std::ops::Range;
@@ -59,8 +59,6 @@ struct Name {
     ix: usize,
     at: Range<usize>,
     doubt: Doubt,
-    /// What's beside it is unknown.
-    is_unsure: bool,
 }
 
 enum Stood {
@@ -95,7 +93,6 @@ pub(super) fn written(
             ix,
             at,
             doubt: Doubt::None,
-            is_unsure: false,
         })
         .collect();
     // `None`: it's unknown what stood there.
@@ -119,6 +116,7 @@ pub(super) fn written(
             Some(true) => code_in(&now),
         };
         left.retain_mut(|name| {
+            let after = name.at.clone();
             let stood = match earlier(&parts, &name.at) {
                 Some(at) => {
                     name.at = at;
@@ -127,14 +125,16 @@ pub(super) fn written(
                 None => Stood::No,
             };
             match stood {
-                Stood::Name => name.is_unsure = false,
+                Stood::Name => {}
                 // By this edit, or by those that took out what isn't known.
                 Stood::No => {
                     found[name.ix] = Written::By(name.doubt.leaves(edit.user_id));
                     return false;
                 }
+                // Each that did something there may have, not only the last one. `before` is the
+                // text after this edit by now.
                 Stood::Unknown => {
-                    if !std::mem::replace(&mut name.is_unsure, true) {
+                    if is_beside(&parts, &before, &after) {
                         name.doubt.add(edit.user_id);
                     }
                 }
@@ -241,6 +241,24 @@ fn code_in(text: &[Option<char>]) -> Vec<Range<usize>> {
     blocks
         .map(|block| count(block.range.start)..count(block.range.end))
         .collect()
+}
+
+/// Whether one of these `parts` did something beside the name at `at` in the `text` after them:
+/// in the unknown letters there or right at them, and on the right in the dots and hyphens too,
+/// which are no part of the name if nothing goes on after them.
+fn is_beside(parts: &[Part], text: &[Option<char>], at: &Range<usize>) -> bool {
+    let left = text[..at.start].iter().rev();
+    let left = at.start - left.take_while(|c| c.is_none()).count();
+    let right = text[at.end..].iter();
+    let right = right.take_while(|c| matches!(c, None | Some('.' | '-')));
+    let right = at.end + right.count();
+    let touches = |beside: Range<usize>| {
+        let first = parts.partition_point(|part| part.at.end < beside.start);
+        parts
+            .get(first)
+            .is_some_and(|part| part.at.start <= beside.end)
+    };
+    touches(left..at.start) || touches(at.end..right)
 }
 
 fn is_of_name(c: char) -> bool {
@@ -389,6 +407,54 @@ mod tests {
                 (None, Some(al))
             );
         }
+    }
+
+    /// Al cuts what's after the name away, and Mo a space before it.
+    fn cut_and_space(mo: UserId, al: UserId) -> [Made; 2] {
+        [(al, vec![(8, 2, "")]), (mo, vec![(3, 1, "")])]
+    }
+
+    #[test]
+    fn whoever_takes_a_space_away_after_another_cut_it_didnt_make_the_name() {
+        let (mo, al) = two();
+        let [cut, space] = cut_and_space(mo, al);
+        let edits = [(mo, vec![(0, 0, "hi  @bobby")]), cut, space];
+        assert_eq!(who("", &edits), Written::By(None));
+    }
+
+    #[test]
+    fn nor_did_they_if_it_was_there_before() {
+        let (mo, al) = two();
+        let Written::Before(_, doubt) = who("hi  @bobby", &cut_and_space(mo, al)) else {
+            panic!("it was there");
+        };
+        assert_eq!(
+            (doubt.leaves(Some(mo)), doubt.leaves(Some(al))),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn nor_whoever_takes_away_what_another_put_for_a_letter() {
+        let (mo, al) = two();
+        let edits = [
+            (mo, vec![(0, 0, "x@bob")]),
+            (al, vec![(0, 1, " ")]),
+            (mo, vec![(0, 1, "")]),
+        ];
+        assert_eq!(who("", &edits), Written::By(None));
+    }
+
+    #[test]
+    fn who_writes_elsewhere_meanwhile_has_nothing_to_do_with_it() {
+        let (mo, al) = two();
+        let edits = [
+            (mo, vec![(0, 0, "Now ask @bobby")]),
+            (al, vec![(0, 3, "So")]),
+            (mo, vec![(11, 2, "")]),
+            (al, vec![(0, 2, "Then")]),
+        ];
+        assert_eq!(who("", &edits), by(mo));
     }
 
     #[test]
