@@ -581,7 +581,8 @@ impl Render for GifShelf {
                             ),
                         )
                     })
-                    .scrolls_with(&self.scroll, &t),
+                    .scrolls_with(&self.scroll, &t)
+                    .on_moved(cx, Self::load_more_if_near_end),
             )
             .children(provider.map(|p| {
                 div()

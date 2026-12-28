@@ -159,6 +159,9 @@ impl Render for CameraDialog {
                     .flex()
                     .flex_col()
                     .gap(Theme::space(4))
+                    // The scrollbar is beside the menu.
+                    .mr(-Theme::space(4))
+                    .pr(Theme::space(4))
                     .child(div().flex_none().child(self.camera.clone()))
                     .child(
                         div()
