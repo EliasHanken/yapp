@@ -254,6 +254,8 @@ pub struct Shell {
     pub(crate) poll_voters: crate::poll_card::ShownVoters,
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
+    /// What a screen reader says as it comes to the open channel.
+    pub(crate) news: crate::news_said::News,
     /// The call's details over the voice bar's connection bars.
     pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
@@ -492,7 +494,7 @@ pub struct Shell {
     pub(crate) thread_return: crate::thread_panel::ThreadReturn,
     pub(crate) tz: TimeZone,
     loading_older: bool,
-    history_complete: HashSet<ChannelId>,
+    pub(crate) history_complete: HashSet<ChannelId>,
     /// Views of channels visited before, kept across switches (see `views.rs`).
     views: HashMap<ChannelId, TimelineView>,
     pub(crate) probe: Rc<Cell<Option<Instant>>>,
@@ -751,6 +753,7 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
+            news: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
@@ -1146,6 +1149,7 @@ impl Shell {
                 if self.channel == Some(channel_id) {
                     self.refresh_list();
                     self.refresh_forum();
+                    self.say_whats_new(cx);
                     self.going_on_changed(cx);
                     self.mark_seen_if_watching(cx);
                 }
@@ -1637,6 +1641,7 @@ impl Shell {
                         },
                     ));
                 self.list = Some(list);
+                self.news_starts_here(channel);
                 self.list_error = None;
                 self.return_to_place(channel);
                 self.note_new_after(channel);
@@ -4079,6 +4084,7 @@ impl Render for Shell {
             .children(self.render_person_menu(MenuPlace::Window, cx))
             .children(listen_menu)
             .children(self.render_toast(cx))
+            .children(self.news.render())
             .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);

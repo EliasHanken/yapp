@@ -10,14 +10,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::{shortcut, tooltip};
+use crate::ui::{say, shortcut, tooltip};
 
 /// How long a toast stays: long enough to read it and reach Undo.
 const SHOWN_FOR: Duration = Duration::from_secs(4);
@@ -137,19 +137,20 @@ impl<V> Toasts<V> {
     }
 }
 
-/// The toast: `text`, then Undo and its shortcut when `on_undo` is given. An inverted
-/// chip, announced politely to screen readers.
+/// The toast `id` ([`Toasts::id`]): `text`, then Undo and its shortcut when `on_undo` is
+/// given. An inverted chip, announced politely to screen readers, the same words again too.
 pub fn toast(
+    id: u64,
     text: SharedString,
     on_undo: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     t: &Theme,
 ) -> impl IntoElement {
     let c = t.colors;
-    div()
-        .id("toast")
+    let chip = div()
+        .id(ElementId::NamedInteger("toast".into(), id))
         .debug_selector(|| "toast".into())
-        .role(Role::Status)
-        .aria_label(text.clone())
+        .role(Role::Status);
+    say::politely(chip, text.clone())
         .flex()
         .items_center()
         .gap(Theme::space(3))
@@ -169,6 +170,7 @@ pub fn toast(
                     .role(Role::Button)
                     .aria_label("Undo")
                     .map(reachable)
+                    .map(say::quiet)
                     .px(px(2.0))
                     .rounded(px(t.radius.xs))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -190,12 +192,33 @@ pub fn toast(
 mod tests {
     use std::cell::Cell;
 
+    use gpui::{Render, TestAppContext};
+
     use super::*;
+    use crate::a11y_tree;
 
     struct View;
 
     fn undo(ran: Rc<Cell<bool>>) -> OnUndo<View> {
         Rc::new(move |_, _, _| ran.set(true))
+    }
+
+    struct Chip;
+
+    impl Render for Chip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let undo = |_: &ClickEvent, _: &mut Window, _: &mut App| {};
+            let t = Theme::load(true);
+            div().child(toast(1, "Muted #general".into(), Some(undo), &t))
+        }
+    }
+
+    #[gpui::test]
+    fn its_words_are_said_and_its_button_isnt(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Chip);
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.has("Button", "Undo"));
+        assert_eq!(tree.said(), [("Polite", "Muted #general")]);
     }
 
     #[test]

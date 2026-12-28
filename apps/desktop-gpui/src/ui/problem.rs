@@ -14,12 +14,13 @@ use gpui::{
 };
 
 use crate::theme::Theme;
+use crate::ui::say;
 
 /// What announces `why` at once, for the caller to fill. Its id is where it was made, so
 /// give it another (`.id`) if one place makes several.
 #[track_caller]
 pub fn alert(why: impl Into<SharedString>) -> Stateful<Div> {
-    said(Role::Alert, why.into())
+    say::at_once(made_here(Role::Alert), why)
 }
 
 /// Why something failed.
@@ -35,7 +36,7 @@ pub fn outcome<S: Into<SharedString>>(went: Result<S, S>, t: &Theme) -> Stateful
     match went {
         Ok(done) => {
             let done = done.into();
-            said(Role::Status, done.clone())
+            say::politely(made_here(Role::Status), done.clone())
                 .text_color(t.colors.muted)
                 .child(done)
         }
@@ -43,21 +44,20 @@ pub fn outcome<S: Into<SharedString>>(went: Result<S, S>, t: &Theme) -> Stateful
     }
 }
 
-/// What's wrong with what you're typing. Said when you pause, not over every key.
+/// What's wrong with what you're typing. Said when there's time, not over your keys.
 #[track_caller]
 pub fn not_yet(why: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     let why = why.into();
-    said(Role::Status, why.clone())
+    say::politely(made_here(Role::Status), why.clone())
         .text_color(t.colors.danger)
         .child(why)
 }
 
 #[track_caller]
-fn said(role: Role, words: SharedString) -> Stateful<Div> {
+fn made_here(role: Role) -> Stateful<Div> {
     div()
         .id(ElementId::CodeLocation(*Location::caller()))
         .role(role)
-        .aria_label(words)
 }
 
 #[cfg(test)]
@@ -90,6 +90,18 @@ mod tests {
         assert!(tree.has("Status", "Saved."));
         assert!(tree.has("Alert", "Not saved."));
         assert!(tree.has("Status", "Too short."));
+        let said = [
+            ("Assertive", "Can't reach the server."),
+            ("Polite", "Saved."),
+            ("Assertive", "Not saved."),
+            ("Polite", "Too short."),
+        ];
+        assert_eq!(tree.said().len(), said.len());
+        assert!(
+            said.iter().all(|s| tree.said().contains(s)),
+            "{:?}",
+            tree.said()
+        );
     }
 
     /// The names an error goes by in the views: `.child(why.clone())` is one.

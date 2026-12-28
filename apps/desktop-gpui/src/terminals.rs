@@ -35,6 +35,7 @@ use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent};
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::problem::alert;
+use crate::ui::say;
 use crate::ui::steady::Steady;
 
 /// What the question before your terminal is shared says.
@@ -277,8 +278,8 @@ impl Shell {
                             .flex()
                             .gap(Theme::space(2))
                             .ml_auto()
-                            .child(refuse)
-                            .child(share),
+                            .child(say::quiet(refuse))
+                            .child(say::quiet(share)),
                     ),
             );
         Some(bar.into_any_element())

@@ -104,10 +104,11 @@ starred". Editing stickers: Enter asks to delete the one you're on.
    plain scroll areas don't follow Tab.
 3. **Focus you can't see.** The ring on a filled button is the button's own colour: 1.00:1 light, 1.44:1 dark. Switches,
    check rows and Settings tabs show only the hover colour, about 1.1:1.
-4. **Nothing is announced.** AccessKit speaks only nodes with `live` set, and neither GPUI nor we set it. So
-   `ui/problem.rs` and `ui/toast.rs:134` don't do what their comments say. Possible today through
-   `.a11y_synthetic_children(|b| b.parent_node().set_live(..))`; `ui/menu.rs:475` uses the same door. macOS also needs
-   a value on the node, not only a label (`accesskit_macos event.rs:236-299`).
+4. **Little is announced.** AccessKit speaks only nodes with `live` set, and GPUI doesn't set it. `ui/say.rs` does,
+   through `.a11y_synthetic_children(|b| b.parent_node().set_live(..))`, for errors, toasts, the notices of a call, the
+   offline line, and what comes to the open channel (#866). Still silent: replies in a thread, posts of a forum, mute,
+   and someone joining your call. macOS also needs a value on the node, not only a label
+   (`accesskit_macos event.rs:236-299`).
 5. **Plain text isn't there for a screen reader.** Text without an id has no role (`gpui text.rs:181`). Names, rules,
    warnings and log lines are missing unless someone gave them a role and a name.
 6. **`[` can't be pressed on a Norwegian Mac or Windows keyboard**, where it needs AltGr or ⌥. `KeyBinding::new` uses no

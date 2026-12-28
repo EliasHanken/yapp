@@ -667,6 +667,7 @@ fn plain_node(key: &str, role: &str, children: &[&str]) -> A11yNode {
             .into_iter()
             .collect(),
         children: children.iter().map(|c| (*c).into()).collect(),
+        live: None,
     }
 }
 

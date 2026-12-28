@@ -59,6 +59,7 @@ impl Shell {
 
     /// The connection changed: what it catches up on when it comes online is no news.
     pub(crate) fn notifications_connection(&mut self, state: &ConnectionState) {
+        (self.news).connection(state, || self.client.caught_up_to());
         let Some(notices) = self.notifications.as_mut() else {
             return;
         };

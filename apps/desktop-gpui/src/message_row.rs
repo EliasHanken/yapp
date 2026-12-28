@@ -384,6 +384,14 @@ impl Shell {
             .into_any_element()
     }
 
+    /// What a screen reader calls `row`, and says as it comes (`news_said.rs`).
+    pub(crate) fn row_says(&mut self, row: &MessageView, cx: &mut Context<Self>) -> String {
+        let time = time_label(row.created_at_ms, &self.tz);
+        let official = self.is_official(&row.author, cx);
+        let collapsed = self.is_collapsed(row);
+        row_label(row, shown_name(&row.author), &time, collapsed, official)
+    }
+
     /// The list of messages above `pane`'s composer, if it's open.
     pub(crate) fn list_of(&mut self, pane: ComposeTarget) -> Option<&mut MessageList> {
         match pane {

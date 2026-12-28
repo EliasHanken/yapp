@@ -14,6 +14,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::toasting::UNDER_HEADER;
 use crate::ui::focus::reachable;
+use crate::ui::say;
 
 /// How long a notice stays, and its buttons with it, not counting while YAPP is behind
 /// another app: long enough to read it, decide and get there by keyboard or with a screen
@@ -79,7 +80,7 @@ pub(crate) fn action(t: &Theme, id: &'static str, label: &'static str) -> Statef
         .debug_selector(|| id.into())
         .role(Role::Button)
         .aria_label(label);
-    reachable(button)
+    say::quiet(reachable(button))
         .flex_none()
         .px(px(2.0))
         .rounded(px(t.radius.xs))
@@ -105,10 +106,7 @@ pub(crate) fn render(
         Some(why) => format!("{text}. {why}").into(),
         None => text.clone(),
     };
-    let notice = div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(read_out)
+    let notice = say::politely(div().id(id).role(Role::Status), read_out)
         .max_w(px(520.0))
         .flex()
         .items_center()
