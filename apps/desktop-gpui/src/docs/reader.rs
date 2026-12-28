@@ -11,9 +11,11 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::format::{Rendered, Segment, Style, rendered};
+use yapp_domain::DocPictureId;
 
 use super::in_place::Places;
 use super::markdown::{self, Kind, Mark};
+use super::pictures::DocPictures;
 use super::table::Side;
 use crate::message_body::code_box;
 use crate::panels::soft_ends;
@@ -118,6 +120,10 @@ impl Reader {
                     (cells.collect(), table.columns)
                 }
                 (Kind::Code, None) => (vec![as_code(b.text).into()], Vec::new()),
+                (Kind::AsWritten, None) => (
+                    vec![as_written(b.text, Style::default()).into()],
+                    Vec::new(),
+                ),
                 (_, None) => (vec![rendered(&b.text).into()], Vec::new()),
             };
             Shown {
@@ -166,6 +172,14 @@ impl Reader {
         self.blocks.is_empty()
     }
 
+    /// The pictures it names.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = DocPictureId> {
+        self.blocks.iter().filter_map(|b| match b.kind {
+            Kind::Picture(id) => Some(id),
+            _ => None,
+        })
+    }
+
     /// The pointer did `event` in the text at `place`.
     pub(crate) fn select(&mut self, place: Place, event: SelectEvent) {
         let at = |from, to, dragging| {
@@ -200,9 +214,9 @@ impl Reader {
         (!words.is_empty()).then_some(words)
     }
 
-    pub(crate) fn render(&self, t: &Theme, on: &OnHeard) -> Div {
+    pub(crate) fn render(&self, pictures: &DocPictures, t: &Theme, on: &OnHeard) -> Div {
         let blocks = self.blocks.iter().enumerate();
-        let blocks = blocks.map(|(ix, block)| self.render_block(ix, block, t, on));
+        let blocks = blocks.map(|(ix, block)| self.render_block(ix, block, pictures, t, on));
         div()
             .w_full()
             .max_w(px(COLUMN))
@@ -350,7 +364,14 @@ impl Reader {
             .into_any_element()
     }
 
-    fn render_block(&self, ix: usize, block: &Shown, t: &Theme, on: &OnHeard) -> AnyElement {
+    fn render_block(
+        &self,
+        ix: usize,
+        block: &Shown,
+        pictures: &DocPictures,
+        t: &Theme,
+        on: &OnHeard,
+    ) -> AnyElement {
         let c = t.colors;
         let ink = match block.kind {
             Kind::Quote
@@ -366,6 +387,9 @@ impl Reader {
         let Some(own) = block.texts.first() else {
             return div().into_any_element();
         };
+        if let Kind::Picture(id) = block.kind {
+            return pictures.render(ix, id, &own.text, t);
+        }
         let text = self.render_words(Place { block: ix, cell: 0 }, own, ink, t, on);
         let named = |role: Role, name: SharedString| {
             let selector = name.clone();
@@ -440,13 +464,13 @@ impl Reader {
                     .child(code_box(text, code, language, (usize::MAX, ix), t))
                     .into_any_element()
             }
-            // A table is drawn above.
-            Kind::Line | Kind::Table => div()
+            // Tables and pictures are drawn above.
+            Kind::Line | Kind::Table | Kind::Picture(_) => div()
                 .my(Theme::space(4))
                 .h(px(1.0))
                 .bg(c.line)
                 .into_any_element(),
-            Kind::Paragraph => named(Role::Paragraph, words)
+            Kind::Paragraph | Kind::AsWritten => named(Role::Paragraph, words)
                 .py(Theme::space(1))
                 .child(text)
                 .into_any_element(),
@@ -486,7 +510,12 @@ fn as_code(code: String) -> Rendered {
         block: true,
         ..Style::default()
     };
-    let segments = match code.len() {
+    as_written(code, style)
+}
+
+/// `text` without looking for markup in it, all in one style.
+fn as_written(text: String, style: Style) -> Rendered {
+    let segments = match text.len() {
         0 => vec![],
         end => vec![Segment {
             range: 0..end,
@@ -494,7 +523,7 @@ fn as_code(code: String) -> Rendered {
         }],
     };
     Rendered {
-        text: code,
+        text,
         segments,
         blocks: Vec::new(),
     }
@@ -553,6 +582,14 @@ mod tests {
             .filter(|ix| reader.starts_a_list(*ix))
             .collect();
         assert_eq!(starts, [3], "c, after the numbers");
+    }
+
+    #[test]
+    fn a_picture_from_elsewhere_stays_the_text_it_is() {
+        let line = "![a](https://a.example/a.png)";
+        let reader = Reader::new(line);
+        assert_eq!(reader.blocks[0].texts[0].text, line);
+        assert_eq!(reader.pictures().count(), 0, "nothing is asked for");
     }
 
     #[test]

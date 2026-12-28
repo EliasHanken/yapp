@@ -21,15 +21,18 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
-use yapp_domain::{DocEdit, DocEditError, DocId, MAX_DOC_CHARS, MAX_DOC_LINES};
+use yapp_domain::{DocEdit, DocEditError, DocId, DocPictureId, MAX_DOC_CHARS, MAX_DOC_LINES};
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::DocSelection;
 
+use super::adding::{AddsTo, TakesPictures};
 use super::editor::room_left;
+use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
 use super::text_editor::{Edited, NotTaken, TextEditor};
 use crate::icons::Icon;
-use crate::text_input::Cancel;
+use crate::job::Jobs;
+use crate::text_input::{Cancel, PastedFiles};
 use crate::theme::Theme;
 use crate::ui::empty_state::empty_state;
 
@@ -52,12 +55,19 @@ impl EventEmitter<TogetherEvent> for Together {}
 
 pub(crate) struct Together {
     theme: Theme,
+    rt: Jobs,
+    client: ClientHandle,
     live: Rc<LiveDoc>,
     now: LiveDocNow,
     /// Once the text is here.
     editor: Option<Entity<TextEditor>>,
     /// How it reads, while that's shown.
     reader: Option<Reader>,
+    /// Those of what reads, and which it names.
+    pictures: Entity<DocPictures>,
+    named: Vec<DocPictureId>,
+    /// A picture on its way to the server.
+    adding: Option<Task<()>>,
     /// You may write, and look at how it reads.
     previews: bool,
     /// Why the last letter wasn't taken.
@@ -83,7 +93,7 @@ impl Focusable for Together {
 
 impl Together {
     pub(crate) fn open(
-        rt: &crate::job::Jobs,
+        rt: &Jobs,
         client: &ClientHandle,
         doc: DocId,
         theme: Theme,
@@ -93,12 +103,19 @@ impl Together {
             let _in = rt.enter();
             Rc::new(client.open_doc(doc))
         };
+        let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
+        cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         let mut this = Together {
             theme,
+            rt: rt.clone(),
+            client: client.clone(),
             now: live.now(),
             live,
             editor: None,
             reader: None,
+            pictures,
+            named: Vec::new(),
+            adding: None,
             previews: false,
             refused: Rc::default(),
             went_wrong: None,
@@ -168,6 +185,12 @@ impl Together {
         self.went_wrong.as_ref()
     }
 
+    /// Ask for pictures to put where the caret is. What they show is written there next.
+    pub(crate) fn add_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle(cx), cx);
+        self.pick_pictures(cx);
+    }
+
     /// Show how it reads, or the text to write in again.
     pub(crate) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         self.previews = !self.previews;
@@ -203,7 +226,13 @@ impl Together {
             }
         }
         // After what's new was taken: the cursors stand in that text.
+        let was_live = self.now.state == LiveState::Live;
         self.now = self.live.now();
+        if !was_live && self.now.state == LiveState::Live {
+            // Those that couldn't be had without a connection are asked for again.
+            self.named.clear();
+            self.get_pictures(cx);
+        }
         self.mind_sending(cx);
         let has_turned = (self.editor.is_some(), self.reads()) != was;
         if has_turned || is_new {
@@ -221,8 +250,8 @@ impl Together {
         let (live, refused) = (self.live.clone(), self.refused.clone());
         let editor = cx.new(|cx| {
             let hint = "Write here. # Heading, - point, - [ ] to do, **bold**";
-            let mut editor = TextEditor::new(&text, "Text, in Markdown", hint, scroll, theme, cx)
-                .from_the_start();
+            let mut editor =
+                TextEditor::new(&text, "Text, in Markdown", hint, scroll, theme, cx).at_the_start();
             editor.kept_by(Rc::new(move |edit| match live.write(edit) {
                 Ok(()) => true,
                 Err(why) => {
@@ -242,6 +271,9 @@ impl Together {
                 this.went_wrong = this.refused.take().and_then(why_not);
                 cx.emit(TogetherEvent::Changed);
             }),
+            cx.subscribe(&editor, |this, _, files: &PastedFiles, cx| {
+                this.pasted(files.0.clone(), cx)
+            }),
             cx.subscribe(&editor, |_, _, _: &Cancel, cx| {
                 cx.emit(TogetherEvent::Leave)
             }),
@@ -259,6 +291,20 @@ impl Together {
         match &mut self.reader {
             Some(reader) => reader.rewrite(&text),
             None => self.reader = Some(Reader::new(&text).scrolls_with(self.scroll.clone())),
+        }
+        self.get_pictures(cx);
+    }
+
+    /// Have the pictures of what reads brought, if it names others than before.
+    fn get_pictures(&mut self, cx: &mut Context<Self>) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let named: Vec<DocPictureId> = reader.pictures().collect();
+        if named != self.named {
+            self.named = named.clone();
+            let doc = self.live.id();
+            (self.pictures).update(cx, |pictures, cx| pictures.show(doc, named, cx));
         }
     }
 
@@ -289,6 +335,9 @@ impl Together {
             LiveState::Offline => Some(("Not connected.", Some("This may not be the newest."))),
             // Asked anew now and then, which is no news.
             LiveState::Live | LiveState::Opening if !writes => None,
+            LiveState::Live | LiveState::Opening if self.adding.is_some() => {
+                Some(("Adding a picture…", None))
+            }
             LiveState::Live | LiveState::Opening => match self.is_sending {
                 true => Some(("Saving…", None)),
                 false => Some(("Saved", None)),
@@ -345,7 +394,7 @@ impl Together {
                 cx.notify();
             });
         });
-        reader.render(&t, &on)
+        reader.render(self.pictures.read(cx), &t, &on)
     }
 
     fn render_editor(&self, editor: &Entity<TextEditor>, cx: &mut Context<Self>) -> Div {
@@ -380,6 +429,42 @@ impl Together {
                     .child(left)
             }))
             .child(under)
+    }
+}
+
+impl TakesPictures for Together {
+    fn adds_to(&self) -> Result<AddsTo, &'static str> {
+        let text = self.words().filter(|_| self.may_write());
+        let connected = matches!(self.now.state, LiveState::Live | LiveState::Opening);
+        match text {
+            _ if !self.client.server_has_doc_pictures() => {
+                Err("This server can’t keep pictures in docs yet.")
+            }
+            Some(_) if !connected => {
+                Err("A picture needs the connection. Add it when you’re connected again.")
+            }
+            Some(text) => Ok(AddsTo {
+                rt: self.rt.clone(),
+                client: self.client.clone(),
+                doc: self.live.id(),
+                text,
+            }),
+            None => Err("You can only read this page."),
+        }
+    }
+
+    fn words(&self) -> Option<Entity<TextEditor>> {
+        self.editor.clone()
+    }
+
+    fn adding(&mut self) -> &mut Option<Task<()>> {
+        &mut self.adding
+    }
+
+    fn went(&mut self, wrong: Option<String>, cx: &mut Context<Self>) {
+        self.went_wrong = wrong;
+        cx.emit(TogetherEvent::Changed);
+        cx.notify();
     }
 }
 

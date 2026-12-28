@@ -4,11 +4,11 @@
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{DocEdit, DocEditId, DocId};
-use yapp_protocol::docs::DocSummaryDto;
+use yapp_protocol::docs::{DocSummaryDto, picture_address};
 use yapp_protocol::docs_live::{DocEdited, DocEditedDto, DocPeople, OpenDocResponse};
 use yapp_protocol::gateway::ServerFrame;
 
-use super::{Fx, RULES, gamers};
+use super::{Fx, PICTURE, RULES, copied_picture, gamers};
 
 /// The server had `about` with `text` in it when it was opened.
 fn answer(about: &DocSummaryDto, may_change: bool, number: u64, text: &str) -> OpenDocResponse {
@@ -238,4 +238,112 @@ fn what_a_reader_reads_stays_in_place_while_others_write_over_it(cx: &mut TestAp
     f.elsewhere(3, DocEdit::replacing(0, 5, ""));
     settle(&mut f);
     assert_eq!(top(&mut f), was);
+}
+
+impl Fx<'_> {
+    /// Wait until the editor has `text`.
+    fn comes_to(&mut self, text: &str) {
+        let came = crate::form::testing::run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            let tree = crate::a11y_tree::tree(cx);
+            let mut fields = tree.nodes.iter();
+            let field = fields.find(|n| n.role == "MultilineTextInput");
+            field.and_then(|f| f.value.as_deref()) == Some(text)
+        });
+        assert!(came, "not {text:?} but {:?}", self.written());
+    }
+}
+
+#[gpui::test]
+fn a_picture_added_in_a_live_page_is_there_for_who_reads(cx: &mut TestAppContext) {
+    use yapp_picture_notes::{Kind, samples::plain};
+    let mut f = at_rules_live(cx, true);
+    let dir = tempfile::tempdir().unwrap();
+    let chosen = dir.path().join("cave_map.png");
+    std::fs::write(&chosen, plain(Kind::Png)).unwrap();
+    f.click("docs-add-picture");
+    f.o.cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    let to = picture_address(PICTURE);
+    f.comes_to(&format!("![cave map]({to})\n{RULES}"));
+    f.types(", level 2");
+    assert_eq!(f.page(), format!("![cave map, level 2]({to})\n{RULES}"));
+    f.click("docs-preview");
+    // This server keeps none, so its place says so.
+    f.sees("Image", "Not in this page any more: cave map, level 2");
+}
+
+#[gpui::test]
+fn a_picture_someone_else_adds_comes_while_you_read(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    assert!(!f.has("Button", "Add a picture"), "you only read");
+    let line = format!("![The way in]({})\n", picture_address(PICTURE));
+    f.elsewhere(1, DocEdit::replacing(0, 0, line));
+    f.sees("Image", "Not in this page any more: The way in");
+}
+
+#[gpui::test]
+fn a_picture_is_pasted_straight_into_a_live_page(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.comes_to(&format!("![]({})\n{RULES}", picture_address(PICTURE)));
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES, "one step to undo");
+}
+
+#[gpui::test]
+fn what_others_type_while_a_picture_is_sent_stays_and_so_does_its_place(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.keys("end");
+    f.kept.lock().unwrap().pictures_held = true;
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.sees("Label", "Adding a picture…");
+    f.types(" to all");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "👋🏽 Hello\n"));
+    f.elsewhere(2, DocEdit::replacing(RULES.chars().count() + 9, 0, "!"));
+    assert!(f.has("Label", "Adding a picture…"));
+    f.kept.lock().unwrap().pictures_held = false;
+    let line = format!("# Be kind\n![]({})\n to all\n", picture_address(PICTURE));
+    let theirs = format!("👋🏽 Hello\n{RULES}!");
+    f.comes_to(&theirs.replace("# Be kind\n", &line));
+    f.types(".");
+    assert!(
+        f.page().contains("\n to all.\n"),
+        "the caret stayed: {}",
+        f.page()
+    );
+}
+
+#[gpui::test]
+fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.client().pretend_docs_disconnected();
+    f.o.cx.run_until_parked();
+    let says = "Not connected. What you write is kept here.";
+    assert!(f.has("Status", says), "{:#?}", f.named());
+    f.types("On ");
+    assert_eq!(f.page(), format!("On {RULES}"));
+    f.click("docs-add-picture");
+    assert!(!f.o.cx.did_prompt_for_paths());
+    let says = "A picture needs the connection. Add it when you’re connected again.";
+    let named = f.named();
+    assert!(named.iter().any(|n| n.contains(says)), "{named:#?}");
+}
+
+#[gpui::test]
+fn in_the_narrowest_window_a_live_pages_buttons_are_inside_it(cx: &mut TestAppContext) {
+    let f = at_rules_live(cx, true);
+    let wide = gpui::px(crate::NARROWEST_WINDOW);
+    f.o.cx.simulate_resize(gpui::size(wide, gpui::px(400.0)));
+    for button in [
+        "docs-copy",
+        "docs-add-picture",
+        "docs-preview",
+        "docs-history",
+        "docs-rename",
+        "docs-delete",
+    ] {
+        let at = f.o.cx.debug_bounds(button).expect(button);
+        assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
+    }
 }

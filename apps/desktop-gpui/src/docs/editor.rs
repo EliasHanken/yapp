@@ -1,5 +1,5 @@
 //! Writing a doc: its title, its text as plain Markdown, and Preview, which shows how it
-//! reads. ⌘S or ⌘Enter saves.
+//! reads. ⌘S or ⌘Enter saves. Pictures are put in by [`super::adding`].
 //!
 //! A save names the version it was written on. If someone saved another meanwhile, nothing
 //! is lost: what you wrote stays, theirs can be looked at, and saving again puts yours on
@@ -14,19 +14,24 @@ use gpui::{
     actions, div, px,
 };
 use yapp_client_core::{ClientHandle, DocSaved};
-use yapp_domain::{DocText, DocTitle, MAX_DOC_CHARS};
+use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS};
 use yapp_protocol::docs::DocDto;
 
+use super::adding::{AddsTo, TakesPictures};
+use super::page::WORDS_FROM;
+use super::pictures::DocPictures;
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
 use super::text_editor::TextEditor;
 use super::{Spot, who_changed};
 use crate::errors;
 use crate::form;
+use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::shell::input_colors;
-use crate::text_input::{Cancel, Changed, Submit, TextInput};
+use crate::text_input::{Cancel, Changed, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::icon_button::IconButton;
 use crate::ui::in_view::{follow, in_view};
 use crate::ui::problem::{alert, not_yet, problem};
 use crate::ui::scroll_keys::{self, scrolls};
@@ -76,6 +81,10 @@ pub(crate) struct DocEditor {
     preview: FocusHandle,
     scroll: ScrollHandle,
     save: Option<Task<()>>,
+    /// A picture on its way to the server.
+    adding: Option<Task<()>>,
+    /// Those of what reads instead of the text.
+    pictures: Entity<DocPictures>,
 }
 
 impl Focusable for DocEditor {
@@ -100,6 +109,36 @@ pub(super) fn room_left(long: usize, t: &Theme) -> Option<AnyElement> {
         )
         .into_any_element(),
     })
+}
+
+impl TakesPictures for DocEditor {
+    fn adds_to(&self) -> Result<AddsTo, &'static str> {
+        match &self.subject {
+            _ if !self.client.server_has_doc_pictures() => {
+                Err("This server can’t keep pictures in docs yet.")
+            }
+            Subject::New(..) => Err("Save it once first. Then it can have pictures."),
+            Subject::Change(doc) => Ok(AddsTo {
+                rt: self.rt.clone(),
+                client: self.client.clone(),
+                doc: doc.summary.id,
+                text: self.text.clone(),
+            }),
+        }
+    }
+
+    fn words(&self) -> Option<Entity<TextEditor>> {
+        Some(self.text.clone())
+    }
+
+    fn adding(&mut self) -> &mut Option<Task<()>> {
+        &mut self.adding
+    }
+
+    fn went(&mut self, wrong: Option<String>, cx: &mut Context<Self>) {
+        self.went_wrong = wrong;
+        cx.notify();
+    }
 }
 
 impl DocEditor {
@@ -145,6 +184,12 @@ impl DocEditor {
         .detach();
         cx.subscribe(&text, |this: &mut Self, _, _: &Submit, cx| this.save(cx))
             .detach();
+        cx.subscribe(&text, |this: &mut Self, _, files: &PastedFiles, cx| {
+            this.pasted(files.0.clone(), cx)
+        })
+        .detach();
+        let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
+        cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         DocEditor {
             theme,
             rt,
@@ -159,6 +204,8 @@ impl DocEditor {
             preview: cx.focus_handle().tab_stop(true),
             scroll,
             save: None,
+            adding: None,
+            pictures,
         }
     }
 
@@ -189,7 +236,8 @@ impl DocEditor {
     }
 
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        // With a picture on its way, it would be left out.
+        if self.busy || self.adding.is_some() {
             return;
         }
         let title = DocTitle::parse(self.title.read(cx).text()).map_err(|e| e.to_string());
@@ -232,7 +280,9 @@ impl DocEditor {
                     Remote::Loaded((theirs, false)) => {
                         // Shown already, it's an older one by now.
                         if let Some(Reading::Theirs(reader)) = &mut this.reading {
-                            *reader = Reader::new(&theirs.text);
+                            *reader = this.pictures.update(cx, |pictures, cx| {
+                                read_with(pictures, theirs.summary.id, &theirs.text, cx)
+                            });
                         }
                         this.theirs = Some(Box::new(theirs));
                     }
@@ -245,9 +295,22 @@ impl DocEditor {
         cx.notify();
     }
 
+    /// `text`, to read, with its pictures.
+    fn reader_of(&self, text: &str, cx: &mut Context<Self>) -> Reader {
+        match &self.subject {
+            Subject::New(..) => Reader::new(text),
+            Subject::Change(doc) => (self.pictures).update(cx, |pictures, cx| {
+                read_with(pictures, doc.summary.id, text, cx)
+            }),
+        }
+    }
+
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reading = match self.reading {
-            None => Some(Reading::Mine(Reader::new(&self.text.read(cx).text()))),
+            None => {
+                let text = self.text.read(cx).text();
+                Some(Reading::Mine(self.reader_of(&text, cx)))
+            }
             Some(_) => None,
         };
         self.read(reading, window, cx);
@@ -266,24 +329,33 @@ impl DocEditor {
     }
 
     fn toggle_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reading = match (&self.reading, &self.theirs) {
+        let theirs = match (&self.reading, &self.theirs) {
             (Some(Reading::Theirs(_)), _) | (_, None) => None,
-            (_, Some(theirs)) => Some(Reading::Theirs(Reader::new(&theirs.text))),
+            (_, Some(theirs)) => Some(theirs.text.clone()),
         };
+        let reading = theirs.map(|text| Reading::Theirs(self.reader_of(&text, cx)));
         self.read(reading, window, cx);
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let name: SharedString = match &self.subject {
             Subject::New(spot) => format!("New page in {}", spot.name).into(),
             Subject::Change(doc) => format!("Edit {}", doc.summary.title).into(),
         };
-        let preview = match self.reading {
-            None => "Preview",
-            Some(_) => "Write",
+        let (preview, eye) = match self.reading {
+            None => ("Preview", Icon::Show),
+            Some(_) => ("Write", Icon::Edit),
         };
+        let narrow = window.viewport_size().width < px(WORDS_FROM);
+        let quiet = |id: &'static str, glyph, words: &'static str| match narrow {
+            true => IconButton::new(id, glyph, words).build(&t),
+            false => button::ghost_button(id, words, &t),
+        };
+        let adding = self.adding.is_some();
+        let may_add = self.reading.is_none() && self.client.server_has_doc_pictures();
         let save = match (self.busy, &self.theirs) {
+            _ if adding => "Adding…",
             (true, _) => "Saving…",
             (false, Some(_)) => "Save mine on top",
             (false, None) => "Save",
@@ -308,8 +380,18 @@ impl DocEditor {
                     .font_weight(FontWeight::MEDIUM)
                     .child(name),
             )
+            // Here and not over the text, so Tab still goes from the title to it.
+            .children(may_add.then(|| {
+                quiet("doc-add-picture", Icon::Attach, "Add a picture")
+                    .debug_selector(|| "doc-add-picture".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // What it shows is written there next.
+                        window.focus(&this.text.focus_handle(cx), cx);
+                        this.pick_pictures(cx);
+                    }))
+            }))
             .child(
-                button::ghost_button("doc-preview", preview, &t)
+                quiet("doc-preview", eye, preview)
                     .debug_selector(|| "doc-preview".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
             )
@@ -319,7 +401,7 @@ impl DocEditor {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Leave))),
             )
             .child(
-                button::primary_button("doc-save", save, !self.busy, &t)
+                button::primary_button("doc-save", save, !(self.busy || adding), &t)
                     .debug_selector(|| "doc-save".to_owned())
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
@@ -382,7 +464,7 @@ impl DocEditor {
                 cx.notify();
             });
         });
-        self.read_with_keys(reader.render(&t, &on))
+        self.read_with_keys(reader.render(self.pictures.read(cx), &t, &on))
     }
 
     fn read_with_keys(&self, words: Div) -> AnyElement {
@@ -448,11 +530,11 @@ impl DocEditor {
                             .gap(Theme::space(3))
                             .text_size(px(t.size.caption))
                             .text_color(c.muted)
-                            .child(
+                            .child(div().min_w_0().child(
                                 "Markdown: # Heading, - point, - [ ] to do, > quote, **bold**, \
                                  [link](https://…). A table: | Boss | Tries |, and \
                                  |---|---| on the line below.",
-                            )
+                            ))
                             .children(count),
                     ),
             )
@@ -463,7 +545,7 @@ impl DocEditor {
 impl Render for DocEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let header = self.render_header(cx);
+        let header = self.render_header(window, cx);
         let clash = self.render_clash(cx);
         let wrong = self.went_wrong.clone().map(|why| problem(why, &t));
         let body = match &self.reading {
@@ -502,4 +584,16 @@ impl Render for DocEditor {
                     ),
             )
     }
+}
+
+/// `text` of `doc`, to read, with its pictures on their way.
+pub(super) fn read_with(
+    pictures: &mut DocPictures,
+    doc: DocId,
+    text: &str,
+    cx: &mut Context<DocPictures>,
+) -> Reader {
+    let reader = Reader::new(text);
+    pictures.show(doc, reader.pictures(), cx);
+    reader
 }

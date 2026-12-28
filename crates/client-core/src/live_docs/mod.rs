@@ -941,6 +941,12 @@ impl ClientHandle {
         });
     }
 
+    /// Pretend that the connection went, for the pages that are open.
+    #[cfg(feature = "testing")]
+    pub fn pretend_docs_disconnected(&self) {
+        LiveDocs::disconnected(&self.shared);
+    }
+
     /// How many docs have something on this device's disk that the server doesn't have.
     #[cfg(feature = "testing")]
     pub fn keeps_unsent_docs(&self) -> usize {

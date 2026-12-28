@@ -42,7 +42,7 @@ const ONLY_SOME: &str = "Only some see it";
 
 /// A window this wide shows a doc's name in the header and its buttons in words. In a
 /// narrower one the buttons are icons, and the name is only over the text, right below.
-const WORDS_FROM: f32 = 760.0;
+pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
 
 impl DocsPage {
     fn header(&self) -> Div {
@@ -84,6 +84,7 @@ impl DocsPage {
             Some(live) => live.read(cx).about().is_some(),
             None => inside.text.loaded().is_some(),
         };
+        let adds_pictures = may_write && read && self.client.server_has_doc_pictures();
         let title = inside.about.title.clone();
         let narrow = window.viewport_size().width < px(WORDS_FROM);
         let (to, name): (&'static str, String) = match &inside.part {
@@ -120,6 +121,17 @@ impl DocsPage {
             Part::Newest => header
                 .children(live.and_then(|live| self.render_status(live, narrow, cx)))
                 .when(read, |d| d.child(copy()))
+                .children(
+                    live.filter(|live| adds_pictures && !live.read(cx).reads())
+                        .map(|live| {
+                            let live = live.clone();
+                            button("docs-add-picture", Icon::Attach, "Add a picture")
+                                .debug_selector(|| "docs-add-picture".to_owned())
+                                .on_click(move |_, window, cx| {
+                                    live.update(cx, |l, cx| l.add_picture(window, cx))
+                                })
+                        }),
+                )
                 .children(live.filter(|_| may_write && read).map(|live| {
                     let (glyph, words) = match live.read(cx).reads() {
                         true => (Icon::Edit, "Write"),
@@ -375,7 +387,10 @@ impl DocsPage {
                 .text_color(c.muted)
                 .child("This page is empty.")
                 .into_any_element(),
-            false => text.reader.render(&t, &on).into_any_element(),
+            false => text
+                .reader
+                .render(self.pictures.read(cx), &t, &on)
+                .into_any_element(),
         };
         let region = div()
             .id("doc-reading")

@@ -562,22 +562,39 @@ fn the_text_is_always_what_the_edits_make_of_it(cx: &mut TestAppContext) {
 fn a_picture_goes_in_with_the_caret_in_its_brackets(cx: &mut TestAppContext) {
     let mut page = open(cx, "år one\ntwo");
     page.put_caret(0, 3);
-    page.press("shift-end");
-    let (at, before) = page
-        .editor
-        .read_with(page.cx, |e, _| (e.selection(), e.text()));
-    assert_eq!(&before[at.clone()], " one");
+    let before = page.text();
+    let put = ["\n![the way in", "](yapp:1)"];
     page.editor.update(page.cx, |e, cx| {
-        e.replace(at, "\n![the way", cx);
-        e.insert_pair(" in", "](yapp:1)", cx);
+        let at = e.selection().end;
+        e.put_in(at, put, true, cx)
     });
     page.settle();
-    assert_eq!(page.text(), "år\n![the way in](yapp:1)\ntwo");
+    assert_eq!(page.text(), "år \n![the way in](yapp:1)one\ntwo");
     assert_eq!(page.caret(), (1, "![the way in".len()));
     page.editor.update(page.cx, |e, cx| e.insert("!", cx));
-    assert_eq!(page.text(), "år\n![the way in!](yapp:1)\ntwo");
-    page.press("secondary-z secondary-z secondary-z");
+    assert_eq!(page.text(), "år \n![the way in!](yapp:1)one\ntwo");
+    page.press("secondary-z secondary-z");
     assert_eq!(page.text(), before);
+}
+
+#[gpui::test]
+fn what_comes_later_goes_to_the_place_held_for_it_and_replaces_nothing(cx: &mut TestAppContext) {
+    let mut page = open(cx, "one two");
+    page.put_caret(0, 3);
+    page.editor.update(page.cx, |e, _| e.hold_place());
+    // You go on typing there, someone writes before it, and then you select a word.
+    page.types(" and");
+    assert!(page.theirs(&DocEdit::replacing(0, 0, "👋🏽 ")));
+    page.press("end shift-left shift-left shift-left");
+    page.editor.update(page.cx, |e, cx| {
+        let at = e.held_place().unwrap();
+        e.put_in(at, ["<", ">"], false, cx);
+        let words = e.text();
+        assert_eq!(words, "👋🏽 one<> and two");
+        assert_eq!(&words[e.selection()], "two", "still selected");
+    });
+    page.types("x");
+    assert_eq!(page.text(), "👋🏽 one<> and x");
 }
 
 /// Text as the system sends it: a character at a time, however many make an emoji.

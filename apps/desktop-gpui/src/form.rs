@@ -374,8 +374,9 @@ pub(crate) mod testing {
     impl Asked {
         /// The request in `got`, once it's all there.
         fn whole(got: &[u8]) -> Option<Asked> {
-            let text = std::str::from_utf8(got).ok()?;
-            let (head, body) = text.split_once("\r\n\r\n")?;
+            // The body may be a file's bytes.
+            let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+            let (head, body) = (std::str::from_utf8(&got[..end]).ok()?, &got[end + 4..]);
             let length = (head.lines())
                 .filter_map(|l| l.split_once(':'))
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
@@ -385,7 +386,7 @@ pub(crate) mod testing {
             (body.len() >= length).then(|| Asked {
                 method,
                 path,
-                body: body.to_owned(),
+                body: String::from_utf8_lossy(body).into_owned(),
             })
         }
     }

@@ -1,11 +1,14 @@
 //! A doc's Markdown, read into the blocks the page draws: headings, points, numbered and
-//! ticked items, quotes, code, tables, lines and paragraphs. What's in a line (bold, italic, code,
-//! links) is read as in a message (`client_core::format`).
+//! ticked items, quotes, code, tables, pictures, lines and paragraphs. What's in a line (bold,
+//! italic, code, links) is read as in a message (`client_core::format`).
 //!
-//! Anything else is shown as it's written: pictures, and HTML, which never runs.
+//! Anything else is shown as it's written: HTML, which never runs, and pictures that aren't the
+//! doc's own, which would tell their server who reads the page.
 //! Unlike most Markdown, a line break is one, as it is in a message.
 
 use yapp_client_core::format::code_blocks;
+use yapp_domain::DocPictureId;
+use yapp_protocol::docs::picture_at;
 
 use super::table::{self, Table};
 
@@ -35,9 +38,13 @@ pub(crate) enum Kind {
     Code,
     /// Its cells are in [`Block::table`], and it has no text.
     Table,
+    /// `![what it shows](yapp:<id>)` on a line of its own; the text is what it shows.
+    Picture(DocPictureId),
     /// `---`: a line across, without a text.
     Line,
     Paragraph,
+    /// A picture from elsewhere, which isn't loaded: its line as it's written.
+    AsWritten,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +113,12 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
         } else if let Some((level, text)) = heading(words) {
             out.push(Block::new(Kind::Heading(level), text));
             (open, indents) = (false, Vec::new());
+        } else if let Some((id, shows)) = picture(words) {
+            out.push(Block::new(Kind::Picture(id), shows));
+            (open, indents) = (false, Vec::new());
+        } else if looks_like_a_picture(words) {
+            out.push(Block::new(Kind::AsWritten, words));
+            (open, indents) = (false, Vec::new());
         } else if let Some((mark, text)) = item(words) {
             while indents.last().is_some_and(|i| *i > indent) {
                 indents.pop();
@@ -152,7 +165,13 @@ fn takes(kind: Kind, indent: usize) -> bool {
     match kind {
         Kind::Paragraph => true,
         Kind::Item { .. } => indent > 0,
-        Kind::Heading(_) | Kind::Quote | Kind::Code | Kind::Table | Kind::Line => false,
+        Kind::Heading(_)
+        | Kind::Quote
+        | Kind::Code
+        | Kind::Table
+        | Kind::Picture(_)
+        | Kind::AsWritten
+        | Kind::Line => false,
     }
 }
 
@@ -161,6 +180,26 @@ pub(super) fn is_line_across(words: &str) -> bool {
     ['-', '*', '_'].iter().any(|mark| {
         words.chars().all(|c| c == *mark || c == ' ') && words.matches(*mark).count() >= 3
     })
+}
+
+/// One of the doc's own pictures, and what it shows.
+fn picture(words: &str) -> Option<(DocPictureId, &str)> {
+    let (shows, address) = words
+        .strip_prefix("![")?
+        .strip_suffix(')')?
+        .rsplit_once("](")?;
+    Some((picture_at(address)?, shows.trim()))
+}
+
+/// Whether `line` is one of the doc's own pictures, and nothing else.
+pub(crate) fn is_picture(line: &str) -> bool {
+    picture(line.trim()).is_some()
+}
+
+/// `![what it shows](address)`, whatever the address is.
+fn looks_like_a_picture(words: &str) -> bool {
+    let inside = words.strip_prefix("![").and_then(|w| w.strip_suffix(')'));
+    inside.is_some_and(|w| w.contains("]("))
 }
 
 /// A heading's level and words. `#general` is a channel, not one.
@@ -300,8 +339,33 @@ mod tests {
     }
 
     #[test]
-    fn html_and_pictures_are_words() {
+    fn a_docs_own_picture_is_one_on_a_line_of_its_own() {
+        let id = DocPictureId::new();
+        let line = format!("![The way in](yapp:{id})");
+        assert_eq!(
+            read(&format!("Here:\n{line}\nand\nas in {line}")),
+            [
+                words("Here:"),
+                (Kind::Picture(id), "The way in".to_owned()),
+                words(&format!("and\nas in {line}")),
+            ]
+        );
+        assert_eq!(
+            read(&format!("![](yapp:{id})")),
+            [(Kind::Picture(id), String::new())]
+        );
+    }
+
+    #[test]
+    fn html_and_pictures_from_elsewhere_are_words() {
         let odd = "<script>alert(1)</script>\n![a](https://a.example/a.png)";
-        assert_eq!(read(odd), [words(odd)]);
+        let picture = "![a](https://a.example/a.png)".to_owned();
+        assert_eq!(
+            read(odd),
+            [
+                words("<script>alert(1)</script>"),
+                (Kind::AsWritten, picture)
+            ]
+        );
     }
 }

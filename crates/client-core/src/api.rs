@@ -13,14 +13,15 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
-    SoundId, StickerId, StickerName, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, DocId,
+    InviteId, MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq,
+    SessionId, SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
 use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
@@ -2196,6 +2197,26 @@ impl Api {
             )?
             .timeout(TRANSFER_TIMEOUT)
             .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn add_doc_picture(
+        &self,
+        doc: DocId,
+        bytes: Vec<u8>,
+    ) -> Result<DocPictureDto, ApiError> {
+        let resp = self
+            .http
+            .change(
+                Method::POST,
+                join(&self.base, &format!("/v1/docs/{doc}/pictures")),
+            )?
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .body(bytes)
             .send()
             .await
             .map_err(transport)?;

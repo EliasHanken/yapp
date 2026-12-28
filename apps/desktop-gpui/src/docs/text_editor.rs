@@ -121,6 +121,8 @@ pub(crate) struct TextEditor {
     /// there, so it goes in with it.
     joiner: Option<String>,
     others: Vec<Other>,
+    /// Where something is to go that isn't here yet, in characters from the start.
+    place: Option<usize>,
     /// The page it's in.
     scroll: ScrollHandle,
     /// The caret is to be brought into view.
@@ -179,6 +181,7 @@ impl TextEditor {
             keeper: None,
             joiner: None,
             others: Vec::new(),
+            place: None,
             scroll,
             reveal: false,
             held: None,
@@ -207,7 +210,7 @@ impl TextEditor {
     }
 
     /// The caret at the start, where the page opens.
-    pub(crate) fn from_the_start(mut self) -> Self {
+    pub(crate) fn at_the_start(mut self) -> Self {
         self.selection = Selection::default();
         self
     }
@@ -271,7 +274,6 @@ impl TextEditor {
     }
 
     /// What's selected, as byte offsets into [`Self::text`]; empty at the caret.
-    #[allow(dead_code)] // For a picture that's added (slice 9), as the three after it.
     pub(crate) fn selection(&self) -> Range<usize> {
         let count = |place| self.text.count(Count::Bytes, place);
         let range = self.selection.range();
@@ -279,14 +281,12 @@ impl TextEditor {
     }
 
     /// Put `text` in place of what's selected, as [`Self::replace`] does.
-    #[allow(dead_code)]
     pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.replace(self.selection(), text, cx);
     }
 
     /// Put `text` in place of `range` (byte offsets), the caret after it, as one step to
     /// undo. Not while an input method composes, as in every field.
-    #[allow(dead_code)]
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         if self.marked.is_none() {
             let place = |at| self.text.place(Count::Bytes, at);
@@ -295,17 +295,56 @@ impl TextEditor {
         }
     }
 
-    /// Put `open` before and `close` after what's selected, the caret then between them,
-    /// after what was selected. Not while an input method composes.
-    #[allow(dead_code)]
-    pub(crate) fn insert_pair(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
-        if self.marked.is_none() {
-            let range = self.selection.range();
-            let inner = self.text.slice(range.clone());
-            let caret = self.selection().start + open.len() + inner.len();
-            let text = format!("{open}{inner}{close}");
-            self.write(range, &text, Some(caret..caret), How::AtOnce, cx);
+    /// An input method is composing: nothing else goes in meanwhile.
+    pub(crate) fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// Remember where the caret is, for something that takes a while to come. The place moves
+    /// along with every edit until [`Self::let_go_of_place`].
+    pub(crate) fn hold_place(&mut self) {
+        let caret = self.selection.range().end;
+        self.place = Some(self.text.count(Count::Chars, caret));
+    }
+
+    /// The place that's held, as a byte offset into [`Self::text`].
+    pub(crate) fn held_place(&self) -> Option<usize> {
+        let place = self.text.place(Count::Chars, self.place?);
+        Some(self.text.count(Count::Bytes, place))
+    }
+
+    pub(crate) fn let_go_of_place(&mut self) {
+        self.place = None;
+    }
+
+    /// Put `open` and `close` in at `at` (a byte offset), as one step to undo. Nothing goes for
+    /// it. With `caret_too` the caret is between them then; or else it, or what's selected,
+    /// stays on its words. Not while an input method composes.
+    pub(crate) fn put_in(
+        &mut self,
+        at: usize,
+        [open, close]: [&str; 2],
+        caret_too: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_composing() {
+            return;
         }
+        let count = |place| self.text.count(Count::Bytes, place);
+        let between = at + open.len();
+        let after = match caret_too {
+            true => between..between,
+            false => {
+                let moved = |to: usize| match to < at {
+                    true => to,
+                    false => to + open.len() + close.len(),
+                };
+                moved(count(self.selection.anchor))..moved(count(self.selection.caret))
+            }
+        };
+        let place = self.text.place(Count::Bytes, at);
+        let text = format!("{open}{close}");
+        self.write(place..place, &text, Some(after), How::AtOnce, cx);
     }
 
     fn selected(&self) -> Selected {
@@ -353,6 +392,8 @@ impl TextEditor {
             other.anchor = edit.place(other.anchor, Stays::Before);
             other.cursor = edit.place(other.cursor, Stays::Before);
         }
+        // What's typed there goes on after it.
+        self.place = self.place.map(|at| edit.place(at, Stays::Before));
         if let Some(held) = &mut self.held {
             held.at = edit.place(held.at, Stays::After);
         }
@@ -547,11 +588,14 @@ impl TextEditor {
             return;
         };
         let files = pasted_files(&item);
-        if let Some(text) = item.text() {
-            let text = normalize_pasted(&text, true);
-            self.type_over(self.replaced(), &text, How::AtOnce, window, cx);
-        } else if !files.is_empty() {
-            cx.emit(PastedFiles(files));
+        // A program that copies words with a picture of them means the words.
+        match item.text() {
+            Some(text) if files.is_empty() || !text.trim().is_empty() => {
+                let text = normalize_pasted(&text, true);
+                self.type_over(self.replaced(), &text, How::AtOnce, window, cx);
+            }
+            _ if !files.is_empty() => cx.emit(PastedFiles(files)),
+            _ => {}
         }
     }
 

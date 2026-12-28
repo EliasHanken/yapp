@@ -24,6 +24,7 @@ mod direct;
 mod direct_calls;
 mod directory;
 mod dm_requests;
+mod doc_pictures;
 mod docs;
 mod e2e;
 mod editing;
