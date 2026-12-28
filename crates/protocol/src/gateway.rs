@@ -311,6 +311,15 @@ pub enum ServerFrame {
     /// person what's new or gone in it. Sent only to your own devices that speak it.
     #[serde(rename = "passkeys.changed")]
     PasskeysChanged,
+    /// Whoever runs the server made a recovery code for your account, at `at` (#847): ask
+    /// the person once whether they wanted it, as somebody else may have asked. Changing
+    /// the password ends it. Sent when it's made, and for a week as you connect, used or
+    /// not; to your own devices that speak `account.v1`.
+    #[serde(rename = "recovery.code_made")]
+    RecoveryCodeMade {
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
+    },
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -632,6 +641,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "friend.waved",
     "inbox.changed",
     "passkeys.changed",
+    "recovery.code_made",
     "account.export",
     "emoji.changed",
     "stickers.changed",

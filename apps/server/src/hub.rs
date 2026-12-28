@@ -198,7 +198,8 @@ pub enum Audience {
     Moderation,
     /// Only connections that negotiated `reminders.v1`: `reminders.changed`.
     Reminders,
-    /// Only connections that negotiated `account.v1`: `account.export`.
+    /// Only connections that negotiated `account.v1`: `account.export` and
+    /// `recovery.code_made`.
     Account,
     /// Only connections that negotiated `dm_requests.v1`: `dm_requests.changed`.
     DmRequests,

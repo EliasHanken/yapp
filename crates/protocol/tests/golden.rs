@@ -4317,6 +4317,12 @@ fn golden_passkeys() {
     );
     check("frame_passkeys_changed", &ServerFrame::PasskeysChanged);
     check(
+        "frame_recovery_code_made",
+        &ServerFrame::RecoveryCodeMade {
+            at: datetime!(2026-12-28 10:00:00 UTC),
+        },
+    );
+    check(
         "change_password_request_keeping_passkeys",
         &ChangePasswordRequest {
             current_password: "old password".into(),

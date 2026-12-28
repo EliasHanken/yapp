@@ -610,7 +610,7 @@ impl Shell {
                     this.sight_changed(false, cx);
                     this.game_out_of_sight(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
-                    this.ask_about_added_passkey(window, cx);
+                    this.ask_was_this_you(window, cx);
                 } else {
                     crate::keys::window_left(cx);
                     this.first_click.forget();
@@ -1079,7 +1079,7 @@ impl Shell {
                 let handled = this.update_in(cx, |s, window, cx| {
                     s.on_event(ev, cx);
                     s.offer_crash_reports_if_due(window, cx);
-                    s.ask_about_added_passkey(window, cx);
+                    s.ask_was_this_you(window, cx);
                 });
                 if handled.is_err() {
                     break;
@@ -1238,6 +1238,8 @@ impl Shell {
             // Settings › Account follows the list itself, while it's open; a new one is
             // asked about after any event (`passkey_added.rs`).
             Some(ClientEvent::PasskeysChanged) => {}
+            // Asked about after any event too (`recovery_code_made.rs`).
+            Some(ClientEvent::RecoveryCodeMade) => {}
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {

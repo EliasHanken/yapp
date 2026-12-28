@@ -565,7 +565,7 @@ fn trying_out_a_role_shows_the_sections_it_would(cx: &mut TestAppContext) {
             works: true,
         };
         s.client.pretend_passkeys(true, Some(vec![added]));
-        s.ask_about_added_passkey(window, cx);
+        s.ask_was_this_you(window, cx);
         (s.confirming.is_some(), s.no_terminal_while_trying_out())
     });
     assert_eq!((asks, no_terminal), (false, true));

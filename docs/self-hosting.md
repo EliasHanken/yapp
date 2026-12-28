@@ -524,6 +524,27 @@ account, turn it off for them; the server log records it by account id:
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
 ```
 
+Someone who forgot their password uses one of their recovery codes. If they have none left,
+you can make them one:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin recovery-code <username>'
+```
+
+**Check first who's asking.** Whoever has this code has the account, and a message from a new
+address or an unknown number is no proof. Call them on a number you already had, or meet them.
+If they're still signed in somewhere, the command says so: ask them there. Give them the code in
+a call or in person, not where others can read it.
+
+They enter it in the app under **Forgot password?** and choose a new password. It works once, for
+24 hours; if you make another, the earlier one stops working. Using it does what every recovery
+code does: they're signed out everywhere, two-step sign-in is turned off and their passkeys are
+removed. The recovery codes they had end too, and the app asks them to save new ones. The code is
+shown only there, so don't run the command where its output is kept. The server needs no restart
+(after an update, restart it first, so that it knows about these codes), and its log records for
+which account you made one, by account id. The app tells the person that you did, on every device
+where they're signed in, once it's in front.
+
 Someone who lost a device can remove its passkey themselves, and using a recovery code
 removes them all. If they can do neither, `yapp-server admin passkeys-off <username>`, run
 the same way, removes every passkey of theirs. Either way, devices that are signed in stay

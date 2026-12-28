@@ -472,6 +472,9 @@ pub enum ClientEvent {
     /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
     /// tell of a new one.
     PasskeysChanged,
+    /// Whoever runs the server made a recovery code for this account:
+    /// [`ClientHandle::take_recovery_code_made`] says when, once.
+    RecoveryCodeMade,
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
@@ -734,7 +737,9 @@ impl ClientHandle {
     }
 
     /// Set a new password with a recovery code, when the old one is forgotten, and sign
-    /// in. Every other session of the account ends, and two-step sign-in is turned off
+    /// in, also with a code whoever runs the server made, after which none are left and
+    /// [`ClientHandle::recovery_codes_asked`] is `false`, so the app asks for new ones.
+    /// Every other session of the account ends, and two-step sign-in is turned off
     /// ([`ClientHandle::take_two_factor_turned_off`] says so once). A wrong, used or
     /// unknown code and an unknown username are all [`ClientError::InvalidRecovery`].
     pub async fn recover(
@@ -764,7 +769,10 @@ impl ClientHandle {
                 } => ClientError::InvalidPassword(message),
                 other => other.into(),
             })?;
-        Self::signed_in(config, http, resp, false)
+        let client = Self::signed_in(config, http, resp, false)?;
+        // "Later", said before the password was forgotten, isn't said now.
+        client.forget_codes_asked().await;
+        Ok(client)
     }
 
     /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
@@ -1071,6 +1079,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
             thread_catch_up: Default::default(),
@@ -2337,10 +2346,14 @@ impl ClientHandle {
         // The server has them; the hint here is only that.
         self.hint_codes_needed(false);
         // Running out one day asks again.
+        self.forget_codes_asked().await;
+        Ok(())
+    }
+
+    async fn forget_codes_asked(&self) {
         if let Err(e) = self.shared.cache.set_pref(CODES_ASKED, "").await {
             tracing::warn!(error = %e, "couldn't clear that recovery codes were asked for");
         }
-        Ok(())
     }
 
     /// Whether this device already asked this account to make recovery codes: it asks

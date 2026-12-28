@@ -77,7 +77,7 @@ impl Shell {
         if let Some(aside) = tried.aside {
             self.bring_modal_back(aside, window, cx);
         }
-        self.ask_about_added_passkey(window, cx);
+        self.ask_was_this_you(window, cx);
         cx.notify();
     }
 
@@ -453,7 +453,7 @@ mod tests {
                     works: true,
                 };
                 s.client.pretend_passkeys(true, Some(vec![added]));
-                s.ask_about_added_passkey(window, cx);
+                s.ask_was_this_you(window, cx);
             })
         });
         assert!(!asked(opened.cx), "it waits");

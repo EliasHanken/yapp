@@ -55,6 +55,9 @@ pub(crate) const KEY_CONTEXT: &str = "SignIn";
 /// A window lower than this has its lines closer together.
 const LOW: f32 = 560.0;
 
+/// Beside the recovery code's label, for someone who has none (#847).
+const NO_CODE: &str = "No code? Ask whoever runs your server.";
+
 /// Emitted with the new client once signing in (or creating the account) succeeds.
 pub struct SignedIn {
     pub client: ClientHandle,
@@ -833,13 +836,29 @@ impl Render for SignIn {
                     d.child(form::field("Username", &self.username, &t, window, cx))
                 })
                 .when(recover, |d| {
-                    d.child(form::field(
-                        "Recovery code",
-                        &self.recovery_code,
-                        &t,
-                        window,
-                        cx,
-                    ))
+                    let label = "Recovery code";
+                    let hint = div()
+                        .id("no-recovery-code")
+                        .debug_selector(|| "no-recovery-code".to_owned())
+                        .role(Role::Note)
+                        .aria_label(NO_CODE)
+                        // On the label's line: the lowest window has none to spare. Clear
+                        // of the label in a wider font too.
+                        .absolute()
+                        .top_0()
+                        .left(px(100.0))
+                        .right_0()
+                        .text_right()
+                        .truncate()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child(NO_CODE);
+                    d.child(
+                        div()
+                            .relative()
+                            .child(form::field(label, &self.recovery_code, &t, window, cx))
+                            .child(hint),
+                    )
                 })
                 .when(password_form, |d| {
                     d.child(self.render_password(password_label, window, cx))

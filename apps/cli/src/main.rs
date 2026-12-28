@@ -444,6 +444,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
                         | ClientEvent::PasskeysChanged
+                        | ClientEvent::RecoveryCodeMade
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)

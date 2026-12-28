@@ -8,7 +8,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::net::TcpListener;
 use yapp_client_core::known_servers::KnownServers;
 
-use super::SignIn;
+use super::{Mode, SignIn};
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::{Asked, run_jobs, run_jobs_until, serve};
 use crate::servers::Servers;
@@ -719,6 +719,23 @@ fn every_way_in_fits_the_smallest_window(cx: &mut TestAppContext) {
         form.fail("Wrong username or password.".into(), cx)
     });
     fits(&mut s, "with what went wrong");
+}
+
+/// Someone who has no code finds out whom to ask (#847).
+#[gpui::test]
+fn setting_a_new_password_says_what_to_do_without_a_code(cx: &mut TestAppContext) {
+    let s = open_after(cx, with_passkeys, None, |_, _| {});
+    (s.cx).update(|window, cx| {
+        s.form
+            .update(cx, |form, cx| form.set_mode(Mode::Recover, window, cx))
+    });
+    s.cx.run_until_parked();
+    assert!(a11y_tree::tree(s.cx).has("Note", super::NO_CODE));
+    // One line beside the label: the lowest window has none to spare.
+    let form = s.cx.debug_bounds("sign-in").expect("the form");
+    let hint = s.cx.debug_bounds("no-recovery-code").expect("the hint");
+    assert!(hint.left() >= form.left() + gpui::px(100.0), "{hint:?}");
+    assert!(hint.size.height < gpui::px(25.0), "{hint:?}");
 }
 
 /// An account with two-step sign-in, on a server with passkeys.

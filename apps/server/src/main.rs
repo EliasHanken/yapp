@@ -14,7 +14,7 @@ use yapp_server::apps::developers::AppRegistration;
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
-use yapp_server::{config, db, invites, picture_notes};
+use yapp_server::{config, db, invites, picture_notes, recovery};
 
 #[derive(Parser)]
 #[command(name = "yapp-server", version, about = "YAPP application server")]
@@ -320,6 +320,11 @@ enum AdminCommand {
         #[arg(long)]
         look_only: bool,
     },
+    /// Make one recovery code for someone who has none left, and print it. It works once,
+    /// for 24 hours, under "Forgot password?" in the app; the server needn't be restarted.
+    /// Check it's really them first: this is a way into the account. They're told in the
+    /// app that you made one, and an earlier one you made stops working.
+    RecoveryCode { username: String },
     /// List the workspaces whose icon, banner or name people reported, with what they
     /// saw; or take one's icon and banner away, give it another name, or let it choose again.
     Looks {
@@ -1012,6 +1017,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::RecoveryCode { username },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let made = recovery::by_operator::make(&pool, &username).await?;
+            println!("{}", describe_code(username.as_str(), &made));
+            Ok(())
+        }
+        Command::Admin {
             command: AdminCommand::CreateUser { username, admin },
         } => {
             let username = Username::parse(&username)?;
@@ -1029,6 +1044,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// A new recovery code, for whoever runs the server to pass on.
+fn describe_code(username: &str, made: &recovery::by_operator::Made) -> String {
+    let t = made.works_until;
+    let mut said = format!(
+        "recovery code for {username} ({}):\n\n  {}\n\nIt works once, until {} at {:02}:{:02} UTC, \
+         and isn't shown again. They enter it in the app under \"Forgot password?\" and \
+         choose a new password.",
+        made.user,
+        made.shown,
+        t.date(),
+        t.hour(),
+        t.minute(),
+    );
+    if made.replaced {
+        said += "\nThe code you made for them before no longer works.";
+    }
+    if made.signed_in_on > 0 {
+        let s = if made.signed_in_on == 1 { "" } else { "s" };
+        said += &format!(
+            "\n{username} is still signed in on {} device{s}, and is told there that you made \
+             this. Be sure it's really them who asked.",
+            made.signed_in_on
+        );
+    }
+    said
 }
 
 #[cfg(test)]

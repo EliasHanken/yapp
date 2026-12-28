@@ -262,7 +262,7 @@ impl Root {
         shell.update(cx, |s, cx| {
             s.welcome_back_if_staying(cx);
             s.say_what_recovery_ended(cx);
-            s.ask_about_added_passkey(window, cx);
+            s.ask_was_this_you(window, cx);
         });
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)

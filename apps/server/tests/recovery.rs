@@ -3,6 +3,9 @@
 //! every session. New codes count only once the app confirms they were saved, and until
 //! then the old ones keep working. A wrong, used or unknown recovery gets one answer, and
 //! attempts are limited per address and per username. No code is ever logged.
+//!
+//! And #847: `yapp-server admin recovery-code`, one code for someone who has none, made by
+//! whoever runs the server, which its owner is told of.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -16,12 +19,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use yapp_domain::RecoveryBatchId;
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AccountDto, LoginResponse, RecoveryCodesResponse};
 use yapp_protocol::recovery;
-use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
+use yapp_protocol::version::{ACCOUNT, FEATURES_HEADER, ONBOARDING};
 use yapp_server::app::Config;
 use yapp_server::client_addr::TrustedProxies;
 use yapp_server::invites;
+use yapp_server::recovery::by_operator;
 
 const PW: &str = "dana's long password";
 
@@ -709,4 +714,326 @@ async fn a_name_nobody_can_have_is_answered_alike_and_not_remembered(pool: PgPoo
     assert_eq!(long.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(support::error_code(long).await, "invalid_recovery");
     assert_eq!(c.srv.state().login_limiter.keys(), kept);
+}
+
+/// How `yapp-server admin recovery-code` ended: what it printed, or why not.
+struct Ran {
+    out: String,
+    err: String,
+    worked: bool,
+}
+
+impl Ran {
+    /// The one code it printed.
+    fn code(&self) -> String {
+        let mut codes = (self.out.split_whitespace()).filter(|w| w.starts_with(recovery::PREFIX));
+        let code = codes.next().expect("a code").to_owned();
+        assert_eq!(codes.next(), None, "one code: {}", self.out);
+        code
+    }
+}
+
+impl Ctx {
+    /// The command itself, beside the server that runs, telling all it can in its log.
+    async fn run_recovery_code(&self, username: &str) -> Ran {
+        use sqlx::ConnectOptions as _;
+        let done = tokio::process::Command::new(env!("CARGO_BIN_EXE_yapp-server"))
+            .args(["admin", "recovery-code", username])
+            .env(
+                "DATABASE_URL",
+                self.pool.connect_options().to_url_lossy().to_string(),
+            )
+            .env("RUST_LOG", "trace")
+            .output()
+            .await
+            .unwrap();
+        Ran {
+            out: String::from_utf8(done.stdout).unwrap(),
+            err: String::from_utf8(done.stderr).unwrap(),
+            worked: done.status.success(),
+        }
+    }
+
+    /// A code for `username`, made by whoever runs the server.
+    async fn operators_code(&self, username: &str) -> String {
+        let username = yapp_domain::Username::parse(username).unwrap();
+        let made = by_operator::make(&self.pool, &username).await.unwrap();
+        made.shown
+    }
+
+    /// The code made by whoever runs the server was made `hours` earlier than it was.
+    async fn hours_pass(&self, hours: i32) {
+        let moved = sqlx::query(
+            "UPDATE recovery_codes SET created_at = created_at - make_interval(hours => $1), \
+             works_until = works_until - make_interval(hours => $1) \
+             WHERE works_until IS NOT NULL",
+        )
+        .bind(hours)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        assert_ne!(moved.rows_affected(), 0);
+    }
+}
+
+/// A server that looks often for codes the command made.
+fn quick_to_tell() -> Config {
+    Config {
+        recovery_told_every: Duration::from_millis(20),
+        ..Config::default()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_runs_the_server_makes_one_code_while_it_runs(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let ran = c.run_recovery_code("Dana").await;
+    assert!(ran.worked, "{}", ran.err);
+    let code = ran.code();
+    assert!(ran.out.contains("works once"), "{}", ran.out);
+    assert!(ran.out.contains("signed in on 1 device"), "{}", ran.out);
+    // Nowhere but that one line, whatever is logged.
+    let bare = code.trim_start_matches(recovery::PREFIX);
+    let canonical = bare.replace('-', "");
+    assert_eq!(ran.out.matches(bare).count(), 1);
+    assert!(!ran.out.contains(&canonical) && !ran.err.contains(&canonical));
+    assert!(!ran.err.contains(bare));
+    let kept: String =
+        sqlx::query_scalar("SELECT string_agg(row_to_json(r)::text, ' ') FROM recovery_codes r")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert!(!kept.to_ascii_uppercase().contains(&canonical));
+
+    let r = c.recover("dana", &code, NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let signed_in: LoginResponse = r.json().await.unwrap();
+    assert_eq!(
+        c.get(&dana.token, "/v1/account").await.status(),
+        StatusCode::UNAUTHORIZED,
+        "signed out everywhere"
+    );
+    assert_eq!(c.sign_in("dana", PW).await, StatusCode::UNAUTHORIZED);
+    // They said their codes are lost, so somebody may have found them: those end, and the
+    // app asks for new ones as none are left.
+    assert_eq!(c.codes_left(&signed_in.token).await, Some(0));
+    for used in [&code, &dana.codes[0]] {
+        let r = c.recover("dana", used, PW).await;
+        assert_eq!(error_code(r).await, "invalid_recovery");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn its_refused_for_bots_deleted_accounts_and_unknown_names(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.sign_up("robbie", true).await;
+    c.sign_up("gone", true).await;
+    sqlx::query("UPDATE users SET kind = 'bot' WHERE username = 'robbie'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE username = 'gone'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let before = c.rows().await;
+    for (name, why) in [
+        ("robbie", "robbie is a bot"),
+        ("gone", "gone's account was deleted"),
+        ("nobody", "nobody here is called nobody"),
+    ] {
+        let ran = c.run_recovery_code(name).await;
+        assert!(!ran.worked, "{name}");
+        assert!(ran.err.contains(why), "{name}: {}", ran.err);
+        assert!(!ran.out.contains(recovery::PREFIX), "{name}");
+    }
+    assert_eq!(c.rows().await, before, "none was made");
+}
+
+/// By the database's clock, which is the server's: the app's says nothing here.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_operators_code_ends_after_24_hours_and_is_answered_like_any_wrong_one(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    c.sign_up("erin", true).await;
+    let code = c.operators_code("dana").await;
+    c.hours_pass(23).await;
+    let still: bool =
+        sqlx::query_scalar("SELECT bool_and(works_until > now()) FROM recovery_codes")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert!(still, "an hour left");
+    c.hours_pass(1).await;
+
+    let mut answers = Vec::new();
+    for (who, code) in [
+        ("dana", code.as_str()),
+        ("dana", WRONG),
+        ("erin", WRONG),
+        ("nobody", WRONG),
+        ("nobody", code.as_str()),
+    ] {
+        let r = c.recover(who, code, NEW_PW).await;
+        let status = r.status();
+        let headers: Vec<_> = r.headers().keys().cloned().collect();
+        answers.push((status, headers, r.text().await.unwrap()));
+    }
+    assert!(answers[0].2.contains("invalid_recovery"));
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    assert_eq!(
+        c.sign_in("dana", PW).await,
+        StatusCode::OK,
+        "nothing changed"
+    );
+    assert_eq!(c.codes_left(&dana.token).await, Some(10));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_operators_code_still_works_in_its_last_hour(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.sign_up("dana", true).await;
+    let code = c.operators_code("dana").await;
+    c.hours_pass(23).await;
+    let r = c.recover("dana", &code, NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// One code read out to the wrong person is ended by making another.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_newest_operators_code_works(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let erin = c.sign_up("erin", true).await;
+    let erins = c.operators_code("erin").await;
+    let first = c.operators_code("dana").await;
+    let second = c.operators_code("dana").await;
+    assert_eq!(
+        c.codes_left(&dana.token).await,
+        Some(10),
+        "not one of dana's"
+    );
+    assert_eq!(c.codes_left(&erin.token).await, Some(10));
+    let r = c.recover("dana", &first, NEW_PW).await;
+    assert_eq!(error_code(r).await, "invalid_recovery");
+    let r = c.recover("dana", &second, NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c.recover("erin", &erins, NEW_PW).await;
+    assert_eq!(r.status(), StatusCode::OK, "erin's is its own");
+}
+
+/// Until it's used, dana's own codes go on working: somebody else may have asked.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_operators_code_not_used_leaves_your_own_working(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let dana = c.sign_up("dana", true).await;
+    let code = c.operators_code("dana").await;
+    let r = c.recover("dana", &dana.codes[0], NEW_PW).await;
+    let token = r.json::<LoginResponse>().await.unwrap().token;
+    assert_eq!(c.codes_left(&token).await, Some(9));
+    // What the app tells the owner to do ends it.
+    let body = json!({ "current_password": NEW_PW, "new_password": PW });
+    let r = c.post_json(&token, "/v1/account/password", &body).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.recover("dana", &code, NEW_PW).await;
+    assert_eq!(error_code(r).await, "invalid_recovery");
+}
+
+/// Both found the code unused and have paid for the password hash; the account's row lets
+/// one through at a time.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_uses_of_an_operators_code_at_once_one_wins(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    c.sign_up("dana", true).await;
+    let code = c.operators_code("dana").await;
+    let dana: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'dana'")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    let held = c
+        .hold("SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE", &[dana])
+        .await;
+    let others_pw = "somebody else's long password";
+    let (first, second) = c
+        .one_behind_the_other(
+            held,
+            c.recover("dana", &code, NEW_PW),
+            c.recover("dana", &code, others_pw),
+        )
+        .await;
+    let mut won = 0;
+    for (r, password) in [(first, NEW_PW), (second, others_pw)] {
+        let works = c.sign_in("dana", password).await == StatusCode::OK;
+        assert_eq!(r.status() == StatusCode::OK, works, "{password}");
+        match works {
+            true => won += 1,
+            false => assert_eq!(error_code(r).await, "invalid_recovery"),
+        }
+    }
+    assert_eq!(won, 1);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(dana)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 2, "the winner's, and the sign-in above");
+}
+
+async fn told_of_a_code(ws: &mut support::Ws) -> time::OffsetDateTime {
+    support::next_matching(ws, "recovery.code_made", |f| match f {
+        ServerFrame::RecoveryCodeMade { at } => Some(at),
+        _ => None,
+    })
+    .await
+}
+
+/// Somebody else may have asked for it, so the devices still signed in hear of it at once,
+/// and those that were away when they're back.
+#[sqlx::test(migrations = "./migrations")]
+async fn its_owner_hears_that_a_code_was_made(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick_to_tell()).await;
+    let buf = all_logs();
+    let dana = c.sign_up("dana", true).await;
+    let erin = c.sign_up("erin", true).await;
+    let mut laptop = c.gateway_with(&dana.token, &[ACCOUNT]).await;
+    let mut erins = c.gateway_with(&erin.token, &[ACCOUNT]).await;
+    let code = c.operators_code("dana").await;
+    let at = told_of_a_code(&mut laptop).await;
+    let mut phone = c.gateway_with(&dana.token, &[ACCOUNT]).await;
+    assert_eq!(told_of_a_code(&mut phone).await, at, "one that was away");
+
+    // The server's own log has the account, and nothing has the code.
+    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'dana'")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    let said = |l: &str| l.contains("made by whoever runs the server");
+    assert_eq!(
+        (logs
+            .lines()
+            .filter(|l| said(l) && l.contains(&id.to_string())))
+        .count(),
+        1,
+        "said once"
+    );
+    assert!(!logs.contains(code.trim_start_matches(recovery::PREFIX)));
+
+    // It's only dana's to know.
+    c.operators_code("erin").await;
+    let erins_at = told_of_a_code(&mut erins).await;
+    assert_ne!(erins_at, at, "the first erin hears of is erin's own");
+
+    // Used, it's still told: whoever used it may not be dana. After a week it's old.
+    let r = c.recover("dana", &code, NEW_PW).await;
+    let back = r.json::<LoginResponse>().await.unwrap().token;
+    let mut back_in = c.gateway_with(&back, &[ACCOUNT]).await;
+    assert_eq!(told_of_a_code(&mut back_in).await, at);
+    c.hours_pass(24 * 7).await;
+    let mut later = c.gateway_with(&back, &[ACCOUNT]).await;
+    c.operators_code("dana").await;
+    assert!(told_of_a_code(&mut later).await > at, "only the new one");
 }

@@ -12,10 +12,14 @@
 //! never reach a log; a use is logged with the account only, and the code's row keeps
 //! when and from where.
 //!
+//! Someone who has none left gets one from whoever runs the server ([`by_operator`]).
+//!
 //! Why SHA-256 and not argon2: a code is 80 uniformly random bits, so a slow hash adds
 //! nothing against guessing (that's for low-entropy passwords) but would cost a password
 //! hash for each of up to ten codes per attempt; with a plain hash a code is found by an
 //! index, and the one password hash is paid only after a code matched.
+
+pub mod by_operator;
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -37,6 +41,13 @@ pub struct NewCodes {
     pub shown: Vec<String>,
 }
 
+/// A new code's text, as it's hashed.
+fn new_code() -> Result<String, AppError> {
+    let mut bytes = [0u8; 10];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
+    Ok(recovery::from_bytes(bytes))
+}
+
 /// Ten new codes for `user`, waiting to be confirmed; they replace any earlier batch still
 /// waiting. In the caller's transaction.
 pub(crate) async fn make_pending(
@@ -50,9 +61,7 @@ pub(crate) async fn make_pending(
     let batch = RecoveryBatchId::new();
     let mut shown = Vec::with_capacity(recovery::COUNT);
     for _ in 0..recovery::COUNT {
-        let mut bytes = [0u8; 10];
-        getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("os rng failed: {e}"))?;
-        let code = recovery::from_bytes(bytes);
+        let code = new_code()?;
         sqlx::query(
             "INSERT INTO recovery_codes (id, user_id, batch, code_hash, pending_until) \
              VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
@@ -133,11 +142,12 @@ pub(crate) async fn end_unused(conn: &mut PgConnection, user: UserId) -> Result<
     Ok(())
 }
 
-/// How many of `user`'s codes are left.
+/// How many of `user`'s own codes are left: one made by whoever runs the server isn't.
 pub async fn codes_left(pool: &PgPool, user: UserId) -> Result<u8, AppError> {
     let n: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM recovery_codes \
-         WHERE user_id = $1 AND used_at IS NULL AND pending_until IS NULL",
+         WHERE user_id = $1 AND used_at IS NULL AND pending_until IS NULL \
+         AND works_until IS NULL",
     )
     .bind(user.as_uuid())
     .fetch_one(pool)
@@ -159,7 +169,9 @@ pub struct Recovered {
 
 /// Use `code` to set `username`'s password to `new`: the code is marked used, every
 /// session ends, two-step sign-in is turned off, passkeys are removed, and one new session
-/// is signed in. Any failure is `InvalidRecovery`.
+/// is signed in. One made by whoever runs the server ends the account's others too: they
+/// were said to be lost, and the app asks for new ones once none are left. Any failure is
+/// `InvalidRecovery`.
 /// `from` is the client's network, kept on the code's row.
 pub async fn recover(
     pool: &PgPool,
@@ -174,6 +186,7 @@ pub async fn recover(
     const FIND: &str = "SELECT rc.id, u.id, u.username, u.display_name, u.avatar_id \
         FROM recovery_codes rc JOIN users u ON u.id = rc.user_id \
         WHERE rc.code_hash = $1 AND rc.used_at IS NULL AND rc.pending_until IS NULL \
+        AND (rc.works_until IS NULL OR rc.works_until > now()) \
         AND lower(u.username) = lower($2) AND u.kind = 'person' \
         AND u.deleted_at IS NULL";
     let found: Option<(Uuid, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(FIND)
@@ -195,17 +208,19 @@ pub async fn recover(
         .execute(&mut *tx)
         .await?;
     // Used once: of two at the same time, one finds it already used.
-    let claimed = sqlx::query(
+    let claimed: Option<bool> = sqlx::query_scalar(
         "UPDATE recovery_codes SET used_at = now(), used_from = $2 \
-         WHERE id = $1 AND used_at IS NULL AND pending_until IS NULL",
+         WHERE id = $1 AND used_at IS NULL AND pending_until IS NULL \
+         AND (works_until IS NULL OR works_until > now()) \
+         RETURNING works_until IS NOT NULL",
     )
     .bind(code_id)
     .bind(from)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if claimed != 1 {
-        return Err(AppError::InvalidRecovery);
+    .fetch_optional(&mut *tx)
+    .await?;
+    let by_operator = claimed.ok_or(AppError::InvalidRecovery)?;
+    if by_operator {
+        end_unused(&mut tx, UserId::from_uuid(user_id)).await?;
     }
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(&phc)
@@ -238,6 +253,7 @@ pub async fn recover(
         ai_tokens_ended,
         two_factor_turned_off,
         passkeys_removed,
+        by_operator,
         "recovery code used"
     );
     Ok(Recovered {

@@ -107,6 +107,9 @@ pub struct Config {
     pub rooms_every: Duration,
     /// How often the server looks for looks and names `yapp-server admin looks` changed.
     pub looks_every: Duration,
+    /// How often the server looks for recovery codes that `yapp-server admin recovery-code`
+    /// made, to tell whose they are.
+    pub recovery_told_every: Duration,
     /// Rooms one person may make or rename: each redraws everyone's channel list.
     pub rooms_per_user: (usize, Duration),
     /// Times one person may add the same other person to a room or take them out of one:
@@ -290,6 +293,7 @@ impl Default for Config {
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
             looks_every: crate::looks::operator::TOLD_EVERY,
+            recovery_told_every: crate::recovery::by_operator::TOLD_EVERY,
             rooms_per_user: (10, Duration::from_secs(10 * 60)),
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
@@ -1808,6 +1812,7 @@ async fn spawn_inner(
     crate::reports::spawn_sweeper(state.clone());
     crate::looks::spawn_sweeper(state.clone());
     crate::looks::operator::spawn_teller(state.clone());
+    crate::recovery::by_operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());

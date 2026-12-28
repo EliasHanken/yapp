@@ -231,6 +231,8 @@ pub(crate) struct Shared {
     pub(crate) deletion_cancelled: std::sync::atomic::AtomicBool,
     /// Signing in with a recovery code turned two-step sign-in off; taken once.
     pub(crate) two_factor_turned_off: std::sync::atomic::AtomicBool,
+    /// A recovery code whoever runs the server made, not told of yet.
+    pub(crate) recovery_code_made: crate::recovery_codes::CodeMade,
     /// The workspace list has been stored here since this session started.
     pub(crate) directory_stored: std::sync::atomic::AtomicBool,
     /// The account's sign-up recovery codes weren't confirmed as saved
@@ -1269,6 +1271,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         }
         ServerFrame::EventsChanged => crate::channel_events::read_again(sh),
         ServerFrame::PasskeysChanged => crate::passkeys::changed(sh),
+        ServerFrame::RecoveryCodeMade { at } => crate::recovery_codes::code_made(sh, at),
         ServerFrame::InboxChanged => sh.inbox.want_read(),
         // Before the seat's own word: until the app has said who moved you, your
         // microphone stays closed.
