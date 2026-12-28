@@ -160,7 +160,7 @@ impl Shell {
         self.let_the_game_in(cx);
     }
 
-    /// The game you began doesn't come: what stands there stays.
+    /// The game you began doesn't come, or needn't any more: what stands there stays.
     pub(super) fn game_refused(&mut self, game: GameId) {
         let coming = &mut self.game_inside.coming;
         coming.take_if(|place| place.game == game);
@@ -387,6 +387,8 @@ impl Shell {
             return;
         };
         let game = it.place.game;
+        // If it was closing to begin anew, it doesn't come.
+        self.game_refused(game);
         match self.client.game_now(game).is_on() {
             true => {
                 self.game_inside.leaving = Some(game);

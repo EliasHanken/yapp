@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
 use yapp_domain::{AppId, ChannelId, GameDigest, GameId, UserId, WorkspaceId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
@@ -179,7 +179,8 @@ struct Playing {
     /// It's to be at a table, and as many games go on as the server carries.
     no_room: bool,
     asks: Asks,
-    task: Option<JoinHandle<()>>,
+    /// Says nothing, and is over once all of it has ended: for as many as wait for that.
+    ended: watch::Receiver<()>,
     /// What a game that is only pretended was asked, for the test to look at.
     #[cfg(feature = "testing")]
     asked: Option<Asked>,
@@ -205,18 +206,18 @@ impl Games {
 
     /// Close the windows of the games `which` says, and return once they're closed.
     async fn close(&self, which: impl Fn(&GameId) -> bool) {
-        let tasks: Vec<_> = {
+        let endings: Vec<_> = {
             let mut held = self.lock();
             let those = held.plays.iter_mut().filter(|(id, _)| which(id));
             those
-                .filter_map(|(_, playing)| {
+                .map(|(_, playing)| {
                     playing.leaves();
-                    playing.task.take()
+                    playing.ended.clone()
                 })
                 .collect()
         };
-        for task in tasks {
-            let _ = task.await;
+        for mut ended in endings {
+            while ended.changed().await.is_ok() {}
         }
     }
 
@@ -627,8 +628,8 @@ impl ClientHandle {
         let came_with_server = its_own(&game);
         let mut ears = Ears::of(asks.clone());
         let (mut game, mut channel, mut inside_now) = (game, channel, inside);
-        // The lock is held until the task is written down: it can't end before that.
-        let task = crate::spawning::spawn(async move {
+        let (goes_on, ended) = watch::channel(());
+        let goes = async move {
             loop {
                 let end = tokio::select! {
                     end = play(&sh, &window, &game, channel, inside_now, asked, ears) => end,
@@ -648,6 +649,11 @@ impl ClientHandle {
                 ears = Ears::of(next.asks);
                 channel = sh.game_seats.shown().map(|place| place.channel);
             }
+        };
+        // The lock is held until it's written down: it can't end before that.
+        crate::spawning::spawn(async move {
+            goes.await;
+            drop(goes_on);
         });
         held.plays.insert(
             id,
@@ -663,7 +669,7 @@ impl ClientHandle {
                 busy: false,
                 no_room: false,
                 asks,
-                task: Some(task),
+                ended,
                 #[cfg(feature = "testing")]
                 asked: None,
             },
@@ -733,8 +739,9 @@ impl ClientHandle {
         self.ask_game(game, Ask::Page(said));
     }
 
-    /// Close `game`'s window.
+    /// Close `game`'s window. If it was closing to begin anew elsewhere, it doesn't.
     pub fn stop_game(&self, game: GameId) {
+        self.shared.game_seats.not_anew(game);
         if let Some(playing) = self.shared.games.lock().plays.get_mut(&game) {
             playing.leaves();
         }
@@ -833,7 +840,7 @@ impl ClientHandle {
                     busy: false,
                     no_room: false,
                     asks,
-                    task: None,
+                    ended: watch::channel(()).1,
                     asked: Some(asked),
                 }
             });
