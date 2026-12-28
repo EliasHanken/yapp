@@ -275,6 +275,12 @@ impl Comments {
         self.tint(cx);
     }
 
+    /// Something was asked of the server that it hasn't answered. It may be seen here already.
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.sending.is_some() || self.asking
+    }
+
     fn thread(&self, id: DocCommentId) -> Option<&DocThreadDto> {
         self.threads.iter().find(|thread| thread.id == id)
     }

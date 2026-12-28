@@ -86,6 +86,18 @@ impl Fx<'_> {
         });
         assert!(came, "{:#?}", self.named());
         self.said_something();
+        self.is_answered();
+    }
+
+    /// What was asked for here is answered, which may take longer than hearing that it's done.
+    /// Until then the box of an answer is still open, and Done and Reopen do nothing.
+    fn is_answered(&mut self) {
+        let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
+        let answered = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            let comments = page.read_with(cx, |p, cx| p.comments_for_tests(cx));
+            comments.is_some_and(|c| c.read_with(cx, |c, _| !c.is_waiting()))
+        });
+        assert!(answered, "{:#?}", self.named());
     }
 
     /// Something of the page's text is selected, from one character to another.
