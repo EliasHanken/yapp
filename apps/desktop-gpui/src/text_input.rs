@@ -941,6 +941,11 @@ impl TextInput {
     }
 }
 
+/// Set as you write in any text box. An input method does so without a key that the app hears.
+pub(crate) struct YouWrote;
+
+impl gpui::Global for YouWrote {}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -1024,6 +1029,7 @@ impl EntityInputHandler for TextInput {
         let content = content + &self.content[range.end..];
         self.put(content.into(), caret..caret);
         self.marked_range.take();
+        cx.set_global(YouWrote);
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
         cx.notify();
@@ -1060,6 +1066,7 @@ impl EntityInputHandler for TextInput {
             self.select(selected, false);
         }
 
+        cx.set_global(YouWrote);
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
         cx.notify();
@@ -1867,6 +1874,30 @@ mod tests {
             "the caret's again"
         );
         assert_eq!(input.read_with(cx, |i, _| i.cursor()), 0);
+    }
+
+    /// As an input method writes Japanese or Chinese: the word it's still making is marked, and
+    /// the text it was accepted as takes its place.
+    #[gpui::test]
+    fn the_enter_that_accepts_a_composed_word_doesnt_send(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "");
+        let making = |i: &mut TextInput, window: &mut Window, cx: &mut Context<TextInput>| {
+            i.replace_and_mark_text_in_range(None, "にほんご", None, window, cx)
+        };
+        input.update_in(cx, making);
+        for list_open in [false, true] {
+            input.update(cx, |i, _| i.set_list_open(list_open));
+            for keys in ["enter", "cmd-enter"] {
+                assert_eq!(heard(&input, cx, keys), Vec::<String>::new(), "{keys}");
+                input.read_with(cx, |i, _| assert_eq!(i.text(), "にほんご", "{keys}"));
+            }
+        }
+        input.update(cx, |i, _| i.set_list_open(false));
+        input.update_in(cx, |i, window, cx| {
+            i.replace_text_in_range(None, "日本語", window, cx)
+        });
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "日本語"));
+        assert_eq!(heard(&input, cx, "enter"), ["Submit"], "the next one does");
     }
 
     #[gpui::test]

@@ -154,6 +154,31 @@ fn a_new_message_settles_and_the_ones_above_stand_still(cx: &mut TestAppContext)
     assert_eq!(said.comes(vec![next]), [(false, None), (true, None)]);
 }
 
+/// Only what comes while you're there moves: the messages a channel opens with stand where
+/// they stay from the first draw on, whatever is read after it.
+#[gpui::test]
+fn the_messages_a_channel_opens_with_stand_still_from_the_first_draw(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Member, &["general", "plans"]);
+    let channel = home.channels[1].id;
+    let ann = person("Ann");
+    let mut said: Vec<_> = (1..=4)
+        .map(|n| message(channel, n, &ann, "Lunch? https://example.com"))
+        .collect();
+    said[1] = liked(said[1].clone(), 2);
+    let mut o = open(cx, vec![home], said);
+    let places = |cx: &mut gpui::VisualTestContext| {
+        ["text-0", "text-1", "text-2", "text-3"].map(|row| cx.debug_bounds(row))
+    };
+    o.shell(|s, _, cx| s.select_channel(channel, cx));
+    let first = places(o.cx);
+    assert!(first.iter().all(Option::is_some), "{first:?}");
+    o.run_jobs();
+    // Drawn anew, by when anything that moves has come to rest.
+    o.cx.executor().advance_clock(Duration::from_secs(1));
+    o.shell(|_, _, cx| cx.notify());
+    assert_eq!(places(o.cx), first);
+}
+
 #[gpui::test]
 fn a_reactions_number_rolls_when_it_changes(cx: &mut TestAppContext) {
     let mut said = general(cx);

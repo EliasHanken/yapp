@@ -4,10 +4,10 @@
 //! the same things in the same words. How each looks is its own (`shared_tile.rs`,
 //! `camera_view.rs`); its place and size are the grid's.
 //!
-//! A new kind (a game) is one more [`Kind`] and [`TileId`], its [`Brings`] and its picture.
+//! A new kind is one more [`Kind`] and [`TileId`], its [`Brings`] and its picture.
 
 use gpui::SharedString;
-use yapp_client_core::call::ShareVolume;
+use yapp_client_core::call::{ChatPlace, ShareVolume};
 use yapp_domain::UserId;
 
 use super::arrange::Way;
@@ -24,12 +24,17 @@ pub(crate) enum TileId {
     Terminal(UserId),
     /// Someone in the call, or being called: they keep their place when they pick up.
     Person(UserId),
+    /// The game they play: yours, in YAPP's window (`games/inside.rs`).
+    Game(UserId),
 }
 
 impl TileId {
     pub(crate) fn whose(self) -> UserId {
         match self {
-            TileId::Share(user) | TileId::Terminal(user) | TileId::Person(user) => user,
+            TileId::Share(user)
+            | TileId::Terminal(user)
+            | TileId::Person(user)
+            | TileId::Game(user) => user,
         }
     }
 
@@ -39,6 +44,7 @@ impl TileId {
             TileId::Share(user) => ("share", user),
             TileId::Terminal(user) => ("terminal", user),
             TileId::Person(user) => ("person", user),
+            TileId::Game(user) => ("game", user),
         };
         SharedString::from(format!("{part}-{kind}-{user}"))
     }
@@ -50,6 +56,8 @@ pub(crate) enum Kind {
     Camera,
     Share,
     Terminal,
+    /// One you play, in YAPP's window.
+    Game,
 }
 
 impl Kind {
@@ -59,6 +67,7 @@ impl Kind {
             Kind::Camera => Icon::Camera,
             Kind::Share => Icon::Share,
             Kind::Terminal => Icon::Terminal,
+            Kind::Game => Icon::Game,
         }
     }
 
@@ -113,6 +122,18 @@ pub(crate) struct Brings {
     pub bigger: Option<bool>,
     /// Where it can go among the others, if anywhere.
     pub moves: Option<Moves>,
+    /// What only a game has.
+    pub game: Option<InGame>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InGame {
+    /// It stopped by itself.
+    pub ended: bool,
+    /// Where the chat goes, if that's chosen here: outside your call nothing else has it.
+    pub chat: Option<ChatPlace>,
+    /// Whether its program knows you, while you play one that has a program.
+    pub knows_you: Option<bool>,
 }
 
 /// Where a tile can go.
@@ -156,9 +177,48 @@ pub(crate) enum TileAction {
     StopWatching,
     /// For everyone: yours is over.
     StopSharing,
+    /// Where the chat goes from now on.
+    Chat(ChatPlace),
+    /// Say yes to your game's program after all.
+    LetKnow,
+    /// Take that back.
+    Forget,
+    /// Close your game and get up.
+    Leave,
+    /// Put away that it stopped.
+    Close,
 }
 
 impl Brings {
+    /// Nothing is known yet of the tile `id` but whose it is.
+    pub(crate) fn bare(id: TileId, yours: bool, alone: bool) -> Self {
+        Brings {
+            id,
+            kind: Kind::Face,
+            name: String::new(),
+            shown: Shown::Small,
+            yours,
+            watched_by: None,
+            name_shows: false,
+            pops_out: false,
+            alone,
+            sound: None,
+            volume: None,
+            quieter: true,
+            bigger: None,
+            moves: None,
+            game: None,
+        }
+    }
+
+    /// What ends it, if it's your game.
+    fn ends_game(&self) -> Option<TileAction> {
+        self.game.map(|game| match game.ended {
+            true => TileAction::Close,
+            false => TileAction::Leave,
+        })
+    }
+
     /// What is said of it besides its name: that yours will show, before you open it, and who
     /// watches.
     pub(crate) fn described(&self) -> Option<String> {
@@ -187,7 +247,7 @@ impl Brings {
         match (self.shown, self.kind) {
             (_, Kind::Face) => None,
             (Shown::Closed, _) => Some((TileAction::Watch, "watch")),
-            (Shown::Small, Kind::Terminal) => Some((TileAction::Large, "open")),
+            (Shown::Small, Kind::Terminal | Kind::Game) => Some((TileAction::Large, "open")),
             (Shown::Small, _) => Some((TileAction::Large, "enlarge")),
             (Shown::Hidden, _) => Some((TileAction::Show, "hidden for you. Show")),
             (Shown::Large | Shown::Out | Shown::Blocked, _) => None,
@@ -201,9 +261,10 @@ impl Brings {
         if self.shown != Shown::Small {
             return Vec::new();
         }
-        let end = match self.yours {
-            true => TileAction::StopSharing,
-            false => TileAction::StopWatching,
+        let end = match (self.ends_game(), self.yours) {
+            (Some(end), _) => end,
+            (None, true) => TileAction::StopSharing,
+            (None, false) => TileAction::StopWatching,
         };
         match detail {
             Detail::Sign => Vec::new(),
@@ -211,7 +272,7 @@ impl Brings {
             Detail::All => [
                 Some(TileAction::Large),
                 self.pops_out.then_some(TileAction::PopOut),
-                self.yours.then_some(TileAction::Hide),
+                (self.yours && self.game.is_none()).then_some(TileAction::Hide),
                 Some(end),
             ]
             .into_iter()
@@ -241,6 +302,11 @@ impl Brings {
             }),
             (opened && shared && self.yours).then_some(TileAction::Hide),
         ];
+        let chat = self.game.and_then(|game| game.chat).filter(|_| large);
+        let chat = [
+            chat.map(|_| TileAction::Chat(ChatPlace::Below)),
+            chat.map(|_| TileAction::Chat(ChatPlace::Beside)),
+        ];
         let volume = self.volume.filter(|_| opened);
         let heard = [
             (self.sound.as_ref()).map(|sound| TileAction::Sound(!sound.on)),
@@ -251,13 +317,19 @@ impl Brings {
         let person = [
             theirs.then_some(TileAction::Message),
             theirs.then_some(TileAction::ViewProfile),
+            (self.game.and_then(|game| game.knows_you)).map(|known| match known {
+                true => TileAction::Forget,
+                false => TileAction::LetKnow,
+            }),
         ];
         let end = [
             (theirs && opened).then_some(TileAction::StopWatching),
             (shared && self.yours).then_some(TileAction::StopSharing),
+            self.ends_game(),
         ];
-        let groups: [Vec<_>; 4] = [
+        let groups: [Vec<_>; 5] = [
             place.into_iter().flatten().collect(),
+            chat.into_iter().flatten().collect(),
             heard.into_iter().flatten().collect(),
             person.into_iter().flatten().collect(),
             end.into_iter().flatten().collect(),
@@ -278,6 +350,7 @@ mod tests {
                 Kind::Share => TileId::Share(user),
                 Kind::Terminal => TileId::Terminal(user),
                 Kind::Face | Kind::Camera => TileId::Person(user),
+                Kind::Game => TileId::Game(user),
             },
             kind,
             name: "Ada's".to_owned(),
@@ -292,6 +365,7 @@ mod tests {
             quieter: true,
             bigger: None,
             moves: None,
+            game: None,
         }
     }
 
@@ -424,8 +498,37 @@ mod tests {
     }
 
     #[test]
+    fn a_game_has_its_own_way_out_and_the_chat_s_place_outside_a_call() {
+        let game = |shown, ended: bool, chat| Brings {
+            pops_out: !ended,
+            game: Some(InGame {
+                ended,
+                chat,
+                knows_you: None,
+            }),
+            ..tile(Kind::Game, true, shown)
+        };
+        let small = game(Shown::Small, false, None);
+        assert_eq!(rows(&small), [Large, PopOut, Leave]);
+        assert_eq!(small.buttons(Detail::All), [Large, PopOut, Leave]);
+        assert_eq!(small.buttons(Detail::Label), [Leave]);
+        let beside = Some(ChatPlace::Beside);
+        let large = game(Shown::Large, false, beside).rows();
+        let places = vec![Chat(ChatPlace::Below), Chat(ChatPlace::Beside)];
+        let wanted = [vec![Back, PopOut, OnlyThis], places, vec![Leave]];
+        assert_eq!(large, wanted);
+        let ended = game(Shown::Large, true, None);
+        assert_eq!(rows(&ended), [Back, OnlyThis, Close]);
+        for (known, says) in [(false, LetKnow), (true, Forget)] {
+            let mut with_a_program = game(Shown::Large, false, None);
+            with_a_program.game.as_mut().unwrap().knows_you = Some(known);
+            assert_eq!(rows(&with_a_program), [Back, PopOut, OnlyThis, says, Leave]);
+        }
+    }
+
+    #[test]
     fn a_press_does_the_first_thing_in_the_menu() {
-        for kind in [Kind::Camera, Kind::Share, Kind::Terminal] {
+        for kind in [Kind::Camera, Kind::Share, Kind::Terminal, Kind::Game] {
             for shown in [Shown::Closed, Shown::Small, Shown::Hidden] {
                 let tile = tile(kind, false, shown);
                 let press = tile.press().map(|(action, _)| action);

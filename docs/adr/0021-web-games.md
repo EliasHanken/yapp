@@ -1,8 +1,9 @@
 # ADR-0021: Web games run in a program of their own
 
 - Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
+  since 2026-12-28 it does for everybody on macOS 27;
   points 8 and 9 added 2026-12-27, from the plan for networked games the founder approved on 2026-12-25;
-  "When a system gets games" proposed 2026-12-26, not yet decided
+  "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder)
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -21,12 +22,25 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    own process never loads, parses or runs a page, and never links `wry`. **It may show the picture that program
    makes**, in a place YAPP chooses and frames, and hand it the keys and the pointer meant for that place. Of the page,
    only its picture comes back: no text, no address and no command. Where that isn't tried and safe, the game has a
-   window of its own.
+   window of its own. Since 2026-12-28 releases do it on macOS 27, where it was tried. On macOS 15 and 26 a game keeps its
+   own window until somebody has looked there, and so it does on Windows and Linux.
 
    **For games only, never for anything private,** such as a page with a sign-in. The picture is handed over by a
    number macOS gives it, and any program the same person runs can show the picture if it learns that number. So the
    number goes over the pipe between the two programs and nowhere else.
-2. **Only approved games.** Whoever runs the server approves each. Nobody types an address.
+2. **Only approved games, or those that come with the server.** Whoever runs the server approves each game, by looking
+   at its folder and running a command. Nobody types an address. *(Changed 2026-12-27.)* **A game of one of YAPP's own bots
+   needs no command: its page is built into the server's program**, beside the bot it plays with, and the server puts it in
+   as it starts. Whoever installs or updates the server says yes to that page as they do to the rest of the program.
+   - **What that costs:** whoever can change that page in YAPP's repository, or in what a release is built from, reaches
+     every server that updates, without anybody there looking at it. That was so for the server's program already. Now
+     it's so for a page on the computers of people in communities that have the game, too.
+   - **What stays as it was:** the page runs behind the same four walls, has no more rights than any other game's, and
+     the app checks its digest. Nothing is fetched from us, no route puts a game in, and no app or community can.
+   - **Only for a bot of ours that this very program carries**, while such bots are on. It never takes the place of
+     somebody else's game, whatever that is called.
+   - **Whoever runs the server can take it away** (`admin games remove`), and it stays away after an update.
+   - **People are offered it only in a community that added its bot.**
 3. **Games are packages our server keeps**, one file with a digest. The window has no internet. A live site through
    our server comes later, with its own decision about hosts.
 4. **Four walls stand together:** content policy, block list, engine switches, and a proxy that leads nowhere. If one
@@ -47,7 +61,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    [the plan](../plans/2026-12-25-networked-games.md)), one line at a time, under a word of their own, limited in
    length and number by the window and again by the app. It never learns an address or an account's id. Of people at
    its table it may know a seat, a name and a picture, and where the game has a program, never more than that program
-   was given. The window ends with the pipe, once the game's last save is written.
+   was given; but a page that comes with the server is told names, which it keeps from its program. The window ends with the pipe, once the game's last save is written.
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.
@@ -61,13 +75,13 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    taken back. A guest's page keeps nothing once its window closes, and starts afresh when it's played somewhere else. A
    game that gets a program later starts with an empty store. An app too old to do that isn't offered such a game. **What
    remains:** while one window stays open its page remembers, also when the seat was lost for a moment or given up while
-   nobody was at the computer; and a page can tell a computer by how it draws or computes, which no store has to do with.
+   nobody was at the computer, unless a yes was said or taken back since: then another page starts. And a page can tell a computer by how it draws or computes, which no store has to do with.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
 
-## When a system gets games (proposed 2026-12-26)
+## When a system gets games (accepted 2026-12-28)
 
-This would replace "a second clean run a month later". The wait was there because a web view changes without us. It gave
+This replaces "a second clean run a month later". The wait was there because a web view changes without us. It gave
 two runs, a month apart, and said nothing of the version after. Edge brings a new version every two weeks, so waiting
 never catches up. Evidence can.
 
@@ -75,7 +89,8 @@ A web view's version (its first number, as 159) **has held** once all of this is
 
 1. **Twenty full attack runs of it on GitHub, over two days or more, all clean:** nothing wrong and nothing unknown.
    For the first release on Windows that goes for what people have, what comes next, and the oldest we allow, on two
-   Windows versions where GitHub has them.
+   Windows versions where GitHub has them. On 2026-12-28 it has what people have (159) on both, and the oldest (158) and
+   the next (160) on one.
 2. **A run that isn't clean starts the twenty anew.** Unless its cause is found, was in the trial and not in the
    window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
 3. **The walls are those that ship.** A change to them starts the twenty anew, for every version. A game inside the
@@ -95,7 +110,7 @@ And for as long as a system has games:
    So it needs no signature, only the host's own certificate.
    The oldest is WebView2 158, the first one attacked. Below it no game opens, and YAPP says how to get a newer one.
    Windows Server 2022 on GitHub has 131, so the run tries the refusal there.
-6. **Only approved games,** as everywhere. A run that isn't clean on a version people have takes games away there first,
+6. **Only approved games, or those that come with the server,** as everywhere. A run that isn't clean on a version people have takes games away there first,
    and is looked into after.
 
 **How the word follows the runs.** Each job leaves an artifact whose name says how it went: the walls' number, the web
@@ -165,7 +180,7 @@ change without anybody having thought of it.
 - **The picture in the app** hangs on calls Apple doesn't document: for the picture itself, and for refusing the page
   every list, calendar and hint that would stand outside its place. One that's gone is noticed and the game gets its own
   window, but a macOS can also leave the place empty without an error, and neither program can see that. So a game is
-  inside only on versions where somebody has looked (`SEEN_ON` in `apps/game-window/src/locks/mac/inside.rs`; so far
-  macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window. So does
+  inside only on versions where somebody has looked (`SEEN_ON` in `crates/web-game/src/link/inside.rs`, which both
+  programs ask; so far macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window. So does
   a game with a `<select>`, a date or a colour to pick, as those open nothing in the app.
 - **Revisit when** a wall fails on a new system, Apple removes a switch, or live sites are built.

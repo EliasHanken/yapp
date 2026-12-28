@@ -162,6 +162,20 @@ pub(crate) struct KeysBefore {
     in_chat: bool,
 }
 
+impl KeysBefore {
+    pub(crate) fn was_a_tile(&self) -> bool {
+        self.tile.is_some()
+    }
+}
+
+/// Where the keys go when what had them is gone:
+///
+/// - Back to what had them before, if that is drawn ([`Shell::return_keys`]).
+/// - If it isn't, and you closed what's gone, to where you write
+///   ([`Shell::keys_after_you_closed`]).
+/// - If it went by itself, they stay on the window ([`Shell::keep_the_keys`]). A game that
+///   ends keeps its place, and so its keys (`games/inside.rs`). Going to a game yourself ends
+///   what you had before, so nothing that happens by itself puts you back into a text box.
 impl Shell {
     /// Whether a dialog, a question, an invite or the image viewer covers the whole window.
     pub(crate) fn window_covered(&self) -> bool {
@@ -194,16 +208,56 @@ impl Shell {
             return;
         }
         // A tile that went, with a share that ended, would leave them on nothing.
-        let gone = before.tile.is_some_and(|tile| self.brings(tile).is_none());
+        let gone = !self.is_there(before);
         // A terminal has them itself; what was drawn last still has it.
         let in_terminal =
             (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
             && !gone
-            && (in_terminal || self.over_picture.has_keys() || self.focus.is_focused(window))
+            && (in_terminal
+                || self.over_picture.has_keys()
+                || self.game_inside.has_keys(window)
+                || self.focus.is_focused(window))
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&before.keys, cx));
         }
+    }
+
+    /// Whether what had the keys can have them again: a tile only while it's drawn.
+    fn is_there(&self, before: &KeysBefore) -> bool {
+        before.tile.is_none_or(|tile| {
+            let on_stage = match tile {
+                TileId::Game(_) => {
+                    let call = self.client.voice_here();
+                    call.and_then(|call| self.game_tile_in(call)) == Some(tile)
+                }
+                _ => self.brings(tile).is_some(),
+            };
+            on_stage && self.call_stage_in_view()
+        })
+    }
+
+    /// You closed what had the keys (Escape, a button, its menu): back to what had them
+    /// before, or else to where you write. Nothing moves if you're writing already.
+    pub(crate) fn keys_after_you_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing_somewhere(window, cx) {
+            return;
+        }
+        let before = self.keys_before_enlarged.as_ref();
+        let goes_back = before.is_some_and(|before| self.is_there(before));
+        window.focus(&self.focus, cx);
+        if !goes_back {
+            self.keys_before_enlarged = None;
+            self.keys_to_the_chat(window, cx);
+        }
+    }
+
+    /// Whether the keys are in the chat, an edit or a thread's reply box that you see.
+    pub(crate) fn writing_somewhere(&self, window: &Window, cx: &gpui::App) -> bool {
+        let in_chat = window
+            .focused(cx)
+            .is_some_and(|keys| self.is_in_chat(&keys, cx));
+        (in_chat && !self.chat_unseen()) || self.writing_beside(window, cx)
     }
 
     /// What has the `keys` now gets them back once nothing is large ([`Self::return_keys`]).
@@ -273,7 +327,14 @@ impl Shell {
             Layer::CallDetails => self.close_call_details(window, cx),
             Layer::Sounds => self.close_sounds(window, cx),
             Layer::Request => self.leave_page(window, cx),
-            Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
+            Layer::EnlargedShare | Layer::EnlargedBesideChat => {
+                let on_window = self.focus.is_focused(window) || self.game_inside.has_keys(window);
+                let game = self.large_game_here().filter(|_| on_window);
+                self.close_large(cx);
+                if game.is_some() && self.large_game_here().is_none() {
+                    self.keys_after_you_closed(window, cx);
+                }
+            }
             Layer::AppPanel => self.go_to_chat(window, cx),
             Layer::Edit => self.cancel_edit(window, cx),
             Layer::QuickReactions => self.close_quick_reactions(window, cx),

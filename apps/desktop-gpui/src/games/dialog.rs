@@ -7,8 +7,11 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientError, ClientHandle, GameNow, GamePlace, GameStop, GameWindow};
-use yapp_domain::{ChannelId, GameId, Presence};
+use yapp_client_core::game_inside::Place;
+use yapp_client_core::{
+    ClientError, ClientHandle, GameList, GameNow, GamePlace, GameStop, GameWindow,
+};
+use yapp_domain::{ChannelId, GameId, Presence, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
 use super::showing::{Showing, Spot};
@@ -26,10 +29,27 @@ use crate::ui::problem::problem;
 /// The highest the list gets, and what's around it in the dialog.
 const LIST_HIGH: f32 = 320.0;
 const AROUND: f32 = 244.0;
+/// How much more is said of a game with a program, where there's room for that.
+const LONGER: f32 = 60.0;
+/// Nobody is at its table yet.
+const WAITS: &str = "You wait there for somebody.";
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
-pub(super) struct Dismiss;
+/// What the list asks of the window it's over.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Asks {
+    Dismiss,
+    /// You may have to say first who you are to the game's program: [`GamesDialog::play_in`]
+    /// comes after that.
+    PlayIn(GamePlace),
+    /// This game was started, to be seen in that channel or by nobody else.
+    Began(GameId, Option<ChannelId>),
+    /// It doesn't start: the server or this app refused.
+    Refused(GameId),
+    /// Bring it to the front.
+    Show(GameId),
+}
 
 /// What can be done with the chosen game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,22 +65,47 @@ enum Act {
     DeleteSaves,
 }
 
-/// The buttons under the list, the last one the main one.
-fn acts(now: GameNow, showing: &Showing, seen: bool) -> Vec<Act> {
-    if now.is_on() {
-        let keep = seen.then_some(Act::KeepToMyself);
-        return keep.into_iter().chain([Act::Stop, Act::Show]).collect();
-    }
-    // It would only stop again.
-    let full = now == GameNow::Stopped(GameStop::TooFull);
+/// The buttons under the list, the last one the main one. A game that `needs_table` can't be
+/// played by yourself, or kept to yourself.
+fn acts(now: GameNow, showing: &Showing, seen: bool, needs_table: bool) -> Vec<Act> {
     let play_in = match showing {
         Showing::In(spot) => Some(Act::PlayIn(spot.channel)),
         Showing::Unknown | Showing::Not(_) => None,
     };
+    if now.is_on() {
+        let keep = (seen && !needs_table).then_some(Act::KeepToMyself);
+        // Open without a table it has nobody to talk to.
+        let play_in = play_in.filter(|_| needs_table && !seen);
+        return (keep.into_iter())
+            .chain([Act::Stop, Act::Show])
+            .chain(play_in)
+            .collect();
+    }
+    // It would only stop again.
+    let full = now == GameNow::Stopped(GameStop::TooFull);
     (full.then_some(Act::DeleteSaves).into_iter())
-        .chain([Act::JustMe])
+        .chain((!needs_table).then_some(Act::JustMe))
         .chain(play_in)
         .collect()
+}
+
+/// How the chosen game opens, `inside` YAPP or not, and where what it saves is.
+pub(super) fn opens_how(has_program: bool, inside: bool, low: bool) -> String {
+    let opens = match inside {
+        true => "It opens beside the chat",
+        false => "It opens in its own window",
+    };
+    let rest = match has_program {
+        true if low => {
+            ". What it saves stays here. If it knows you, its program also keeps things for you."
+        }
+        true => {
+            ", without internet. What it saves stays on this computer. If it knows you, its \
+             program also keeps things for you, and they're there on your other computers."
+        }
+        false => ", without internet. What it saves stays on this computer.",
+    };
+    format!("{opens}{rest}")
 }
 
 /// The server's games.
@@ -73,17 +118,23 @@ pub(super) struct GamesDialog {
     showing: Showing,
     /// Where the game you're seen playing was shown as this opened.
     shown: Option<Spot>,
+    /// The community it was opened in: some games are only in those that added them.
+    community: Option<WorkspaceId>,
     chosen: Option<GameId>,
     /// The game that was started here: once it's open the list has done its work.
     pressed: Option<GameId>,
     error: Option<String>,
+    /// The game that is in YAPP's own window.
+    inside: Option<GameId>,
+    /// Where a game started here goes in it, unless it gets a window of its own.
+    place: Option<Place>,
     focus: FocusHandle,
     list: Grid,
     scroll: ScrollHandle,
     _look: Task<()>,
 }
 
-impl EventEmitter<Dismiss> for GamesDialog {}
+impl EventEmitter<Asks> for GamesDialog {}
 
 impl GamesDialog {
     pub fn new(
@@ -91,7 +142,7 @@ impl GamesDialog {
         client: ClientHandle,
         theme: Theme,
         window: GameWindow,
-        (showing, shown): (Showing, Option<Spot>),
+        (showing, shown, community): (Showing, Option<Spot>, Option<WorkspaceId>),
         chosen: Option<GameId>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -104,7 +155,7 @@ impl GamesDialog {
             }
         });
         let scroll = ScrollHandle::new();
-        let at = (client.games().iter()).position(|g| Some(g.id) == chosen);
+        let at = (client.games_in(community).iter()).position(|g| Some(g.id) == chosen);
         if let Some(ix) = at {
             scroll.scroll_to_item(ix);
         }
@@ -115,9 +166,12 @@ impl GamesDialog {
             window,
             showing,
             shown,
+            community,
             chosen,
             pressed: None,
             error: None,
+            inside: None,
+            place: None,
             focus: cx.focus_handle(),
             list: Grid::new(scroll.clone(), cx),
             scroll,
@@ -128,13 +182,29 @@ impl GamesDialog {
     /// The window of `game` is there.
     pub fn opened(&mut self, game: GameId, cx: &mut Context<Self>) {
         if self.pressed == Some(game) {
-            cx.emit(Dismiss);
+            cx.emit(Asks::Dismiss);
         }
+    }
+
+    /// The games to choose from here.
+    fn games(&self) -> GameList {
+        self.client.games_in(self.community)
+    }
+
+    /// `game` is in YAPP's own window, and no other; the next one gets `place` there.
+    pub fn is_inside(
+        &mut self,
+        game: Option<GameId>,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.inside, self.place) = (game, place);
+        cx.notify();
     }
 
     /// The chosen game: the first until you choose, or when that one went.
     fn chosen(&self) -> Option<GameDto> {
-        let games = self.client.games();
+        let games = self.games();
         let chosen = games.iter().find(|g| Some(g.id) == self.chosen);
         chosen.or(games.first()).cloned()
     }
@@ -155,9 +225,32 @@ impl GamesDialog {
         known.into_iter().find(|spot| spot.channel == place.channel)
     }
 
-    fn acts_for(&self, game: GameId) -> Vec<Act> {
-        let now = self.client.game_now(game);
-        acts(now, &self.showing, self.is_shown(game))
+    fn acts_for(&self, game: &GameDto) -> Vec<Act> {
+        let now = self.client.game_now(game.id);
+        acts(
+            now,
+            &self.showing,
+            self.is_shown(game.id),
+            super::needs_table(game),
+        )
+    }
+
+    /// Whether somebody else plays `game` in `channel`, or waits there.
+    fn others_play(&self, game: GameId, channel: ChannelId) -> bool {
+        let me = self.client.user_id();
+        let games = self.client.games_played_in(channel);
+        let mut here = games.iter().filter(|here| here.game.id == game);
+        here.any(|here| here.players.iter().any(|player| *player != me))
+    }
+
+    /// Play it where others see it.
+    pub fn play_in(&mut self, place: GamePlace, cx: &mut Context<Self>) {
+        let GamePlace { game, channel } = place;
+        self.pressed = Some(game);
+        cx.emit(Asks::Began(game, Some(channel)));
+        let games = self.window.clone();
+        let playing = (self.client).begin_game(game, Some(channel), self.place, games);
+        self.run(playing, Some(game), cx);
     }
 
     fn act(&mut self, act: Act, game: GameId, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,32 +258,35 @@ impl GamesDialog {
         match act {
             Act::JustMe => {
                 self.pressed = Some(game);
-                self.run(client.play_game(game, games), cx);
+                cx.emit(Asks::Began(game, None));
+                let playing = client.begin_game(game, None, self.place, games);
+                self.run(playing, Some(game), cx);
             }
             Act::Show => {
                 self.pressed = Some(game);
-                client.show_game(game);
+                cx.emit(Asks::Show(game));
             }
             Act::PlayIn(channel) => {
-                self.pressed = Some(game);
-                let place = GamePlace { game, channel };
-                self.run(client.play_game_in(place, games), cx);
+                cx.emit(Asks::PlayIn(GamePlace { game, channel }));
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
-            Act::DeleteSaves => {
-                self.run(async move { client.forget_saves(game, &games).await }, cx)
-            }
+            Act::DeleteSaves => self.run(
+                async move { client.forget_saves(game, &games).await },
+                None,
+                cx,
+            ),
         }
         // The button may be gone in a moment, and the keys with it.
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Do `job`, and say it here if it fails.
+    /// Do `job`, which `starts` a game if that's said, and say it here if it fails.
     fn run(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
+        starts: Option<GameId>,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
@@ -203,6 +299,9 @@ impl GamesDialog {
             };
             let _ = this.update(cx, |this, cx| {
                 this.error = Some(errors::sentence(&failed));
+                if let Some(game) = starts {
+                    cx.emit(Asks::Refused(game));
+                }
                 cx.notify();
             });
         })
@@ -234,7 +333,9 @@ impl GamesDialog {
 
     fn do_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(game) = self.chosen()
-            && let Some(main) = self.acts_for(game.id).last()
+            && let Some(main) = self.acts_for(&game).last()
+            // What deletes is only pressed on purpose.
+            && *main != Act::DeleteSaves
         {
             self.act(*main, game.id, window, cx);
         }
@@ -244,7 +345,7 @@ impl GamesDialog {
         if self.list.enter(window, cx)
             && let Went::To(ix) = self.list.step(step)
         {
-            self.chosen = self.client.games().get(ix).map(|g| g.id);
+            self.chosen = self.games().get(ix).map(|g| g.id);
         }
         cx.notify();
     }
@@ -260,7 +361,11 @@ impl GamesDialog {
         let t = self.theme;
         let c = t.colors;
         let (id, name) = (game.id, SharedString::from(game.name.to_string()));
-        let about = about(game, self.client.game_now(id));
+        let now = self.client.game_now(id);
+        let about = match now == GameNow::Open && self.inside == Some(id) {
+            true => "Open in YAPP".to_owned(),
+            false => about(game, now),
+        };
         let row = div()
             .id(("game", ix))
             .debug_selector(|| format!("game-{name}"))
@@ -293,16 +398,20 @@ impl GamesDialog {
     }
 
     /// Who sees that you play the chosen game, or would.
-    fn who_sees(&self, game: GameId) -> Option<String> {
+    fn who_sees(&self, game: &GameDto) -> Option<String> {
         if !self.client.server_has_games_together() {
             return None;
         }
         let invisible = self.client.my_presence() == Presence::Invisible;
-        if self.client.game_now(game).is_on() {
-            return self.who_sees_it_open(game, invisible);
+        if self.client.game_now(game.id).is_on() {
+            return self.who_sees_it_open(game.id, invisible);
         }
+        let needs_table = super::needs_table(game);
         match &self.showing {
-            Showing::Unknown => None,
+            Showing::Unknown => needs_table.then(|| "Open a channel to play it there.".to_owned()),
+            Showing::In(spot) if needs_table && !self.others_play(game.id, spot.channel) => {
+                Some(format!("{} {WAITS}", spot.who_sees(invisible)))
+            }
             Showing::In(spot) => Some(spot.who_sees(invisible)),
             Showing::Not(why) => Some(why.clone()),
         }
@@ -341,8 +450,8 @@ impl GamesDialog {
     fn render_foot(&self, game: &GameDto, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let (id, name) = (game.id, &game.name);
-        let acts = self.acts_for(id);
-        let main = acts.len().saturating_sub(1);
+        let acts = self.acts_for(game);
+        let main = acts.iter().rposition(|act| *act != Act::DeleteSaves);
         let buttons = acts.into_iter().enumerate().map(|(i, act)| {
             let label = self.label(act);
             let spoken = match act {
@@ -352,7 +461,7 @@ impl GamesDialog {
                 Act::JustMe | Act::PlayIn(_) => format!("{label}: {name}"),
             };
             let at = ("game-act", i);
-            let button: Stateful<Div> = match i == main {
+            let button: Stateful<Div> = match Some(i) == main {
                 true => primary_button(at, label, true, &t),
                 false => secondary_button(at, label, &t),
             };
@@ -379,7 +488,7 @@ impl Render for GamesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let c = t.colors;
-        let games = self.client.games();
+        let games = self.games();
         let chosen = self.chosen();
         self.list.holds(games.len());
         // The list may have changed around the chosen one.
@@ -395,9 +504,15 @@ impl Render for GamesDialog {
                 self.render_game(ix, game, is_chosen, window, cx)
             })
             .collect();
-        let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game.id));
+        let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game));
         // In a low window the list scrolls: who sees it and the buttons stay in view.
         let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
+        let has_program = chosen.as_ref().is_some_and(|game| game.program.is_some());
+        let low = room < px(LIST_LOW + LONGER);
+        let room = match has_program && !low {
+            true => room - px(LONGER),
+            false => room,
+        };
         form::trap_focus(div().id("games"), &self.focus)
             .role(Role::Dialog)
             .aria_label(LABEL)
@@ -415,13 +530,9 @@ impl Render for GamesDialog {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 LABEL,
-                Some(
-                    "It opens in its own window, without internet. What it saves stays on this \
-                     computer."
-                        .into(),
-                ),
+                Some(opens_how(has_program, self.place.is_some(), low).into()),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,
             ))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
