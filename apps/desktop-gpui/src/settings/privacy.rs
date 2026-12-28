@@ -2,7 +2,7 @@
 //! server with message requests; with friends, a fourth choice, friends only) and who
 //! can send you friend requests (`friend_requests`) and, where calls can go direct, whom
 //! yours may connect to (`direct_calls`), each with a live preview of what
-//! happens to whom; and on this device (beta slice 8) whether crash reports are sent,
+//! happens to whom; which games know you (`game_programs`); and on this device (beta slice 8) whether crash reports are sent,
 //! the reports waiting and exactly what they hold, with Send and Delete. The switch is the same
 //! setting as the after-crash sheet's "Always send crash reports": on is "always", off
 //! is "never" (and the sheet stops asking). Development builds also get "Crash now
@@ -20,6 +20,7 @@ use yapp_domain::{DirectConnections, DmFrom, FriendRequestsFrom};
 
 use super::check::Check;
 use super::find::available;
+use super::game_programs::Knows;
 use super::{SettingsPanel, SettingsTab, helper_text, preview_frame, section};
 use crate::crash_sheet::{WHATS_IN_A_REPORT, sent_text};
 use crate::errors;
@@ -217,6 +218,10 @@ pub(super) struct PrivacyPage {
     pub(super) aside_error: Option<String>,
     /// [`Self::dm_from_saved`] for talking aside.
     pub(super) aside_saved: Option<bool>,
+    /// What knows you by a number (`game_programs.rs`); `None` where games have no program.
+    pub(super) games: Option<Remote<Vec<Knows>>>,
+    /// What came of the last "Forget me here".
+    pub(super) games_said: Option<Result<String, String>>,
 }
 
 impl PrivacyPage {
@@ -259,6 +264,9 @@ impl SettingsPanel {
         }
         if !settled(&self.privacy.aside) {
             self.load_aside(cx);
+        }
+        if !settled(&self.privacy.games) {
+            self.load_games_that_know(cx);
         }
         cx.notify();
     }
@@ -542,6 +550,7 @@ impl SettingsPanel {
             .children(self.render_requests_from(cx))
             .children(self.render_direct_calls(cx))
             .children(self.render_aside_card(cx))
+            .children(self.render_games_that_know(cx))
             .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }

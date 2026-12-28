@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod seen_before;
 mod whole;
 use crate::form::testing::{distinct, offline_client, tab_stops};
 use gpui::TestAppContext;

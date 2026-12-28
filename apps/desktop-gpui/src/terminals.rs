@@ -358,11 +358,8 @@ impl Shell {
         if !self.watch_terminal(user, cx) {
             return;
         }
+        self.makes_room_in_the_call();
         self.terminals.opened = Some(user);
-        self.large_press = Default::default();
-        // One thing fills the main area at a time.
-        self.enlarged_share = None;
-        self.enlarged_camera = None;
         self.keep_for_later(window.focused(cx), cx);
         let screen = self.terminal_screen(user, cx).read(cx);
         let (focus, around) = (screen.focus.clone(), screen.around.clone());

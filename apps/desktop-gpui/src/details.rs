@@ -8,15 +8,17 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::ChannelSummary;
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, Status};
 use yapp_protocol::http::UserDto;
 
+use crate::ahead::{Part, Ready, opens_card};
+use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
 use crate::profile_card::Opener;
-use crate::remote::Remote;
+use crate::remote::Known;
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
@@ -39,7 +41,10 @@ pub(crate) use going_on::GoingOn;
 /// next ask after channels or people changed. Those from before show until then.
 pub struct ChannelMembers {
     channel: Option<ChannelId>,
-    members: Remote<Vec<UserDto>>,
+    /// Only those the server just said are the ones who read it now.
+    members: Known<Vec<UserDto>>,
+    /// Why it couldn't be asked who reads it now, while those from before show.
+    not_refreshed: Option<String>,
     /// They may have changed since they were asked for.
     old: bool,
     /// Counts fetches, so an older answer never replaces a newer one.
@@ -50,7 +55,8 @@ impl Default for ChannelMembers {
     fn default() -> Self {
         ChannelMembers {
             channel: None,
-            members: Remote::Loading,
+            members: Known::Unknown,
+            not_refreshed: None,
             old: false,
             asks: 0,
         }
@@ -58,13 +64,31 @@ impl Default for ChannelMembers {
 }
 
 impl ChannelMembers {
-    /// Who reads what, or what people are called, may have changed.
+    /// What people are called may have changed.
     pub fn may_be_old(&mut self) {
         self.old = true;
     }
 
+    /// Who reads what may have changed: those here are from before until the server says,
+    /// and an answer on its way may be from before too.
+    pub fn readers_may_differ(&mut self) {
+        self.members.may_be_old();
+        self.asks += 1;
+        self.old = true;
+    }
+
+    /// Who reads `channel` came, asked for before it opened.
+    pub fn came(&mut self, channel: ChannelId, people: &[UserDto]) {
+        if self.channel == Some(channel) && !self.old {
+            self.asks += 1;
+            self.members = Known::Here(people.to_vec());
+            self.not_refreshed = None;
+        }
+    }
+
     /// `channel`'s members as far as they're here; starts fetching them, and redraws the
-    /// view (whose cache `slot` finds) when they arrive.
+    /// view (whose cache `slot` finds) when they arrive. `ahead`: were they asked for before
+    /// it opened, and who `came` then.
     fn get<V: 'static>(
         &mut self,
         channel: ChannelId,
@@ -72,11 +96,22 @@ impl ChannelMembers {
         rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ChannelMembers,
-    ) -> &Remote<Vec<UserDto>> {
+        (ahead, came): (Ready, Option<&Vec<UserDto>>),
+    ) -> &Known<Vec<UserDto>> {
         if self.channel != Some(channel) {
             self.channel = Some(channel);
-            self.members = Remote::Loading;
-            self.old = true;
+            self.members = match (ahead, came) {
+                (Ready::Here, Some(now)) => Known::Here(now.clone()),
+                // Who could read it when last asked, until the newest is here.
+                _ => Known::from_seen(client.remembered_readers(channel)),
+            };
+            self.not_refreshed = None;
+            self.asks += 1;
+            self.old = match ahead {
+                Ready::No => true,
+                Ready::Coming => false,
+                Ready::Here => came.is_none(),
+            };
         }
         if std::mem::take(&mut self.old) {
             self.asks += 1;
@@ -84,18 +119,17 @@ impl ChannelMembers {
             let client = client.clone();
             let job = rt.spawn(async move { client.channel_members(channel).await });
             cx.spawn(async move |this, cx| {
-                let result = Remote::from_result(job.await);
+                let answer =
+                    (job.await).unwrap_or_else(|e| Err(ClientError::Network(e.to_string())));
                 let _ = this.update(cx, |view, cx| {
                     let cache = slot(view);
                     if this_ask != cache.asks {
                         return;
                     }
-                    match result {
-                        Remote::Failed(why) if cache.members.loaded().is_some() => {
-                            log::warn!("asking again who can read a channel: {why}");
-                        }
-                        result => cache.members = result,
-                    }
+                    let why = answer.as_ref().err();
+                    let why = why.map(|e| errors::user_message(e, "the server"));
+                    cache.members.answered(answer);
+                    cache.not_refreshed = why.filter(|_| cache.members.value().is_some());
                     cx.notify();
                 });
             })
@@ -159,7 +193,7 @@ fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
 }
 
 /// How many pictures a voice room shows before the count.
-const STACKED: usize = 3;
+pub(crate) const STACKED: usize = 3;
 
 impl Shell {
     pub(crate) fn render_details(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -226,36 +260,49 @@ impl Shell {
         let c = t.colors;
         let title = title(Some(voice::channel_icon(&ch)), ch.name.clone(), &t);
         let (client, rt) = (self.client.clone(), self.rt.clone());
-        let members = match self
+        let now = cx.background_executor().now();
+        let ahead = self.ahead.ready(ch.id, Part::People, now);
+        let ahead = (ahead, self.channel_people.get(&ch.id));
+        let members = self
             .channel_members
-            .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members)
-        {
-            Remote::Loading => Remote::Loading,
-            Remote::Failed(why) => Remote::Failed(why.clone()),
-            Remote::Loaded(list) => Remote::Loaded(list.clone()),
-        };
+            .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members, ahead)
+            .clone();
+        // What changes while there's no connection isn't heard of.
+        let now = matches!(members, Known::Here(_)) && self.connection == ConnectionState::Online;
+        let not_refreshed = self.channel_members.not_refreshed.clone();
+        let not_refreshed = not_refreshed
+            .map(|why| problem(format!("Couldn't check who can read it now. {why}"), &t));
         let topic = (!ch.topic.is_empty()).then(|| {
             div()
                 .text_color(c.soft)
                 .child(ch.topic.clone())
                 .into_any_element()
         });
+        let people_known = members.value().is_some();
         let people = match members {
-            Remote::Loading => section_label("People", &t).into_any_element(),
-            Remote::Failed(why) => div()
+            Known::Unknown => section_label("People", &t).into_any_element(),
+            Known::Failed(why) => div()
                 .flex()
                 .flex_col()
                 .gap(Theme::space(2))
                 .child(section_label("People", &t))
                 .child(problem(why, &t))
                 .into_any_element(),
-            Remote::Loaded(list) => self.render_people(list, cx),
+            Known::Seen(list) | Known::Here(list) => self.render_people(list, cx),
         };
         let private = (ch.kind != ChannelKind::Public).then(|| {
+            let says = match people_known {
+                true if now => "Private: only the people here can read it.",
+                true => "Private: who could read it when last seen.",
+                false => "Private: not everyone here can read it.",
+            };
             div()
+                .id("details-private")
+                .role(Role::Label)
+                .aria_label(says)
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
-                .child("Private: only the people here can read it.")
+                .child(says)
                 .into_any_element()
         });
         let mut sections: Vec<AnyElement> = self.render_rooms_alive(cx).into_iter().collect();
@@ -265,6 +312,7 @@ impl Shell {
         sections.extend(self.render_widgets(cx));
         sections.extend(self.render_panels_kept(ch.id, cx));
         sections.extend(private);
+        sections.extend(not_refreshed.map(IntoElement::into_any_element));
         sections.push(people);
         (title, sections)
     }
@@ -383,6 +431,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover).text_color(c.text))
                     .focus_visible(|s| s.border_color(c.focus_ring))
+                    .map(|d| opens_card(d, u, cx))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         let opener = Opener::DetailsPanel;
                         this.listed_person_clicked(person.clone(), opener, click, window, cx)

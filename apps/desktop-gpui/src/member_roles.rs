@@ -9,14 +9,14 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::Context;
-use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
+use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::RoleDto;
 
 use crate::message_actions::can_delete;
-use crate::role_look::{RoleLook, held};
+use crate::role_look::{RoleLook, held, held_when_seen};
 use crate::shell::Shell;
 
 /// How high someone stands in a workspace, as far as the app knows.
@@ -83,6 +83,9 @@ pub struct MemberRoles {
     asks: u64,
     /// The last ask before it was all forgotten: answers up to it are dropped.
     forgotten: u64,
+    /// The roles people were last seen with, to draw until the server says again. Nothing
+    /// is allowed by it: that's asked of `workspaces`.
+    seen: HashMap<(WorkspaceId, UserId), Vec<RoleLook>>,
 }
 
 impl People {
@@ -135,11 +138,36 @@ impl MemberRoles {
         }
     }
 
-    /// The roles `user` has in `workspace` beyond every member's; none until they're here.
-    pub(crate) fn roles_of(&self, workspace: WorkspaceId, user: UserId) -> &[RoleLook] {
+    /// The roles `user` has in `workspace` beyond every member's, to draw: as they were last
+    /// seen until they're here. `None` if they were never seen.
+    pub(crate) fn looks_of(&self, workspace: WorkspaceId, user: UserId) -> Option<&[RoleLook]> {
         let people = self.workspaces.get(&workspace);
-        let person = people.and_then(|people| people.here.get(&user));
-        person.map_or(&[], |person| &person.looks)
+        match people.and_then(|people| people.here.get(&user)) {
+            Some(person) => Some(&person.looks),
+            None if people.is_some_and(|people| people.all_here) => Some(&[]),
+            None => self.seen.get(&(workspace, user)).map(Vec::as_slice),
+        }
+    }
+
+    /// Have what this device remembers of `user`'s roles in `workspace`, if nothing newer is
+    /// here.
+    pub(crate) fn seen_before(
+        &mut self,
+        workspace: WorkspaceId,
+        user: UserId,
+        client: &ClientHandle,
+    ) {
+        if self.looks_of(workspace, user).is_none()
+            && let Some((member, roles)) = client.remembered_member(workspace, user)
+        {
+            let looks = held_when_seen(&member, &roles);
+            self.seen.insert((workspace, user), looks);
+        }
+    }
+
+    /// Whether the server was asked about `user` in `workspace` and has yet to answer.
+    pub(crate) fn is_coming(&self, workspace: WorkspaceId, user: UserId) -> bool {
+        (self.workspaces.get(&workspace)).is_some_and(|people| people.asked.contains(&user))
     }
 
     /// `user` as the server has them in `workspace`, with the roles there are, if they were
@@ -154,8 +182,15 @@ impl MemberRoles {
         Some((person.member.as_ref()?, &people.roles.1))
     }
 
+    /// Ask for everyone again when they're needed. How they looked stays until then.
     pub fn forget(&mut self) {
-        self.workspaces.clear();
+        for (workspace, people) in self.workspaces.drain() {
+            let looks = people
+                .here
+                .into_iter()
+                .map(|(user, person)| (user, person.looks));
+            (self.seen).extend(looks.map(|(user, looks)| ((workspace, user), looks)));
+        }
         self.forgotten = self.asks;
     }
 
@@ -193,6 +228,7 @@ impl MemberRoles {
         let ask = self.next(workspace, Who::These(vec![user]));
         let people = self.workspaces.entry(workspace).or_default();
         people.newest.insert(user, ask.number);
+        people.asked.insert(user);
         ask
     }
 
@@ -205,7 +241,9 @@ impl MemberRoles {
         let people = self.workspaces.entry(ask.workspace).or_default();
         match &ask.who {
             Who::Everyone => people.all_asked = answer.is_some(),
-            Who::These(users) => people.asked.retain(|u| !users.contains(u)),
+            // Still on their way if they were asked about again since.
+            Who::These(users) => (people.asked)
+                .retain(|u| !users.contains(u) || people.newest.get(u) > Some(&ask.number)),
         }
         let Some(answer) = answer else {
             return false;
@@ -344,10 +382,11 @@ impl Shell {
                 }
             };
             let _ = this.update(cx, |this, cx| {
+                // Without an answer, what waited for it stops waiting.
+                cx.notify();
                 if this.member_roles.arrived(&ask, answer) {
                     this.refresh_card_roles(cx);
                     this.tell_whats_allowed(cx);
-                    cx.notify();
                 }
             });
         })
@@ -483,16 +522,16 @@ mod tests {
         let ws = WorkspaceId::new();
         let mut here = MemberRoles::default();
         let ask = here.ask(ws, &[kim.user.id, tom.user.id]).unwrap();
-        assert!(here.roles_of(ws, kim.user.id).is_empty(), "on their way");
+        assert_eq!(here.looks_of(ws, kim.user.id), None, "on their way");
         let answer = Some((vec![kim.clone(), tom.clone()], roles));
         here.arrived(&ask, answer);
         let names = |user| -> Vec<_> {
-            let looks = here.roles_of(ws, user).iter();
+            let looks = here.looks_of(ws, user).unwrap_or_default().iter();
             looks.map(|l| l.name.to_string()).collect()
         };
         assert_eq!(names(kim.user.id), ["Moderator", "Host"]);
         assert!(names(tom.user.id).is_empty());
-        assert!(here.roles_of(WorkspaceId::new(), kim.user.id).is_empty());
+        assert_eq!(here.looks_of(WorkspaceId::new(), kim.user.id), None);
         // Their card needs all of it, and still has it once everyone's here.
         assert_eq!(
             here.member(ws, kim.user.id).map(|(m, r)| (m, r.len())),

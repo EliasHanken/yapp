@@ -5,14 +5,13 @@
 
 use gpui::{Anchor, Pixels, Point, point, px};
 use time::OffsetDateTime;
-use yapp_client_core::ClientError;
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{Presence, ProfileColour, UserId};
 use yapp_protocol::http::ProfileDto;
 use yapp_protocol::profile::StatusTextDto;
 
-use super::Fetched;
 use crate::friends::FriendAction;
+use crate::remote::Known;
 use crate::status_sentence::Sentence;
 
 /// What a card's buttons do.
@@ -135,28 +134,12 @@ pub fn local_time(name: &str, utc_offset_minutes: i16, now: OffsetDateTime) -> L
     LocalTime { clock, said }
 }
 
-/// What a card knows of someone after `answer`, asked while it knew `before`. No answer
-/// leaves what's there, unless it's that there's nothing for you to see any more.
-pub fn answered(
-    before: &Fetched<ProfileDto>,
-    answer: Result<ProfileDto, ClientError>,
-) -> Fetched<ProfileDto> {
-    match (before, answer) {
-        (_, Ok(profile)) => Fetched::Ready(profile),
-        (Fetched::Ready(_), Err(e)) if !matches!(e, ClientError::NotFound) => {
-            log::warn!("fetching a profile again: {e}");
-            before.clone()
-        }
-        (_, Err(e)) => Fetched::Failed(e.to_string()),
-    }
-}
-
 /// How many workspaces you share, for the card.
-pub fn in_common_count(shared: &Fetched<Vec<String>>) -> String {
+pub fn in_common_count(shared: &Known<Vec<String>>) -> String {
     match shared {
-        Fetched::Loading => "Checking workspaces…".to_owned(),
-        Fetched::Failed(_) => "Couldn't check workspaces".to_owned(),
-        Fetched::Ready(names) => match names.len() {
+        Known::Unknown => "Checking workspaces…".to_owned(),
+        Known::Failed(_) => "Couldn't check workspaces".to_owned(),
+        Known::Seen(names) | Known::Here(names) => match names.len() {
             0 => "No workspaces shared".to_owned(),
             1 => "1 workspace shared".to_owned(),
             n => format!("{n} workspaces shared"),
@@ -408,33 +391,15 @@ mod tests {
     }
 
     #[test]
-    fn a_card_keeps_what_it_knows_when_no_answer_comes() {
-        let ready = Fetched::Ready(profile());
-        let offline = || Err(ClientError::Network("offline".into()));
-        let said = |before: &Fetched<ProfileDto>, answer| match answered(before, answer) {
-            Fetched::Ready(p) => p.bio,
-            Fetched::Failed(why) => why,
-            Fetched::Loading => "loading".into(),
-        };
-        assert_eq!(said(&ready, offline()), "", "as it was");
-        assert_eq!(said(&Fetched::Loading, offline()), "offline");
-        let mut newer = profile();
-        newer.bio = "New".into();
-        assert_eq!(said(&ready, Ok(newer)), "New");
-        let gone = said(&ready, Err(ClientError::NotFound));
-        assert!(gone.contains("no longer"), "{gone}");
-    }
-
-    #[test]
     fn the_workspaces_you_share_are_counted() {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let count = |n: &[&str]| in_common_count(&Fetched::Ready(names(n)));
+        let count = |n: &[&str]| in_common_count(&Known::Here(names(n)));
         assert_eq!(count(&[]), "No workspaces shared");
         assert_eq!(count(&["Dev"]), "1 workspace shared");
         assert_eq!(count(&["Dev", "Games"]), "2 workspaces shared");
-        assert_eq!(in_common_count(&Fetched::Loading), "Checking workspaces…");
+        assert_eq!(in_common_count(&Known::Unknown), "Checking workspaces…");
         assert_eq!(
-            in_common_count(&Fetched::Failed("offline".into())),
+            in_common_count(&Known::Failed("offline".into())),
             "Couldn't check workspaces"
         );
     }

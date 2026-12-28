@@ -115,6 +115,7 @@ pub(crate) enum ModalKind {
     SoundPicker,
     StartTerminal,
     Games,
+    KnowMe,
     Play,
     Camera,
     Forward,
@@ -259,6 +260,8 @@ pub struct Shell {
     pub(crate) soundboard: crate::soundboard::Soundboard,
     /// Who plays what, over the chat.
     pub(crate) game_row: crate::games::row::GameRow,
+    /// The game that stands in this window.
+    pub(crate) game_inside: crate::games::inside::GameInside,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
@@ -364,7 +367,8 @@ pub struct Shell {
     pub(crate) editing: Option<Editing>,
     /// Where the keys may be as an edit goes with its message.
     pub(crate) keys_of_lost: crate::edit_lost::KeysOfLost,
-    /// What such edits had that found no room in the message box, to copy.
+    /// What such edits had, and what wasn't sent, that found no room in the message box, to
+    /// copy.
     pub(crate) lost_edits: Option<crate::edit_lost::LostEdits>,
     /// Edits with changes, left with the chat or thread they're in.
     pub(crate) edits_left: Vec<Editing>,
@@ -410,6 +414,7 @@ pub struct Shell {
     /// What's under the open workspace's name.
     pub(crate) look_banners: LookBanners,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    pub(crate) ahead: crate::ahead::Ahead,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
     /// How long each Join has shown there.
@@ -594,17 +599,23 @@ impl Shell {
             cx.subscribe_in(&composer, window, |this, _, _: &Submit, window, cx| {
                 this.submit(window, cx)
             }),
+            cx.observe_global::<crate::text_input::YouWrote>(|this, _| {
+                this.game_inside.you_did_something()
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
                 this.run_lost_call_notice(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
+                    this.game_out_of_sight(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
                     this.ask_about_added_passkey(window, cx);
                 } else {
                     crate::keys::window_left(cx);
                     this.first_click.forget();
+                    this.game_inside.you_did_something();
+                    this.tell_your_game(window, cx);
                     this.let_go_of_talk_key();
                     this.let_go_of_aside();
                     this.note_mentions_seen();
@@ -615,7 +626,11 @@ impl Shell {
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
             // Out of sight nothing is drawn, so this is said here: others' cameras and your
             // own share's picture pause, and come back with the redraw.
-            cx.observe_window_visibility(window, |this, _, window, cx| {
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                if visibility.is_visible() {
+                    this.game_out_of_sight(false, cx);
+                }
+                this.tell_your_game(window, cx);
                 this.follow_cameras(window);
                 this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
@@ -631,6 +646,7 @@ impl Shell {
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
+                this.game_out_of_sight(true, cx);
                 this.pause_video(cx);
                 this.sight_changed(true, cx);
             }),
@@ -680,6 +696,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let game_inside = crate::games::inside::GameInside::new(&client, cx);
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_look = crate::stage::Standing::new(
             client.stage_share(),
@@ -737,6 +754,7 @@ impl Shell {
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
+            game_inside,
             call_figures: Default::default(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -832,6 +850,7 @@ impl Shell {
             profile_images: ProfileImages::default(),
             look_banners: LookBanners::default(),
             channel_members: Default::default(),
+            ahead: Default::default(),
             going_on: Default::default(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
@@ -1019,6 +1038,7 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        self.going_on.keep_only(|_| false);
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         // Nor does anyone's face or screen stay over other apps meanwhile.
@@ -1164,7 +1184,11 @@ impl Shell {
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { user_id }) => {
                 self.card_may_have_changed(Some(user_id), cx);
+                if user_id == self.client.user_id() {
+                    self.you_changed(cx);
+                }
                 self.channel_members.may_be_old();
+                self.ahead.changed(None);
                 self.workspace_apps.forget();
                 self.refresh_list();
             }
@@ -1329,6 +1353,7 @@ impl Shell {
                 self.press_goes_on(channel_id, cx);
             }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
+                self.ahead.changed(Some(channel_id));
                 self.widgets_changed(channel_id, cx)
             }
             Some(ClientEvent::TakeThere {
@@ -1337,6 +1362,7 @@ impl Shell {
                 message,
             }) => return self.take_there(channel_id, &panel, message, cx),
             Some(ClientEvent::PanelsChanged { channel_id, went }) => {
+                self.ahead.changed(Some(channel_id));
                 self.panels_changed(channel_id, &went, cx)
             }
             Some(ClientEvent::PanelChanged {
@@ -1398,6 +1424,7 @@ impl Shell {
             }
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
+                self.ahead.changed(None);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(cx);
@@ -1406,7 +1433,7 @@ impl Shell {
                     self.card_may_have_changed(None, cx);
                 }
                 // Who can read a channel may have changed with it, and roles.
-                self.channel_members.may_be_old();
+                self.channel_members.readers_may_differ();
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
@@ -1470,6 +1497,7 @@ impl Shell {
         // Drop kept views of channels that are gone (their cache rows are purged).
         let known: HashSet<ChannelId> = self.known_channels().collect();
         self.views.retain(|id, _| known.contains(id));
+        self.going_on.keep_only(|ch| known.contains(&ch));
         self.notice_gone(&before, |ch| known.contains(&ch), cx);
         self.reopen_if_back(|ch| known.contains(&ch), cx);
         self.tell_if_shut_out(cx);
@@ -1557,13 +1585,11 @@ impl Shell {
             self.ensure_custom_emoji(ws, cx);
         }
         self.ensure_stickers_for(channel, cx);
-        self.load_channel_people(channel, cx);
+        self.load_what_isnt_ready(channel, cx);
         self.load_member_roles(channel, cx);
         self.load_channel_commands(channel, cx);
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);
-        self.load_channel_widgets(channel, cx);
-        self.load_panels(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -1868,9 +1894,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// The keys go back to the page you were on, or the composer you were writing in.
+    /// The keys go back to the page you were on, the game you gave them to, or the composer you
+    /// were writing in.
     pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus_page(window, cx) {
+        if !self.focus_page(window, cx) && !self.focus_game(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
         }
     }
@@ -3287,6 +3314,13 @@ impl Shell {
             .on_click(cx.listener(move |this, press, window, cx| {
                 this.row_clicked(channel, press, window, cx)
             }))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.points_at(crate::ahead::Place::Channel(channel), *over, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.channel_ahead(channel, cx)),
+            )
             .when_some(person, |row, person| {
                 // The other person's menu: a right-click, or the Menu key or ⇧F10.
                 let for_keys = person.clone();
@@ -3315,6 +3349,7 @@ impl Shell {
                     }))
                     .children(self.render_person_menu(MenuPlace::Conversation(channel), cx))
             })
+            .map(|row| self.with_group_menu(row, channel, cx))
     }
 
     /// The open channel's name, or a conversation's people. A channel's heading puts
@@ -3605,6 +3640,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.profile_images.set_scale(window.scale_factor());
+        self.ready_your_card(window.scale_factor(), cx);
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
@@ -3622,12 +3658,19 @@ impl Render for Shell {
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
         self.settle_edit(window, cx);
+        self.settle_game_inside(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
-            .key_context("Shell")
+            .key_context(match self.game_inside.hears() {
+                true => crate::keys::GAME_HAS_THEM,
+                false => crate::keys::SHELL,
+            })
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
+            .capture_key_down(cx.listener(|this, ev, _, cx| {
+                this.game_inside.you_did_something();
+                this.talk_key_down(ev, cx);
+            }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
                 this.aside_key_up(ev, cx);
                 this.talk_key_up(ev, cx);
@@ -3906,6 +3949,11 @@ impl Render for Shell {
                         (Some(chat.collect()), None)
                     }
                 };
+                // A game and its chat are one surface under the channel's header.
+                let (with_the_game, beside) = match !alone && self.large_game_here().is_some() {
+                    true => (beside, None),
+                    false => (None, beside),
+                };
                 let around = (!alone).then(|| {
                     [
                         place(&sections.rail, column(t.layout.rail_width), window),
@@ -3971,6 +4019,21 @@ impl Render for Shell {
                                             d.child(self.render_picture_alone(large, under_picture))
                                         }
                                         // The panels are where the chat is, if it's here.
+                                        false if with_the_game.is_some() => d.child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(large),
+                                                )
+                                                .children(with_the_game),
+                                        ),
                                         false => d
                                             .children(panel_tabs.filter(|_| chat.is_some()))
                                             .child(large)

@@ -100,6 +100,7 @@ async fn a_member_sees_what_an_app_is_and_may_do_never_how_it_is_run(pool: PgPoo
     let [app] = listed.apps.as_slice() else {
         panic!("one app: {body}")
     };
+    assert_eq!(app.app_id, Some(installed.installation.app_id));
     assert_eq!(app.bot, installed.installation.bot);
     assert!(app.bot.bot);
     assert_eq!(app.name, "Poll");
@@ -135,6 +136,7 @@ async fn a_member_sees_what_an_app_is_and_may_do_never_how_it_is_run(pool: PgPoo
         vec![
             "added_at",
             "added_by",
+            "app_id",
             "bot",
             "commands",
             "description",

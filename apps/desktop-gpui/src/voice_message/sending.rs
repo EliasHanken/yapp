@@ -15,6 +15,7 @@ use yapp_media_livekit::clips::Recorded;
 
 use super::{Stage, VoiceMessage};
 use crate::composer::{ComposeTarget, notice_line};
+use crate::edit_lost::NO_CAPTION;
 use crate::job::Job;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
@@ -245,7 +246,7 @@ impl Shell {
             },
         });
         if !going.caption.is_empty() {
-            self.put_back_draft(timeline, &going.caption, cx);
+            self.put_back_unsent(timeline, &going.caption, NO_CAPTION, cx);
         }
         let showing = self.composer_showing(timeline);
         self.put_back_answer(timeline, going.reply);
