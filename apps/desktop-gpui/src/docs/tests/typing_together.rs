@@ -578,8 +578,9 @@ fn what_couldnt_be_joined_is_your_copy_to_see_take_and_discard(cx: &mut TestAppC
     assert!(f.has("Status", why), "it stays");
     f.click("doc-copy-see");
     f.click("doc-copy-discard");
-    f.keys("enter");
-    f.gone("Status", why);
+    f.keys("tab enter");
+    f.gone("Heading", "Your copy of House rules");
+    assert!(!f.has("Status", why));
     assert_eq!(f.written().as_deref(), Some(RULES), "{:#?}", f.named());
     assert!(f.client().doc_copies().unwrap().is_empty());
 }
@@ -589,7 +590,9 @@ fn who_writes_a_page_too_long_is_told_at_once(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.types("Mine");
     f.copied_beside(&format!("Mine{RULES}"), WhyCopied::Refused);
-    f.sees("Status", "The server didn’t take what you wrote last, perhaps because the page is too long now. Your copy has it.");
+    let why = "The server didn’t take what you wrote last, perhaps because the page is too long \
+               now. Your copy has it.";
+    f.sees("Status", why);
     assert!(
         f.written().is_some(),
         "and the page is still there to type in"
@@ -601,10 +604,54 @@ fn your_copy_of_a_page_thats_gone_is_over_the_list(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.copied_beside("Mine", WhyCopied::Gone);
     f.keys("escape");
-    let why = "House rules: The page went before what you wrote last was in it. Your copy has it.";
+    let why = "House rules: You don’t have this page any more, and what you wrote last isn’t in it. Your copy has it.";
     assert!(f.has("Status", why), "{:#?}", f.named());
     f.click("doc-copy-see");
     assert!(f.has("Paragraph", "Mine"), "{:#?}", f.named());
     f.keys("escape");
     assert!(f.has("Heading", "Docs"));
+}
+
+#[gpui::test]
+fn a_copy_is_said_where_docs_isnt_shown(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.click("row-plans");
+    f.copied_beside("Mine", WhyCopied::Unreadable);
+    f.is_told("What you wrote in House rules isn’t all in it. Your copy is in Docs.");
+}
+
+#[gpui::test]
+fn a_page_that_opens_to_you_while_you_read_can_be_typed_in_where_you_are(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, false);
+    let long: Vec<String> = (0..200).map(|n| format!("Paragraph {n}")).collect();
+    f.opened(false, 1, &long.join("\n\n"));
+    assert_eq!(f.written(), None, "only to read");
+    let scroll = f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).scroll_for_tests(cx));
+    let place = gpui::point(gpui::px(0.), gpui::px(-900.));
+    scroll.set_offset(place);
+    let you = f.client().user();
+    f.are_there(vec![is_there(&you, true)]);
+    assert!(f.written().is_some(), "{:#?}", f.named());
+    assert_eq!(scroll.offset(), place);
+    // And the other way.
+    f.are_there(vec![is_there(&you, false)]);
+    assert_eq!(f.written(), None);
+    assert_eq!(scroll.offset(), place);
+}
+
+#[gpui::test]
+fn no_picture_is_added_without_a_connection(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let is_off = |f: &mut Fx<'_>| {
+        let tree = crate::a11y_tree::tree(f.o.cx);
+        let mut nodes = tree.nodes.iter();
+        let button = nodes.find(|n| n.label.as_deref() == Some("Add a picture"));
+        button.unwrap().description.as_deref() == Some("Needs a connection")
+    };
+    assert!(!is_off(&mut f));
+    f.client().pretend_docs_disconnected();
+    f.o.cx.run_until_parked();
+    assert!(is_off(&mut f));
+    f.opened(true, 1, RULES);
+    assert!(!is_off(&mut f));
 }

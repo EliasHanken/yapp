@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, back_online, cut_off, eventually};
+use yapp_client_core::ClientEvent;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
 use yapp_client_core::paths::cache_path;
-use yapp_domain::{DocEdit, DocId, UserId};
+use yapp_domain::{DocChangers, DocEdit, DocId, UserId};
+use yapp_protocol::docs::SetDocAccessRequest;
 use yapp_protocol::docs_live::DocSelection;
 use yapp_server::testing::add_member;
 
@@ -397,6 +399,91 @@ async fn a_page_you_may_only_read_by_now_keeps_what_you_wrote_as_a_copy(pool: Pg
     t.alice.shutdown().await;
 }
 
+/// Everyone sees the page, and `changers` change it.
+async fn is_changed_by(t: &Two, changers: DocChangers) {
+    let from = t.alice.doc_access(t.doc).await.unwrap().version;
+    let to = SetDocAccessRequest {
+        from,
+        everyone: true,
+        roles: Vec::new(),
+        people: Vec::new(),
+        changers,
+        change_roles: Vec::new(),
+        change_people: Vec::new(),
+    };
+    t.alice.set_doc_access(t.doc, &to).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_open_page_follows_who_may_change_it_both_ways(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    sqlx::query("UPDATE memberships SET role = 'member' WHERE workspace_id = $1 AND user_id = $2")
+        .bind(t.env.s.ws_a.as_uuid())
+        .bind(t.env.s.bob.as_uuid())
+        .execute(&t.env.pool)
+        .await
+        .unwrap();
+    let bob = t.env.client("bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    let alices = Screen::of(&t.alice, t.doc).await;
+    let edit = DocEdit::replacing(0, 0, "x");
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
+    let may = |may: bool| {
+        eventually(T, {
+            let bobs = &bobs;
+            move || async move { bobs.doc.now().doc.unwrap().may_change == Some(may) }
+        })
+    };
+
+    is_changed_by(&t, DocChangers::AsAbove).await;
+    assert!(may(true).await, "without opening it again");
+    bobs.write(4, 0, "!");
+    alices.shows("text!").await;
+    bobs.all_sent().await;
+
+    // What Bob writes as it's closed to them is in the page or in their copy, and not in both.
+    let closing = is_changed_by(&t, DocChangers::Managers);
+    let writing = async {
+        let mut wrote = 0;
+        while bobs.doc.now().doc.unwrap().may_change == Some(true) {
+            bobs.take();
+            if bobs
+                .doc
+                .write(&DocEdit::replacing(bobs.len(), 0, "?"))
+                .is_ok()
+            {
+                wrote += 1;
+                bobs.shows.borrow_mut().push('?');
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wrote
+    };
+    let ((), wrote) = tokio::join!(closing, writing);
+    assert!(may(false).await);
+    bobs.is(LiveState::Live).await;
+    bobs.all_sent().await;
+    let page = t.text().await;
+    bobs.shows(&page).await;
+    alices.shows(&page).await;
+    let all = format!("text!{}", "?".repeat(wrote));
+    let is_kept = eventually(T, || async {
+        let copies = bob.doc_copies().unwrap();
+        let copy = copies.first().map(|copy| copy.text.clone());
+        copy.as_deref().unwrap_or(&page) == all
+    });
+    assert!(is_kept.await, "{all:?}, {page:?}: {:?}", bob.doc_copies());
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
+
+    is_changed_by(&t, DocChangers::AsAbove).await;
+    assert!(may(true).await, "and again");
+    bobs.write(0, 0, "New ");
+    alices.shows(&format!("New {page}")).await;
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
 /// What an app that ended just now would find on disk at its next start.
 fn as_it_is(cache: &Path) -> PathBuf {
     let copy = cache.with_extension("as_it_was");
@@ -572,5 +659,99 @@ async fn signing_out_sends_whats_written_first_and_doesnt_wait_forever(pool: PgP
     let took = began.elapsed();
     assert!(took < Duration::from_secs(10), "signing out took {took:?}");
     assert_eq!(t.text().await, "text one two");
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_server_that_takes_too_long_is_asked_again_and_nothing_is_a_copy(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    // Nothing gets into the database about this doc, so the server gives up on the request
+    // (408), and does what it said once it can.
+    let mut held = t.env.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM workspace_docs WHERE id = $1 FOR UPDATE")
+        .bind(t.doc.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    bobs.write(4, 0, " mine");
+    let sent = format!("POST /v1/docs/{}/edits", t.doc);
+    let again = eventually(T, || async { proxy.asked_for(&sent) > 1 }).await;
+    assert_eq!(bob.doc_copies().unwrap(), [], "it isn't refused");
+    assert!(again, "it's sent again");
+    held.rollback().await.unwrap();
+    bobs.all_sent().await;
+    bobs.shows("text mine").await;
+    assert_eq!(t.text().await, "text mine");
+    assert_eq!(bob.doc_copies().unwrap(), []);
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+/// Wait until it's told that there's another copy, or one less.
+async fn copies_change(events: &mut tokio::sync::broadcast::Receiver<ClientEvent>) {
+    let told = async { while !matches!(events.recv().await, Ok(ClientEvent::DocCopiesChanged)) {} };
+    let told = tokio::time::timeout(T, told).await;
+    assert!(told.is_ok(), "it's told");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whats_kept_and_cant_be_read_isnt_lost(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let cache = cache_of(&t.env, &proxy, "bob", t.env.s.bob);
+    let bobs = Screen::of(&bob, t.doc).await;
+    cut_off(&proxy, &bob).await;
+    bobs.write(4, 0, " mine");
+    drop(bobs);
+    bob.shutdown().await;
+    assert!(unsent_in(&cache).contains(" mine"));
+
+    // The disk doesn't answer for now: nothing is taken for "nothing unsent".
+    let change = |sql: &str| {
+        let conn = rusqlite::Connection::open(&cache).unwrap();
+        conn.execute_batch(sql).unwrap();
+    };
+    change("ALTER TABLE doc_unsent RENAME TO elsewhere");
+    proxy.set_accepting(true);
+    let bob = again(&t.env, &proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::on(&bob, t.doc);
+    assert_eq!(bob.unsent_docs(), 1, "it may have something");
+    let edit = DocEdit::replacing(0, 0, "x");
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::NotYet));
+    change("ALTER TABLE elsewhere RENAME TO doc_unsent");
+    bobs.shows("text mine").await;
+    bobs.all_sent().await;
+    assert_eq!(t.text().await, "text mine");
+    assert_eq!(bob.doc_copies().unwrap(), []);
+
+    // What's there can't be read: it becomes a copy, and that's told with no page open.
+    cut_off(&proxy, &bob).await;
+    bobs.write(9, 0, " more");
+    drop(bobs);
+    bob.shutdown().await;
+    assert!(unsent_in(&cache).contains(" more"));
+    change("UPDATE doc_unsent SET unsent = json_remove(unsent, '$.number')");
+    let bob = again(&t.env, &proxy, "bob").await;
+    let mut events = bob.events();
+    proxy.set_accepting(true);
+    copies_change(&mut events).await;
+    let copy = bob.doc_copies().unwrap().remove(0);
+    assert_eq!(
+        (copy.title.as_str(), copy.why),
+        ("Plan", WhyCopied::Unreadable)
+    );
+    assert_eq!(copy.text, "text mine\n more");
+    assert_eq!(bob.keeps_unsent_docs(), 0);
+    bob.forget_doc_copy(copy.id).await.unwrap();
+    copies_change(&mut events).await;
+    assert_eq!(bob.doc_copies().unwrap(), []);
+    bob.shutdown().await;
     t.alice.shutdown().await;
 }

@@ -176,7 +176,8 @@ impl DocsPage {
             menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
         }
         if self.may_set_access(doc) {
-            let access = MenuItem::new(Access, "Who can see it…").icon(Icon::PrivateChannel);
+            let access =
+                MenuItem::new(Access, "Who can see and change it…").icon(Icon::PrivateChannel);
             menu = menu.item(access);
         }
         if take_out {

@@ -148,6 +148,21 @@ impl Shell {
         }
     }
 
+    /// What you wrote in a doc couldn't be joined with it, or you discarded that. Where it can't
+    /// be seen it's said.
+    pub(crate) fn doc_copies_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.look_for_copies(cx));
+            return;
+        }
+        let newest = self.client.doc_copies().ok();
+        if let Some(copy) = newest.and_then(|copies| copies.into_iter().next()) {
+            let title = copy.title;
+            let says = format!("What you wrote in {title} isn’t all in it. Your copy is in Docs.");
+            self.show_toast(says, None, cx);
+        }
+    }
+
     /// Someone's name or picture may be another.
     pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {

@@ -115,6 +115,9 @@ pub enum WhyCopied {
     Gone,
     /// The server didn't take it: with what others wrote it's too long, for one.
     Refused,
+    /// It was kept here in a way this app can't read. The copy has the words that could be made
+    /// out, not always where they stood.
+    Unreadable,
 }
 
 impl WhyCopied {
@@ -124,6 +127,7 @@ impl WhyCopied {
             WhyCopied::ReadsOnly => "reads_only",
             WhyCopied::Gone => "gone",
             WhyCopied::Refused => "refused",
+            WhyCopied::Unreadable => "unreadable",
         }
     }
 
@@ -132,6 +136,7 @@ impl WhyCopied {
             "too_late" => WhyCopied::TooLate,
             "reads_only" => WhyCopied::ReadsOnly,
             "gone" => WhyCopied::Gone,
+            "unreadable" => WhyCopied::Unreadable,
             _ => WhyCopied::Refused,
         }
     }
@@ -264,6 +269,8 @@ struct Going {
     turn: u64,
     /// Who is here was told while it was being opened, so after what the answer says.
     people_heard: bool,
+    /// Whether you may type, if that was told while it was being opened.
+    may_change_heard: Option<bool>,
     /// Not before then.
     next: Option<Instant>,
     /// When the next edit or cursor may go.
@@ -285,10 +292,15 @@ struct Going {
     /// The last write to disk failed: then nothing waits for the disk before it's sent. Text that
     /// reaches the server is worth more than the promise that it's there only once.
     disk_fails: bool,
+    /// What's on disk of it couldn't be read. Nothing is written over it, and the page isn't
+    /// opened, before it is.
+    unread: bool,
 }
 
 /// What's next for a page.
 enum Step {
+    /// What's on disk of it is still to be read.
+    Read,
     /// Nothing until then, or until something happens.
     Wait(Option<Instant>),
     Copy(NewCopy),
@@ -315,6 +327,7 @@ impl Going {
             trouble: false,
             turn: 0,
             people_heard: false,
+            may_change_heard: None,
             next: None,
             beat_at: None,
             unanswered: 0,
@@ -327,10 +340,32 @@ impl Going {
             sent_on_disk: None,
             all_sent: None,
             disk_fails: false,
+            unread: false,
         }
     }
 
-    fn kept(doc: DocSummaryDto, page: Page, connected: bool) -> Going {
+    /// A page with something unsent in it, as it's on disk. If that can't be read, a copy is made
+    /// of the words in it, and takes its place there.
+    fn kept(kept: &UnsentDoc, connected: bool) -> Going {
+        let read = || {
+            let doc = serde_json::from_str::<DocSummaryDto>(&kept.doc)?;
+            Ok::<_, serde_json::Error>((doc, serde_json::from_str::<Unsent>(&kept.unsent)?))
+        };
+        let read = read().inspect_err(|e| tracing::error!("a kept doc can't be read: {e}"));
+        let read = read.ok();
+        let Some((doc, page)) = read.and_then(|(doc, unsent)| Some((doc, Page::kept(unsent)?)))
+        else {
+            let doc: serde_json::Value = serde_json::from_str(&kept.doc).unwrap_or_default();
+            return Going {
+                new_copies: vec![NewCopy {
+                    title: doc["title"].as_str().unwrap_or_default().to_owned(),
+                    text: page::words_of(&kept.unsent),
+                    why: WhyCopied::Unreadable,
+                }],
+                on_disk: true,
+                ..Going::new(connected)
+            };
+        };
         Going {
             sent_on_disk: page.unsent().and_then(|unsent| unsent.sent_id()),
             page,
@@ -374,6 +409,9 @@ impl Going {
     }
 
     fn step(&mut self, now: Instant) -> Step {
+        if self.unread {
+            return Step::Read;
+        }
         if let Some(copy) = self.new_copies.first() {
             return Step::Copy(copy.clone());
         }
@@ -411,7 +449,7 @@ impl Going {
             return Step::Wait(wait);
         }
         if !self.opened {
-            self.people_heard = false;
+            (self.people_heard, self.may_change_heard) = (false, None);
             self.asked_at = Some(now);
             let have = self.doc.is_some().then(|| self.page.number());
             return Step::Open(OpenDocRequest { have });
@@ -521,7 +559,7 @@ impl Going {
     }
 
     fn was_opened(&mut self, turn: u64, answer: std::result::Result<OpenDocResponse, ApiError>) {
-        let answer = match answer {
+        let mut answer = match answer {
             Ok(answer) => answer,
             Err(ApiError::Status {
                 code: ErrorCode::NotFound,
@@ -540,6 +578,9 @@ impl Going {
         }
         self.page.goes_to(answer.number);
         self.beat = Duration::from_millis(answer.people.beat_ms).clamp(BEAT, BEAT * 20);
+        if self.may_change_heard.is_some() {
+            answer.doc.may_change = self.may_change_heard;
+        }
         if answer.doc.may_change != Some(true) {
             let had = self.page.give_up();
             self.copy(had, WhyCopied::ReadsOnly);
@@ -556,6 +597,20 @@ impl Going {
         }
     }
 
+    /// You may change it from now on, or not any more.
+    fn hear_may_change(&mut self, may: bool) {
+        self.may_change_heard = Some(may);
+        let Some(doc) = self.doc.as_mut().filter(|d| d.may_change != Some(may)) else {
+            return;
+        };
+        doc.may_change = Some(may);
+        if !may {
+            // What's on its way may still have been in time. Once that's known, the rest is your
+            // copy.
+            self.open_again();
+        }
+    }
+
     /// What's here isn't what the server has: read all of it anew.
     fn doesnt_fit(&mut self) {
         tracing::error!("an edit from the server doesn't fit the doc: reading it anew");
@@ -565,8 +620,12 @@ impl Going {
         self.open_again();
     }
 
-    /// The answer to an edit, or to which ones were missed.
-    fn heard_back(&mut self, answer: std::result::Result<DocEditsResponse, ApiError>) {
+    /// The answer to an edit (`to_edit`), or to which ones were missed.
+    fn heard_back(
+        &mut self,
+        to_edit: bool,
+        answer: std::result::Result<DocEditsResponse, ApiError>,
+    ) {
         let error = match answer {
             Ok(answer) => {
                 self.answered();
@@ -587,11 +646,14 @@ impl Going {
                 code: ErrorCode::NotFound,
                 ..
             } => self.is_gone(),
+            // Only these are about the edit itself. Whatever else is said, by the server or by
+            // something in front of it, such as 408 when it took too long, may be done already
+            // or go through the next time: it's sent again, with the same id.
             ApiError::Status {
-                code: ErrorCode::RateLimited | ErrorCode::Unauthorized,
+                code: ErrorCode::InvalidRequest | ErrorCode::PayloadTooLarge,
                 ..
-            } => self.later(&error),
-            e if e.is_refusal() => {
+            } if to_edit => {
+                let e = &error;
                 tracing::warn!("the server didn't take an edit: {e}");
                 let had = self.page.give_up();
                 self.copy(had, WhyCopied::Refused);
@@ -628,15 +690,18 @@ impl LiveDocs {
         let (open, is_new) = match docs.open.get(&id) {
             Some(open) => (open.clone(), false),
             None => {
-                let kept = sh.cache.unsent_docs(Some(id)).unwrap_or_else(|e| {
-                    tracing::warn!("reading what's unsent of a doc failed: {e}");
-                    Vec::new()
-                });
-                let kept = kept.into_iter().next();
-                let kept = kept.and_then(|kept| Some((kept.doc, Page::kept(kept.unsent)?)));
-                let going = match kept {
-                    Some((doc, page)) => Going::kept(doc, page, connected),
-                    None => Going::new(connected),
+                let going = match sh.cache.unsent_docs(Some(id)) {
+                    Ok(kept) => (kept.first()).map_or_else(
+                        || Going::new(connected),
+                        |kept| Going::kept(kept, connected),
+                    ),
+                    Err(e) => {
+                        tracing::warn!("reading what's unsent of a doc failed: {e}");
+                        Going {
+                            unread: true,
+                            ..Going::new(connected)
+                        }
+                    }
                 };
                 let open = Arc::new(OpenDoc {
                     id,
@@ -762,6 +827,10 @@ impl LiveDocs {
             going.people_heard = true;
             going.beat = Duration::from_millis(told.people.beat_ms).clamp(BEAT, BEAT * 20);
             going.people = told.people.people;
+            let you = going.people.iter().find(|p| p.user_id == sh.user.id);
+            if let Some(may) = you.map(|you| you.may_change) {
+                going.hear_may_change(may);
+            }
         });
     }
 
@@ -836,7 +905,10 @@ async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
             let step = going.step(Instant::now());
             (step, going.turn)
         };
-        let on_disk = matches!(step, Step::Wait(_) | Step::Copy(_) | Step::Keep(_));
+        let on_disk = matches!(
+            step,
+            Step::Wait(_) | Step::Read | Step::Copy(_) | Step::Keep(_)
+        );
         let step = take_step(&sh, &open, &path, step, turn);
         let step = async {
             match on_disk {
@@ -948,6 +1020,23 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             }
             return false;
         }
+        Step::Read => match sh.cache.unsent_docs(Some(open.id)) {
+            Ok(kept) => {
+                let mut going = open.lock();
+                going.unread = false;
+                if let Some(kept) = kept.first() {
+                    let mut read = Going::kept(kept, going.connected);
+                    read.page.takes_views_of(&going.page);
+                    (read.turn, read.changes) = (going.turn, going.changes);
+                    *going = read;
+                }
+            }
+            Err(e) => {
+                tracing::error!("reading what's unsent of a doc failed again: {e}");
+                tokio::time::sleep(AGAIN_FIRST).await;
+                return false;
+            }
+        },
         Step::Copy(NewCopy { title, text, why }) => {
             let copied = sh.cache.add_doc_copy(open.id, title, text, why, now_ms());
             if let Err(e) = copied.await {
@@ -958,6 +1047,7 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             let mut going = open.lock();
             going.new_copies.remove(0);
             going.copies += 1;
+            let _ = sh.events.send(ClientEvent::DocCopiesChanged);
             // What wasn't sent went with it, and what was written since is kept anew.
             (going.on_disk, going.sent_on_disk) = (false, None);
             if going.page.has_unsent() {
@@ -979,7 +1069,7 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
         }
         Step::Missed(after) => {
             let answer = api.get_json(&format!("{path}/edits?after={after}")).await;
-            open.lock().heard_back(answer);
+            open.lock().heard_back(false, answer);
         }
         Step::Send(request) => {
             let answer = async {
@@ -988,7 +1078,7 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
                 answer.json().await.map_err(transport)
             };
             let answer = answer.await;
-            open.lock().heard_back(answer);
+            open.lock().heard_back(true, answer);
         }
         Step::Point(request) => {
             // The next one says where it is then.
@@ -1060,7 +1150,11 @@ impl ClientHandle {
         });
         let elsewhere = |kept: &&UnsentDoc| !here.iter().any(|open| open.id == kept.id);
         let elsewhere = kept.iter().filter(elsewhere).count();
-        let unsent = here.iter().filter(|open| open.lock().page.has_unsent());
+        let unsent = here.iter().filter(|open| {
+            let going = open.lock();
+            // Not known, if it couldn't be read.
+            going.unread || going.page.has_unsent()
+        });
         unsent.count() + elsewhere
     }
 
@@ -1071,6 +1165,7 @@ impl ClientHandle {
         let copied = (self.shared.cache).add_doc_copy(doc, title, text, why, now_ms());
         if copied.await.is_ok() {
             LiveDocs::tell(&self.shared, doc, |going| going.copies += 1);
+            let _ = self.shared.events.send(ClientEvent::DocCopiesChanged);
         }
     }
 
@@ -1087,7 +1182,9 @@ impl ClientHandle {
     }
 
     pub async fn forget_doc_copy(&self, id: i64) -> Result<()> {
-        self.shared.cache.forget_doc_copy(id).await
+        self.shared.cache.forget_doc_copy(id).await?;
+        let _ = self.shared.events.send(ClientEvent::DocCopiesChanged);
+        Ok(())
     }
 
     /// Call `doc` `title`, whatever is written in it meanwhile.

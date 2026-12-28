@@ -153,6 +153,23 @@ impl Ctx {
     }
 }
 
+impl Fx {
+    /// As if Mo had made `edit` `many` times, which left `text`: in no version yet, and before
+    /// this server started.
+    async fn mo_made(&self, many: i64, edit: &Value, text: &str) {
+        let edits = "INSERT INTO workspace_doc_edits (doc_id, number, user_id, edit_id, edit) \
+                     SELECT $1, n, $2, gen_random_uuid(), $3 FROM generate_series(1, $4) n";
+        let edits = sqlx::query(edits).bind(self.doc.as_uuid());
+        let edits = edits.bind(self.mo.0.as_uuid()).bind(edit).bind(many);
+        edits.execute(&self.c.pool).await.unwrap();
+        let now = "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since) \
+                   VALUES ($1, $2, $3, 0, now())";
+        let now = sqlx::query(now).bind(self.doc.as_uuid());
+        let now = now.bind(many).bind(text);
+        now.execute(&self.c.pool).await.unwrap();
+    }
+}
+
 fn applied(text: &str, edits: &[DocEditedDto]) -> String {
     let next = |text: String, edit: &DocEditedDto| edit.edit.apply(&text).unwrap();
     edits.iter().fold(text.to_owned(), next)
@@ -550,10 +567,36 @@ async fn whoever_may_only_read_from_now_on_stays_and_reads(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_time_out_while_a_doc_is_being_opened_holds(pool: PgPool) {
+    let f = Fx::new(pool, "Rules").await;
+    let c = &f.c;
+    let body = json!({ "everyone": true, "changers": "everyone", "from": 1 });
+    let path = format!("/v1/docs/{}/access", f.doc);
+    let r = c.put_json(&f.alice, &path, &body).await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    // It's known that Bob may write, and the app waits for the text.
+    let mut tx = c.pool.begin().await.unwrap();
+    let hold = "LOCK TABLE workspace_doc_edits IN ACCESS EXCLUSIVE MODE";
+    sqlx::query(hold).execute(&mut *tx).await.unwrap();
+    let opened = c.open(&f.bob, f.doc, None);
+    let timed_out = async {
+        c.someone_waits().await;
+        c.time_out(&f.alice, f.ws, c.s.bob, 60).await;
+        tx.rollback().await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(opened, timed_out);
+    assert_eq!(opened.doc.may_change, Some(false));
+    let edit = DocEdit::replacing(0, 0, "x");
+    let body = json!({ "id": DocEditId::new(), "on": 0, "edit": edit });
+    let r = c.send(&f.bob, f.doc, body).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_doc_and_a_signed_out_device_are_over(pool: PgPool) {
     let f = Fx::new(pool, "Notes").await;
     let c = &f.c;
-    let mut alices = c.live(&f.alice).await;
+    let (mut alices, _mos) = (c.live(&f.alice).await, c.live(&f.mo.1).await);
     c.open(&f.alice, f.doc, None).await;
     c.open(&f.mo.1, f.doc, None).await;
     people(&mut alices, &[c.s.alice, f.mo.0]).await;
@@ -602,26 +645,69 @@ async fn who_is_in_a_doc_shows_only_to_those_who_see_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_list_changes_only_for_those_who_see_what_changed(pool: PgPool) {
+    let f = Fx::new(pool, "Secret").await;
+    let c = &f.c;
+    f.close_to(&[c.s.alice, f.mo.0]).await;
+    let folder = c.folder(&f.alice, f.ws, "Folder", None).await;
+    let inside = c.page(&f.alice, f.ws, "Inside", Some(f.doc)).await;
+    let (mut bobs, mut mos) = (c.live(&f.bob).await, c.live(&f.mo.1).await);
+    let changed = |frame| matches!(frame, ServerFrame::DocsChanged { .. }).then_some(());
+    c.watch(&f.bob, f.ws).await;
+    c.watch(&f.mo.1, f.ws).await;
+    let another = c.page(&f.alice, f.ws, "Another", Some(f.doc)).await;
+    next_matching(&mut mos, "docs.changed", changed).await;
+    c.watch(&f.mo.1, f.ws).await;
+    c.moved(&f.alice, another, Some(inside)).await;
+    next_matching(&mut mos, "docs.changed", changed).await;
+    c.watch(&f.mo.1, f.ws).await;
+    c.deleted(&f.alice, another, 0).await;
+    next_matching(&mut mos, "docs.changed", changed).await;
+    f.close_to(&[c.s.alice]).await;
+
+    // The first that Bob hears is a new name of what Bob sees.
+    let name = json!({ "title": "Folders", "text": "", "version": 1 });
+    let path = format!("/v1/docs/{folder}");
+    let r = c.put_json(&f.alice, &path, &name).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let first = |frame| match frame {
+        ServerFrame::DocsChanged { .. } => Some("docs.changed"),
+        ServerFrame::DocChanged { .. } => Some("doc.changed"),
+        _ => None,
+    };
+    let first = next_matching(&mut bobs, "a change", first).await;
+    assert_eq!(first, "doc.changed");
+    // Bob is told of what comes out to where Bob sees it, and of what goes from there.
+    for to in [None, Some(f.doc)] {
+        c.moved(&f.alice, inside, to).await;
+        next_matching(&mut bobs, "docs.changed", changed).await;
+        c.watch(&f.bob, f.ws).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn cursors_are_told_moved_and_never_stored(pool: PgPool) {
     let f = Fx::new(pool, "abc").await;
     let c = &f.c;
-    let mut bobs = c.live(&f.bob).await;
+    let (mut bobs, _alices) = (c.live(&f.bob).await, c.live(&f.alice).await);
     let bob = c.open(&f.bob, f.doc, None).await;
     let alice = c.open(&f.alice, f.doc, None).await;
     let mo = c.open(&f.mo.1, f.doc, None).await;
-    assert_eq!((bob.device, alice.device, mo.device), (1, 2, 3));
+    let devices = [bob.device, alice.device, mo.device];
+    assert!(devices[0] != devices[1] && !devices[..2].contains(&devices[2]));
     assert_eq!(c.point(&f.alice, f.doc, 0, 2).await, StatusCode::NO_CONTENT);
     let at = |place: usize| DocSelection {
         from: place,
         to: place,
     };
     let now = cursors(&mut bobs, |now| !now.cursors.is_empty()).await;
-    assert_eq!((now.cursors[0].device, now.cursors[0].at), (2, at(2)));
+    let first = &now.cursors[0];
+    assert_eq!((first.device, first.at), (alice.device, at(2)));
     assert_eq!(now.cursors[0].user_id, c.s.alice);
     // Mo types in front of it. Whoever opens the doc now is told where it is by now.
     c.types(&f.mo.1, f.doc, 0, 0, "xy").await;
     let late = c.open(&f.bob, f.doc, None).await;
-    let alices = late.cursors.iter().find(|cursor| cursor.device == 2);
+    let alices = (late.cursors.iter()).find(|cursor| cursor.device == alice.device);
     assert_eq!(alices.unwrap().at, at(4));
     // One from an app that hasn't heard of that yet is moved there too.
     assert_eq!(c.point(&f.alice, f.doc, 0, 3).await, StatusCode::NO_CONTENT);
@@ -631,7 +717,7 @@ async fn cursors_are_told_moved_and_never_stored(pool: PgPool) {
     .await;
     c.delete(&f.alice, &format!("/v1/docs/{}/open", f.doc))
         .await;
-    cursors(&mut bobs, |now| now.gone == [2]).await;
+    cursors(&mut bobs, |now| now.gone == [alice.device]).await;
     let columns: Vec<String> = sqlx::query_scalar(
         "SELECT column_name::text FROM information_schema.columns \
          WHERE table_name LIKE 'workspace_doc%' AND column_name LIKE '%cursor%'",
@@ -686,6 +772,57 @@ async fn someone_offline_shows_once_they_write_and_a_block_hides_both(pool: PgPo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn nothing_says_that_someone_offline_or_blocked_is_there(pool: PgPool) {
+    let f = Fx::new(pool, "abc").await;
+    let c = &f.c;
+    let set = json!({ "presence": "invisible" });
+    c.put_json(&f.mo.1, "/v1/account/presence", &set).await;
+    // Not even before their device is connected, when it isn't known how they show.
+    c.open(&f.mo.1, f.doc, None).await;
+    let mut alices = c.live(&f.alice).await;
+    let only_alice = |open: &OpenDocResponse| {
+        let there: Vec<UserId> = open.people.people.iter().map(|p| p.user_id).collect();
+        assert_eq!(there, [c.s.alice]);
+    };
+    let alice = c.open(&f.alice, f.doc, None).await;
+    only_alice(&alice);
+    assert_ne!(alice.device, 2, "it would say that one was there before");
+    let mos = c.live(&f.mo.1).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    only_alice(&c.open(&f.alice, f.doc, None).await);
+    c.point(&f.mo.1, f.doc, 0, 1).await;
+    let leave = format!("/v1/docs/{}/open", f.doc);
+    c.delete(&f.mo.1, &leave).await;
+    // The first that's said of cursors is what Alice does herself.
+    c.point(&f.alice, f.doc, 0, 1).await;
+    let first = cursors(&mut alices, |_| true).await;
+    assert_eq!((first.cursors.len(), first.gone.len()), (1, 0));
+    drop(mos);
+
+    // The same for somebody blocked, who shows to everyone else.
+    let (ann, anns) = c.joined("ann", f.ws, "admin").await;
+    let _anns = c.live(&anns).await;
+    let path = format!("/v1/account/blocks/{ann}");
+    let r = c.put_json(&f.alice, &path, &json!({})).await;
+    assert!(r.status().is_success());
+    let mut bobs = c.live(&f.bob).await;
+    c.open(&f.bob, f.doc, None).await;
+    let ann = c.open(&anns, f.doc, None).await.device;
+    c.point(&anns, f.doc, 0, 2).await;
+    cursors(&mut bobs, |now| now.cursors.iter().any(|c| c.device == ann)).await;
+    c.delete(&anns, &leave).await;
+    cursors(&mut bobs, |now| now.gone == [ann]).await;
+    c.point(&f.alice, f.doc, 0, 3).await;
+    loop {
+        let now = cursors(&mut alices, |_| true).await;
+        assert!(now.gone.is_empty() && now.cursors.len() == 1, "{now:?}");
+        if now.cursors[0].at.to == 3 {
+            break;
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_frame_too_long_to_send_says_how_far_the_edits_go(pool: PgPool) {
     let f = Fx::new(pool, "").await;
     let c = &f.c;
@@ -699,6 +836,172 @@ async fn a_frame_too_long_to_send_says_how_far_the_edits_go(pool: PgPool) {
     let path = format!("/v1/docs/{}/edits?after=0", f.doc);
     let missed = c.get(&f.bob, &path).await.json::<DocEditsResponse>().await;
     assert_eq!(applied("", &missed.unwrap().edits), long);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_written_while_another_typed_for_an_hour_is_joined(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    let c = &f.c;
+    // A letter each 150 ms.
+    let many = 24_000;
+    let now = "a".repeat(many) + "hello";
+    f.mo_made(many as i64, &json!([{ "at": 0, "text": "a" }]), &now)
+        .await;
+    let back = c.open(&f.alice, f.doc, Some(0)).await;
+    assert_eq!((back.number, back.text), (many as u64, None));
+    assert_eq!(back.edits.len(), many);
+    assert_eq!(applied("hello", &back.edits), now);
+    // What an app does with what it wrote on the old text.
+    let own = DocEdit::replacing(5, 0, " world");
+    let own = (back.edits.iter()).fold(own, |own, earlier| own.moved_past(&earlier.edit));
+    let body = json!({ "id": DocEditId::new(), "on": many, "edit": own });
+    let r = c.send(&f.alice, f.doc, body).await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+
+    // One that saves whole pages, on the version from before all that.
+    let body = json!({ "title": "Plan", "text": "hello there", "version": 1 });
+    let r = c
+        .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    let saved: DocDto = r.json().await.unwrap();
+    assert_eq!(saved.text, "a".repeat(many) + "hello there world");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_for_every_edit_there_is_holds_nobody_up(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    let c = &f.c;
+    let many = 60_000;
+    let same = json!([{ "at": 0, "removed": 1, "text": "h" }]);
+    f.mo_made(many as i64, &same, "hello").await;
+    c.open(&f.bob, f.doc, None).await;
+    c.open(&f.alice, f.doc, None).await;
+    // A device that has the page open is never that far behind.
+    let path = |after: u64| format!("/v1/docs/{}/edits?after={after}", f.doc);
+    let read = c.get(&f.bob, &path(0)).await;
+    assert_eq!(read.status(), StatusCode::CONFLICT);
+    let edit = json!({ "id": DocEditId::new(), "on": 0, "edit": DocEdit::replacing(0, 0, "x") });
+    let wrote = c.send(&f.alice, f.doc, edit).await;
+    assert_eq!(wrote.status(), StatusCode::CONFLICT);
+    let read = c.get(&f.bob, &path(many - 900)).await;
+    let read: DocEditsResponse = read.json().await.unwrap();
+    assert_eq!(read.edits.len(), 900);
+    // Nor is it sent all of them when it opens it.
+    let back = c.open(&f.bob, f.doc, Some(0)).await;
+    assert_eq!((back.edits.len(), back.text.as_deref()), (0, Some("hello")));
+
+    // As many as somebody is sent are read while others go on typing.
+    let much = async {
+        let back = c.open(&f.bob, f.doc, Some(many - 45_000)).await;
+        (back.edits.len(), Instant::now())
+    };
+    let letter = async {
+        c.types(&f.alice, f.doc, many, 0, "x").await;
+        Instant::now()
+    };
+    let ((edits, read_at), typed_at) = tokio::join!(much, letter);
+    assert!(edits >= 45_000, "{edits}");
+    assert!(typed_at < read_at, "the letter waited until all was read");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_sends_whole_pages_without_end(pool: PgPool) {
+    let f = Fx::new(pool, "").await;
+    let c = &f.c;
+    c.open(&f.alice, f.doc, None).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    let whole = "漢".repeat(MAX_DOC_CHARS);
+    let (mut on, mut len) = (0, 0);
+    let limited = loop {
+        let edit = DocEdit::replacing(0, len, whole.as_str());
+        let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
+        let r = c.send(&f.alice, f.doc, body).await;
+        if r.status() != StatusCode::OK {
+            break r;
+        }
+        (on, len) = (on + 1, MAX_DOC_CHARS);
+        assert!(on < 30, "more than any person would");
+    };
+    assert!(on >= 5, "a few big pastes are fine: {on}");
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers().contains_key("retry-after"));
+    // It's the same as a whole page or as a new one, and nobody else waits for that.
+    let body = json!({ "title": "Plan", "text": whole, "version": 1 });
+    let save = c
+        .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
+        .await;
+    assert_eq!(save.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = json!({ "title": "Another", "text": whole });
+    let make = c
+        .post_json(&f.alice, &format!("/v1/workspaces/{}/docs", f.ws), &body)
+        .await;
+    assert_eq!(make.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = json!({ "id": DocEditId::new(), "on": on, "edit": DocEdit::replacing(0, 1, "x") });
+    assert_eq!(c.send(&f.mo.1, f.doc, body).await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_who_paste_much_and_type_fast_are_never_held_up(pool: PgPool) {
+    let f = Fx::new(pool, "").await;
+    let c = &f.c;
+    let much = "word ".repeat(4_000);
+    let write = async |token: &str| {
+        let mut on = c.open(token, f.doc, None).await.number;
+        for n in 0..150 {
+            // `types` says that each was taken.
+            let edits = match n % 50 {
+                0 => {
+                    let edits = c.types(token, f.doc, on, 0, &much).await;
+                    on = edits.last().unwrap().number;
+                    let undo = DocEdit::replacing(0, much.len(), "");
+                    let body = json!({ "id": DocEditId::new(), "on": on, "edit": undo });
+                    let r = c.send(token, f.doc, body).await;
+                    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+                    r.json::<DocEditsResponse>().await.unwrap().edits
+                }
+                _ => c.types(token, f.doc, on, 0, "a").await,
+            };
+            on = edits.last().unwrap().number;
+        }
+    };
+    tokio::join!(write(&f.alice), write(&f.mo.1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn edits_are_kept_up_to_a_size_and_whoever_needs_older_ones_starts_anew(pool: PgPool) {
+    let config = Config {
+        doc_upkeep_every: Duration::from_millis(50),
+        ..Config::default()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
+    let c = &f.c;
+    let many: u64 = 300;
+    let page = json!([{ "at": 0, "removed": 1, "text": "h".repeat(MAX_DOC_CHARS) }]);
+    f.mo_made(many as i64, &page, "hello").await;
+    let kept = async || -> (i64, i64, i64) {
+        let sql = "SELECT sum(octet_length(edit::text)), min(number), max(number) \
+                   FROM workspace_doc_edits";
+        sqlx::query_as(sql).fetch_one(&c.pool).await.unwrap()
+    };
+    assert!(comes_true(async || kept().await.0 <= 4 * 1024 * 1024).await);
+    let (_, first, last) = kept().await;
+    assert!(first > 1 && last == many as i64, "the newest are there");
+
+    // As when they're too old: the whole text, and what they wrote isn't put in by guessing.
+    let back = c.open(&f.alice, f.doc, Some(5)).await;
+    assert_eq!((back.edits.len(), back.text.as_deref()), (0, Some("hello")));
+    let edit = json!({ "id": DocEditId::new(), "on": 5, "edit": DocEdit::replacing(5, 0, "!") });
+    let r = c.send(&f.alice, f.doc, edit).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let body = json!({ "title": "Plan", "text": "hello!", "version": 1 });
+    let r = c
+        .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let near = c.open(&f.alice, f.doc, Some(many - 3)).await;
+    assert_eq!((near.edits.len(), near.text), (3, None));
+    c.types(&f.alice, f.doc, many, 5, "!").await;
 }
 
 #[sqlx::test(migrations = "./migrations")]

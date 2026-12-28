@@ -10,6 +10,7 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_client_core::live_docs::{DocCopy, WhyCopied};
 
+use super::super::editor::read_with;
 use super::super::reader::{COLUMN, Heard, OnHeard, Reader};
 use super::{DocsAsk, DocsPage, Part};
 use crate::icons::{Icon, icon};
@@ -38,16 +39,23 @@ fn why(copy: &DocCopy) -> &'static str {
         WhyCopied::ReadsOnly => {
             "You can only read this page now. What you wrote last isn’t in it. Your copy has it."
         }
-        WhyCopied::Gone => "The page went before what you wrote last was in it. Your copy has it.",
+        WhyCopied::Gone => {
+            "You don’t have this page any more, and what you wrote last isn’t in it. Your copy has it."
+        }
+        WhyCopied::Unreadable => {
+            "What you wrote last couldn’t be read again. Your copy has the words that were found, \
+             maybe not where they stood."
+        }
         WhyCopied::Refused => {
-            "The server didn’t take what you wrote last, perhaps because the page is too long now.              Your copy has it."
+            "The server didn’t take what you wrote last, perhaps because the page is too long now. \
+             Your copy has it."
         }
     }
 }
 
 impl DocsPage {
     /// Read which copies there are.
-    pub(super) fn look_for_copies(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn look_for_copies(&mut self, cx: &mut Context<Self>) {
         match self.client.doc_copies() {
             Ok(copies) if copies != self.copies => {
                 self.copies = copies;
@@ -60,7 +68,9 @@ impl DocsPage {
 
     pub(super) fn see_copy(&mut self, id: i64, cx: &mut Context<Self>) {
         if let Some(copy) = self.copies.iter().find(|copy| copy.id == id).cloned() {
-            let reader = Reader::new(&copy.text);
+            let reader = (self.pictures).update(cx, |pictures, cx| {
+                read_with(pictures, copy.doc, &copy.text, cx)
+            });
             self.seeing = Some(Seeing { copy, reader });
             self.turned(cx);
         }
@@ -254,7 +264,7 @@ impl DocsPage {
                             .text_color(c.muted)
                             .child(format!("The whole page as you had it, {when}.")),
                     )
-                    .child(seeing.reader.render(&t, &on)),
+                    .child(seeing.reader.render(self.pictures.read(cx), &t, &on)),
             );
         [header.into_any_element(), body.into_any_element()]
     }

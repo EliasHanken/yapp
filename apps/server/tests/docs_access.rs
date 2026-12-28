@@ -233,6 +233,149 @@ async fn nothing_counts_or_names_whats_hidden_in_a_page(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whats_hidden_in_a_deleted_folder_opens_to_nobody_else(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let leads = f.c.folder(&f.alice, f.ws, "Leads", None).await;
+    let pay = f.c.page(&f.alice, f.ws, "Pay", Some(leads)).await;
+    let bonus = f.c.page(&f.alice, f.ws, "Bonus", Some(pay)).await;
+    f.close(&f.alice, leads, &[], &[f.cy.0, f.mo.0]).await;
+    let by_all =
+        json!({ "everyone": false, "people": [f.cy.0, f.c.s.bob], "changers": "everyone" });
+    let r = f.set(&f.alice, pay, by_all).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(f.tree(&f.bob).await, [""; 0]);
+    assert_eq!(f.tree(&f.mo.1).await, ["Leads/"]);
+    let said = f.log(&f.mo.1).await;
+
+    // Mo is told of nothing else in it, and learns nothing afterwards either.
+    assert_eq!(f.c.deleted(&f.mo.1, leads, 0).await, StatusCode::NO_CONTENT);
+    for token in [&f.bob, &f.cy.1, &f.mo.1] {
+        assert_eq!(f.tree(token).await, [""; 0]);
+        for doc in [pay, bonus] {
+            let read = f.c.get(token, &format!("/v1/docs/{doc}")).await;
+            assert_eq!(read.status(), StatusCode::NOT_FOUND);
+        }
+    }
+    let after = f.log(&f.mo.1).await;
+    assert!(
+        after
+            .iter()
+            .all(|entry| entry == "Leads" || said.contains(entry))
+    );
+    // The owner has it, is told why, and lets others in again: to read it.
+    assert_eq!(f.tree(&f.alice).await, ["Pay", "Pay/Bonus"]);
+    let why = "Pay: seen by the owner and admins; changed by those who manage the workspace";
+    assert!(f.log(&f.alice).await.iter().any(|entry| entry == why));
+    let r = f.c.get(&f.alice, &format!("/v1/docs/{pay}/access")).await;
+    let now: DocAccessResponse = r.json().await.unwrap();
+    assert_eq!((now.everyone, now.people.len()), (false, 0));
+    assert_eq!(now.changers, DocChangers::Managers);
+
+    // Out of a folder everyone sees nobody loses it, and who changes it stays the same.
+    let open = f.c.folder(&f.alice, f.ws, "Open", None).await;
+    let plans = f.c.page(&f.alice, f.ws, "Plans", Some(open)).await;
+    let by_bob = json!({ "changers": "some", "change_people": [f.c.s.bob, f.mo.0] });
+    let r = f.set(&f.alice, open, by_bob).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    f.close(&f.alice, plans, &[], &[f.cy.0, f.c.s.bob]).await;
+    assert_eq!(f.c.deleted(&f.mo.1, open, 0).await, StatusCode::NO_CONTENT);
+    for (token, may) in [(&f.cy.1, false), (&f.bob, true)] {
+        let docs = f.c.docs_in_a_tree(token, f.ws).await.docs;
+        let docs: Vec<_> = docs.iter().map(|d| (&d.title[..], d.may_change)).collect();
+        assert_eq!(docs, [("Plans", Some(may))]);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_hidden_in_a_moved_folder_opens_to_nobody_else(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let leads = f.c.folder(&f.alice, f.ws, "Leads", None).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", Some(leads)).await;
+    let pay = f.c.page(&f.alice, f.ws, "Pay", Some(raids)).await;
+    let others = f.c.folder(&f.alice, f.ws, "Others", None).await;
+    f.close(&f.alice, leads, &[], &[f.cy.0, f.mo.0]).await;
+    f.close(&f.alice, others, &[], &[f.cy.0, f.mo.0]).await;
+    f.close(&f.alice, pay, &[], &[f.cy.0, f.c.s.bob]).await;
+    let cys = || async { f.tree(&f.cy.1).await.iter().any(|p| p.ends_with("Pay")) };
+    assert!(cys().await);
+
+    // For the same people there: whoever saw it goes on seeing it.
+    assert_eq!(
+        f.c.moved(&f.mo.1, raids, Some(others)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(cys().await);
+    assert_eq!(f.tree(&f.bob).await, [""; 0]);
+    // Out to where everyone is, Bob would see it, who didn't: then it's for the owner and admins.
+    assert_eq!(
+        f.c.moved(&f.mo.1, raids, None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(f.tree(&f.bob).await, ["Raids/"]);
+    assert!(!cys().await);
+    assert!(f.tree(&f.alice).await.contains(&"Raids/Pay".to_owned()));
+    let why = "Pay: seen by the owner and admins; changed by those who manage the workspace";
+    assert!(f.log(&f.alice).await.iter().any(|entry| entry == why));
+    assert!(
+        f.log(&f.mo.1)
+            .await
+            .iter()
+            .all(|entry| !entry.contains("Pay"))
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_hidden_in_a_moved_folder_is_changed_by_nobody_else(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
+    let pay = f.c.page(&f.alice, f.ws, "Pay", Some(raids)).await;
+    let open = f.c.folder(&f.alice, f.ws, "Open", None).await;
+    let bobs = f.c.folder(&f.alice, f.ws, "Bobs", None).await;
+    f.close(&f.alice, pay, &[], &[f.cy.0, f.c.s.bob]).await;
+    let everyone = json!({ "changers": "everyone" });
+    let by_bob = json!({ "changers": "some", "change_people": [f.c.s.bob, f.mo.0] });
+    for (folder, body) in [(open, everyone), (bobs, by_bob)] {
+        let r = f.set(&f.alice, folder, body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let may_change = async |token: &str| {
+        let docs = f.c.docs_in_a_tree(token, f.ws).await.docs;
+        docs.iter().find(|d| d.id == pay).unwrap().may_change
+    };
+    let to = async |place| {
+        let moved = f.c.moved(&f.mo.1, raids, place).await;
+        assert_eq!(moved, StatusCode::NO_CONTENT);
+    };
+    // Raids can be changed by everyone there. Mo doesn't know of Pay, and it can't.
+    to(Some(open)).await;
+    assert_eq!(may_change(&f.cy.1).await, Some(false));
+    assert_eq!(f.tree(&f.bob).await.len(), 4);
+    // Whoever changed it by the place it was in goes on doing so.
+    let as_above = json!({ "everyone": false, "people": [f.cy.0, f.c.s.bob] });
+    assert_eq!(
+        f.set(&f.alice, pay, as_above).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(may_change(&f.cy.1).await, Some(true));
+    to(Some(bobs)).await;
+    assert_eq!(may_change(&f.cy.1).await, Some(true));
+    assert_eq!(
+        f.set(
+            &f.alice,
+            pay,
+            json!({ "everyone": false, "people": [f.cy.0, f.c.s.bob] })
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(may_change(&f.cy.1).await, Some(false));
+    to(None).await;
+    assert_eq!(may_change(&f.cy.1).await, Some(false));
+    assert_eq!(may_change(&f.bob).await, Some(true));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn whats_in_a_closed_doc_is_closed_whatever_it_says_itself(pool: PgPool) {
     let f = Fx::new(pool).await;
     let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
@@ -515,6 +658,35 @@ async fn a_role_that_opens_a_doc_is_given_by_someone_who_sees_it(pool: PgPool) {
     assert!(r.status().is_success(), "{}", r.status());
     let read = f.c.get(&f.bob, &format!("/v1/docs/{doc}")).await;
     assert_eq!(read.json::<DocDto>().await.unwrap().text, "In Secret");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_who_may_not_and_another_workspace_wait_for_nobody(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let doc = f.c.page(&f.alice, f.ws, "Rules", None).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
+    let carol = f.c.login("carol").await;
+    let hers = f.c.page(&carol, f.c.s.ws_b, "Hers", None).await;
+    let folder = f.c.folder(&carol, f.c.s.ws_b, "Folder", None).await;
+    let hold = "SELECT 1 FROM workspaces WHERE id = ANY($1) FOR UPDATE";
+    let tx = f.c.hold(hold, &[f.ws.as_uuid()]).await;
+    let waits = f.c.moved(&f.alice, doc, Some(raids));
+    let others = async {
+        f.c.someone_waits().await;
+        let asked = async {
+            assert_eq!(f.c.moved(&f.bob, doc, None).await, StatusCode::FORBIDDEN);
+            assert_eq!(f.c.deleted(&f.bob, doc, 0).await, StatusCode::FORBIDDEN);
+            let set = f.set(&f.bob, doc, json!({})).await;
+            assert_eq!(set.status(), StatusCode::FORBIDDEN);
+            let into = f.c.moved(&carol, hers, Some(folder)).await;
+            assert_eq!(into, StatusCode::NO_CONTENT);
+        };
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(10), asked).await;
+        tx.rollback().await.unwrap();
+        asked.expect("they waited for alice");
+    };
+    let (moved, ()) = tokio::join!(waits, others);
+    assert_eq!(moved, StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -41,7 +41,7 @@ impl Fx<'_> {
         self.sees("Heading", "Be kind");
     }
 
-    fn is_told(&mut self, words: &str) {
+    pub(super) fn is_told(&mut self, words: &str) {
         let told = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
             let nodes = crate::a11y_tree::tree(cx).nodes;
             nodes

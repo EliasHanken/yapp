@@ -1107,6 +1107,7 @@ impl Shell {
             Some(ClientEvent::LiveDocChanged(doc)) => self.live_doc_changed(Some(doc), cx),
             Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
             Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
+            Some(ClientEvent::DocCopiesChanged) => self.doc_copies_changed(cx),
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {

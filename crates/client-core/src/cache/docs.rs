@@ -3,9 +3,8 @@
 //! only when they're no longer needed: the first once the server has it, the second when you
 //! say so.
 
-use rusqlite::{Row, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use yapp_domain::DocId;
 use yapp_protocol::docs::DocSummaryDto;
 
@@ -14,11 +13,14 @@ use super::codec::{blob, uuid_at};
 use crate::error::Result;
 use crate::live_docs::{DocCopy, Unsent, WhyCopied};
 
-/// A doc with something in it that the server hasn't.
+/// A doc with something in it that the server hasn't, as it's on disk: whoever reads it decides
+/// what becomes of one that can't be read.
 pub(crate) struct UnsentDoc {
     pub(crate) id: DocId,
-    pub(crate) doc: DocSummaryDto,
-    pub(crate) unsent: Unsent,
+    /// A [`DocSummaryDto`].
+    pub(crate) doc: String,
+    /// An [`Unsent`].
+    pub(crate) unsent: String,
 }
 
 /// Add the tables, to a cache from before them too.
@@ -39,13 +41,6 @@ pub(super) fn add_tables(tx: &Transaction<'_>) -> Result<()> {
          ) STRICT;",
     )?;
     Ok(())
-}
-
-fn json_at<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> Option<T> {
-    let text: String = row.get(at).ok()?;
-    serde_json::from_str(&text)
-        .inspect_err(|e| tracing::warn!("a stored doc can't be read: {e}"))
-        .ok()
 }
 
 fn json(value: &impl Serialize) -> Result<String> {
@@ -89,13 +84,13 @@ impl Cache {
             )?;
             let one = one.map(|id| blob(id.as_uuid()));
             let rows = stmt.query_map([one], |r| {
-                let id = DocId::from_uuid(uuid_at(r, 0)?);
-                Ok(json_at(r, 1)
-                    .zip(json_at(r, 2))
-                    .map(|(doc, unsent)| UnsentDoc { id, doc, unsent }))
+                Ok(UnsentDoc {
+                    id: DocId::from_uuid(uuid_at(r, 0)?),
+                    doc: r.get(1)?,
+                    unsent: r.get(2)?,
+                })
             })?;
-            let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows.into_iter().flatten().collect())
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 

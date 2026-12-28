@@ -20,6 +20,7 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 use yapp_domain::{DocChangers, DocId, DocKind, Level, MAX_DOC_DEPTH, Power, UserId, WorkspaceId};
 
+use crate::app::AppState;
 use crate::error::AppError;
 use crate::moderation::{BanLock, lock_bans};
 use crate::standing::{Standing, holds_role};
@@ -41,6 +42,19 @@ pub(super) struct Item {
     pub(super) changers: DocChangers,
     /// Whom [`DocChangers::Some`] means.
     pub(super) changed_by: Named,
+}
+
+impl Item {
+    /// The same doc for the owner and admins only, until one of them lets others in. Those who
+    /// manage the workspace change it then.
+    pub(super) fn closed(&self) -> Item {
+        Item {
+            seen_by: Some(Named::default()),
+            changers: DocChangers::Managers,
+            changed_by: Named::default(),
+            ..self.clone()
+        }
+    }
 }
 
 /// Who someone is to a setting.
@@ -150,6 +164,22 @@ impl Tree {
     fn changers(&self, doc: DocId) -> Option<&Item> {
         let mut up = self.up_from(doc).filter_map(|at| self.items.get(&at));
         up.find(|item| item.changers != DocChangers::AsAbove)
+    }
+
+    /// Who changes what's in `place` (`None`: the top) and says nothing itself.
+    fn changers_in(&self, place: Option<DocId>) -> (DocChangers, Named) {
+        let nearest = place.and_then(|place| self.changers(place));
+        nearest.map_or((DocChangers::Managers, Named::default()), |item| {
+            (item.changers, item.changed_by.clone())
+        })
+    }
+
+    /// Whom `place` and what it's in are for, each that is for some only.
+    fn seen_by_around(&self, place: Option<DocId>) -> Vec<&Named> {
+        let around = place.into_iter().flat_map(|place| self.up_from(place));
+        around
+            .filter_map(|at| self.items.get(&at)?.seen_by.as_ref())
+            .collect()
     }
 
     fn parent(&self, doc: DocId) -> Option<DocId> {
@@ -276,6 +306,16 @@ impl View {
         Ok(view)
     }
 
+    /// [`Self::at`], before anyone's turn is waited for: the connection it takes is given back.
+    pub(super) async fn now_at(
+        state: &AppState,
+        user: UserId,
+        doc: DocId,
+    ) -> Result<View, AppError> {
+        let mut conn = state.pool.acquire().await?;
+        View::at(&mut conn, user, doc).await
+    }
+
     /// [`Self::at`], as the only one changing the tree until `tx` ends. Read again once it's
     /// their turn: the doc may be gone by then, or be closed to them.
     pub(super) async fn in_turn_at(
@@ -399,7 +439,7 @@ impl View {
     }
 
     /// Everything they see in `doc`, at any depth.
-    fn inside(&self, doc: DocId) -> impl Iterator<Item = DocId> {
+    pub(super) fn inside(&self, doc: DocId) -> impl Iterator<Item = DocId> {
         self.tree.inside(doc).filter(|d| self.seen.contains(d))
     }
 
@@ -412,6 +452,39 @@ impl View {
         })
         .map(|(doc, _)| *doc)
         .collect()
+    }
+
+    /// The setting that `unseen`, which they don't see, needs before `moved` goes into `to`: that
+    /// doc itself, or one it's in. With it nobody sees or changes the doc there who couldn't where
+    /// it is. They can't be asked about it, or refused, as that would say that something is there.
+    ///
+    /// - If a place it leaves is for some only, and nothing around `to` is for just the same,
+    ///   others could see it: it's [`Item::closed`].
+    /// - If others change what's in `to`, it keeps those who change it now.
+    pub(super) fn held_when_moved(
+        &self,
+        unseen: DocId,
+        moved: DocId,
+        to: Option<DocId>,
+    ) -> Option<Item> {
+        let item = self.tree.items.get(&unseen)?;
+        let from = self.parent(moved);
+        let around = self.tree.seen_by_around(to);
+        let mut left = self.tree.seen_by_around(from).into_iter();
+        if left.any(|named| !around.contains(&named)) {
+            return Some(item.closed());
+        }
+        let (changers, changed_by) = self.tree.changers_in(from);
+        let mut going = (self.tree.up_from(unseen))
+            .take_while(|at| Some(*at) != from)
+            .filter_map(|at| self.tree.items.get(&at));
+        let goes_by_place = going.all(|item| item.changers == DocChangers::AsAbove);
+        let same = self.tree.changers_in(to) == (changers, changed_by.clone());
+        (goes_by_place && !same).then(|| Item {
+            changers,
+            changed_by,
+            ..item.clone()
+        })
     }
 }
 

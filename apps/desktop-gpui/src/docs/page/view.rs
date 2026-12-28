@@ -130,9 +130,17 @@ impl DocsPage {
                 .children(
                     live.filter(|live| adds_pictures && !live.read(cx).reads())
                         .map(|live| {
+                            let is_offline = live.read(cx).is_offline();
                             let live = live.clone();
                             button("docs-add-picture", Icon::Attach, "Add a picture")
                                 .debug_selector(|| "docs-add-picture".to_owned())
+                                // Its press says so too.
+                                .when(is_offline, |d| {
+                                    d.opacity(0.5)
+                                        .cursor_default()
+                                        .aria_description("Needs a connection")
+                                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                                })
                                 .on_click(move |_, window, cx| {
                                     live.update(cx, |l, cx| l.add_picture(window, cx))
                                 })
@@ -156,12 +164,16 @@ impl DocsPage {
                 .when(live.is_none() && self.may_set_access(&inside.about), |d| {
                     let about = inside.about.clone();
                     d.child(
-                        IconButton::new("docs-access", Icon::PrivateChannel, "Who can see it")
-                            .build(&t)
-                            .debug_selector(|| "docs-access".to_owned())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.show_access(about.clone(), cx)
-                            })),
+                        IconButton::new(
+                            "docs-access",
+                            Icon::PrivateChannel,
+                            "Who can see and change it",
+                        )
+                        .build(&t)
+                        .debug_selector(|| "docs-access".to_owned())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_access(about.clone(), cx)),
+                        ),
                     )
                 })
                 .when(may_write && read && live.is_none(), |d| {

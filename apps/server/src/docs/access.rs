@@ -21,7 +21,7 @@ use yapp_protocol::docs::{DocAccessResponse, SetDocAccessRequest};
 use yapp_protocol::http::{AuditAction, RateLimitKind, UserDto};
 
 use super::live::Seen;
-use super::tree::{CHANGE, Named, SEE, View};
+use super::tree::{CHANGE, Item, Named, SEE, View};
 use super::{read, record_doc};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
@@ -87,9 +87,11 @@ async fn set(
     req: &SetDocAccessRequest,
 ) -> Result<DocAccessResponse, AppError> {
     let (mut seen_by, mut changed_by) = wanted(req)?;
-    let _turn = state.docs_live.deciding().await;
+    // First without waiting: only those who may set it hold others up.
+    let before = View::now_at(state, actor, doc).await?;
+    before.may_set_access(doc)?;
+    let _turn = state.docs_live.deciding(before.workspace).await;
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_set_access(doc)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     view.may_set_access(doc)?;
     if version(&mut tx, doc).await? != req.from {
@@ -122,7 +124,7 @@ async fn set(
     let said = in_words(&mut tx, &title, &now).await?;
     let action = AuditAction::DocAccessChanged;
     record_doc(&mut tx, view.workspace, actor, action, &said, doc).await?;
-    let seen = Seen::after(state, &mut tx, view.workspace).await?;
+    let seen = Seen::after(state, &mut tx, view.workspace, vec![doc]).await?;
     tx.commit().await?;
     seen.take_hold(state);
     Ok(now)
@@ -228,6 +230,31 @@ async fn store(
         .bind(named.people.iter().copied().collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
+    }
+    Ok(())
+}
+
+/// Give `doc` the setting `held`, because of something `actor` did to what it's in, who doesn't
+/// see it. Those who do can read in the log that it's closed now.
+pub(super) async fn hold(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    doc: DocId,
+    held: &Item,
+) -> Result<(), AppError> {
+    let named = [
+        (SEE, held.seen_by.as_ref()),
+        (CHANGE, Some(&held.changed_by)),
+    ];
+    store(&mut *tx, workspace, doc, held.changers, named).await?;
+    if *held == held.closed() {
+        let title = read(&mut *tx, doc, None).await?.summary.title;
+        let said = format!(
+            "{title}: seen by the owner and admins; changed by those who manage the workspace"
+        );
+        let action = AuditAction::DocAccessChanged;
+        record_doc(tx, workspace, actor, action, &said, doc).await?;
     }
     Ok(())
 }

@@ -808,7 +808,7 @@ fn a_page_is_closed_to_all_but_a_role_and_someone_added(cx: &mut TestAppContext)
 fn who_sees_a_doc_is_offered_only_to_those_who_may_set_it(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_rules();
-    assert!(f.has("Button", "Who can see it"));
+    assert!(f.has("Button", "Who can see and change it"));
     f.shell(|s, _, cx| {
         s.client.pretend_docs(false);
         cx.notify();
@@ -816,7 +816,10 @@ fn who_sees_a_doc_is_offered_only_to_those_who_may_set_it(cx: &mut TestAppContex
     f.keys("escape");
     f.click("doc-House rules");
     f.sees("Heading", "Be kind");
-    assert!(!f.has("Button", "Who can see it"), "an older server");
+    assert!(
+        !f.has("Button", "Who can see and change it"),
+        "an older server"
+    );
 }
 
 #[gpui::test]

@@ -10,8 +10,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use serde::{Deserialize, Serialize};
-use yapp_domain::{DocEdit, DocEditError, DocEditId, Stays};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use yapp_domain::{DocEdit, DocEditError, DocEditId, DocEditPart, Stays};
 use yapp_protocol::docs_live::{DocCursorDto, DocCursors, DocEditedDto, DocSelection};
 
 /// So many of the newest edits are held, to move cursors past that were told before them.
@@ -21,6 +23,7 @@ const RECENT: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Sent {
     pub(super) id: DocEditId,
+    #[serde(deserialize_with = "kept_edit")]
     pub(super) edit: DocEdit,
 }
 
@@ -30,8 +33,55 @@ pub(crate) struct Unsent {
     number: u64,
     theirs: String,
     sent: Option<Sent>,
-    /// One after the other, each within what's read back.
+    /// One after the other.
+    #[serde(deserialize_with = "kept_edits")]
     waiting: Vec<DocEdit>,
+}
+
+/// An edit as it was kept. It may be over the limits for what's sent: others can have made the
+/// page longer than a page may be, with what's written here on top.
+fn as_kept(parts: Vec<DocEditPart>) -> Result<DocEdit, &'static str> {
+    if let Ok(edit) = DocEdit::try_from(parts.clone()) {
+        return Ok(edit);
+    }
+    let end = |part: &DocEditPart| part.at.checked_add(part.removed);
+    let in_order = parts.is_sorted_by(|a, b| end(a).is_some_and(|end| end <= b.at));
+    if !in_order || parts.last().is_some_and(|last| end(last).is_none()) {
+        return Err("the parts of a kept edit aren't in order");
+    }
+    // From the end of the text, so that none moves what's still to come.
+    let parts = parts.into_iter().rev();
+    let edits = parts.map(|part| DocEdit::replacing(part.at, part.removed, part.text));
+    Ok(joined(edits))
+}
+
+fn kept_edit<'de, D: Deserializer<'de>>(from: D) -> Result<DocEdit, D::Error> {
+    as_kept(Vec::deserialize(from)?).map_err(D::Error::custom)
+}
+
+fn kept_edits<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<DocEdit>, D::Error> {
+    let edits = Vec::<Vec<DocEditPart>>::deserialize(from)?;
+    let edits = edits.into_iter().map(as_kept);
+    edits.collect::<Result<_, _>>().map_err(D::Error::custom)
+}
+
+/// What can still be read of an [`Unsent`] that can't be read as one: the page as it was, and
+/// what was written in it after that.
+pub(super) fn words_of(unsent: &str) -> String {
+    let words = || {
+        let kept: Value = serde_json::from_str(unsent).ok()?;
+        let mut words = kept["theirs"].as_str()?.to_owned();
+        let sent = std::iter::once(&kept["sent"]["edit"]);
+        let edits = sent.chain(kept["waiting"].as_array().into_iter().flatten());
+        for part in edits.filter_map(Value::as_array).flatten() {
+            if let Some(added) = part["text"].as_str() {
+                words.push('\n');
+                words.push_str(added);
+            }
+        }
+        Some(words)
+    };
+    words().unwrap_or_else(|| unsent.to_owned())
 }
 
 fn joined(pieces: impl IntoIterator<Item = DocEdit>) -> DocEdit {
@@ -135,6 +185,13 @@ impl Page {
     pub(super) fn add_view(&mut self, view: u64) {
         let all = DocEdit::replacing(0, 0, self.text.as_str());
         self.views.insert(view, all);
+    }
+
+    /// Whoever looks at `other` looks at this one, and has nothing of it yet.
+    pub(super) fn takes_views_of(&mut self, other: &Page) {
+        for view in other.views.keys() {
+            self.add_view(*view);
+        }
     }
 
     pub(super) fn drop_view(&mut self, view: u64) {

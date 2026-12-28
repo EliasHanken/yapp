@@ -430,9 +430,6 @@ impl DocsPage {
     fn live_told(&mut self, live: Entity<Together>, event: &TogetherEvent, cx: &mut Context<Self>) {
         match event {
             TogetherEvent::Changed => {
-                if live.update(cx, |live, _| live.has_new_copy()) {
-                    self.look_for_copies(cx);
-                }
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
                     inside.about = about.clone();
                 }

@@ -456,7 +456,13 @@ impl TextEditor {
         // What's typed there goes on after it.
         self.place = self.place.map(|at| edit.place(at, Stays::Before));
         if let Some(held) = &mut self.held {
-            held.at = edit.place(held.at, Stays::After);
+            let mut parts = edit.parts().iter();
+            // Where what's held was replaced, such as by a page read anew, what replaced it is
+            // shown from its start.
+            held.at = match parts.find(|p| (p.at..p.end()).contains(&held.at)) {
+                Some(replaced) => edit.place(replaced.at, Stays::Before),
+                None => edit.place(held.at, Stays::After),
+            };
         }
         back
     }

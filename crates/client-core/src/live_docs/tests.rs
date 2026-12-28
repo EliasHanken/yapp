@@ -3,10 +3,16 @@
 #![allow(clippy::unwrap_used)]
 
 use fastrand::Rng;
-use yapp_domain::{DocEdit, DocEditId, Stays, UserId};
+use tokio::time::Instant;
+use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, Stays, UserId, WorkspaceId};
+use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::{DocCursorDto, DocCursors, DocEditedDto, DocSelection};
+use yapp_protocol::http::ErrorCode;
 
 use super::page::Page;
+use super::{Going, Step, WhyCopied};
+use crate::api::ApiError;
+use crate::cache::docs::UnsentDoc;
 
 const VIEW: u64 = 7;
 
@@ -243,4 +249,135 @@ fn your_cursor_goes_with_the_edit_or_on_its_own() {
         at(2).moved_past(&DocEdit::replacing(2, 0, "y"), Stays::Before),
         at(2)
     );
+}
+
+/// A page that says "abc", with "d" written after it.
+fn with_something_unsent() -> Going {
+    let mut going = Going::new(true);
+    going.page.start_anew(1, "abc".into());
+    going.page.show(VIEW);
+    let edit = DocEdit::replacing(3, 0, "d");
+    going.page.write(VIEW, &edit).unwrap();
+    going.page.next_to_send().unwrap();
+    going
+}
+
+#[test]
+fn only_a_refusal_of_the_edit_itself_makes_a_copy() {
+    let refused = |status, code| ApiError::Status {
+        status,
+        code,
+        message: String::new(),
+        retry_after_s: None,
+        limit: None,
+        user_id: None,
+    };
+    let passing = [
+        (401, ErrorCode::Unauthorized),
+        (404, ErrorCode::UnknownEndpoint),
+        (408, ErrorCode::Unknown),
+        (421, ErrorCode::Unknown),
+        (425, ErrorCode::Unknown),
+        (429, ErrorCode::Unknown),
+        (429, ErrorCode::RateLimited),
+        (502, ErrorCode::Unknown),
+        (503, ErrorCode::Unavailable),
+    ];
+    for (status, code) in passing {
+        let mut going = with_something_unsent();
+        let id = going.page.next_to_send().unwrap().0.id;
+        going.heard_back(true, Err(refused(status, code)));
+        assert!(going.new_copies.is_empty(), "{status} {code:?}");
+        assert_eq!(going.page.text(), "abcd", "{status} {code:?}");
+        assert!(going.next.is_some(), "{status} {code:?}: sent again later");
+        let again = going.page.next_to_send().unwrap().0.id;
+        assert_eq!(again, id, "{status} {code:?}: as the same edit");
+    }
+    let about_it = [
+        (400, ErrorCode::InvalidRequest),
+        (413, ErrorCode::PayloadTooLarge),
+    ];
+    for (status, code) in about_it {
+        let mut going = with_something_unsent();
+        // Not when it's the answer to which edits were missed.
+        going.heard_back(false, Err(refused(status, code)));
+        assert_eq!(going.page.text(), "abcd", "{status} {code:?}");
+        going.heard_back(true, Err(refused(status, code)));
+        assert_eq!(going.page.text(), "abc", "{status} {code:?}");
+        let copy = &going.new_copies[0];
+        assert_eq!((copy.text.as_str(), copy.why), ("abcd", WhyCopied::Refused));
+    }
+}
+
+#[test]
+fn a_kept_edit_over_the_limits_of_one_thats_sent_is_read_back() {
+    // Others can have made it longer than a page may be, by the time this is put on top.
+    let long = "a".repeat(MAX_DOC_CHARS + 10);
+    for is_sent in [false, true] {
+        let mut page = Page::default();
+        page.start_anew(1, long.clone());
+        page.show(VIEW);
+        let edit =
+            DocEdit::replacing(0, 1, "x").then(&DocEdit::replacing(MAX_DOC_CHARS - 5, 15, "end"));
+        page.write(VIEW, &edit).unwrap();
+        if is_sent {
+            page.next_to_send().unwrap();
+        }
+        let stored = serde_json::to_string(&page.unsent().unwrap()).unwrap();
+        let kept = Page::kept(serde_json::from_str(&stored).unwrap()).unwrap();
+        assert!(kept.text() == page.text(), "sent: {is_sent}");
+        assert_eq!(kept.unsent(), page.unsent(), "sent: {is_sent}");
+    }
+}
+
+#[test]
+fn whats_kept_and_cant_be_read_becomes_a_copy_of_its_words() {
+    let doc = DocSummaryDto {
+        id: DocId::new(),
+        workspace_id: WorkspaceId::new(),
+        kind: yapp_domain::DocKind::default(),
+        parent: None,
+        closed: false,
+        may_change: Some(true),
+        title: "Plan".into(),
+        version: 1,
+        changed_by: None,
+        changed_at: time::OffsetDateTime::UNIX_EPOCH,
+    };
+    let title = serde_json::to_string(&doc).unwrap();
+    // The number is missing; the edit is outside the text; not JSON; and a doc that isn't one.
+    let id = DocEditId::new();
+    let sent = format!(r#"{{"id":"{id}","edit":[{{"at":3,"text":"d"}}]}}"#);
+    let cases = [
+        (
+            title.as_str(),
+            format!(r#"{{"theirs":"abc","sent":{sent},"waiting":[[{{"at":4,"text":"e"}}]]}}"#),
+            "abc\nd\ne",
+        ),
+        (
+            &title,
+            r#"{"number":1,"theirs":"abc","sent":null,"waiting":[[{"at":9,"text":"e"}]]}"#.into(),
+            "abc\ne",
+        ),
+        (&title, "what's this".into(), "what's this"),
+        (
+            r#"{"title":"Plan"}"#,
+            r#"{"number":1,"theirs":"abc","sent":null,"waiting":[[{"at":3,"text":"d"}]]}"#.into(),
+            "abc\nd",
+        ),
+    ];
+    for (doc, unsent, words) in cases {
+        let kept = UnsentDoc {
+            id: DocId::new(),
+            doc: doc.into(),
+            unsent: unsent.clone(),
+        };
+        let mut going = Going::kept(&kept, true);
+        let Step::Copy(copy) = going.step(Instant::now()) else {
+            panic!("{unsent}: the copy is first");
+        };
+        assert_eq!(copy.text, words, "{unsent}");
+        assert_eq!(copy.title, "Plan", "{unsent}");
+        assert_eq!(copy.why, WhyCopied::Unreadable, "{unsent}");
+    }
 }
