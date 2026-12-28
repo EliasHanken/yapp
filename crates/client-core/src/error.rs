@@ -70,6 +70,8 @@ pub enum ClientError {
     NotAllDeleted(String),
     #[error("what the game saved couldn't be deleted, try again in a moment")]
     SavesNotDeleted,
+    #[error("games are turned off for now. They come back by themselves")]
+    GamesOff,
     #[error("unknown channel")]
     UnknownChannel,
     #[error("local cache has incompatible schema version {version}")]

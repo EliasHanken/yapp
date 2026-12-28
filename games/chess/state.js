@@ -70,7 +70,7 @@ class State {
     this.waits = false;
     /** Who's there by seat, as YAPP says. */
     this.people = new Map();
-    /** The player's own seat. */
+    /** The number of the player's own seat. */
     this.me = null;
     /** Seats were given anew, and the bot didn't say yet who of the game has which. */
     this.seatsAnew = false;
@@ -89,8 +89,8 @@ class State {
   /** Who's at the table changed. */
   here(me, people = []) {
     this.people = new Map(people.map(({ seat, name }) => [seat, name]));
-    if (!me || (this.me && me !== this.me)) this.forgetsSeats();
-    this.me = me;
+    if (!me || (this.me && me.seat !== this.me)) this.forgetsSeats();
+    this.me = me?.seat ?? null;
     if (this.game) this.game = this.named(this.game);
     const was = this.there;
     this.there = Boolean(me);
