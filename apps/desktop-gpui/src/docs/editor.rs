@@ -567,6 +567,25 @@ impl Render for DocEditor {
         let header = self.render_header(window, cx);
         let clash = self.render_clash(cx);
         let wrong = self.went_wrong.clone().map(|why| problem(why, &t));
+        // Over what scrolls: someone who writes at the end of a long page sees it, too.
+        let says = (clash.is_some() || wrong.is_some()).then(|| {
+            div()
+                .debug_selector(|| "doc-editor-says".to_owned())
+                .flex_none()
+                .px(Theme::space(5))
+                .pt(Theme::space(3))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(COLUMN))
+                        .mx_auto()
+                        .flex()
+                        .flex_col()
+                        .gap(Theme::space(3))
+                        .children(clash)
+                        .children(wrong),
+                )
+        });
         let body = match &self.reading {
             Some(Reading::Mine(reader) | Reading::Theirs(reader)) => self.render_reader(reader, cx),
             None => self.render_fields(window, cx),
@@ -580,6 +599,7 @@ impl Render for DocEditor {
             .flex_col()
             .on_action(cx.listener(|this, _: &SaveDoc, _, cx| this.save(cx)))
             .child(header)
+            .children(says)
             .child(
                 div()
                     .on_children_prepainted(follow(&self.scroll))
@@ -596,9 +616,6 @@ impl Render for DocEditor {
                             .mx_auto()
                             .flex()
                             .flex_col()
-                            .gap(Theme::space(3))
-                            .children(clash)
-                            .children(wrong)
                             .child(body),
                     ),
             )

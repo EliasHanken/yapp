@@ -260,3 +260,35 @@ fn a_folder_named_in_a_dialog_that_was_closed_is_in_the_list(cx: &mut TestAppCon
     f.answers();
     f.sees("TreeItem", "Raids. Folder, Empty");
 }
+
+#[gpui::test]
+fn why_a_long_page_isnt_saved_is_in_view(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.meanwhile(&"And so on.\n\n".repeat(200));
+    f.click("open-docs");
+    f.sees("TreeItem", "House rules. Tom, just now");
+    f.click("doc-House rules");
+    f.sees("Button", "Edit");
+    f.click("docs-edit");
+    // At its end, where the caret is.
+    f.types("The end.");
+    f.kept.lock().unwrap().broken = true;
+    f.keys("cmd-s");
+    let said = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+        !crate::a11y_tree::tree(cx).with_role("Alert").is_empty()
+    });
+    assert!(said, "{:#?}", f.named());
+    let in_view = |f: &mut Fx<'_>| {
+        let at = f.o.cx.debug_bounds("doc-editor-says").expect("drawn");
+        let text = f.o.cx.debug_bounds("doc-text").expect("drawn");
+        let high = f.o.cx.update(|window, _| window.viewport_size().height);
+        assert!(text.top() < gpui::px(0.0), "it's scrolled: {text:?}");
+        assert!(at.top() > gpui::px(0.0) && at.bottom() < high, "{at:?}");
+    };
+    in_view(&mut f);
+    f.kept.lock().unwrap().broken = false;
+    f.meanwhile("# Theirs");
+    f.keys("cmd-s");
+    f.sees("Button", "Show theirs");
+    in_view(&mut f);
+}
