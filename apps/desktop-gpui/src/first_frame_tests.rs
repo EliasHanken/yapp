@@ -246,7 +246,7 @@ fn a_channel_seen_before(cx: &mut TestAppContext) {
             close: Box::new(move |s, _, cx| s.select_channel(first, cx)),
             waits: &[],
             not_after_a_start: &["Board", "Chat", "Pinned", "Show the message"],
-            asks: 10,
+            asks: 9,
         }
     });
 }

@@ -16,6 +16,7 @@ use yapp_client_core::composer::Composer;
 use yapp_client_core::error::ClientError;
 use yapp_domain::{ChannelId, MessageId};
 
+use crate::ahead::opens_card;
 use crate::blocking::shown_name;
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
@@ -749,12 +750,7 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .cursor_pointer()
                                     .hover(|s| s.underline())
-                                    .on_mouse_down(MouseButton::Left, {
-                                        let author = row.author.clone();
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.card_ahead(&author, cx)
-                                        })
-                                    })
+                                    .map(|d| opens_card(d, &row.author, cx))
                                     .on_click({
                                         let author = row.author.clone();
                                         cx.listener(move |this, click, window, cx| {

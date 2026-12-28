@@ -231,7 +231,14 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
     let list = cx.new(|_| List(ChannelMembers::default()));
     let names = |cx: &mut VisualTestContext| -> Vec<String> {
         list.update(cx, |list, cx| {
-            let people = list.0.get(channel, &client, &handle, cx, |l| &mut l.0);
+            let people = list.0.get(
+                channel,
+                &client,
+                &handle,
+                cx,
+                |l| &mut l.0,
+                crate::ahead::Ready::No,
+            );
             let people = people.value().into_iter().flatten();
             people.map(|p| p.display_name.clone()).collect()
         })
