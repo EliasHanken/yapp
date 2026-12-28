@@ -41,7 +41,10 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
             AuditAction::ChannelBanLifted,
         ],
     ),
-    ("Deleted", &[AuditAction::MessageDeleted]),
+    (
+        "Deleted",
+        &[AuditAction::MessageDeleted, AuditAction::DocCommentDeleted],
+    ),
     (
         "Roles",
         &[
@@ -57,13 +60,16 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
 ];
 
 impl LogKinds {
-    /// The actions to ask for. A server from before `channel_bans` would refuse to look
-    /// for one it doesn't know.
-    pub fn actions(self, channel_bans: bool) -> Vec<AuditAction> {
-        use AuditAction::{ChannelBanAdded, ChannelBanLifted};
+    /// The actions to ask for. A server from before `channel_bans`, or before comments on docs
+    /// (`doc_comments`), would refuse to look for one it doesn't know.
+    pub fn actions(self, channel_bans: bool, doc_comments: bool) -> Vec<AuditAction> {
+        use AuditAction::{ChannelBanAdded, ChannelBanLifted, DocCommentDeleted};
         let kinds = LOG_KINDS.get(self.0).map_or(&[][..], |(_, a)| a);
-        let known =
-            |a: &&AuditAction| channel_bans || !matches!(a, ChannelBanAdded | ChannelBanLifted);
+        let known = |a: &&AuditAction| match a {
+            ChannelBanAdded | ChannelBanLifted => channel_bans,
+            DocCommentDeleted => doc_comments,
+            _ => true,
+        };
         kinds.iter().filter(known).copied().collect()
     }
 }
@@ -101,9 +107,7 @@ impl RunPanel {
         self.moderation_asks += 1;
         self.log_asks += 1;
         let (this_ask, log_ask) = (self.moderation_asks, self.log_asks);
-        let kinds = self
-            .log_kinds
-            .actions(self.client.server_has_channel_bans());
+        let kinds = self.asked_for(self.log_kinds);
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -142,6 +146,15 @@ impl RunPanel {
         }));
     }
 
+    /// The actions of `kinds` that this server knows.
+    fn asked_for(&self, kinds: LogKinds) -> Vec<AuditAction> {
+        let client = &self.client;
+        kinds.actions(
+            client.server_has_channel_bans(),
+            client.server_has_doc_comments(),
+        )
+    }
+
     /// Show the log's `kinds` view.
     pub(super) fn pick_log_kinds(&mut self, kinds: LogKinds, cx: &mut Context<Self>) {
         if kinds == self.log_kinds {
@@ -151,7 +164,7 @@ impl RunPanel {
         let (client, ws) = (self.client.clone(), self.target.workspace);
         self.log_asks += 1;
         let this_ask = self.log_asks;
-        let actions = kinds.actions(self.client.server_has_channel_bans());
+        let actions = self.asked_for(kinds);
         self.log = Some(Remote::Loading);
         let job = self
             .rt
@@ -232,7 +245,7 @@ impl RunPanel {
             kinds: self.log_kinds,
             before,
         };
-        let kinds = asked.kinds.actions(self.client.server_has_channel_bans());
+        let kinds = self.asked_for(asked.kinds);
         let job = self
             .rt
             .spawn(async move { client.audit_log(ws, Some(before), &kinds).await });
@@ -462,6 +475,13 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::DocDeleted => format!("{actor} deleted the doc “{}”", entry.detail),
         AuditAction::DocRestored => format!("{actor} restored the doc “{}”", entry.detail),
         AuditAction::DocMoved => format!("{actor} moved the doc “{}”", entry.detail),
+        AuditAction::DocCommentDeleted => {
+            // Its author may have deleted their account before.
+            let by = entry.target.as_ref().map(|_| target);
+            let by = by.unwrap_or_else(|| "a deleted account".into());
+            let title = &entry.detail;
+            format!("{actor} deleted a comment by {by} on the doc “{title}”")
+        }
         AuditAction::DocAccessChanged => {
             format!(
                 "{actor} changed who can see or change a doc: {}",
@@ -761,6 +781,14 @@ mod tests {
                 "Alice deleted a message by Bob in a private room",
             ),
             (
+                entry(DocCommentDeleted, Some("Bob"), "House rules"),
+                "Alice deleted a comment by Bob on the doc “House rules”",
+            ),
+            (
+                entry(DocCommentDeleted, None, "House rules"),
+                "Alice deleted a comment by a deleted account on the doc “House rules”",
+            ),
+            (
                 entry(RoomEnded, Some("Bob"), "bobs-room"),
                 "Alice ended Bob's voice room bobs-room",
             ),
@@ -864,6 +892,16 @@ mod tests {
         let mut gone = entry(MemberRemoved, Some("Bob"), "");
         gone.actor = None;
         assert_eq!(describe(&gone), "A deleted account removed Bob");
+    }
+
+    #[test]
+    fn whats_deleted_is_asked_for_by_what_the_server_knows() {
+        use AuditAction::{DocCommentDeleted, MessageDeleted};
+        let deleted = LOG_KINDS.iter().position(|(label, _)| *label == "Deleted");
+        let deleted = LogKinds(deleted.unwrap());
+        assert_eq!(deleted.actions(true, false), [MessageDeleted]);
+        let both = [MessageDeleted, DocCommentDeleted];
+        assert_eq!(deleted.actions(false, true), both);
     }
 
     /// #274 review: a page that arrives after you picked another view is dropped, not

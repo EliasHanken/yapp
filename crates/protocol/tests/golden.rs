@@ -4333,6 +4333,7 @@ fn golden_docs() {
             AuditAction::DocMoved,
             AuditAction::DocAccessChanged,
             AuditAction::DocRestored,
+            AuditAction::DocCommentDeleted,
         ],
     );
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());

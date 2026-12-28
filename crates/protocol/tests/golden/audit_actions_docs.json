@@ -4,5 +4,6 @@
   "doc_deleted",
   "doc_moved",
   "doc_access_changed",
-  "doc_restored"
+  "doc_restored",
+  "doc_comment_deleted"
 ]

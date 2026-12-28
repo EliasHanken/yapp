@@ -455,7 +455,7 @@ impl Shared {
 }
 
 /// Whether after `event` the server may list other mentions in docs: it tells of a new one, and
-/// of docs you lose or see again only where their list is shown.
+/// when you lose a page with one or see it again. A page with one may also be called something else.
 fn asks_for_doc_mentions(sh: &Shared, event: &ClientEvent) -> bool {
     match event {
         ClientEvent::DocMentionsChanged | ClientEvent::BlocksChanged => true,

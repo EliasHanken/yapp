@@ -4,11 +4,13 @@
 //! - Someone is told **once a page**, when writing pauses, and once a comment; never at each
 //!   save. With the line it's in, and by who wrote the name.
 //! - **Only if they see the doc** and there's no block between them and who wrote it. Whether they
-//!   see it is asked again whenever they read the list, so losing the doc takes it away.
+//!   see it is asked again whenever they read the list, so losing the doc takes it away. Whoever
+//!   loses it, or sees it again, is told to read the list ([`tell_who_sees_others`]). When their
+//!   roles changed they hear that instead (`directory.changed`), and read it then too.
 //! - Someone who can't see it isn't told, and may be later: a page is looked at again at its next
 //!   pause.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -227,32 +229,50 @@ fn who_wrote(edits: &[DocEditedDto], mut at: usize) -> Option<UserId> {
     None
 }
 
-/// Those with mentions they aren't done with in `docs` of `workspace` that they see now: their list
-/// is another one once those are deleted, or since they're back.
-pub(super) async fn told_in(
-    db: &mut PgConnection,
-    workspace: WorkspaceId,
-    docs: &[Uuid],
+/// The tree was as `was` has it, and what happened to `docs` is committed: tell those who lost one
+/// that mentions them, or see it again, that their list is another one. That says no more, and
+/// nobody else is told: not whoever saw neither before nor after, or they'd learn that something
+/// is there.
+pub(super) async fn tell_who_sees_others(state: &AppState, was: &View, docs: &[DocId]) {
+    match who_sees_others(state, was, docs).await {
+        Ok(users) => announce(state, &users),
+        // It's done all the same. Their apps ask again once Activity is opened.
+        Err(e) => tracing::warn!(error = %e, "telling who lost a doc that mentions them failed"),
+    }
+}
+
+async fn who_sees_others(
+    state: &AppState,
+    was: &View,
+    docs: &[DocId],
 ) -> Result<Vec<UserId>, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let docs: Vec<Uuid> = docs.iter().map(|doc| doc.as_uuid()).collect();
+    // As their list has them: none by someone with a block between them.
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT DISTINCT user_id, doc_id FROM doc_mentions \
-         WHERE doc_id = ANY($1) AND done_at IS NULL",
+        "SELECT DISTINCT m.user_id, m.doc_id FROM doc_mentions m \
+         WHERE m.doc_id = ANY($1) AND m.done_at IS NULL AND NOT EXISTS (SELECT 1 FROM user_blocks \
+         WHERE (blocker_id = m.user_id AND blocked_id = m.by_id) \
+         OR (blocker_id = m.by_id AND blocked_id = m.user_id))",
     )
     .bind(docs)
-    .fetch_all(&mut *db)
+    .fetch_all(&mut *conn)
     .await?;
-    let users: HashSet<UserId> = (rows.iter().map(|(user, _)| UserId::from_uuid(*user))).collect();
-    if users.is_empty() {
+    let mut theirs: HashMap<UserId, Vec<DocId>> = HashMap::new();
+    for (user, doc) in rows {
+        let docs = theirs.entry(UserId::from_uuid(user)).or_default();
+        docs.push(DocId::from_uuid(doc));
+    }
+    if theirs.is_empty() {
         return Ok(Vec::new());
     }
-    let views = View::of_each(db, users, workspace).await?;
-    let sees = |user: &UserId, view: &View| {
-        let theirs = rows.iter().filter(|(who, _)| *who == user.as_uuid());
-        let mut docs = theirs.map(|(_, doc)| DocId::from_uuid(*doc));
-        docs.any(|doc| view.item(doc).is_ok())
+    let users = theirs.keys().copied().collect();
+    let now = View::of_each(&mut conn, users, was.workspace).await?;
+    let differs = |(user, docs): (UserId, Vec<DocId>)| {
+        let now = now.get(&user)?;
+        was.differs_for(now, docs).then_some(user)
     };
-    let users = views.iter().filter(|(user, view)| sees(user, view));
-    Ok(users.map(|(user, _)| *user).collect())
+    Ok(theirs.into_iter().filter_map(differs).collect())
 }
 
 /// Tell each of `users`' devices to read their list again.

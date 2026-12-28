@@ -208,7 +208,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// The server doesn't say when you lose a page that mentions you: ask, now that it matters.
+    /// The server says when you lose a page that mentions you. If that failed there, this is when it
+    /// matters: ask.
     fn look_for_doc_mentions(&self) {
         let client = self.client.clone();
         self.rt.spawn(async move {

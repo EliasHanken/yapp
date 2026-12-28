@@ -15,9 +15,10 @@ use support::{Env, back_online, cut_off, eventually};
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
 use yapp_client_core::paths::cache_path;
 use yapp_client_core::{ClientEvent, ClientHandle, InboxAbout, InboxUndo};
-use yapp_domain::{DocChangers, DocEdit, DocId, UserId};
+use yapp_domain::{DocChangers, DocEdit, DocId, RoleId, UserId};
 use yapp_protocol::docs::SetDocAccessRequest;
 use yapp_protocol::docs_live::DocSelection;
+use yapp_protocol::roles::CreateRoleRequest;
 use yapp_server::app::Config;
 use yapp_server::testing::add_member;
 
@@ -755,11 +756,99 @@ async fn a_mention_in_a_doc_is_in_activity_while_you_see_the_doc(pool: PgPool) {
             change_people: Vec::new(),
         };
         alice.set_doc_access(doc, &to).await.unwrap();
-        // The server doesn't say so to someone who has neither the page nor the list open.
-        bob.refresh_doc_mentions().await.unwrap();
-        assert_eq!(told(&bob), sees);
+        for device in [&bob, &laptop] {
+            assert!(eventually(T, || async { told(device) == sees }).await);
+        }
     }
     for client in [alice, bob, laptop] {
+        client.shutdown().await;
+    }
+}
+
+/// Bob's number in Activity goes with a page that mentions him, and is back with it, without
+/// Activity being opened, however he loses it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_number_in_activity_is_right_at_once_when_you_lose_a_page(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let ws = env.s.ws_a;
+    let proxy = FaultProxy::start(env.addr).await;
+    let (alice, bob) = (
+        env.client("alice").await,
+        env.client_via(&proxy, "bob").await,
+    );
+    back_online(&[&alice, &bob]).await;
+    let raiders = CreateRoleRequest {
+        name: "Raiders".into(),
+        icon: Default::default(),
+        colour: None,
+        mentionable: false,
+        switches: Vec::new(),
+    };
+    let raiders = alice.create_role(ws, &raiders).await.unwrap().id;
+    let hold = async |held| {
+        let user = env.s.bob;
+        alice.set_role_held(ws, user, raiders, held).await.unwrap();
+    };
+    let open_to = async |doc: DocId, roles: Vec<RoleId>, people: Vec<UserId>| {
+        let to = SetDocAccessRequest {
+            from: alice.doc_access(doc).await.unwrap().version,
+            everyone: roles.is_empty() && people.is_empty(),
+            roles,
+            people,
+            changers: DocChangers::AsAbove,
+            change_roles: Vec::new(),
+            change_people: Vec::new(),
+        };
+        alice.set_doc_access(doc, &to).await.unwrap();
+    };
+    let folder = alice.new_doc_folder(ws, None, "Officers").await.unwrap();
+    let folder = folder.summary.id;
+    open_to(folder, Vec::new(), vec![env.s.alice]).await;
+    let doc = alice.new_doc(ws, None, "Plan", "@bob bring bread").await;
+    let doc = doc.unwrap().summary.id;
+    let is = async |number: u32, after: &str| {
+        let is = eventually(T, || async { bob.inbox().number() == number });
+        assert!(is.await, "{after}: {}", bob.inbox().number());
+    };
+    is(1, "named once").await;
+    let alices = Screen::of(&alice, doc).await;
+    alices.doc.comment(None, "@bob which one?").await.unwrap();
+    is(2, "named twice").await;
+
+    // With the page in front of him, and without it.
+    for has_it_open in [true, false] {
+        let bobs = match has_it_open {
+            true => Some(Screen::of(&bob, doc).await),
+            false => None,
+        };
+        open_to(doc, Vec::new(), vec![env.s.alice]).await;
+        is(0, "closed").await;
+        open_to(doc, vec![raiders], Vec::new()).await;
+        hold(true).await;
+        is(2, "given the role that opens it").await;
+        hold(false).await;
+        is(0, "lost that").await;
+        open_to(doc, Vec::new(), Vec::new()).await;
+        is(2, "open to everyone").await;
+        alice.move_doc(doc, Some(folder)).await.unwrap();
+        is(0, "in a folder that's closed to him").await;
+        alice.move_doc(doc, None).await.unwrap();
+        is(2, "out of it").await;
+        alice.delete_doc(doc, 0).await.unwrap();
+        is(0, "deleted").await;
+        alice.take_out_of_bin(doc).await.unwrap();
+        is(2, "restored").await;
+        drop(bobs);
+    }
+
+    // Lost while he's away: he hears of it when he's back.
+    cut_off(&proxy, &bob).await;
+    open_to(doc, Vec::new(), vec![env.s.alice]).await;
+    assert_eq!(bob.inbox().number(), 2, "it isn't known yet");
+    proxy.set_accepting(true);
+    back_online(&[&bob]).await;
+    is(0, "back").await;
+    for client in [alice, bob] {
         client.shutdown().await;
     }
 }

@@ -15,7 +15,8 @@ use sqlx::PgPool;
 use sqlx::types::Uuid;
 use support::{Ctx, error_code};
 use yapp_domain::{
-    DocChangers, DocId, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, RoleId, UserId, WorkspaceId,
+    DocChangers, DocCommentId, DocId, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, RoleId, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::docs::{DocAccessResponse, DocDto};
 use yapp_protocol::http::{AuditAction, AuditLogResponse};
@@ -705,6 +706,16 @@ async fn the_log_names_a_doc_only_to_those_who_see_it(pool: PgPool) {
     assert_eq!(f.log(&f.mo.1).await, ["Rules"]);
     let closed = "Secret: seen by 1 person added; changed by the same as what it's in";
     assert_eq!(f.log(&f.alice).await, ["Rules", "Secret", closed]);
+    // Nor of a comment there that somebody else deleted.
+    let said = DocCommentId::new();
+    let comments = format!("/v1/docs/{secret}/comments");
+    let body = json!({ "id": said, "text": "Who else?" });
+    f.c.post_json(&f.cy.1, &comments, &body).await;
+    let r = f.c.delete(&f.alice, &format!("{comments}/{said}")).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(f.log(&f.mo.1).await, ["Rules"]);
+    let of_secret = f.log(&f.alice).await;
+    assert_eq!(of_secret, ["Rules", "Secret", "Secret", closed]);
     // A page with a hidden one in it is deleted: the log says no more of that than the list.
     assert_eq!(
         f.c.moved(&f.alice, secret, Some(rules)).await,
@@ -715,8 +726,8 @@ async fn the_log_names_a_doc_only_to_those_who_see_it(pool: PgPool) {
     let all = f.log(&f.alice).await;
     assert_eq!(
         all.iter().filter(|s| *s == "Secret").count(),
-        3,
-        "made, and moved twice"
+        4,
+        "made, a comment deleted, and moved twice"
     );
     // Gone too, it stays with those who always saw it.
     assert_eq!(

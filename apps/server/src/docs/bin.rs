@@ -218,11 +218,10 @@ async fn restore(state: &AppState, actor: UserId, doc: DocId) -> Result<(), AppE
     let title = read(&mut tx, doc, None).await?.summary.title;
     let action = AuditAction::DocRestored;
     record_doc(&mut tx, workspace, actor, action, &title, doc).await?;
-    let mentioned = mentions::told_in(&mut tx, workspace, &ids).await?;
-    let seen = Seen::after(state, &mut tx, workspace, docs).await?;
+    let seen = Seen::after(state, &mut tx, workspace, docs.clone()).await?;
     tx.commit().await?;
     seen.take_hold(state);
-    mentions::announce(state, &mentioned);
+    mentions::tell_who_sees_others(state, &now, &docs).await;
     Ok(())
 }
 

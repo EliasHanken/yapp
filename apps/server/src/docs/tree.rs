@@ -371,6 +371,17 @@ impl View {
         self.tree.items.len()
     }
 
+    /// `doc` and everything in it, whoever sees it.
+    pub(super) fn whole(&self, doc: DocId) -> Vec<DocId> {
+        std::iter::once(doc).chain(self.tree.inside(doc)).collect()
+    }
+
+    /// Whether the person `now` is for saw another part of `docs` when the tree was as it is here.
+    pub(super) fn differs_for(&self, now: &View, docs: impl IntoIterator<Item = DocId>) -> bool {
+        let mut docs = docs.into_iter();
+        docs.any(|doc| self.tree.sees(&now.who, doc) != now.seen.contains(&doc))
+    }
+
     pub(super) fn seen(&self) -> impl Iterator<Item = DocId> {
         self.seen.iter().copied()
     }

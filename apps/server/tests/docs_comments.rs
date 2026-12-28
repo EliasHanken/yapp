@@ -11,17 +11,20 @@ mod tree;
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, comes_true, next_matching, with_docs};
-use yapp_domain::{DocCommentId, DocEdit, DocEditId, DocId, UserId, WorkspaceId};
+use support::{Ctx, Ws, comes_true, next_matching, with_docs};
+use tokio_tungstenite::tungstenite::Message;
+use yapp_domain::{ClientMessageId, DocCommentId, DocEdit, DocEditId, DocId, UserId, WorkspaceId};
 use yapp_protocol::docs_comments::{
     CantSeeResponse, DocCommentsResponse, DocMentionDto, DocMentionsResponse, DocThreadDto,
     NewDocCommentResponse,
 };
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_server::app::Config;
 
 /// Alice owns the workspace, Bob and Cy are members; a page that everyone sees and Alice writes.
@@ -614,4 +617,165 @@ async fn whats_said_can_be_read_when_the_edits_since_are_gone(pool: PgPool) {
     f.c.restart().await;
     let thread = f.threads(&f.cy.1).await.remove(0);
     assert_eq!((thread.at, thread.comments.len()), (None, 1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_log_says_whose_comment_somebody_else_deleted_and_never_what_it_said(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let path = format!("/v1/workspaces/{}/audit?action=doc_comment_deleted", f.ws);
+    let log = async || {
+        let said = c.get(&f.alice, &path).await.text().await.unwrap();
+        assert!(!said.contains("hush"), "{said}");
+        let log: AuditLogResponse = serde_json::from_str(&said).unwrap();
+        let id = |user: Option<UserDto>| user.unwrap().id;
+        let entry = |e: AuditEntryDto| (id(e.actor), id(e.target), e.detail);
+        log.entries.into_iter().map(entry).collect::<Vec<_>>()
+    };
+    let say = async |token: &str, thread: Option<DocCommentId>| {
+        let id = DocCommentId::new();
+        let body = json!({ "id": id, "text": "hush", "thread": thread });
+        assert_eq!(f.say(token, body).await.status(), StatusCode::OK);
+        id
+    };
+    let delete = async |token: &str, comment: DocCommentId| {
+        let r = c.delete(token, &f.path(&format!("/{comment}"))).await;
+        r.status()
+    };
+    // Your own says nothing, whoever you are.
+    for token in [&f.bob, &f.alice] {
+        let own = say(token, None).await;
+        assert_eq!(delete(token, own).await, StatusCode::NO_CONTENT);
+    }
+    // Nor does what's refused, or gone already.
+    let bobs = say(&f.bob, None).await;
+    assert_eq!(delete(&f.cy.1, bobs).await, StatusCode::FORBIDDEN);
+    assert_eq!(log().await, []);
+    assert_eq!(delete(&f.alice, bobs).await, StatusCode::NO_CONTENT);
+    assert_eq!(delete(&f.alice, bobs).await, StatusCode::NOT_FOUND);
+    let of_bob = (c.s.alice, c.s.bob, "Plan".to_owned());
+    assert_eq!(log().await, std::slice::from_ref(&of_bob));
+
+    // The answers that go with a first comment are others' too, but for one's own.
+    let first = say(&f.alice, None).await;
+    for token in [&f.cy.1, &f.alice, &f.bob] {
+        say(token, Some(first)).await;
+    }
+    assert_eq!(delete(&f.alice, first).await, StatusCode::NO_CONTENT);
+    let of_cy = (c.s.alice, f.cy.0, "Plan".to_owned());
+    assert_eq!(log().await, [of_bob.clone(), of_cy, of_bob]);
+
+    // Someone whose account is gone has no name to say.
+    let left = say(&f.bob, None).await;
+    sqlx::query("UPDATE doc_comments SET author_id = NULL")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(delete(&f.alice, left).await, StatusCode::NO_CONTENT);
+    let last: AuditLogResponse = c.get(&f.alice, &path).await.json().await.unwrap();
+    assert_eq!((last.entries.len(), &last.entries[0].target), (4, &None));
+}
+
+impl Fx {
+    /// How often each of those at `all` was told until now that their mentions are others. Nothing
+    /// they're told may name a doc.
+    async fn told<const N: usize>(&self, all: [&mut Ws; N]) -> [usize; N] {
+        // Everything before this came before it.
+        let marker = format!("marker {}", ClientMessageId::new());
+        let body = json!({ "client_message_id": ClientMessageId::new(), "body": marker });
+        let r = self.c.post(&self.alice, self.c.s.a_general, body).await;
+        assert!(r.status().is_success(), "{:?}", r.text().await);
+        let mut told = [0; N];
+        for (ws, told) in all.into_iter().zip(&mut told) {
+            loop {
+                let frame = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+                let Message::Text(text) = frame.unwrap().unwrap().unwrap() else {
+                    continue;
+                };
+                if text.contains(&marker) {
+                    break;
+                }
+                assert!(!text.contains(&self.doc.to_string()), "{text}");
+                assert!(!text.contains("Plan") && !text.contains("Raids"), "{text}");
+                *told += usize::from(text.as_str() == r#"{"t":"doc.mentions"}"#);
+            }
+        }
+        told
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_loses_a_page_that_mentions_them_or_sees_it_again_is_told_and_nobody_else(
+    pool: PgPool,
+) {
+    let f = Fx::new(pool, "@bob @cy").await;
+    let c = &f.c;
+    // Twice, and told once.
+    let body = json!({ "id": DocCommentId::new(), "text": "@bob too" });
+    assert_eq!(f.say(&f.alice, body).await.status(), StatusCode::OK);
+    let (_, dans) = c.joined("dan", f.ws, "member").await;
+    let live = ["docs.live.v1"];
+    let mut bob = c.gateway_with(&f.bob, &live).await;
+    let mut cy = c.gateway_with(&f.cy.1, &live).await;
+    let mut dan = c.gateway_with(&dans, &live).await;
+    let mut now = async |bobs: (usize, usize), cys: (usize, usize), after: &str| {
+        let told = f.told([&mut bob, &mut cy, &mut dan]).await;
+        let listed = [f.mentions(&f.bob).await, f.mentions(&f.cy.1).await].map(|m| m.len());
+        assert_eq!((told[0], listed[0]), bobs, "Bob: {after}");
+        assert_eq!((told[1], listed[1]), cys, "Cy: {after}");
+        assert_eq!(told[2], 0, "Dan, who's in none: {after}");
+    };
+    let (alice, bobs, cys) = (c.s.alice, c.s.bob, f.cy.0);
+    now((0, 2), (0, 1), "nothing").await;
+    f.close_to(&[alice, cys]).await;
+    now((1, 0), (0, 1), "closed to Bob").await;
+    f.close_to(&[alice]).await;
+    now((0, 0), (1, 0), "closed to Cy too").await;
+
+    // Whatever happens to it now is nothing to either of them.
+    let raids = c.folder(&f.alice, f.ws, "Raids", None).await;
+    let done = StatusCode::NO_CONTENT;
+    assert_eq!(c.moved(&f.alice, f.doc, Some(raids)).await, done);
+    assert_eq!(c.deleted(&f.alice, f.doc, 0).await, done);
+    assert_eq!(c.restored(&f.alice, f.doc).await, done);
+    now((0, 0), (0, 0), "moved, deleted and restored unseen").await;
+    f.close_to(&[alice, bobs, cys]).await;
+    now((1, 2), (1, 1), "open to both again").await;
+
+    // What it stands in counts as much.
+    let raids_to = async |people: &[UserId], from: i32| {
+        let body = json!({ "everyone": false, "people": people, "from": from });
+        let path = format!("/v1/docs/{raids}/access");
+        let r = c.put_json(&f.alice, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    };
+    raids_to(&[alice, cys], 1).await;
+    now((1, 0), (0, 1), "its folder closed to Bob").await;
+    assert_eq!(c.moved(&f.alice, f.doc, None).await, done);
+    now((1, 2), (0, 1), "moved out of there").await;
+    assert_eq!(c.moved(&f.alice, f.doc, Some(raids)).await, done);
+    now((1, 0), (0, 1), "and back").await;
+    assert_eq!(c.deleted(&f.alice, raids, 1).await, done);
+    now((0, 0), (1, 0), "deleted with its folder").await;
+    assert_eq!(c.restored(&f.alice, raids).await, done);
+    now((0, 0), (1, 1), "restored with it").await;
+
+    // Nobody needs to be told of what they're done with.
+    let mention = f.mentions(&f.cy.1).await.remove(0).id;
+    let path = format!("/v1/account/doc-mentions/{mention}");
+    let r = c.put_json(&f.cy.1, &path, &json!({ "done": true })).await;
+    assert_eq!(r.status(), done);
+    now((0, 0), (1, 1), "Cy is done with it").await;
+    raids_to(&[alice], 2).await;
+    now((0, 0), (0, 0), "the folder closed to Cy").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mention_by_someone_blocked_says_nothing_when_the_page_goes(pool: PgPool) {
+    let f = Fx::new(pool, "@bob").await;
+    let path = format!("/v1/account/blocks/{}", f.c.s.alice);
+    f.c.put_json(&f.bob, &path, &json!({})).await;
+    let mut bob = f.c.gateway_with(&f.bob, &["docs.live.v1"]).await;
+    f.close_to(&[f.c.s.alice]).await;
+    assert_eq!(f.told([&mut bob]).await, [0]);
 }

@@ -194,11 +194,26 @@ fn a_page_you_lost_says_so_and_its_row_goes(cx: &mut TestAppContext) {
     f.keys("enter");
     f.sees("Button", "Try again");
     f.click("back-to-activity");
-    // The server didn't say so: opening Activity asks.
+    // As if the server hadn't said so: opening Activity asks.
     let client = f.shell(|s, _, _| s.client.clone());
     let gone = run_jobs_until(&f.o.rt, f.o.cx, |_| client.inbox().number() == 0);
     assert!(gone, "{:#?}", f.named());
     assert!(!f.named().iter().any(|n| n.contains("Ada mentioned you")));
+}
+
+#[gpui::test]
+fn a_page_you_lose_takes_its_number_away_while_youre_elsewhere(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, false);
+    f.at_the_mention(None);
+    f.click("open-docs");
+    let says = |f: &mut Fx, what: &str| f.has("Button", what);
+    assert!(says(&mut f, "Activity, 1 new"), "{:#?}", f.named());
+    // What comes of the server saying so.
+    let client = f.shell(|s, _, _| s.client.clone());
+    client.pretend_doc_mentions(Vec::new());
+    f.o.cx.run_until_parked();
+    assert!(says(&mut f, "Activity"), "{:#?}", f.named());
+    assert!(f.shell(|s, _, _| !s.activity_open()));
 }
 
 #[gpui::test]
