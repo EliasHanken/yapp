@@ -1297,7 +1297,7 @@ async fn a_program_with_a_dead_line_holds_up_nobody(pool: PgPool) {
         }
     });
     let talks = tokio::spawn(futures_util::future::join_all(talks.collect::<Vec<_>>()));
-    // Alice may be told that it's out before Bob's word reaches her.
+    // Alice may be told that it's out before what bob said last.
     let mut told = false;
     let gone = async {
         while !e.c.srv.state().tables.programs().is_empty() {
@@ -1307,11 +1307,10 @@ async fn a_program_with_a_dead_line_holds_up_nobody(pool: PgPool) {
             loop {
                 let line = alices.next(T).await.expect("nothing came");
                 let line = line.expect("closed");
-                match TableHere::read(&line) {
-                    Some(here) => told = !here.program,
-                    None if line == said(b, "1") => break,
-                    None => {}
+                if line == said(b, "1") {
+                    break;
                 }
+                told |= TableHere::read(&line).is_some_and(|here| !here.program);
             }
             assert!(
                 asked.elapsed() < Duration::from_secs(1),

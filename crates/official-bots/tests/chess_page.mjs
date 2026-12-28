@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
-const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
+const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
@@ -22,6 +22,8 @@ const game = (more) => ({
   },
 });
 
+/** You, as yapp.js says it: another object each time. */
+const at = (seat) => ({ seat, name: "" });
 const PEOPLE = [{ seat: 1, name: "Ada" }, { seat: 2, name: "Bo" }, { seat: 4, name: "Cleo" }];
 
 /** A page at a table, with its game. */
@@ -33,7 +35,7 @@ function page(more = {}) {
     it.said.push(m);
   };
   it.state = new State(says, () => it.now);
-  it.state.here(1, PEOPLE);
+  it.state.here(at(1), PEOPLE);
   assert.deepEqual(it.said.splice(0), ["hi"]);
   it.state.hear(game({ moves: [], ...more }));
   return it;
@@ -57,14 +59,14 @@ const tests = {
     assert.deepEqual(state.game.names, ["Ada", "Bo"]);
     // Who isn't at the table is still who they were here.
     const goes = (more) => state.hear(game({ ply: 0, names: ["Guest 1", "Guest 2"], ...more }));
-    state.here(1, [PEOPLE[0], { seat: 5, name: "Eve" }]);
+    state.here(at(1), [PEOPLE[0], { seat: 5, name: "Eve" }]);
     goes({ seats: [1, null], gone: true });
     assert.deepEqual(state.game.names, ["Ada", "Bo"]);
     assert.match(state.news.join(), /Bo lost the connection/);
     // Told of nobody, as in a game YAPP doesn't vouch for, it says what the bot does.
     const alone = page({ names: ["Guest 1", "Guest 3"], seats: [1, 3] }).state;
     assert.deepEqual(alone.game.names, ["Ada", "Guest 3"]);
-    alone.here(1, [PEOPLE[0], { seat: 3, name: "Bo" }]);
+    alone.here(at(1), [PEOPLE[0], { seat: 3, name: "Bo" }]);
     assert.deepEqual(alone.game.names, ["Ada", "Bo"], "a name that comes later");
     // Another game with somebody else, before they're heard of.
     alone.hear(game({ ply: 0, moves: [], names: ["Guest 1", "Guest 9"], seats: [1, null] }));
@@ -72,15 +74,36 @@ const tests = {
     alone.hear(game({
       moves: [], over: true, end: { why: "mate", winner: "w", loser: "b" }, seats: [1, 3], next: "Guest 4", next_seat: 4,
     }));
-    alone.here(1, PEOPLE);
+    alone.here(at(1), PEOPLE);
     assert.equal(alone.game.next, "Cleo");
+  },
+  "somebody who comes or goes gives nobody another seat"() {
+    const guests = { names: ["Guest 1", "Guest 2"], seats: [1, 2] };
+    const it = new State(() => {}, () => 0);
+    it.here(at(1), [PEOPLE[0]]);
+    it.hear(game({ ...guests, moves: [] }));
+    assert.deepEqual(it.game.names, ["Ada", "Guest 2"], "the bot was first");
+    it.here(at(1), PEOPLE);
+    assert.deepEqual(it.game.names, ["Ada", "Bo"]);
+    // Bo leaves before the first move, and comes back to another seat.
+    it.here(at(1), [PEOPLE[0]]);
+    assert.deepEqual(it.game.names, ["Ada", "Bo"]);
+    it.hear(game({ ...guests, seats: [1, null], moves: [], gone: true }));
+    assert.deepEqual(it.game.names, ["Ada", "Bo"]);
+    assert.match(it.news.join(), /Bo lost the connection/);
+    it.here(at(1), [PEOPLE[0], { seat: 3, name: "Bo" }]);
+    it.hear(game({ names: ["Guest 1", "Guest 3"], seats: [1, 3], moves: [] }));
+    assert.deepEqual(it.game.names, ["Ada", "Bo"]);
+    assert.match(it.news.join(), /Bo is back/);
+    it.hear("full");
+    assert.equal(it.wentOn, false, "no line broke");
   },
   "after a restart of the server a name stays with who had it, whatever the seats are now"() {
     // Ada is Black at seat 1, and Bo, a guest, White at seat 2.
     const begins = { you: "b", names: ["Guest 2", "Guest 1"], seats: [2, 1], ply: 3, moves: ["e4", "e5", "Nf3"] };
     const restart = (it, people, me) => {
       it.state.here(null);
-      it.state.here(me, people);
+      it.state.here(at(me), people);
     };
     const bo = { seat: 1, name: "Bo" };
     const ada = { seat: 2, name: "Ada" };
@@ -97,7 +120,7 @@ const tests = {
     assert.deepEqual([...it.state.game.names, it.state.game.next], ["Bo", "Ada", "Bo"]);
     // The page may hear only of the new seats, if it was slow.
     const slow = page(begins);
-    slow.state.here(2, [bo, ada]);
+    slow.state.here(at(2), [bo, ada]);
     slow.state.hear(game(now));
     assert.deepEqual(slow.state.game.names, ["Bo", "Ada"]);
     // Both are known to the bot.
@@ -114,11 +137,57 @@ const tests = {
     another.state.hear(game({ ...now, moves: ["d4"], ply: 1 }));
     assert.deepEqual(another.state.game.names, ["Guest 2", "Ada"]);
   },
+  "a guest who was away in the restart keeps their name, though nobody had moved"() {
+    const begins = { you: "b", names: ["Guest 2", "Guest 1"], seats: [2, 1], moves: [] };
+    const now = { ...begins, names: ["Guest 2", "Guest 2"], seats: [null, 2], awaited: true };
+    const restarts = (before) => {
+      const { state } = before;
+      state.here(null);
+      state.here(at(2), [{ seat: 1, name: "Bo" }, { seat: 2, name: "Ada" }]);
+      return state;
+    };
+    const state = restarts(page(begins));
+    state.hear(game(now));
+    assert.deepEqual(state.game.names, ["Bo", "Ada"]);
+    assert.match(state.news.join(), /Bo isn't back yet/);
+    // The first move was made as the server stopped, and this page missed it.
+    const missed = restarts(page(begins));
+    missed.hear(game({ ...now, ply: 1, moves: ["e4"], said: "e4" }));
+    assert.deepEqual(missed.game.names, ["Bo", "Ada"]);
+    // One that was called off is over: the next is another, with nobody this page knows.
+    const over = restarts(page({ ...begins, over: true, end: { why: "called_off" } }));
+    over.hear(game(now));
+    assert.deepEqual(over.game.names, ["Guest 2", "Ada"]);
+    // As is one that began since, which the bot wasn't away from: only the colour is the same.
+    const later = restarts(page(begins));
+    later.hear(game({ ...now, awaited: false, gone: true }));
+    assert.deepEqual(later.game.names, ["Guest 2", "Ada"]);
+    // What's known of this one stays, once the bot doesn't wait for him any more.
+    state.hear(game({ ...now, awaited: false, gone: true }));
+    assert.deepEqual(state.game.names, ["Bo", "Ada"]);
+  },
+  "whoever was away from the computer reads that, and not that the line is gone"() {
+    const { state, said } = page();
+    const words = () => state.beside("w").text;
+    state.here(null, [], true);
+    assert.deepEqual([state.leftAlone, words()], [true, LEFT_ALONE]);
+    assert.equal(state.program(true), false);
+    assert.deepEqual([state.away, said], [true, []], "nothing can be played or said meanwhile");
+    // The line breaks as well.
+    state.here(null, [], false);
+    assert.deepEqual([state.leftAlone, words()], [false, "Trying to reach YAPP…"]);
+    state.here(null, [], true);
+    state.here(at(1), PEOPLE, true);
+    assert.equal(state.leftAlone, false);
+    assert.deepEqual(said, ["hi"], "back, it asks how the game is");
+    state.hear(game({ moves: [] }));
+    assert.equal(state.beside("w"), null);
+  },
   "a guest who isn't found again hears that the game went on"() {
     const plays = () => page({ ply: 2, moves: ["e4", "e5"] }).state;
     const back = (state, ...words) => {
       state.here(null);
-      state.here(2, PEOPLE);
+      state.here(at(2), PEOPLE);
       for (const word of words) state.hear(word);
       return state;
     };
@@ -132,7 +201,7 @@ const tests = {
     assert.equal(guest.wentOn, false, "that's another game");
     // Whoever only came to a full table had no game.
     const late = new State(() => {}, () => 0);
-    late.here(3, PEOPLE);
+    late.here(at(3), PEOPLE);
     late.hear("full");
     assert.equal(late.wentOn, false);
   },
@@ -757,7 +826,7 @@ const tests = {
   "a premove doesn't outlast a gap in any line"() {
     const gaps = {
       "the bot is silent": (it) => { for (let n = 0; n < 8; n += 1) { it.now += 1_000; it.state.passes(); } it.state.hear("there"); },
-      "our own line": (it) => { it.state.here(null); it.state.here(1); },
+      "our own line": (it) => { it.state.here(null); it.state.here(at(1)); },
       "something was missed": (it) => it.state.afresh(),
     };
     for (const [name, gap] of Object.entries(gaps)) {

@@ -88,6 +88,8 @@ const NOT_DONE = {
   offered_already: "You've offered a draw already",
 };
 
+/** The app gave the seat up: nobody touched the computer for a while. */
+const LEFT_ALONE = "You were away. Any key or the mouse brings you back";
 /** Somebody came back to a table where two play, and isn't one of them any more. */
 const WENT_ON = "Your earlier game can't be found again, and two are playing here";
 /** Why a premove is gone. Nothing for whoever took it back. */
