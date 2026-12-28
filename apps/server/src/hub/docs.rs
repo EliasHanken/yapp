@@ -128,13 +128,14 @@ impl Docs {
 struct OpenDoc {
     workspace: WorkspaceId,
     devices: BTreeMap<Device, Reader>,
-    next_device: u32,
+    /// How many came so far.
+    came: u32,
     /// Of the newest edit told or waiting to be.
     number: u64,
     waiting: VecDeque<DocEditedDto>,
     /// Whose cursor moved, and whose is gone, since it was last told.
     moved: HashSet<u32>,
-    gone: Vec<u32>,
+    gone: Vec<(u32, UserId)>,
     people_changed: bool,
     told_at: Option<Instant>,
     /// It will be looked at again.
@@ -142,7 +143,11 @@ struct OpenDoc {
 }
 
 struct Reader {
+    /// Any number that no other one there has: one that counts would say how many are there who
+    /// don't show.
     device: u32,
+    /// Who came before.
+    came: u32,
     may_change: bool,
     /// They typed since they opened it.
     wrote: bool,
@@ -174,6 +179,11 @@ impl OpenDoc {
         }
     }
 
+    /// What its devices are called by now.
+    fn numbers(&self) -> HashSet<u32> {
+        self.devices.values().map(|reader| reader.device).collect()
+    }
+
     fn has_news(&self) -> bool {
         self.people_changed
             || !self.waiting.is_empty()
@@ -184,7 +194,9 @@ impl OpenDoc {
     fn take_out(&mut self, device: Device) {
         if let Some(reader) = self.devices.remove(&device) {
             self.moved.remove(&reader.device);
-            self.gone.push(reader.device);
+            if reader.shown_cursor().is_some() {
+                self.gone.push((reader.device, device.0));
+            }
             self.people_changed = true;
         }
     }
@@ -241,7 +253,7 @@ impl Inner {
     /// Who has `doc` open, for `viewer`, those there first in front.
     fn doc_people(&self, doc: &OpenDoc, viewer: UserId) -> DocPeople {
         let mut readers: Vec<(&Device, &Reader)> = doc.devices.iter().collect();
-        readers.sort_by_key(|(_, reader)| reader.device);
+        readers.sort_by_key(|(_, reader)| reader.came);
         let mut people: Vec<DocPersonDto> = Vec::new();
         for ((user, _), reader) in readers {
             let hidden = !reader.is_shown() || self.blocks.hidden(viewer, *user);
@@ -314,7 +326,8 @@ impl Inner {
         let blocked = |viewer: UserId| -> Vec<UserId> {
             let users = devices.iter().map(|(user, _)| *user);
             let authors = edits.iter().filter_map(|e| e.user_id);
-            let mut hidden: Vec<UserId> = (users.chain(authors))
+            let left = gone.iter().map(|(_, user)| *user);
+            let mut hidden: Vec<UserId> = (users.chain(authors).chain(left))
                 .filter(|u| self.blocks.hidden(viewer, *u))
                 .collect();
             hidden.sort();
@@ -330,13 +343,16 @@ impl Inner {
             let (edited, cursors) = same.entry(hidden).or_insert_with_key(|hidden| {
                 let edited = (!edits.is_empty()).then(|| edited(id, doc.number, &edits, hidden));
                 let cursors = self.doc_cursors(doc, viewer, |d| moved.contains(&d));
+                let gone = gone.iter().filter(|(_, user)| !hidden.contains(user));
+                let gone: Vec<u32> = gone.map(|(device, _)| *device).collect();
+                // One with nothing in it would say that somebody is there who doesn't show.
+                let any = !(cursors.is_empty() && gone.is_empty());
                 let frame = ServerFrame::DocCursors(DocCursors {
                     doc_id: id,
                     number: doc.number,
                     cursors,
-                    gone: gone.clone(),
+                    gone,
                 });
-                let any = !(moved.is_empty() && gone.is_empty());
                 (edited.flatten(), any.then(|| encode(&frame)).flatten())
             });
             if let Some(text) = edited {
@@ -537,6 +553,16 @@ impl Inner {
     }
 }
 
+/// Any number that isn't `taken`.
+fn number_besides(taken: &HashSet<u32>) -> u32 {
+    loop {
+        let (number, ..) = uuid::Uuid::new_v4().as_fields();
+        if !taken.contains(&number) {
+            return number;
+        }
+    }
+}
+
 /// `doc.edited`, without the names of `hidden`. One that's too long for a frame says only how far
 /// the edits go.
 fn edited(
@@ -656,8 +682,9 @@ impl Hub {
             if open.count() >= MAX_OPEN {
                 return Err(DocRefused::TooMany);
             }
-            let hides =
-                inner.by_user.contains_key(&user) && inner.status_of(user) == Status::Offline;
+            // Without a connection it isn't known how they show: not until it's there.
+            let hides = (inner.by_user.contains_key(&user))
+                .then(|| inner.status_of(user) == Status::Offline);
             let here = inner.doc_conns(device).next().is_some();
             let doc = inner
                 .docs
@@ -666,7 +693,7 @@ impl Hub {
                 .or_insert_with(|| OpenDoc {
                     workspace,
                     devices: BTreeMap::new(),
-                    next_device: 1,
+                    came: 0,
                     number,
                     waiting: VecDeque::new(),
                     moved: HashSet::new(),
@@ -675,22 +702,24 @@ impl Hub {
                     told_at: None,
                     due: false,
                 });
-            let next = doc.next_device;
+            if !doc.devices.contains_key(&device) {
+                doc.came += 1;
+                doc.people_changed = true;
+            }
+            let (came, taken) = (doc.came, doc.numbers());
             let reader = doc.devices.entry(device).or_insert_with(|| Reader {
-                device: next,
+                device: number_besides(&taken),
+                came,
                 may_change: opening.may_change,
                 wrote: false,
-                hides,
+                hides: true,
                 cursor: None,
                 away: None,
                 told: None,
             });
-            if reader.device == next {
-                doc.next_device = next.wrapping_add(1);
-                doc.people_changed = true;
-            }
             doc.people_changed |= reader.may_change != opening.may_change;
-            (reader.may_change, reader.hides) = (opening.may_change, hides);
+            reader.may_change = opening.may_change;
+            reader.hides = hides.unwrap_or(reader.hides);
             // It didn't say that it's there: it has to connect, and open the doc again.
             reader.away = (!here).then_some(now);
             let own = reader.device;
@@ -852,14 +881,14 @@ impl Hub {
                     let reader = reader(*device, doc.workspace, *id);
                     let may = sees.get(&reader).copied().filter(|_| which(reader));
                     if may.is_some_and(|may| may != held.may_change) {
+                        let was_shown = held.shown_cursor().is_some();
                         held.may_change = !held.may_change;
                         doc.people_changed = true;
                         doc.moved.remove(&held.device);
-                        if held.cursor.is_some() {
-                            match held.shown_cursor() {
-                                Some(_) => drop(doc.moved.insert(held.device)),
-                                None => doc.gone.push(held.device),
-                            }
+                        match held.shown_cursor() {
+                            Some(_) => drop(doc.moved.insert(held.device)),
+                            None if was_shown => doc.gone.push((held.device, device.0)),
+                            None => {}
                         }
                         changed.push(*id);
                     }

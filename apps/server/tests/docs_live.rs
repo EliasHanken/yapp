@@ -596,7 +596,7 @@ async fn a_time_out_while_a_doc_is_being_opened_holds(pool: PgPool) {
 async fn a_deleted_doc_and_a_signed_out_device_are_over(pool: PgPool) {
     let f = Fx::new(pool, "Notes").await;
     let c = &f.c;
-    let mut alices = c.live(&f.alice).await;
+    let (mut alices, _mos) = (c.live(&f.alice).await, c.live(&f.mo.1).await);
     c.open(&f.alice, f.doc, None).await;
     c.open(&f.mo.1, f.doc, None).await;
     people(&mut alices, &[c.s.alice, f.mo.0]).await;
@@ -648,23 +648,25 @@ async fn who_is_in_a_doc_shows_only_to_those_who_see_it(pool: PgPool) {
 async fn cursors_are_told_moved_and_never_stored(pool: PgPool) {
     let f = Fx::new(pool, "abc").await;
     let c = &f.c;
-    let mut bobs = c.live(&f.bob).await;
+    let (mut bobs, _alices) = (c.live(&f.bob).await, c.live(&f.alice).await);
     let bob = c.open(&f.bob, f.doc, None).await;
     let alice = c.open(&f.alice, f.doc, None).await;
     let mo = c.open(&f.mo.1, f.doc, None).await;
-    assert_eq!((bob.device, alice.device, mo.device), (1, 2, 3));
+    let devices = [bob.device, alice.device, mo.device];
+    assert!(devices[0] != devices[1] && !devices[..2].contains(&devices[2]));
     assert_eq!(c.point(&f.alice, f.doc, 0, 2).await, StatusCode::NO_CONTENT);
     let at = |place: usize| DocSelection {
         from: place,
         to: place,
     };
     let now = cursors(&mut bobs, |now| !now.cursors.is_empty()).await;
-    assert_eq!((now.cursors[0].device, now.cursors[0].at), (2, at(2)));
+    let first = &now.cursors[0];
+    assert_eq!((first.device, first.at), (alice.device, at(2)));
     assert_eq!(now.cursors[0].user_id, c.s.alice);
     // Mo types in front of it. Whoever opens the doc now is told where it is by now.
     c.types(&f.mo.1, f.doc, 0, 0, "xy").await;
     let late = c.open(&f.bob, f.doc, None).await;
-    let alices = late.cursors.iter().find(|cursor| cursor.device == 2);
+    let alices = (late.cursors.iter()).find(|cursor| cursor.device == alice.device);
     assert_eq!(alices.unwrap().at, at(4));
     // One from an app that hasn't heard of that yet is moved there too.
     assert_eq!(c.point(&f.alice, f.doc, 0, 3).await, StatusCode::NO_CONTENT);
@@ -674,7 +676,7 @@ async fn cursors_are_told_moved_and_never_stored(pool: PgPool) {
     .await;
     c.delete(&f.alice, &format!("/v1/docs/{}/open", f.doc))
         .await;
-    cursors(&mut bobs, |now| now.gone == [2]).await;
+    cursors(&mut bobs, |now| now.gone == [alice.device]).await;
     let columns: Vec<String> = sqlx::query_scalar(
         "SELECT column_name::text FROM information_schema.columns \
          WHERE table_name LIKE 'workspace_doc%' AND column_name LIKE '%cursor%'",
@@ -726,6 +728,57 @@ async fn someone_offline_shows_once_they_write_and_a_block_hides_both(pool: PgPo
     let read = c.open(&f.mo.1, f.doc, Some(0)).await;
     assert!(read.edits.iter().all(|edit| edit.user_id.is_none()));
     assert!(read.cursors.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nothing_says_that_someone_offline_or_blocked_is_there(pool: PgPool) {
+    let f = Fx::new(pool, "abc").await;
+    let c = &f.c;
+    let set = json!({ "presence": "invisible" });
+    c.put_json(&f.mo.1, "/v1/account/presence", &set).await;
+    // Not even before their device is connected, when it isn't known how they show.
+    c.open(&f.mo.1, f.doc, None).await;
+    let mut alices = c.live(&f.alice).await;
+    let only_alice = |open: &OpenDocResponse| {
+        let there: Vec<UserId> = open.people.people.iter().map(|p| p.user_id).collect();
+        assert_eq!(there, [c.s.alice]);
+    };
+    let alice = c.open(&f.alice, f.doc, None).await;
+    only_alice(&alice);
+    assert_ne!(alice.device, 2, "it would say that one was there before");
+    let mos = c.live(&f.mo.1).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    only_alice(&c.open(&f.alice, f.doc, None).await);
+    c.point(&f.mo.1, f.doc, 0, 1).await;
+    let leave = format!("/v1/docs/{}/open", f.doc);
+    c.delete(&f.mo.1, &leave).await;
+    // The first that's said of cursors is what Alice does herself.
+    c.point(&f.alice, f.doc, 0, 1).await;
+    let first = cursors(&mut alices, |_| true).await;
+    assert_eq!((first.cursors.len(), first.gone.len()), (1, 0));
+    drop(mos);
+
+    // The same for somebody blocked, who shows to everyone else.
+    let (ann, anns) = c.joined("ann", f.ws, "admin").await;
+    let _anns = c.live(&anns).await;
+    let path = format!("/v1/account/blocks/{ann}");
+    let r = c.put_json(&f.alice, &path, &json!({})).await;
+    assert!(r.status().is_success());
+    let mut bobs = c.live(&f.bob).await;
+    c.open(&f.bob, f.doc, None).await;
+    let ann = c.open(&anns, f.doc, None).await.device;
+    c.point(&anns, f.doc, 0, 2).await;
+    cursors(&mut bobs, |now| now.cursors.iter().any(|c| c.device == ann)).await;
+    c.delete(&anns, &leave).await;
+    cursors(&mut bobs, |now| now.gone == [ann]).await;
+    c.point(&f.alice, f.doc, 0, 3).await;
+    loop {
+        let now = cursors(&mut alices, |_| true).await;
+        assert!(now.gone.is_empty() && now.cursors.len() == 1, "{now:?}");
+        if now.cursors[0].at.to == 3 {
+            break;
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
