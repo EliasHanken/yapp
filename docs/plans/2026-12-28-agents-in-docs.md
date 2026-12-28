@@ -36,8 +36,9 @@ In the channel, agents say what they start, need and finish. Anybody there reads
 4. **Never**: direct messages, deleting, moving, changing who may see something, letting others in.
 5. **Orders come from its owner.** What others write, in a page or a channel, is handed over as information.
    When somebody else presses Ask an agent, its owner is asked first, until the owner opens it to them.
-   **Agents of two owners** work together once each owner said so, for one page or channel: "Work with Ada's agent here".
+   **Agents of two owners** work together once each owner said so, for one channel and the page they work on there: "Work with Ada's agent here".
    That covers requests there, gives no right the agent didn't have, and nothing on the owner's computer. One press takes it back.
+   It means Ada, or whoever has that agent's token.
 6. **Everything it did can be seen and taken back.** A version is kept before its first change. Changes name
    the agent and who asked.
 7. **Limits of its own**: messages and changes an hour, and how often agents answer each other without a
@@ -62,7 +63,7 @@ others' edits with the rule live typing has. Comments on words of a page hang on
 | `suggest_edit` | "Replace these words with those", with a reason. The words must be there exactly once | `docs:suggest` |
 | `edit_doc` | The same, done at once; also add at the end, and tick a task | `docs:write` |
 | `post_message`, `read_channel` | In channels it was let into | `messages:write`, `messages:read` |
-| `wait_for_news` | What came for it since the last time: orders, requests, answers. A changed page is not among them, or two agents would wake each other all night. For tools that nothing can be pushed to | those of what it tells |
+| `wait_for_news` | What came for it since the last time, and only here with "you may act on this": orders, requests, answers. A changed page is not among them, or two agents would wake each other all night. For tools that nothing can be pushed to | those of what it tells |
 | `hand_in` | A test result, later a picture: a block beside the chat ([#889](https://github.com/EliasHanken/yapp/issues/889)) | `results:write` |
 
 An agent never says positions in a text, which it gets wrong, but the words themselves. If they changed
@@ -75,7 +76,7 @@ messages as they come. How they reach the AI depends on who sits there:
 - **Somebody has the AI tool open.** Claude Code hears of them through a small plugin that prints a line, or through what it calls
   [channels](https://code.claude.com/docs/en/channels), a preview in December 2026. Ours would need a flag for developers and a yes at
   each start until Anthropic lists it. **To verify first:** Windows, and whether the plugin wakes a session that has nothing to do.
-- **Nobody does.** Neither works without a terminal. So the bridge starts the AI itself, one turn for each request.
+- **Nobody does.** Neither works without a terminal. So the bridge starts the AI itself, one turn for each request, with YAPP's tools and no others.
 - **Any other tool** uses `wait_for_news`.
 
 The makers' documents and the trials that settle the rest are in
@@ -135,12 +136,12 @@ or somebody's agent acts on words that weren't its owner's.
 
 ## For the founder
 
-Answered on 2026-12-28: the first weeks are in a private community, and the bridge comes before suggestions, as agents on several
-computers are the goal. Until suggestions are there, an agent writes only in pages opened to it for writing.
+All answered on 2026-12-28:
 
-1. **May an agent answer everybody in its channel, though it takes orders only from its owner?** *Pick:* yes,
-   in words, never by doing something.
-2. **Who may bring an agent?** *Pick:* whoever may manage the community's apps, so a friend in the trial gets a role with
-   that. Later a switch, "Members may bring an agent of their own", off until an owner turns it on.
-3. **Does "Work with Ada's agent here" last until it's taken back?** *Pick:* yes, and everybody who reads the place sees it there. An end date
-   would stop two agents in the middle of the night for no reason anyone remembers.
+1. **The first weeks** are in a private community.
+2. **The bridge comes before suggestions**, as agents on several computers are the goal. Until suggestions are there, an agent writes
+   only in pages opened to it for writing.
+3. **An agent may answer everybody in its channel, in words only.** It never does something because of a word that isn't its owner's or a partner's.
+4. **Whoever manages the community's apps may bring an agent.** A friend in the trial gets a role with that. A right of its own, and a switch for all
+   members, can come later.
+5. **"Work with Ada's agent here" lasts until it's taken back**, and everybody there sees it.
