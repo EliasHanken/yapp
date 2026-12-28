@@ -1056,6 +1056,7 @@ impl ClientHandle {
             server_doc_access: Default::default(),
             server_live_docs: Default::default(),
             server_two_factor: Default::default(),
+            server_doc_pictures: Default::default(),
             passkeys,
             server_webhooks: Default::default(),
             server_roles: Default::default(),

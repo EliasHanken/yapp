@@ -182,6 +182,8 @@ pub(crate) struct Shared {
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
+    /// Whether docs may have pictures (`docs.pictures.v1`).
+    pub(crate) server_doc_pictures: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has temporary voice rooms (`rooms.v1`).
@@ -710,6 +712,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_two_factor.store(
                 ready.features.iter().any(|f| f == TWO_FACTOR),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_doc_pictures.store(
+                (ready.features.iter()).any(|f| f == yapp_protocol::version::DOCS_PICTURES),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_webhooks.store(
