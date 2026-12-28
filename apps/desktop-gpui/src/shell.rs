@@ -115,6 +115,7 @@ pub(crate) enum ModalKind {
     SoundPicker,
     StartTerminal,
     Games,
+    KnowMe,
     Play,
     Camera,
     Forward,

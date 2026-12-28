@@ -59,7 +59,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    [the plan](../plans/2026-12-25-networked-games.md)), one line at a time, under a word of their own, limited in
    length and number by the window and again by the app. It never learns an address or an account's id. Of people at
    its table it may know a seat, a name and a picture, and where the game has a program, never more than that program
-   was given. The window ends with the pipe, once the game's last save is written.
+   was given; but a page that comes with the server is told names, which it keeps from its program. The window ends with the pipe, once the game's last save is written.
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.
@@ -73,7 +73,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    taken back. A guest's page keeps nothing once its window closes, and starts afresh when it's played somewhere else. A
    game that gets a program later starts with an empty store. An app too old to do that isn't offered such a game. **What
    remains:** while one window stays open its page remembers, also when the seat was lost for a moment or given up while
-   nobody was at the computer; and a page can tell a computer by how it draws or computes, which no store has to do with.
+   nobody was at the computer, unless a yes was said or taken back since: then another page starts. And a page can tell a computer by how it draws or computes, which no store has to do with.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
 

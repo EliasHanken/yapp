@@ -171,6 +171,7 @@ fn hello(token: &str, table: GameTableId) -> Message {
         protocol: 1,
         token: token.to_owned(),
         table,
+        page: None,
     };
     Message::Text(hello.to_line().into())
 }
@@ -1178,6 +1179,8 @@ async fn a_session_revoked_on_the_way_in_doesnt_get_there(pool: PgPool) {
         user: bob.user,
         name: "Bob".into(),
         player: None,
+        is_ours: false,
+        has_our_page: false,
     };
     let at = state.tables.come(table, of, who).unwrap();
     assert_eq!(at.over().await, Over::GotUp);
