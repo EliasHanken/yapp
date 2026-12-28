@@ -24,6 +24,8 @@ use crate::rooms::shell_tests::{Opened, channel, two_workspaces};
 use crate::shell::Shell;
 use crate::shell_fixture::person;
 
+mod slow_answers;
+
 /// The server's docs, each with its versions, oldest first.
 #[derive(Default)]
 struct Kept {
@@ -34,8 +36,8 @@ struct Kept {
     broken: bool,
     /// Only when asked for a picture.
     pictures_broken: bool,
-    /// One that's sent to it isn't answered yet.
-    pictures_held: bool,
+    /// While it's there, what's written, moved or deleted is done and not answered yet.
+    slow: Option<tokio::sync::watch::Sender<()>>,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
 }
@@ -244,12 +246,14 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
     let kept = Arc::<Mutex<Kept>>::default();
     let at = kept.clone();
     let served = client_served(move |asked| {
-        let answer = at.lock().unwrap().answer(&asked);
-        let is_picture = asked.method == "POST" && asked.path.ends_with("/pictures");
-        let at = at.clone();
+        let mut kept = at.lock().unwrap();
+        let answer = kept.answer(&asked);
+        let slow = (kept.slow.as_ref()).filter(|_| asked.method != "GET");
+        let slow = slow.map(|slow| slow.subscribe());
         async move {
-            while is_picture && at.lock().unwrap().pictures_held {
-                tokio::task::yield_now().await;
+            if let Some(mut slow) = slow {
+                // Until it's taken away.
+                let _ = slow.changed().await;
             }
             answer
         }

@@ -549,7 +549,15 @@ impl DocsPage {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let editor = cx.new(|cx| DocEditor::new(rt, client, theme, subject, window, cx));
         let sub = cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
-            EditorEvent::Saved(doc) => this.saved(doc, cx),
+            EditorEvent::Saved(doc) => {
+                this.writing = None;
+                this.saved(doc, cx);
+            }
+            EditorEvent::SavedSoFar(doc) => {
+                this.saved(doc, cx);
+                let says = "Saved, without what you wrote since.";
+                cx.emit(DocsAsk::Say(says.into()));
+            }
             EditorEvent::Leave => {
                 this.go_back(window, cx);
             }
@@ -570,9 +578,8 @@ impl DocsPage {
         }
     }
 
-    /// `doc` is what the server has now: show it.
+    /// `doc` is what the server has now: show it, under what's being written.
     fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
-        self.writing = None;
         // Until the list says so too, a new one isn't in it.
         self.cursor = Some(doc.summary.id);
         self.opened.extend(doc.summary.parent);
@@ -594,7 +601,10 @@ impl DocsPage {
             _load: None,
         });
         self.reload(doc.summary.workspace_id, cx);
-        self.turned(cx);
+        // The keys stay where they are in the editor.
+        if self.writing.is_none() {
+            self.turned(cx);
+        }
     }
 
     /// Something is being written that isn't saved.
@@ -683,6 +693,14 @@ impl DocsPage {
         });
     }
 
+    /// That older version of `doc` is what's shown, with nothing being written over it.
+    fn shows_old(&self, doc: DocId, version: u32) -> bool {
+        let inside = self.inside.as_ref().filter(|_| self.writing.is_none());
+        inside.is_some_and(|i| {
+            i.about.id == doc && matches!(&i.part, Part::Old(old) if old.version == version)
+        })
+    }
+
     /// Make the older version that's shown the newest: it's saved again, so what was newest
     /// stays in the history.
     fn restore(&mut self, cx: &mut Context<Self>) {
@@ -694,11 +712,30 @@ impl DocsPage {
             return;
         };
         let (client, old, on) = (self.client.clone(), text.doc.clone(), newest.version);
-        let job = self.rt.spawn(async move {
-            let (id, title) = (old.summary.id, &old.summary.title);
-            client.save_doc(id, on, title, &old.text).await
-        });
-        self.carry_out(job, cx, |this, saved, cx| match saved {
+        let (about, workspace) = (inside.about.clone(), inside.about.workspace_id);
+        let (id, version) = (old.summary.id, old.summary.version);
+        let job = self
+            .rt
+            .spawn(async move { client.save_doc(id, on, &old.summary.title, &old.text).await });
+        self.carry_out(job, cx, move |this, saved, cx| match saved {
+            _ if !this.shows_old(id, version) => {
+                this.reload(workspace, cx);
+                // The page itself, or its history.
+                let open = this.inside.as_ref().filter(|i| i.about.id == id);
+                if open.is_some() && this.writing.is_none() {
+                    this.retry(cx);
+                }
+                let title = &about.title;
+                match saved {
+                    DocSaved::Saved(_) => cx.emit(DocsAsk::Say(
+                        format!("{title} is restored. What it replaced is in its History.").into(),
+                    )),
+                    DocSaved::ChangedMeanwhile => {
+                        let why = "someone saved it meanwhile. Their version is the newest now.";
+                        this.went_wrong = Some(format!("{title} isn’t restored: {why}"));
+                    }
+                }
+            }
             DocSaved::Saved(doc) => {
                 this.saved(&doc, cx);
                 cx.emit(DocsAsk::Say(

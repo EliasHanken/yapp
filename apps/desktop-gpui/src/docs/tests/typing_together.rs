@@ -294,7 +294,7 @@ fn a_picture_is_pasted_straight_into_a_live_page(cx: &mut TestAppContext) {
 fn what_others_type_while_a_picture_is_sent_stays_and_so_does_its_place(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.keys("end");
-    f.kept.lock().unwrap().pictures_held = true;
+    f.kept.lock().unwrap().slow = Some(Default::default());
     copied_picture(&mut f, None);
     f.keys("cmd-v");
     f.sees("Label", "Adding a picture…");
@@ -302,7 +302,7 @@ fn what_others_type_while_a_picture_is_sent_stays_and_so_does_its_place(cx: &mut
     f.elsewhere(1, DocEdit::replacing(0, 0, "👋🏽 Hello\n"));
     f.elsewhere(2, DocEdit::replacing(RULES.chars().count() + 9, 0, "!"));
     assert!(f.has("Label", "Adding a picture…"));
-    f.kept.lock().unwrap().pictures_held = false;
+    f.kept.lock().unwrap().slow = None;
     let line = format!("# Be kind\n![]({})\n to all\n", picture_address(PICTURE));
     let theirs = format!("👋🏽 Hello\n{RULES}!");
     f.comes_to(&theirs.replace("# Be kind\n", &line));
