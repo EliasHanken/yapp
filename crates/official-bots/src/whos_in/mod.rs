@@ -34,6 +34,7 @@ pub const WHOS_IN: OfficialBot = OfficialBot {
     manifest: include_str!("whos-in.toml"),
     id: "yapp.whos-in",
     build: bot,
+    page: None,
 };
 
 /// The desk and its keeper, which stops with the bot: both go when the last handler does.

@@ -53,9 +53,29 @@ impl Shared {
 }
 
 impl ClientHandle {
-    /// Someone's profile (yours too). Needs a connection.
+    /// Someone's profile (yours too), as the server has it now. Needs a connection;
+    /// [`Self::remembered_profile`] doesn't.
     pub async fn profile(&self, user: UserId) -> Result<ProfileDto> {
-        Ok(self.shared.api.profile(user).await?)
+        let asked = Instant::now();
+        match self
+            .shared
+            .api
+            .profile(user)
+            .await
+            .map_err(ClientError::from)
+        {
+            Ok(profile) => {
+                self.shared.keep_profile(&profile, asked).await;
+                self.shared.learn_people([&profile.user], asked).await;
+                Ok(profile)
+            }
+            Err(e) => {
+                if matches!(e, ClientError::NotFound) {
+                    self.shared.forget_people([user]);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// The person this device knows by `username` (any case), if any: whom a mention
@@ -127,6 +147,8 @@ impl ClientHandle {
     async fn remember(&self, profile: &ProfileDto) -> Result<()> {
         let user_id = profile.user.id;
         self.shared.cache.store_user(profile.user.clone()).await?;
+        self.shared.keep_profile(profile, Instant::now()).await;
+        self.shared.extras.changed();
         let _ = self
             .shared
             .events

@@ -38,6 +38,7 @@ pub(crate) fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_>
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         s.client.pretend_online();
         s.client.pretend_in_call(lounge, vec![seat], camera);

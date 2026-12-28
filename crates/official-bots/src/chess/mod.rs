@@ -15,6 +15,7 @@
 //! - [`settings`]: how everybody wants their board.
 //! - [`run`]: the desk with a clock and somewhere to keep things.
 //! - [`line`]: the bot, at YAPP's tables.
+//! - [`page`]: its page, as the server offers it.
 
 mod clock;
 mod desk;
@@ -22,6 +23,7 @@ mod game;
 mod line;
 mod live;
 mod notation;
+mod page;
 mod position;
 mod run;
 mod saved;

@@ -48,6 +48,36 @@ impl Locks {
         }
     }
 
+    /// A key and the left button as macOS hands them to a program that is in front: through
+    /// the program itself, and not to the page. The keyboard and the pointer stay as they are.
+    pub fn strike(&self) {
+        let none: Option<&AnyObject> = None;
+        // Safety: plain calls on the main thread, with events made for this window alone.
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let window: Retained<AnyObject> = msg_send![&self.view, window];
+            let number: isize = msg_send![&window, windowNumber];
+            let (key, at) = (NSString::from_str("k"), NSPoint::new(150.0, 100.0));
+            for kind in [10usize, 11] {
+                let event: Retained<AnyObject> = msg_send![
+                    class!(NSEvent), keyEventWithType: kind, location: NSPoint::ZERO,
+                    modifierFlags: 0usize, timestamp: 0f64, windowNumber: number, context: none,
+                    characters: &*key, charactersIgnoringModifiers: &*key, isARepeat: false,
+                    keyCode: 40u16
+                ];
+                let _: () = msg_send![&app, sendEvent: &*event];
+            }
+            for kind in [1usize, 2] {
+                let event: Retained<AnyObject> = msg_send![
+                    class!(NSEvent), mouseEventWithType: kind, location: at, modifierFlags: 0usize,
+                    timestamp: 0f64, windowNumber: number, context: none, eventNumber: 0isize,
+                    clickCount: 1isize, pressure: 1f32
+                ];
+                let _: () = msg_send![&app, sendEvent: &*event];
+            }
+        }
+    }
+
     /// Press the right button in the middle of the page.
     pub fn right_click(&self) {
         let none: Option<&AnyObject> = None;

@@ -76,9 +76,11 @@ impl Shared {
     /// Change who is blocked as `change` does; keep that and say so if it did anything.
     fn change_blocks(&self, change: impl FnOnce(&mut Held) -> bool) {
         let mut held = self.blocks.lock();
+        let before = held.users.clone();
         if !change(&mut held) {
             return;
         }
+        self.forget_people(&before ^ &held.users);
         // Queued before letting go, so the cache gets changes in the order made.
         let kept = serde_json::to_string(&held.users)
             .map_err(|e| ClientError::Corrupt(format!("encoding blocks: {e}")))

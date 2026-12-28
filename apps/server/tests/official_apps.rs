@@ -49,6 +49,7 @@ fn carrying(manifest: &str, key_file: Option<PathBuf>) -> Config {
             on: true,
             key_file,
             carried: OfficialBots::carrying([manifest]).unwrap(),
+            pages: Vec::new(),
         },
         ..Config::default()
     }
