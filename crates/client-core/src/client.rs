@@ -630,6 +630,9 @@ pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
     )
 }
 
+/// How long signing out waits until what's written in docs is sent.
+const DOCS_SENT_WITHIN: Duration = Duration::from_secs(2);
+
 impl ClientHandle {
     /// Log in with a password, save the session, and start syncing. An account with
     /// two-step sign-in answers [`ClientError::TwoFactorRequired`] to a right password
@@ -2473,7 +2476,9 @@ impl ClientHandle {
     }
 
     /// Revoke the session on the server (best effort), then delete all local data for
-    /// this account: its cache, its files and the saved session. What another client still
+    /// this account: its cache, its files and the saved session. What's written in docs is
+    /// sent first, for two seconds at the most; what isn't by then is deleted as well, so
+    /// ask [`Self::unsent_docs`] before calling this. What another client still
     /// uses stays for now, and the answer says so. On an error not all of it is gone, and
     /// after [`ClientError::NotAllDeleted`] the next start tries again. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
@@ -2491,6 +2496,7 @@ impl ClientHandle {
             self.shutdown().await;
             return Ok(LeftHere::Nothing);
         }
+        crate::live_docs::all_sent(&self.shared, DOCS_SENT_WITHIN).await;
         self.end_session().await;
         self.delete_saved(true).await
     }

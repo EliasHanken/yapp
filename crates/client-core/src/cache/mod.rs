@@ -5,7 +5,7 @@
 
 mod channel_events;
 mod codec;
-mod docs;
+pub(crate) mod docs;
 mod drafts;
 mod follows;
 mod forums;
