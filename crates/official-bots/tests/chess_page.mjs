@@ -385,6 +385,13 @@ const tests = {
     assert.equal(state.beside("w").text, "Trying to reach YAPP…");
     assert.deepEqual([state.put("e2", "e4"), ids(state.actions())], [false, []]);
   },
+  "what depends on the place's size is written so that every web view reads it"() {
+    // Safari's drops a whole rule for a comma between two conditions: with the settings open
+    // the opponent's name and clock were then out of sight.
+    const sizes = read("style.css").match(/@container[^{]*/g);
+    assert.ok(sizes.length > 3);
+    for (const size of sizes) assert.doesNotMatch(size, /,/);
+  },
   "a page that never was at a table says that it needs one, not that YAPP is out of reach"() {
     const it = { now: 1_000_000, said: [] };
     const state = new State((m) => it.said.push(m), () => it.now);

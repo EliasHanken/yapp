@@ -46,7 +46,7 @@ impl Render for DeveloperPage {
                 .children(self.render_notice(Said::Top))
                 .child(self.render_list(cx))
                 .children(crate::play::offered(cx).then(|| self.render_try_a_game(cx)))
-                .children(crate::games::try_inside().then(|| self.render_games_inside(cx)))
+                .children(crate::games::can_be_inside(cx).then(|| self.render_games_inside(cx)))
                 .into_any_element(),
         };
         div()
@@ -88,22 +88,25 @@ impl DeveloperPage {
             .into_any_element()
     }
 
-    /// Games inside YAPP's window, before everyone has them there: only where they can be, and
-    /// in no release.
+    /// Games inside YAPP's window: off in case of trouble. Only where they can be there.
     fn render_games_inside(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let on = self.client.tries_games_inside();
+        let on = self.client.games_inside();
         switch_row(
             "developer-games-inside",
             icon(Icon::Game, 16.0, t.colors.muted),
             "Play games inside YAPP",
-            Some("With the chat beside them. Counts from the next game you start.".into()),
+            Some(
+                "With the chat beside them. Turn it off if one stays empty: from the next game on \
+                 they have their own window."
+                    .into(),
+            ),
             on,
             true,
             &t,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.client.try_games_inside(!on);
+            this.client.let_games_inside(!on);
             cx.notify();
         }))
         .into_any_element()

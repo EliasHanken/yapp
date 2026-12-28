@@ -39,7 +39,7 @@ one's look.
   server, and its bot keeps the clocks and the rules. Ratings, computers to play against and watching come later
 - **A game asks before it knows you again** ([#699](https://github.com/EliasHanken/yapp/issues/699)), and its own program can join its table ([#698](https://github.com/EliasHanken/yapp/issues/698))
 - **What you've seen before opens at once** ([#835](https://github.com/EliasHanken/yapp/issues/835)): profiles, roles and pictures. Pages used less often follow
-- **Games inside YAPP** on a Mac ([#804](https://github.com/EliasHanken/yapp/issues/804)), behind a Developer switch until they were tried on more Macs
+- **Games inside YAPP** on a Mac ([#804](https://github.com/EliasHanken/yapp/issues/804)), behind a Developer switch in 0.0.10. In the update after it they're on for everybody on macOS 27, and on 15 and 26 once somebody tried it there
 
 Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
 shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).
@@ -65,7 +65,7 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 | | What people get | Plan |
 |---|---|---|
 | [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel** between two people, with three looks and moves made ahead. On a Mac first, then Windows | [Chess](plans/2026-12-26-chess.md) |
-| [#804](https://github.com/EliasHanken/yapp/issues/804) | **Games inside YAPP** on a Mac, with the chat beside them. Switched off in the release until it was tried on macOS 15 and 26 | [Play together](plans/2026-12-25-play-together.md) |
+| [#804](https://github.com/EliasHanken/yapp/issues/804) | **Games inside YAPP** on a Mac, with the chat beside them. Behind a Developer switch in 0.0.10, on for everybody on macOS 27 in the update after it, and on macOS 15 and 26 once it was tried there | [Play together](plans/2026-12-25-play-together.md) |
 | [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699) | **A game's own program joins its table**, and one question before a game knows who you are | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#835](https://github.com/EliasHanken/yapp/issues/835) | **What you've seen before opens at once**, without a flash of the default | In the issue |
 
