@@ -309,3 +309,43 @@ fn what_makes_no_link_is_pasted_as_words(cx: &mut TestAppContext) {
     o.press("secondary-v");
     assert_eq!(o.text(), to, "over lines");
 }
+
+#[gpui::test]
+fn an_address_pasted_with_nothing_selected_is_only_pasted(cx: &mut TestAppContext) {
+    let to = "https://a.example";
+    for (text, caret, then) in [
+        ("see this", 8, "see thishttps://a.example"),
+        ("see this", 6, "see thhttps://a.exampleis"),
+        (
+            "[this](https://old.example)",
+            3,
+            "[thhttps://a.exampleis](https://old.example)",
+        ),
+    ] {
+        let mut o = open(cx, text);
+        o.put_caret(0, caret);
+        o.cx.write_to_clipboard(ClipboardItem::new_string(to.into()));
+        o.press("secondary-v");
+        assert_eq!(o.text(), then);
+    }
+}
+
+#[gpui::test]
+fn an_address_that_a_link_cant_hold_is_pasted_as_words(cx: &mut TestAppContext) {
+    let to = "https://[::1]/x";
+    let old = "[this](https://old.example)";
+    assert_eq!(
+        pasted_over(cx, old, "this", to),
+        "[https://[::1]/x](https://old.example)"
+    );
+    assert_eq!(
+        pasted_over(cx, "see this", "this", to),
+        "see https://[::1]/x"
+    );
+    // It would end at the first bracket, with the words of another link in it.
+    let text = "a](https://b.example) c";
+    assert_eq!(
+        pasted_over(cx, text, text, "https://a.example"),
+        "https://a.example"
+    );
+}
