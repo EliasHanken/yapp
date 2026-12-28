@@ -428,6 +428,8 @@ fn a_server_set_back_to_an_older_text_isnt_asked_for_what_it_never_had() {
     going.cut_off();
     assert!(matches!(going.step(Instant::now()), Step::Open(_)));
     going.was_opened(going.turn, Ok(set_back(1)));
+    // Only what's said about the page.
+    assert!(matches!(going.step(Instant::now()), Step::Threads));
     let next = going.step(Instant::now());
     assert!(matches!(next, Step::Wait(_)), "nothing is missing");
     // Those that others write from here on are taken, and none from before.
