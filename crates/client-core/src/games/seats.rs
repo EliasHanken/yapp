@@ -156,6 +156,8 @@ struct State {
     shown: Option<GamePlace>,
     /// How often that was said, by you or by a game that closed.
     wishes: u64,
+    /// The game that closes to begin anew, while that's what you wished for last.
+    anew: Option<GameId>,
     seat: Seat,
     /// When this device last took a seat: what the frames say of an earlier one of yours is old.
     taken: Option<OffsetDateTime>,
@@ -202,6 +204,7 @@ impl State {
     fn wish(&mut self, place: Option<GamePlace>) {
         self.shown = place;
         self.wishes += 1;
+        self.anew = None;
         self.overtaken = 0;
         self.hurry |= place.is_none();
         // Somebody waits for this one: not for as long as the server was in trouble before.
@@ -512,11 +515,25 @@ impl Seats {
         self.look_again();
     }
 
-    /// Returns which wish this was ([`Self::show_after`]).
-    fn show(&self, place: Option<GamePlace>) -> u64 {
+    fn show(&self, place: Option<GamePlace>) {
+        self.lock().wish(place);
+    }
+
+    /// `game` closes, to be shown once it begins anew. Returns which wish this was
+    /// ([`Self::show_after`]).
+    fn show_anew(&self, game: GameId) -> u64 {
         let mut state = self.lock();
-        state.wish(place);
+        state.wish(None);
+        state.anew = Some(game);
         state.wishes
+    }
+
+    /// `game` isn't to begin anew any more, if it was.
+    pub(super) fn not_anew(&self, game: GameId) {
+        let mut state = self.lock();
+        if state.anew == Some(game) {
+            state.wish(None);
+        }
     }
 
     /// Show `place`, unless something else was wished for since `wish`. Whether it does.
@@ -718,7 +735,10 @@ impl ClientHandle {
         let mut wish = 0;
         match place {
             Some(_) if ready.is_ok() => {
-                wish = (self.shared.game_seats).show(place.filter(|_| afresh.is_none()));
+                match afresh {
+                    Some(_) => wish = self.shared.game_seats.show_anew(game),
+                    None => self.shared.game_seats.show(place),
+                }
                 changed(&self.shared);
             }
             Some(_) => {}

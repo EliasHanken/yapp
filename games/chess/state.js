@@ -73,6 +73,8 @@ class State {
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;
+    // Whoever listens was told that it's silent.
+    this.saidSilent = false;
     this.callsOff = false;
   }
 
@@ -101,6 +103,15 @@ class State {
   /** A word of the bot's. What was said about: "move", "end", or nothing. */
   hear(m) {
     const wasSilent = this.silentSince !== null;
+    const what = this.hears(m, wasSilent);
+    // Whoever listens heard last that it isn't there.
+    const said = this.saidSilent;
+    this.saidSilent = false;
+    if (said) this.news = ["Chess answers again.", ...this.news];
+    return what;
+  }
+
+  hears(m, wasSilent) {
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;
@@ -309,6 +320,7 @@ class State {
     if (this.askedAt !== null) {
       if (now - this.askedAt < SILENT_AFTER) return false;
       this.fallsSilent();
+      this.saidSilent = true;
       return true;
     }
     if (now - this.heardAt >= ASK_AFTER) {
@@ -326,12 +338,13 @@ class State {
     this.sent = null;
   }
 
-  /** YAPP says whether the bot is at the table. Whether it just left. */
+  /** YAPP says whether the bot is at the table. Whether it just left a game. */
   program(is) {
     if (is) this.asksAgain();
     if (is || this.away) return false;
     this.fallsSilent();
-    return true;
+    this.saidSilent = Boolean(this.game);
+    return this.saidSilent;
   }
 
   /** While it's silent it's asked again now and then. */

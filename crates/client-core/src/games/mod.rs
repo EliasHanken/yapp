@@ -18,9 +18,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use tokio::task::JoinHandle;
-use yapp_domain::{AppId, ChannelId, GameId, UserId};
+use tokio::sync::watch;
+use yapp_domain::{AppId, ChannelId, GameId, UserId, WorkspaceId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
@@ -101,9 +102,14 @@ struct Held {
     /// `None` until the server said.
     list: Option<Listed>,
     plays: HashMap<GameId, Playing>,
+    /// It's about to be asked for again ([`communities_changed`]).
+    looks_soon: bool,
     /// The tables games talk at instead of the server's, in tests.
     tables: Option<Arc<dyn talk::Tables>>,
 }
+
+/// Before the list is asked for again as communities changed.
+const GATHERS: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct Listed {
@@ -162,7 +168,8 @@ struct Playing {
     /// It's to be at a table, and as many games go on as the server carries.
     no_room: bool,
     asks: Asks,
-    task: Option<JoinHandle<()>>,
+    /// Says nothing, and is over once all of it has ended: for as many as wait for that.
+    ended: watch::Receiver<()>,
     /// What a game that is only pretended was asked, for the test to look at.
     #[cfg(feature = "testing")]
     asked: Option<Asked>,
@@ -182,18 +189,18 @@ impl Games {
 
     /// Close the windows of the games `which` says, and return once they're closed.
     async fn close(&self, which: impl Fn(&GameId) -> bool) {
-        let tasks: Vec<_> = {
+        let endings: Vec<_> = {
             let mut held = self.lock();
             let those = held.plays.iter_mut().filter(|(id, _)| which(id));
             those
-                .filter_map(|(_, playing)| {
+                .map(|(_, playing)| {
                     playing.asks.send(Ask::Leave);
-                    playing.task.take()
+                    playing.ended.clone()
                 })
                 .collect()
         };
-        for task in tasks {
-            let _ = task.await;
+        for mut ended in endings {
+            while ended.changed().await.is_ok() {}
         }
     }
 
@@ -215,6 +222,21 @@ pub(crate) fn look_again(sh: &Arc<Shared>) {
         if let Err(e) = fetch_list(&sh).await {
             tracing::debug!(error = %e, "fetching the games failed");
         }
+    });
+}
+
+/// Somebody or an app came to one of your communities, or went, or you did: games that come with
+/// the server are offered where their bot is. One request for all that happens in a moment.
+pub(crate) fn communities_changed(sh: &Arc<Shared>) {
+    if !sh.server_games.load(Ordering::Relaxed) || sh.games.lock().looks_soon {
+        return;
+    }
+    sh.games.lock().looks_soon = true;
+    let sh = sh.clone();
+    crate::spawning::spawn(async move {
+        tokio::time::sleep(GATHERS).await;
+        sh.games.lock().looks_soon = false;
+        look_again(&sh);
     });
 }
 
@@ -434,6 +456,13 @@ impl ClientHandle {
         list.map(|list| list.playable).unwrap_or_default()
     }
 
+    /// Those of [`Self::games`] to offer in `community`, or in a conversation for `None`.
+    /// One that's open is there wherever you are, to be shown and stopped.
+    pub fn games_in(&self, community: Option<WorkspaceId>) -> GameList {
+        let offers = |game: &&GameDto| game.is_in(community) || self.game_now(game.id).is_on();
+        Arc::new(self.games().iter().filter(offers).cloned().collect())
+    }
+
     /// Fetch [`Self::games`] again. [`ClientEvent::GamesChanged`] says they're there.
     pub async fn fetch_games(&self) -> Result<()> {
         match self.server_has_games() {
@@ -511,8 +540,8 @@ impl ClientHandle {
         let (asks, asked) = window::asks();
         let (id, has_program) = (game.id, game.program.is_some());
         let ears = Ears::of(asks.clone());
-        // The lock is held until the task is written down: it can't end before that.
-        let task = crate::spawning::spawn(async move {
+        let (goes_on, ended) = watch::channel(());
+        let goes = async move {
             let end = tokio::select! {
                 end = play(&sh, &window, &game, channel, inside, asked, ears) => end,
                 // Dropped, the window's process is ended.
@@ -523,6 +552,11 @@ impl ClientHandle {
             if let Err(e) = window.forget_lost().await {
                 tracing::warn!(error = %e, "looking for what games no longer keep failed");
             }
+        };
+        // The lock is held until it's written down: it can't end before that.
+        crate::spawning::spawn(async move {
+            goes.await;
+            drop(goes_on);
         });
         held.plays.insert(
             id,
@@ -534,7 +568,7 @@ impl ClientHandle {
                 busy: false,
                 no_room: false,
                 asks,
-                task: Some(task),
+                ended,
                 #[cfg(feature = "testing")]
                 asked: None,
             },
@@ -604,8 +638,9 @@ impl ClientHandle {
         self.ask_game(game, Ask::Page(said));
     }
 
-    /// Close `game`'s window.
+    /// Close `game`'s window. If it was closing to begin anew elsewhere, it doesn't.
     pub fn stop_game(&self, game: GameId) {
+        self.shared.game_seats.not_anew(game);
         self.ask_game(game, Ask::Leave);
     }
 
@@ -691,7 +726,7 @@ impl ClientHandle {
                     busy: false,
                     no_room: false,
                     asks,
-                    task: None,
+                    ended: watch::channel(()).1,
                     asked: Some(asked),
                 }
             });

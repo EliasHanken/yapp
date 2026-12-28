@@ -15,7 +15,7 @@ use yapp_client_core::updater::this_build_source;
 use yapp_client_core::{
     ClientHandle, GameNow, GamePlace, GameStop, GameWindow, GamesWord, OLDEST_MACOS,
 };
-use yapp_domain::{ChannelId, GameId};
+use yapp_domain::{ChannelId, GameId, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
 use crate::shell::{ModalKind, Shell};
@@ -238,9 +238,9 @@ pub(crate) fn pretend_none(cx: &mut App) {
     cx.set_global(NoGames::System);
 }
 
-/// Whether there's a game to play.
-pub(crate) fn offered(client: &ClientHandle, cx: &App) -> bool {
-    cx.has_global::<Games>() && client.server_has_games() && !client.games().is_empty()
+/// Whether there's a game to play in `community`, or in a conversation for `None`.
+pub(crate) fn offered(client: &ClientHandle, community: Option<WorkspaceId>, cx: &App) -> bool {
+    cx.has_global::<Games>() && client.server_has_games() && !client.games_in(community).is_empty()
 }
 
 /// Delete what games kept for accounts that aren't here any more: when the app starts, and
@@ -341,7 +341,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !offered(&self.client, cx) {
+        let community = channel.and_then(|channel| self.workspace_of(channel));
+        if !offered(&self.client, community, cx) {
             return;
         }
         let showing = channel.map_or(Showing::Unknown, |channel| self.showing_in(channel));
@@ -349,7 +350,7 @@ impl Shell {
         let Games(games) = cx.global::<Games>();
         let games = games.clone();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let places = (showing, shown);
+        let places = (showing, shown, community);
         let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, asks: &Asks, window, cx| {
             this.games_dialog_asks(*asks, window, cx)

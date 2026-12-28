@@ -16,6 +16,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Env, PW, back_online, eventually, gone_offline, http, server_config};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use yapp_client_core::game_inside::{Act, At, Held, Mouse, PictureId, Place, ToPage};
 use yapp_client_core::{
@@ -360,8 +361,8 @@ async fn a_game_that_was_taken_away_is_forgotten(pool: PgPool) {
     assert_eq!(names(&here.stores()), store, "it's still offered");
     assert_eq!(alice.game_now(game), GameNow::Open);
 
-    let removed = operator::remove(&here.env.pool, &here.store, "Snake").await;
-    assert_eq!(removed.unwrap(), Some(game));
+    let removed = operator::remove(&here.env.pool, &here.store, &[], "Snake").await;
+    assert_eq!(removed.unwrap().map(|gone| gone.id), Some(game));
     alice.fetch_games().await.unwrap();
     assert!(alice.games().is_empty());
     alice.forget_gone_games(&here.window).await.unwrap();
@@ -1019,6 +1020,69 @@ async fn whoever_a_games_program_knows_has_a_store_until_they_take_it_back(pool:
     here.no_store_is_left("deleted, and taken back").await;
 }
 
+/// A window that is asked to leave does so only once the test says.
+const LEAVES_LATE: &str = r#"#!/bin/sh
+read -r start
+case "$start" in *'"forget"'*) echo forgotten; exit;; esac
+size=$(printf %s "$start" | sed 's/.*"size":\([0-9]*\).*/\1/')
+dd bs=1 count="$size" >/dev/null 2>&1
+echo opened
+while read -r ask && [ "$ask" != leave ]; do :; done
+: > "$0.leaving"
+while [ ! -e "$0.may" ]; do sleep 0.05; done
+echo ended closed
+"#;
+
+/// Alice plays a game with a program in #general and has pressed "Play too" elsewhere: the first
+/// window is asked to leave, and hasn't yet.
+async fn begins_anew(
+    here: &Here,
+) -> (ClientHandle, GamePlace, JoinHandle<Result<(), ClientError>>) {
+    here.add("Snake", "<p>snake").await;
+    Served::new(here).await.is_named(here).await;
+    let elsewhere = insert_channel(&here.env.pool, here.env.s.ws_a, "elsewhere", "public").await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let game = the_game(&alice).await;
+    let place = |channel| GamePlace { game, channel };
+    let first = alice.play_game_in(place(here.env.s.a_general), here.window.clone());
+    first.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    let anew = tokio::spawn(alice.play_game_in(place(elsewhere), here.window.clone()));
+    let leaving = here.window.program.with_extension("leaving");
+    assert!(eventually(T, || async { leaving.exists() }).await);
+    (alice, place(elsewhere), anew)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_second_press_waits_for_the_same_ending(pool: PgPool) {
+    let here = Here::new(pool, LEAVES_LATE).await;
+    let (alice, place, first) = begins_anew(&here).await;
+    let second = tokio::spawn(alice.play_game_in(place, here.window.clone()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(here.window.program.with_extension("may"), "").unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    becomes(&alice, place.game, GameNow::Open).await;
+    sees(
+        &alice,
+        place.channel,
+        &[(place.game, vec![alice.user_id()])],
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn left_while_it_begins_anew_it_stays_closed(pool: PgPool) {
+    let here = Here::new(pool, LEAVES_LATE).await;
+    let (alice, place, anew) = begins_anew(&here).await;
+    alice.stop_game(place.game);
+    std::fs::write(here.window.program.with_extension("may"), "").unwrap();
+    anew.await.unwrap().unwrap();
+    assert_eq!(alice.game_now(place.game), GameNow::Closed);
+    assert_eq!(alice.shown_game(), None);
+}
+
 /// What it kept until then may have been the same wherever it was played.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_game_that_gets_a_program_starts_with_a_new_store(pool: PgPool) {
@@ -1061,4 +1125,43 @@ async fn a_game_that_gets_a_program_starts_with_a_new_store(pool: PgPool) {
     };
     alice.forget_gone_games(&window).await.unwrap();
     assert!(!names(&stores).contains(&before[0]));
+}
+
+/// An admin adds the bot of a game that comes with the server: whoever is there is offered the
+/// game without signing in again, and no more once it's gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_game_comes_and_goes_with_its_bot(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Chess", "<p>chess").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    let officially =
+        "UPDATE apps SET official = true, developer_id = NULL, manifest_id = 'yapp.snake'";
+    sqlx::query(officially)
+        .execute(&here.env.pool)
+        .await
+        .unwrap();
+    let bob = here.env.client("bob").await;
+    let game = the_game(&bob).await;
+    let ws = here.env.s.ws_a;
+    assert_eq!(bob.games_in(Some(ws)).len(), 1);
+    assert_eq!(bob.games_in(None).len(), 0, "not in a conversation");
+
+    let alice = served.signs_in(&here, "alice").await;
+    let path = format!("/v1/workspaces/{ws}/apps");
+    let added = served
+        .asks(&here, Method::GET, &alice, &path, Value::Null)
+        .await;
+    let id = added["installations"][0]["id"].as_str().unwrap();
+    let path = format!("/v1/installations/{id}");
+    served
+        .asks(&here, Method::DELETE, &alice, &path, Value::Null)
+        .await;
+    let gone = eventually(T, || async { bob.games().is_empty() }).await;
+    assert!(gone, "it's still offered");
+
+    let path = format!("/v1/workspaces/{ws}/apps");
+    let body = json!({ "app_id": served.app, "version": "1.0.0", "scopes": ["games"] });
+    served.asks(&here, Method::POST, &alice, &path, body).await;
+    assert_eq!(the_game(&bob).await, game);
 }

@@ -4092,9 +4092,21 @@ fn golden_games() {
             size: 301_422,
             digest: GameDigest::parse(&"0f".repeat(32)).unwrap(),
             program: None,
+            only_in: None,
+            comes_with_server: false,
         }],
     };
     check("game_list", &list);
+    // One that comes with the server. An app from before `only_in` reads it as any other.
+    let mut some = list.clone();
+    some.games[0].only_in = Some(vec![WorkspaceId::from_uuid(uid(3))]);
+    some.games[0].comes_with_server = true;
+    check("game_list_only_in", &some);
+    assert!(
+        !list.games[0].comes_with_server,
+        "a server that doesn't say so"
+    );
+    assert!(list.games[0].is_in(None));
     let mut newer = serde_json::to_value(&list).unwrap();
     newer["games"][0]["kind"] = "box".into();
     let read: GameListResponse = serde_json::from_value(newer).unwrap();
