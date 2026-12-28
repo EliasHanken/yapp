@@ -314,6 +314,9 @@ async fn a_server_has_docs_only_if_its_operator_says_so(pool: PgPool) {
          (id, doc_id, size, content_type, width, height, created_at) \
          SELECT gen_random_uuid(), id, 1, 'image/png', 1, 1, now() - interval '9 days' \
          FROM workspace_docs",
+        "INSERT INTO workspace_docs (id, workspace_id, deleted_at, deleted_with) \
+         SELECT n.id, d.workspace_id, now() - interval '31 days', n.id \
+         FROM workspace_docs d, (SELECT gen_random_uuid() AS id) n",
     ] {
         sqlx::query(sql).execute(&on.pool).await.unwrap();
     }
@@ -381,16 +384,18 @@ async fn a_server_has_docs_only_if_its_operator_says_so(pool: PgPool) {
         assert_eq!(answer.0, StatusCode::NOT_FOUND);
         assert!(answer.1.contains("unknown_endpoint"), "{}", answer.1);
     }
+    // What's due to go goes all the same: old edits once they're in a version, pictures nobody
+    // saved, and what was in the bin for long enough.
     let swept = yapp_server::attachments::sweep_unsent(off.srv.state()).await;
-    assert_eq!(swept.unwrap(), 0);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(kept(&off).await, (1, 2, 1), "nothing sees to docs");
+    assert_eq!(swept.unwrap(), 1);
+    let bin = "SELECT count(*) FROM workspace_docs WHERE deleted_at IS NOT NULL";
+    let bin: i64 = sqlx::query_scalar(bin).fetch_one(&off.pool).await.unwrap();
+    assert_eq!(bin, 0);
+    assert!(comes_true(async || kept(&off).await == (2, 0, 0)).await);
 
-    // On again, everything is there, and what's due is done.
+    // On again, everything else is there.
     let on = off.restarted_as(config(true)).await;
     assert_eq!(listed(&on).await, every);
-    let seen_to = async || kept(&on).await.0 == 2;
-    assert!(comes_true(seen_to).await);
     let read = on.get(&alice, &one).await.json::<DocDto>().await.unwrap();
     assert_eq!(read.text, "Be kinder");
 }

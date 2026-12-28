@@ -1900,9 +1900,8 @@ async fn spawn_inner(
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
-    if state.config.docs {
-        crate::docs::live::spawn(state.clone());
-    }
+    // Also with docs off: what people wrote isn't kept for longer than was said because of it.
+    crate::docs::live::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.
