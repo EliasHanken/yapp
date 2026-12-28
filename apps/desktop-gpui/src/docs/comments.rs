@@ -296,6 +296,12 @@ impl Comments {
         self.editor.update(cx, |e, cx| e.set_noted(noted, cx));
     }
 
+    /// `thread` is the one you look at, so where it mentions you is seen.
+    fn look_at(&mut self, thread: DocCommentId) {
+        self.chosen = Some(thread);
+        (self.client).saw_doc_mentions(self.live.id(), Some(thread));
+    }
+
     /// Mark the words of `thread`, and bring it into view here.
     pub(super) fn choose(&mut self, thread: DocCommentId, cx: &mut Context<Self>) {
         let Some(at) = self.thread(thread) else {
@@ -305,7 +311,7 @@ impl Comments {
         };
         let (at, is_done) = (at.at, at.done_at.is_some());
         self.shows_done |= is_done;
-        self.chosen = Some(thread);
+        self.look_at(thread);
         if let Some(ix) = self.listed().iter().position(|l| l.is(thread)) {
             self.scroll.scroll_to_item(ix);
         }
@@ -326,7 +332,7 @@ impl Comments {
 
     /// The words of `thread` were pressed in the page: they're in view there.
     pub(super) fn pressed_on(&mut self, thread: DocCommentId, cx: &mut Context<Self>) {
-        self.chosen = Some(thread);
+        self.look_at(thread);
         if let Some(ix) = self.listed().iter().position(|l| l.is(thread)) {
             self.scroll.scroll_to_item(ix);
         }

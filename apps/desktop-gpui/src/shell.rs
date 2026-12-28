@@ -626,6 +626,7 @@ impl Shell {
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
+                this.see_doc_mentions(cx);
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
@@ -1113,6 +1114,7 @@ impl Shell {
             Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
             Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
             Some(ClientEvent::DocCopiesChanged(new)) => self.doc_copies_changed(new, cx),
+            // They're in Activity: client-core reads them and says `InboxChanged`.
             Some(ClientEvent::DocMentionsChanged) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1230,8 +1232,8 @@ impl Shell {
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
             // The sidebar's Activity row, red counts and the open Activity page.
             Some(ClientEvent::InboxChanged) => self.activity_changed(cx),
-            Some(ClientEvent::InboxChangeRefused { messages, done }) => {
-                self.activity_refused(&messages, done, cx)
+            Some(ClientEvent::InboxChangeRefused { rows, done }) => {
+                self.activity_refused(&rows, done, cx)
             }
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),

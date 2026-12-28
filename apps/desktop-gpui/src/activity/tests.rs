@@ -9,7 +9,8 @@ use gpui::{Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTes
 use time::OffsetDateTime;
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow};
-use yapp_domain::{ChannelId, MessageId, Seq, WorkspaceId};
+use yapp_domain::{ChannelId, DocCommentId, DocId, DocMentionId, MessageId, Seq, WorkspaceId};
+use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::http::{MessageDto, UserDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 use yapp_protocol::reminders::ReminderDto;
@@ -127,6 +128,23 @@ fn thread(about: Option<MessageView>, yours: bool, replies: u32) -> InboxRow {
         yours,
     };
     row(about, place("design"))
+}
+
+/// `by` mentioned you in the page Raid plan, or in a comment on it.
+pub(super) fn doc_mention(by: Option<&str>, in_comment: bool, line: &str) -> InboxRow {
+    let mention = Arc::new(DocMentionDto {
+        id: DocMentionId::new(),
+        doc_id: DocId::new(),
+        workspace_id: WorkspaceId::new(),
+        title: "Raid plan".into(),
+        thread: in_comment.then(DocCommentId::new),
+        by: by.map(person),
+        line: line.into(),
+        at: OffsetDateTime::now_utc(),
+        done: false,
+    });
+    let workspace = "Acme".into();
+    row(InboxAbout::DocMention { mention, workspace }, None)
 }
 
 fn friend_request(from: &str) -> InboxRow {
@@ -377,6 +395,28 @@ fn each_kind_says_who_what_and_where() {
         &thread(Some(view(&mira, "the plan")), false, 1),
         "1 new reply in a thread you follow in # design, Acme. Mira: the plan",
     );
+}
+
+#[test]
+fn a_mention_in_a_doc_says_who_the_page_and_the_line_as_it_was() {
+    let plan = doc_mention(Some("Mira"), false, "- [ ] @offline brings potions");
+    assert_eq!(
+        said(&plan),
+        "Mira mentioned you in Raid plan, Acme. - [ ] @offline brings potions"
+    );
+    let now = OffsetDateTime::now_utc();
+    let face = Words::of(&plan, now).face;
+    assert!(matches!(face, Face::Person(mira) if mira.display_name == "Mira"));
+    assert_eq!(
+        said(&doc_mention(Some("Mira"), true, "@offline which one?")),
+        "Mira mentioned you in a comment in Raid plan, Acme. @offline which one?"
+    );
+    let nobodys = doc_mention(None, false, " ");
+    assert_eq!(
+        said(&nobodys),
+        "Someone mentioned you in Raid plan, Acme. Open it to see it"
+    );
+    assert_eq!(Words::of(&nobodys, now).face, Face::Icon(Icon::Book));
 }
 
 #[test]

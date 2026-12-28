@@ -415,3 +415,26 @@ fn no_words_stand_out_once_the_comments_are_hidden(cx: &mut TestAppContext) {
     assert!(!f.looks_at_one());
     assert_eq!(f.tinted(), [KIND], "they're still marked");
 }
+
+#[gpui::test]
+fn a_mention_in_a_comment_opens_that_comment_from_activity(cx: &mut TestAppContext) {
+    let ada = person("Ada");
+    let threads = vec![about_kind(&ada, "To whom?"), about_kind(&ada, "@offline?")];
+    let wanted = threads[1].id;
+    let mut f = with_comments(cx, true, threads);
+    f.at_the_mention(Some(wanted));
+    assert_eq!(f.number(), 1);
+    f.keys("enter");
+    f.opened(true, 0, RULES);
+    f.said_something();
+    f.sees("Complementary", "Comments");
+    f.sees("Article", "Ada, just now: @offline?");
+    let chosen = f.shell(|s, _, cx| {
+        let editor = s.docs_page().unwrap().read(cx).editor_for_tests(cx);
+        let noted = editor.unwrap().read(cx).noted().to_vec();
+        let chosen = noted.into_iter().find(|n| n.is_chosen);
+        chosen.map(|n| n.id)
+    });
+    assert_eq!(chosen, Some(wanted));
+    assert_eq!(f.number(), 0, "it's seen");
+}

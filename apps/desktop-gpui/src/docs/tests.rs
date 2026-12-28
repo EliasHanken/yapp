@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod mentioned;
 mod typing_together;
 
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,8 @@ use yapp_protocol::docs::{
     MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest, picture_address,
 };
 use yapp_protocol::docs_comments::{
-    CantSeeResponse, DocCommentDto, DocCommentsResponse, DocThreadDoneRequest, DocThreadDto,
-    NewDocCommentRequest, NewDocCommentResponse,
+    CantSeeResponse, DocCommentDto, DocCommentsResponse, DocMentionDto, DocMentionsResponse,
+    DocThreadDoneRequest, DocThreadDto, NewDocCommentRequest, NewDocCommentResponse,
 };
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse, UserDto};
@@ -56,6 +57,8 @@ struct Kept {
     looked: usize,
     /// Who writes the comments that are sent.
     you: Option<UserDto>,
+    /// Where you're mentioned.
+    mentions: Vec<DocMentionDto>,
 }
 
 fn json(status: u16, body: &impl Serialize) -> (u16, String) {
@@ -179,6 +182,10 @@ impl Kept {
                 "roles" => json(200, &ListRolesResponse { roles }),
                 _ => json(200, &ListMembersResponse { members }),
             };
+        }
+        if let ["account", "doc-mentions"] = parts[..] {
+            let mentions = self.mentions.clone();
+            return json(200, &DocMentionsResponse { mentions });
         }
         let ["docs", id, rest @ ..] = &parts[..] else {
             return refused(404, ErrorCode::NotFound);
