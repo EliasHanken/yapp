@@ -769,6 +769,93 @@ async fn whoever_may_only_read_from_now_on_stays_and_reads(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whoever_only_reads_isnt_told_what_was_taken_out_before_they_came(pool: PgPool) {
+    let f = Fx::new(pool, "Notes").await;
+    let c = &f.c;
+    let edits = async |who: &str, after: u64| {
+        let path = format!("/v1/docs/{}/edits?after={after}", f.doc);
+        c.get(who, &path).await
+    };
+    let numbers = |edits: &[DocEditedDto]| edits.iter().map(|e| e.number).collect::<Vec<_>>();
+    let takes_out = async |on: u64| {
+        let edit = DocEdit::replacing(0, 7, "");
+        let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
+        assert_eq!(c.send(&f.alice, f.doc, body).await.status(), StatusCode::OK);
+    };
+    let mut bobs = c.live(&f.bob).await;
+    c.open(&f.alice, f.doc, None).await;
+    c.types(&f.alice, f.doc, 0, 0, "secret ").await;
+    takes_out(1).await;
+    // Whatever Bob says they have, it's the text as it is.
+    for have in [None, Some(0), Some(1)] {
+        let opened = c.open(&f.bob, f.doc, have).await;
+        assert_eq!((opened.number, opened.edits.len()), (2, 0), "{have:?}");
+        assert_eq!(opened.text.as_deref(), Some("Notes"));
+    }
+    for after in [0, 1] {
+        assert_eq!(edits(&f.bob, after).await.status(), StatusCode::CONFLICT);
+    }
+    // Nor in what's told only now: that waits for its beat.
+    let had = c.open(&f.mo.1, f.doc, Some(0)).await;
+    assert_eq!((numbers(&had.edits), had.text), (vec![1, 2], None));
+    c.types(&f.alice, f.doc, 2, 5, "!").await;
+    let told = edited(&mut bobs).await;
+    assert_eq!((told.number, numbers(&told.edits)), (3, vec![3]));
+
+    // What came since is for them, also when they're back in a moment.
+    let since: DocEditsResponse = edits(&f.bob, 2).await.json().await.unwrap();
+    assert_eq!(numbers(&since.edits), [3]);
+    let back = c.open(&f.bob, f.doc, Some(2)).await;
+    assert_eq!((numbers(&back.edits), back.text), (vec![3], None));
+    let anew = c.open(&f.bob, f.doc, Some(1)).await;
+    assert_eq!(
+        (anew.edits.len(), anew.text.as_deref()),
+        (0, Some("Notes!"))
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_may_not_change_a_page_any_more_is_told_what_a_reader_is(pool: PgPool) {
+    let f = Fx::new(pool, "Notes").await;
+    let c = &f.c;
+    let changed_by = async |from: i32, people: &[UserId]| {
+        let who = match people.is_empty() {
+            true => "managers",
+            false => "some",
+        };
+        let body =
+            json!({ "everyone": true, "changers": who, "change_people": people, "from": from });
+        let path = format!("/v1/docs/{}/access", f.doc);
+        let r = c.put_json(&f.alice, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    };
+    let numbers = |edits: &[DocEditedDto]| edits.iter().map(|e| e.number).collect::<Vec<_>>();
+    let first = "SELECT access_version FROM workspace_docs WHERE id = $1";
+    let first = sqlx::query_scalar(first).bind(f.doc.as_uuid());
+    let first: i32 = first.fetch_one(&c.pool).await.unwrap();
+    changed_by(first, &[c.s.bob]).await;
+    c.open(&f.alice, f.doc, None).await;
+    c.types(&f.alice, f.doc, 0, 0, "secret ").await;
+    let had = c.open(&f.bob, f.doc, Some(0)).await;
+    assert_eq!(numbers(&had.edits), [1], "Bob may change it");
+    c.types(&f.bob, f.doc, 1, 0, "b").await;
+
+    changed_by(first + 1, &[]).await;
+    let path = |after: u64| format!("/v1/docs/{}/edits?after={after}", f.doc);
+    let before = c.get(&f.bob, &path(0)).await;
+    assert_eq!(before.status(), StatusCode::CONFLICT);
+    // What was told on this device since they opened it stays theirs to ask for: so they learn
+    // which of their own letters were in time.
+    let since: DocEditsResponse = c.get(&f.bob, &path(1)).await.json().await.unwrap();
+    assert_eq!(numbers(&since.edits), [2]);
+    let again = c.open(&f.bob, f.doc, Some(1)).await;
+    assert_eq!(again.doc.may_change, Some(false));
+    assert_eq!((numbers(&again.edits), again.text), (vec![2], None));
+    let anew = c.open(&f.bob, f.doc, Some(0)).await;
+    assert_eq!(anew.text.as_deref(), Some("bsecret Notes"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_time_out_while_a_doc_is_being_opened_holds(pool: PgPool) {
     let f = Fx::new(pool, "Rules").await;
     let c = &f.c;
@@ -1078,25 +1165,25 @@ async fn asking_for_every_edit_there_is_holds_nobody_up(pool: PgPool) {
     let many = 60_000;
     let same = json!([{ "at": 0, "removed": 1, "text": "h" }]);
     f.mo_made(many as i64, &same, "hello").await;
-    c.open(&f.bob, f.doc, None).await;
+    c.open(&f.mo.1, f.doc, None).await;
     c.open(&f.alice, f.doc, None).await;
     // A device that has the page open is never that far behind.
     let path = |after: u64| format!("/v1/docs/{}/edits?after={after}", f.doc);
-    let read = c.get(&f.bob, &path(0)).await;
+    let read = c.get(&f.mo.1, &path(0)).await;
     assert_eq!(read.status(), StatusCode::CONFLICT);
     let edit = json!({ "id": DocEditId::new(), "on": 0, "edit": DocEdit::replacing(0, 0, "x") });
     let wrote = c.send(&f.alice, f.doc, edit).await;
     assert_eq!(wrote.status(), StatusCode::CONFLICT);
-    let read = c.get(&f.bob, &path(many - 900)).await;
+    let read = c.get(&f.mo.1, &path(many - 900)).await;
     let read: DocEditsResponse = read.json().await.unwrap();
     assert_eq!(read.edits.len(), 900);
     // Nor is it sent all of them when it opens it.
-    let back = c.open(&f.bob, f.doc, Some(0)).await;
+    let back = c.open(&f.mo.1, f.doc, Some(0)).await;
     assert_eq!((back.edits.len(), back.text.as_deref()), (0, Some("hello")));
 
     // As many as somebody is sent are read while others go on typing.
     let much = async {
-        let back = c.open(&f.bob, f.doc, Some(many - 45_000)).await;
+        let back = c.open(&f.mo.1, f.doc, Some(many - 45_000)).await;
         (back.edits.len(), Instant::now())
     };
     let letter = async {
@@ -1118,26 +1205,26 @@ async fn nobody_has_much_read_from_the_database_without_end(pool: PgPool) {
     let c = &f.c;
     let long = json!([{ "at": 0, "removed": 1, "text": "h".repeat(4_000) }]);
     f.mo_made(1_000, &long, "hello").await;
-    c.open(&f.bob, f.doc, None).await;
+    c.open(&f.mo.1, f.doc, None).await;
     c.open(&f.alice, f.doc, None).await;
     // Under what counts as far behind, and 3.6 MB each time.
     let path = format!("/v1/docs/{}/edits?after=100", f.doc);
     for _ in 0..2 {
-        assert_eq!(c.get(&f.bob, &path).await.status(), StatusCode::OK);
+        assert_eq!(c.get(&f.mo.1, &path).await.status(), StatusCode::OK);
     }
-    let limited = c.get(&f.bob, &path).await;
+    let limited = c.get(&f.mo.1, &path).await;
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(limited.headers().contains_key("retry-after"));
     let edit = json!({ "id": DocEditId::new(), "on": 100, "edit": DocEdit::replacing(0, 0, "x") });
     assert_eq!(
-        c.try_open(&f.bob, f.doc, Some(100)).await.status(),
+        c.try_open(&f.mo.1, f.doc, Some(100)).await.status(),
         StatusCode::TOO_MANY_REQUESTS,
         "it's the same read"
     );
     // What's in memory isn't read, and nobody else waits.
     c.types(&f.alice, f.doc, 1_000, 0, "x").await;
     let near = format!("/v1/docs/{}/edits?after=1000", f.doc);
-    assert_eq!(c.get(&f.bob, &near).await.status(), StatusCode::OK);
+    assert_eq!(c.get(&f.mo.1, &near).await.status(), StatusCode::OK);
     assert_eq!(c.send(&f.alice, f.doc, edit).await.status(), StatusCode::OK);
 }
 

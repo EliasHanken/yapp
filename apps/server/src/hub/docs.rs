@@ -166,6 +166,8 @@ struct Reader {
     device: u32,
     /// Who came before.
     came: u32,
+    /// The doc's newest edit when they opened it: they're told those after it.
+    since: u64,
     may_change: bool,
     /// They typed since they opened it.
     wrote: bool,
@@ -417,8 +419,8 @@ impl Inner {
             hidden.dedup();
             hidden
         };
-        let mut same: HashMap<Vec<UserId>, (Option<EncodedFrame>, Vec<EncodedFrame>)> =
-            HashMap::new();
+        type Frames = (Option<EncodedFrame>, Vec<EncodedFrame>);
+        let mut same: HashMap<(Vec<UserId>, usize), Frames> = HashMap::new();
         let keeps_free = |conn: &Conn| conn.tx.max_capacity() / 4;
         for device in &devices {
             let viewer = device.0;
@@ -433,8 +435,12 @@ impl Inner {
                     news = encode(&frame);
                 }
             }
-            let (edited, cursors) = same.entry(hidden).or_insert_with_key(|hidden| {
-                let edited = (!edits.is_empty()).then(|| edited(id, doc.number, &edits, hidden));
+            // Whoever opened it while these waited has the text with some of them in it.
+            let since = doc.devices.get(device).map_or(0, |reader| reader.since);
+            let had = edits.partition_point(|edit| edit.number <= since);
+            let (edited, cursors) = same.entry((hidden, had)).or_insert_with_key(|(hidden, _)| {
+                let edits = edits.get(had..).unwrap_or_default();
+                let edited = (!edits.is_empty()).then(|| edited(id, doc.number, edits, hidden));
                 let cursors = self.doc_cursors(doc, viewer, |d| moved.contains(&d));
                 let gone = gone.iter().filter(|(_, user)| !hidden.contains(user));
                 let gone: Vec<u32> = gone.map(|(device, _)| *device).collect();
@@ -843,6 +849,7 @@ impl Hub {
             let reader = doc.devices.entry(device).or_insert_with(|| Reader {
                 device: number_besides(&taken),
                 came,
+                since: number,
                 may_change: opening.may_change,
                 wrote: false,
                 hides: true,
@@ -903,9 +910,22 @@ impl Hub {
         }
     }
 
-    /// Whether the device has `doc` open.
-    pub fn has_doc_open(&self, user: UserId, session: SessionId, doc: DocId) -> bool {
-        self.may_write(user, session, doc) != Err(WriteRefused::NotOpen)
+    /// The device has `doc` open, and was told every edit after this one.
+    pub fn doc_told_since(&self, user: UserId, session: SessionId, doc: DocId) -> Option<u64> {
+        let inner = self.read();
+        let open = inner.docs.open.get(&doc)?;
+        open.devices.get(&(user, session)).map(|r| r.since)
+    }
+
+    /// Whether the device has `doc` open and may ask for the edits after `after`. Whoever only
+    /// reads gets none from before they opened it, which would say what was taken out of it.
+    /// Someone who lost the right to change it goes on from where they opened it, as they were
+    /// told all since: so their app learns which of their own letters were in time.
+    pub fn may_read_after(&self, user: UserId, session: SessionId, doc: DocId, after: u64) -> bool {
+        let inner = self.read();
+        let open = inner.docs.open.get(&doc);
+        let reader = open.and_then(|open| open.devices.get(&(user, session)));
+        reader.is_some_and(|reader| reader.may_change || reader.since <= after)
     }
 
     /// `edit` is in `doc` now, right after the one told before. `from` is the device it came

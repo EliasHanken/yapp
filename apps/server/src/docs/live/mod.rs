@@ -11,6 +11,8 @@
 //! - **An answer means that it's stored.** Each edit is one short transaction. The whole text is
 //!   stored after every [`STORE_AFTER`] edits, and once nobody writes for [`PAUSE`]. A server that
 //!   starts again reads that and the edits after it.
+//! - **Whoever only reads** gets the text as it is, and the edits since they opened the doc: older
+//!   ones would say what was taken out of it, which is for those who may change it.
 //! - **Who may** was asked when the device opened the doc, and holds until something changes it
 //!   ([`recheck`], [`Seen`]): asking at each letter would read the workspace's whole tree.
 //! - **A version** for History is made when nobody writes for [`VERSION_PAUSE`], and after
@@ -484,6 +486,11 @@ async fn open(
         }
         // Not while waiting: whoever's turn it is needs one.
         drop(conn);
+        let may_change = view.may_change(Some(doc)).is_ok();
+        let have = have.filter(|have| {
+            let told_since = state.hub.doc_told_since(user, session, doc);
+            may_change || told_since.is_some_and(|since| since <= *have)
+        });
         let ahead = match have {
             Some(have) => read_ahead(state, user, doc, Some(have), MOST_MISSED).await?,
             None => Vec::new(),
@@ -633,7 +640,7 @@ async fn missed(
     doc: DocId,
     after: u64,
 ) -> Result<Vec<DocEditedDto>, AppError> {
-    let open = || match state.hub.has_doc_open(user, session, doc) {
+    let open = || match state.hub.may_read_after(user, session, doc, after) {
         true => Ok(()),
         false => Err(OPEN_AGAIN),
     };

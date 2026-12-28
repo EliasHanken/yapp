@@ -40,7 +40,8 @@ pub const DOC_EDITS_KEPT_DAYS: i64 = 7;
 #[serde(deny_unknown_fields)]
 pub struct OpenDocRequest {
     /// The number of the last edit this device has: it's sent those since, if they're kept,
-    /// and the whole text otherwise.
+    /// and the whole text otherwise. Whoever only reads is sent edits only from after this device
+    /// opened the doc: older ones would say what was taken out of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub have: Option<u64>,
 }
@@ -98,7 +99,8 @@ pub struct DocEditsResponse {
     pub edits: Vec<DocEditedDto>,
 }
 
-/// Query of `GET /v1/docs/{id}/edits`.
+/// Query of `GET /v1/docs/{id}/edits`. For edits that this device can't be sent it's `conflict`: open
+/// the doc again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocEditsQuery {
     pub after: u64,

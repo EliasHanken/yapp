@@ -601,7 +601,12 @@ impl Going {
         self.gone = false;
         if let Some(text) = answer.text {
             let had = self.page.start_anew(answer.number, text);
-            self.copy(had, WhyCopied::TooLate);
+            // Whoever only reads is sent the text however little they missed.
+            let why = match self.may_change_heard.or(answer.doc.may_change) {
+                Some(true) => WhyCopied::TooLate,
+                _ => WhyCopied::ReadsOnly,
+            };
+            self.copy(had, why);
         }
         if self.page.hear(answer.edits).is_err() {
             return self.doesnt_fit();
