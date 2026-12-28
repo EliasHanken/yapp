@@ -33,8 +33,10 @@ use crate::ui::problem::problem;
 pub(super) struct Whose {
     game: String,
     maker: String,
-    /// It comes with YAPP, and runs on this server.
+    /// The program is YAPP's own, and runs on this server.
     official: bool,
+    /// So is the page: it's the one that comes with the server.
+    page_is_ours: bool,
     /// "You", or who added it here by name.
     added_by: Option<String>,
     /// Its bot reads what people write.
@@ -53,6 +55,7 @@ impl Whose {
             game: game.name.to_string(),
             maker: game.maker.to_string(),
             official: app.is_some_and(|app| app.official),
+            page_is_ours: game.comes_with_server,
             added_by,
             reads: app.is_some_and(|app| app.scopes.iter().any(|s| s == "messages:read")),
         }
@@ -65,7 +68,7 @@ impl Whose {
     /// What a yes means, and what the program gets either way.
     fn about(&self) -> String {
         let Whose { game, maker, .. } = self;
-        if self.official {
+        if self.official && self.page_is_ours {
             return format!(
                 "{game} comes with YAPP and its program runs on this server. If you say yes, it \
                  gets a number that stands for you in this community, and what it keeps for you \
@@ -74,6 +77,7 @@ impl Whose {
             );
         }
         let runs = match &self.added_by {
+            _ if self.official => "Its program is YAPP's own, but the game isn't.".to_owned(),
             Some(who) => format!("{who} added its program here, and it runs outside YAPP."),
             None => "Its program runs outside YAPP.".to_owned(),
         };
@@ -84,6 +88,14 @@ impl Whose {
              other computers. Either way it gets what you do in the game, and never your name, \
              picture or address."
         )
+    }
+
+    /// What it is to be a guest.
+    fn guest_is(&self) -> &'static str {
+        match self.official && self.page_is_ours {
+            true => GUEST_IS_SEEN,
+            false => GUEST_IS,
+        }
     }
 
     fn reads(&self) -> Option<&'static str> {
@@ -317,9 +329,9 @@ impl Render for KnowDialog {
                     div()
                         .id("know-me-guest-is")
                         .role(Role::Label)
-                        .aria_label(GUEST_IS)
+                        .aria_label(self.whose.guest_is())
                         .text_color(c.muted)
-                        .child(GUEST_IS),
+                        .child(self.whose.guest_is()),
                 )
             })
             .children(self.render_menu(cx))
@@ -327,6 +339,9 @@ impl Render for KnowDialog {
 }
 
 const GUEST_IS: &str = "As a guest you're somebody new each time.";
+/// Our own page shows who sits there, and tells its program nothing of it.
+const GUEST_IS_SEEN: &str =
+    "As a guest you're somebody new each time. People at the table still see your name.";
 
 impl Shell {
     /// Play `place`'s game where the channel's readers see it. If it has a program that doesn't

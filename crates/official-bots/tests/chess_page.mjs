@@ -29,7 +29,7 @@ function page(more = {}) {
   const it = { now: 1_000_000, said: [] };
   // YAPP tells the page who sits there. Its program is never told, whatever happens here.
   const says = (m) => {
-    assert.doesNotMatch(JSON.stringify(m), /Ada|Bo\b/, "a name for the program");
+    assert.doesNotMatch(JSON.stringify(m), /Ada|Bo\b|Cleo|Eve\b/, "a name for the program");
     it.said.push(m);
   };
   it.state = new State(says, () => it.now);

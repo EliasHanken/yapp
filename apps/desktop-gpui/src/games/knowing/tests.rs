@@ -26,6 +26,7 @@ fn whose(official: bool) -> Whose {
         game: "Small Blocks".into(),
         maker: "Bo".into(),
         official,
+        page_is_ours: official,
         added_by: Some("Tove".into()),
         reads: false,
     }
@@ -53,6 +54,38 @@ fn the_question_says_whose_it_is_and_promises_only_what_yapp_keeps() {
     let it = Whose::of(&game("Lantern"), Some(&app), me);
     assert!(it.about().contains("You added its program here"));
     assert!(it.reads().is_some());
+}
+
+/// Whoever runs the server can approve somebody else's page for the program of ours.
+#[test]
+fn only_a_page_that_comes_with_the_server_is_called_yapps() {
+    let ours = GameDto {
+        comes_with_server: true,
+        ..game("Chess")
+    };
+    let mut app = app_of(AppId::new());
+    app.official = true;
+    let says = |game: &GameDto| {
+        let it = Whose::of(game, Some(&app), UserId::new());
+        (it.about(), it.guest_is())
+    };
+    let (about, guest) = says(&ours);
+    assert!(about.starts_with("Chess comes with YAPP"), "{about}");
+    assert!(guest.ends_with("People at the table still see your name."));
+
+    let (about, guest) = says(&game("Chess"));
+    assert!(about.starts_with("Chess is made by Gabriele Cirulli. "));
+    assert!(!about.contains("comes with YAPP") && !about.contains("runs outside YAPP"));
+    assert!(about.contains("could work out who you are"), "{about}");
+    assert!(!guest.contains("your name"), "its page is told of guests");
+}
+
+#[test]
+fn the_list_promises_no_more_than_a_game_keeps_to() {
+    let says = crate::games::dialog::opens_how;
+    assert!(says(false).ends_with("What it saves stays on this computer."));
+    assert!(!says(true).contains("stays on this computer"));
+    assert!(says(true).contains("knows you"));
 }
 
 #[test]

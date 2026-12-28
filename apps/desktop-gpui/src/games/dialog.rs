@@ -79,6 +79,19 @@ fn acts(now: GameNow, showing: &Showing, seen: bool) -> Vec<Act> {
         .collect()
 }
 
+/// How the chosen game opens, and where what it saves is.
+pub(super) fn opens_how(has_program: bool) -> &'static str {
+    match has_program {
+        true => {
+            "It opens in its own window, without internet. What it saves stays here, but if it \
+             knows you, it can keep more."
+        }
+        false => {
+            "It opens in its own window, without internet. What it saves stays on this computer."
+        }
+    }
+}
+
 /// The server's games.
 pub(super) struct GamesDialog {
     theme: Theme,
@@ -476,11 +489,7 @@ impl Render for GamesDialog {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 LABEL,
-                Some(
-                    "It opens in its own window, without internet. What it saves stays on this \
-                     computer."
-                        .into(),
-                ),
+                Some(opens_how(chosen.as_ref().is_some_and(|game| game.program.is_some())).into()),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,
