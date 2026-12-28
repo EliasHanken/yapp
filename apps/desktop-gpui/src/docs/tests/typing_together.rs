@@ -5,10 +5,15 @@ use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{DocEdit, DocEditId, DocId};
 use yapp_protocol::docs::{DocSummaryDto, picture_address};
-use yapp_protocol::docs_live::{DocEdited, DocEditedDto, DocPeople, OpenDocResponse};
+use yapp_protocol::docs_live::{
+    DocCursorDto, DocCursors, DocEdited, DocEditedDto, DocPeople, DocPeopleChanged, DocPersonDto,
+    DocSelection, OpenDocResponse,
+};
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::UserDto;
 
 use super::{Fx, PICTURE, RULES, copied_picture, gamers};
+use crate::shell_fixture::person;
 
 /// The server had `about` with `text` in it when it was opened.
 fn answer(about: &DocSummaryDto, may_change: bool, number: u64, text: &str) -> OpenDocResponse {
@@ -29,7 +34,56 @@ fn answer(about: &DocSummaryDto, may_change: bool, number: u64, text: &str) -> O
     }
 }
 
+/// `person` has the page open.
+fn is_there(person: &UserDto, may_change: bool) -> DocPersonDto {
+    DocPersonDto {
+        user_id: person.id,
+        may_change,
+    }
+}
+
+fn cursor(device: u32, person: &UserDto, from: usize, to: usize) -> DocCursorDto {
+    DocCursorDto {
+        device,
+        user_id: person.id,
+        at: DocSelection { from, to },
+    }
+}
+
 impl Fx<'_> {
+    /// This device knows who these are.
+    fn knows(&mut self, people: &[&UserDto]) {
+        let cache = self.client().cache_for_tests();
+        for person in people {
+            self.o
+                .rt
+                .block_on(cache.store_user((*person).clone()))
+                .unwrap();
+        }
+    }
+
+    /// These have House rules open.
+    fn are_there(&mut self, people: Vec<DocPersonDto>) {
+        let doc_id = self.rules().id;
+        self.said(ServerFrame::DocPeople(DocPeopleChanged {
+            doc_id,
+            people: DocPeople {
+                people,
+                beat_ms: 150,
+            },
+        }));
+    }
+
+    fn cursors(&mut self, number: u64, cursors: Vec<DocCursorDto>) {
+        let doc_id = self.rules().id;
+        self.said(ServerFrame::DocCursors(DocCursors {
+            doc_id,
+            number,
+            cursors,
+            gone: Vec::new(),
+        }));
+    }
+
     fn client(&mut self) -> ClientHandle {
         self.shell(|s, _, _| s.client.clone())
     }
@@ -398,4 +452,65 @@ fn what_undo_would_put_in_twice_is_forgotten_when_the_page_is_read_anew(cx: &mut
     f.types("x");
     f.keys("secondary-z");
     assert_eq!(f.page(), RULES, "and undo goes on from here");
+}
+
+#[gpui::test]
+fn the_header_shows_who_else_has_the_page_open(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    assert!(f.o.cx.debug_bounds("doc-people").is_none(), "nobody else");
+    let (mira, jonas) = (person("Mira"), person("Jonas"));
+    f.knows(&[&mira, &jonas]);
+    let you = f.client().user();
+    f.are_there(vec![
+        is_there(&you, true),
+        is_there(&mira, true),
+        is_there(&jonas, false),
+    ]);
+    f.cursors(0, vec![cursor(7, &mira, 2, 9)]);
+    assert!(
+        f.has("Group", "Here now: Mira, writing. Jonas, reading."),
+        "{:#?}",
+        f.named()
+    );
+    assert!(f.has("Button", "Mira, writing") && f.has("Image", "Jonas, reading"));
+    // The server is asked anew for a moment: they're still there.
+    let doc_id = f.rules().id;
+    f.said(ServerFrame::DocOver { doc_id });
+    assert!(f.has("Button", "Mira, writing"), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn more_than_five_are_counted_and_still_named(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.o.cx
+        .simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+    let people: Vec<UserDto> = (0..8).map(|n| person(&format!("P{n}"))).collect();
+    f.knows(&people.iter().collect::<Vec<_>>());
+    f.are_there(people.iter().map(|p| is_there(p, false)).collect());
+    assert!(f.has("Image", "P4, reading") && !f.has("Image", "P5, reading"));
+    let rest = "P5, reading. P6, reading. P7, reading.";
+    assert!(f.has("Label", rest), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn pressing_someone_goes_to_where_they_write_and_your_caret_stays(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let long: Vec<String> = (0..200).map(|n| format!("Paragraph {n}")).collect();
+    let long = long.join("\n");
+    f.opened(true, 1, &long);
+    let mira = person("Mira");
+    f.knows(&[&mira]);
+    f.are_there(vec![is_there(&mira, true)]);
+    let end = long.chars().count();
+    f.cursors(1, vec![cursor(7, &mira, end, end)]);
+    let scroll = f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).scroll_for_tests(cx));
+    assert_eq!(scroll.offset().y, gpui::px(0.));
+    f.click("doc-person: Mira, writing");
+    assert!(
+        scroll.offset().y < gpui::px(-1000.),
+        "{:?}",
+        scroll.offset()
+    );
+    f.types("x");
+    assert!(f.page().starts_with("xParagraph 0"));
 }

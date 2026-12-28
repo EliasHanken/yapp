@@ -23,7 +23,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
-use yapp_domain::{DocId, WorkspaceId};
+use yapp_domain::{DocId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use super::access::AccessTarget;
@@ -33,6 +33,7 @@ use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
 use super::together::{Together, TogetherEvent};
+use crate::avatar::ProfileImages;
 use crate::job::Answer;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -163,6 +164,8 @@ pub(crate) struct DocsPage {
     refocus: bool,
     list_scroll: ScrollHandle,
     text_scroll: ScrollHandle,
+    /// Of who has a page open.
+    images: ProfileImages,
 }
 
 impl Focusable for DocsPage {
@@ -209,6 +212,7 @@ impl DocsPage {
             refocus: false,
             list_scroll: ScrollHandle::new(),
             text_scroll: ScrollHandle::new(),
+            images: ProfileImages::default(),
         }
     }
 
@@ -307,6 +311,14 @@ impl DocsPage {
             && doc.is_none_or(|doc| doc == live.read(cx).id())
         {
             live.clone().update(cx, |live, cx| live.follow(cx));
+        }
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn user_changed(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if let Some((live, _)) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
+            live.clone()
+                .update(cx, |live, cx| live.user_changed(user, cx));
         }
     }
 

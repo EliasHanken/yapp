@@ -11,6 +11,7 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
+use super::super::here;
 use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::who_and_when;
 use super::branches::DocAction;
@@ -124,6 +125,7 @@ impl DocsPage {
         match &inside.part {
             Part::Newest => header
                 .children(live.and_then(|live| self.render_status(live, narrow, cx)))
+                .children(live.and_then(|live| self.render_people(live, narrow, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
                 .children(
                     live.filter(|live| adds_pictures && !live.read(cx).reads())
@@ -473,6 +475,49 @@ impl DocsPage {
             .into_any_element()
     }
 
+    /// Who else has the page open, in the header. Pressing one goes to where they are in it.
+    fn render_people(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
+        let c = self.theme.colors;
+        let now = live.read(cx);
+        let writes_too = !now.reads();
+        let most = if narrow { 2 } else { here::AT_MOST };
+        here::row(
+            now.people(),
+            most,
+            &self.images,
+            &self.theme,
+            |face, person| {
+                if !person.writes || !writes_too {
+                    return face;
+                }
+                let (live, user) = (live.clone(), person.id);
+                reachable(face)
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(c.focus_ring))
+                    .on_click(move |_, window, cx| {
+                        live.update(cx, |l, cx| l.go_to(user, window, cx))
+                    })
+            },
+        )
+    }
+
+    /// Have the pictures of who's here made. They're drawn once they're ready.
+    fn ask_for_pictures(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.images.set_scale(window.scale_factor());
+        let live = self.inside.as_ref().and_then(Inside::live);
+        let people = live.map_or(&[][..], |live| live.read(cx).people());
+        let faces = people.iter().filter_map(|p| p.user.as_ref()?.avatar);
+        for picture in faces.collect::<Vec<_>>() {
+            let (client, rt) = (self.client.clone(), self.rt.clone());
+            (self.images).picture(picture, here::IN_HEADER, &client, &rt, cx, |page| {
+                &mut page.images
+            });
+        }
+    }
+
     /// How it goes with what's written, in the header.
     fn render_status(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
         let (t, c) = (self.theme, self.theme.colors);
@@ -550,6 +595,7 @@ impl Render for DocsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
+        self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.
         if std::mem::take(&mut self.refocus) && self.scope.contains_focused(window, cx) {
             window.focus(&self.focus_handle(cx), cx);

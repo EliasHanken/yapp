@@ -13,6 +13,7 @@
 mod access;
 mod adding;
 mod editor;
+mod here;
 mod in_place;
 mod markdown;
 mod moving;
@@ -33,7 +34,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
-use yapp_domain::{DocId, DocKind, WorkspaceId};
+use yapp_domain::{DocId, DocKind, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 #[cfg(test)]
@@ -137,6 +138,13 @@ impl Shell {
     pub(crate) fn live_doc_changed(&self, doc: Option<DocId>, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
             page.update(cx, |p, cx| p.live_doc_changed(doc, cx));
+        }
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.user_changed(user, cx));
         }
     }
 

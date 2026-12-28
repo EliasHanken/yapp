@@ -1180,6 +1180,7 @@ impl Shell {
                 self.card_may_have_changed(Some(user_id), cx);
                 self.channel_members.may_be_old();
                 self.workspace_apps.forget();
+                self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours

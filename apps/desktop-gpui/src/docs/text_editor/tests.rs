@@ -378,17 +378,20 @@ fn a_selection_stays_on_its_words_and_undo_takes_back_only_ones_own(cx: &mut Tes
 #[gpui::test]
 fn others_cursors_are_drawn_and_move_with_the_text(cx: &mut TestAppContext) {
     let mut o = open(cx, "one two");
-    let other = |anchor, cursor| Other {
+    let other = |id, anchor, cursor| Other {
+        id,
+        name: "Mira".into(),
         color: gpui::red(),
+        fill: gpui::red(),
         anchor,
         cursor,
     };
     o.editor.update(o.cx, |e, cx| {
-        e.set_others(vec![other(4, 7), other(7, 7)], cx)
+        e.set_others(vec![other(1, 4, 7), other(2, 7, 7)], cx)
     });
     o.types("a ");
     let now = o.editor.read_with(o.cx, |e, _| e.others.clone());
-    assert_eq!(now, [other(6, 9), other(9, 9)]);
+    assert_eq!(now, [other(1, 6, 9), other(2, 9, 9)]);
     let editor = o.editor.clone();
     let (boxes, carets) = o.cx.update(|window, cx| {
         editor.update(cx, |e, _| {
@@ -399,6 +402,78 @@ fn others_cursors_are_drawn_and_move_with_the_text(cx: &mut TestAppContext) {
         })
     });
     assert_eq!((boxes, carets), (1, 2));
+}
+
+fn someone(id: u32, name: &str, at: usize) -> Other {
+    Other {
+        id,
+        name: name.to_owned().into(),
+        color: gpui::red(),
+        fill: gpui::red(),
+        anchor: at,
+        cursor: at,
+    }
+}
+
+impl Opened<'_> {
+    /// The names at cursors in the first paragraph of a text 400 wide, and where they stand.
+    fn names(&mut self) -> Vec<(String, gpui::Bounds<gpui::Pixels>)> {
+        let editor = self.editor.clone();
+        self.cx.update(|window, cx| {
+            editor.update(cx, |e, _| {
+                let shaped = vec![(0, px(0.), e.shape(0, window).unwrap())];
+                let frame = e.frame(shaped, Default::default(), px(400.), None, window);
+                frame.names()
+            })
+        })
+    }
+
+    fn others(&mut self, others: Vec<Other>) {
+        self.editor
+            .update(self.cx, |e, cx| e.set_others(others, cx));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn someones_name_is_at_their_cursor_for_a_while_after_they_move(cx: &mut TestAppContext) {
+    let mut o = open(cx, "one two");
+    let names = |o: &mut Opened<'_>| -> Vec<String> {
+        o.names().into_iter().map(|(name, _)| name).collect()
+    };
+    o.others(vec![someone(1, "Mira", 7), someone(2, "Jonas", 2)]);
+    assert_eq!(names(&mut o), ["Mira", "Jonas"]);
+    o.cx.executor().advance_clock(NAMED_FOR);
+    o.cx.run_until_parked();
+    assert!(names(&mut o).is_empty());
+    // You write before both: they didn't move.
+    o.types("a ");
+    o.others(vec![someone(1, "Mira", 9), someone(2, "Jonas", 4)]);
+    assert!(names(&mut o).is_empty());
+    o.others(vec![someone(1, "Mira", 8), someone(2, "Jonas", 4)]);
+    assert_eq!(names(&mut o), ["Mira"]);
+    o.editor.update(o.cx, |e, _| e.pointed = Some(2));
+    assert_eq!(names(&mut o), ["Mira", "Jonas"], "the pointer is on it");
+}
+
+#[gpui::test]
+fn names_at_cursors_stay_inside_the_text_and_off_each_other(cx: &mut TestAppContext) {
+    let long = "word ".repeat(200);
+    let mut o = open(cx, &long);
+    let wide = "Someone with a name that goes on and on";
+    let all = (0..40).map(|n| someone(n, wide, 60 + n as usize)).collect();
+    o.others(all);
+    let names = o.names();
+    assert_eq!(names.len(), 40);
+    assert!(names[0].0.ends_with('…') && names[0].0.chars().count() <= 25);
+    for (ix, (_, at)) in names.iter().enumerate() {
+        assert!(at.left() >= px(0.) && at.right() <= px(400.), "{at:?}");
+        let others = &names[..ix];
+        assert!(
+            !others.iter().any(|(_, other)| other.intersects(at)),
+            "{at:?}"
+        );
+    }
 }
 
 #[gpui::test]
