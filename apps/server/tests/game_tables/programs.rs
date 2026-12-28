@@ -158,6 +158,16 @@ impl Evening {
             .unwrap_or_else(|code| panic!("refused with {code}"))
     }
 
+    /// `who` sits down in `channel`, where the program then comes too: the table, and their
+    /// number. The page hears first who is there, and then that the program is. But of what
+    /// waits for it only the newest is kept, so it may be told both at once.
+    async fn plays_with_program(&self, who: &Player, channel: ChannelId) -> (Table, u8) {
+        let table = self.sits(who, channel).await.table.unwrap();
+        let mut table = self.connect(&who.token, table).await;
+        let here = sees_program(&mut table, true, "the program is there").await;
+        (table, here.me)
+    }
+
     async fn player_at(&self, method: Method, who: &str, ws: WorkspaceId, app: AppId) -> Response {
         let url = self
             .c
@@ -321,10 +331,9 @@ async fn another_communitys_tables_are_not_its_own(pool: PgPool) {
     let (_bobs, b) = e.plays(&bob).await;
     let (table, people) = ours.here().await;
     assert_eq!(people, [(b, None)]);
-    let (mut carols, c) = e.plays_in(&carol, e.c.s.b_general).await;
+    let (mut carols, c) = e.plays_with_program(&carol, e.c.s.b_general).await;
     let (their_table, people) = other.here().await;
     assert_eq!(people, [(c, None)]);
-    sees_program(&mut carols, true, "it came").await;
     carols.sends(say(PROGRAM, "1")).await;
     assert_eq!(other.hears().await, heard(their_table, c, json!(1)));
     ours.hears_nothing("theirs").await;
@@ -362,9 +371,8 @@ async fn a_table_in_a_channel_the_bot_cant_see_isnt_there_for_it(pool: PgPool) {
     // it is told.
     let (bob, cy) = (e.player("bob").await, e.newcomer("cy").await);
     e.sql("UPDATE apps SET developer_id = $1", bob.user).await;
-    let (mut cys, c) = e.plays(&cy).await;
+    let (mut cys, c) = e.plays_with_program(&cy, e.general).await;
     let (table, _) = program.here().await;
-    sees_program(&mut cys, true, "it may be there").await;
     let ban = format!("/v1/channels/{}/bans/{}", e.general, bob.user);
     let ban = e.c.http.put(e.c.url(&ban)).bearer_auth(&alice.token);
     let ban = ban.header("Yapp-Features", "channel.bans.v1");
