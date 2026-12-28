@@ -284,17 +284,45 @@ async fn the_bin_keeps_a_doc_for_thirty_days(pool: PgPool) {
     let about = "SELECT count(*) FROM audit_log WHERE detail = 'Bosses' AND doc_id IS NULL";
     let about: i64 = sqlx::query_scalar(about).fetch_one(&c.pool).await.unwrap();
     assert_eq!(about, 2, "made and deleted");
+}
 
-    // Nothing in it goes early: when it's full nothing more is deleted.
+#[sqlx::test(migrations = "./migrations")]
+async fn one_who_fills_the_bin_takes_nothing_from_the_others(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let (tom, toms) = c.joined("tom", ws, "admin").await;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let bosses = c.page(&alice, ws, "Bosses", Some(raids)).await;
+    let rules = c.page(&alice, ws, "Rules", None).await;
     let one = c.page(&alice, ws, "One more", None).await;
-    let fill = "INSERT INTO workspace_docs (id, workspace_id, deleted_at, deleted_with) \
-                SELECT id, $1, now(), id FROM (SELECT gen_random_uuid() AS id \
+    for doc in [bosses, rules] {
+        assert_eq!(c.deleted(&alice, doc, 0).await, StatusCode::NO_CONTENT);
+    }
+    // What Alice deleted first stood in what Tom deletes first.
+    assert_eq!(c.deleted(&toms, raids, 0).await, StatusCode::NO_CONTENT);
+    let fill = "INSERT INTO workspace_docs (id, workspace_id, deleted_at, deleted_with, deleted_by) \
+                SELECT id, $1, now(), id, $3 FROM (SELECT gen_random_uuid() AS id \
                 FROM generate_series(1, $2)) new";
     let fill = sqlx::query(fill).bind(ws.as_uuid());
-    let fill = fill.bind(i32::try_from(MAX_DOCS_IN_BIN).unwrap() - 1);
-    fill.execute(&c.pool).await.unwrap();
-    assert_eq!(c.deleted(&alice, one, 0).await, StatusCode::BAD_REQUEST);
-    assert_eq!(c.tree(&alice, ws).await, ["One more"]);
+    let fill = fill.bind(i32::try_from(MAX_DOCS_IN_BIN).unwrap() - 3);
+    let fill = fill.bind(tom.as_uuid()).execute(&c.pool).await;
+    fill.unwrap();
+
+    assert_eq!(c.deleted(&alice, one, 0).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.restored(&alice, raids).await, StatusCode::NOT_FOUND);
+    let there: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workspace_docs WHERE deleted_at IS NOT NULL")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(usize::try_from(there).unwrap(), MAX_DOCS_IN_BIN);
+    for doc in [bosses, rules, one] {
+        assert_eq!(c.restored(&alice, doc).await, StatusCode::NO_CONTENT);
+    }
+    // Its place is gone for good, so it's for the owner and admins, as from any place that's gone.
+    assert_eq!(c.tree(&alice, ws).await, ["Bosses", "One more", "Rules"]);
+    assert_eq!(c.tree(&bob, ws).await, ["One more", "Rules"]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

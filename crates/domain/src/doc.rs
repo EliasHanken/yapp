@@ -21,7 +21,7 @@ pub const MAX_DOCS_IN_ALL: usize = 1_000;
 pub const MAX_DOC_PEOPLE: usize = 100;
 /// How many days a deleted doc can be restored.
 pub const DOC_BIN_DAYS: u32 = 30;
-/// Most docs in a workspace's bin: nothing more is deleted then, rather than losing one early.
+/// Most docs in a workspace's bin: then the oldest go for good, of whoever deleted the most.
 pub const MAX_DOCS_IN_BIN: usize = 1_000;
 /// How deep a doc may stand: 1 is at the top.
 pub const MAX_DOC_DEPTH: usize = 6;
