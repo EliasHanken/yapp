@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
-use yapp_protocol::share::{ShareDto, ShareKind, StartShareRequest};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot, StartShareRequest};
 
 use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
@@ -411,7 +411,7 @@ impl ClientHandle {
 
     /// Tell the server this device stopped sharing. Fine if it wasn't.
     pub async fn stop_sharing(&self) -> Result<(), ClientError> {
-        self.shared.api.stop_share().await?;
+        self.shared.api.stop_share(ShareSlot::First).await?;
         Ok(())
     }
 
@@ -1302,10 +1302,10 @@ impl Voices {
         state.seats.get(&user).map(|s| state.shown(*s))
     }
 
-    /// The share the server shows of `me`, on this device's seat.
-    pub(crate) fn my_share_here(&self, me: UserId) -> Option<ShareDto> {
+    /// The share in `slot` the server shows of `me`, on this device's seat.
+    pub(crate) fn my_share_here(&self, me: UserId, slot: ShareSlot) -> Option<ShareDto> {
         self.here()?;
-        self.of(me)?.sharing
+        self.of(me)?.share(slot)
     }
 
     pub(crate) fn choice(&self) -> VoiceChoice {
