@@ -41,6 +41,8 @@ pub(super) enum Step {
     Yours(String, Playing),
     /// `no-games`: as on a system that can't play them.
     NoGames,
+    /// `games-inside`: a game you play from now on stands in YAPP's window, as a stand-in.
+    GamesInside,
     /// `wait 500`, in milliseconds.
     Wait(Duration),
     /// `until some words`: until a screen reader would find them.
@@ -158,6 +160,8 @@ fn step(line: &str) -> Result<Step, String> {
         "yours" => yours(rest)?,
         "no-games" if rest.is_empty() => Step::NoGames,
         "no-games" => return Err("no-games takes nothing".into()),
+        "games-inside" if rest.is_empty() => Step::GamesInside,
+        "games-inside" => return Err("games-inside takes nothing".into()),
         "wait" => match rest.parse() {
             Ok(ms) => Step::Wait(Duration::from_millis(ms)),
             Err(_) => return Err("wait how many milliseconds?".into()),

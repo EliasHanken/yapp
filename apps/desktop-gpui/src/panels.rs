@@ -232,8 +232,7 @@ impl Shell {
             self.panels.lists.remove(&channel);
             return;
         }
-        self.panels.lists_asked += 1;
-        let ask = self.panels.lists_asked;
+        let ask = self.next_panels_ask();
         let client = self.client.clone();
         let job = self.rt.spawn(async move { client.panels(channel).await });
         cx.spawn(async move |this, cx| {
@@ -247,8 +246,14 @@ impl Shell {
         .detach();
     }
 
+    /// Counts one more ask for a list of panels: which one it is.
+    pub(crate) fn next_panels_ask(&mut self) -> u64 {
+        self.panels.lists_asked += 1;
+        self.panels.lists_asked
+    }
+
     /// The answer to the `ask`th ask for a list, `channel`'s, came.
-    fn list_answered(
+    pub(crate) fn list_answered(
         &mut self,
         channel: ChannelId,
         ask: u64,

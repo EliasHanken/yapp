@@ -179,6 +179,7 @@ impl Key {
     fn binding(&self, keys: &str, action: Box<dyn Action>, cx: &App) -> Option<KeyBinding> {
         let context = self
             .context
+            .map(|context| table::works_in(context, keys))
             .map(|context| Rc::new(KeyBindingContextPredicate::parse(context).expect("a context")));
         KeyBinding::load(keys, action, context, false, None, cx)
             // The keyboard named it, so it may be one GPUI can't read.

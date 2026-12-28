@@ -1,52 +1,105 @@
 # Self-hosting a YAPP server
 
 One machine runs the server and Postgres. People connect with the desktop app over
-HTTPS. This guide is for Linux with systemd. **Nobody has followed it from start to end on a
-fresh machine yet**; please open an issue about anything that doesn't match. YAPP is pre-alpha:
-don't run it where a security flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
+HTTPS. This guide is for Linux with systemd. YAPP is pre-alpha: don't run it where a security
+flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
+
+**How well tried is this?** Steps 1 to 7 were followed on 2026-12-26 on two empty Ubuntu 24.04
+machines (x86-64, containers with systemd), one with a server built there and one with the
+ready-made 0.0.8: signing in from the app, sending a message, starting YAPP's own bots, a nightly
+backup, and restoring it on the same machine and on the new one. The certificate came through
+certbot from a test authority, not from Let's Encrypt. Not tried: a rented server with a public
+name, ARM, a proxy in front, voice, and moving to a new address. Please open an issue about
+anything that doesn't match.
 
 ## What you need
 
-- A Linux server with a public address, and a domain name pointing at it
-  (`chat.example.org` below).
-- Postgres 16 or newer on the same machine (development and tests use 18).
+- A Linux server with a public IPv4 address, and a domain name pointing at it
+  (`chat.example.org` below). The server below listens on IPv4 only, so give the name an A
+  record and no AAAA record.
+- Ports 443 (the server) and 80 (the certificate) open to the internet, in the machine's firewall
+  and in your provider's.
+- Postgres 16 or newer on the same machine (development and tests use 18). On Ubuntu 24.04,
+  `sudo apt install postgresql` gives you 16.
 - A TLS certificate for the domain. Let's Encrypt works; see below.
-- Rust 1.100 or newer to build the server. The [releases](https://github.com/EliasHanken/yapp/releases)
-  named "Server" hold a ready-made `yapp-server` for Linux (x86-64 and ARM). They're made for
-  our own server's [scripts](../deployment/hetzner/README.md) and haven't been tried with this
-  guide.
 
-## 1. Build
+## 1. Get the server
+
+Clone the repository first, somewhere it can stay: the backup scripts are in it.
 
 ```sh
-git clone <the YAPP repository> && cd yapp
+sudo apt install git
+git clone https://github.com/EliasHanken/yapp.git && cd yapp
+```
+
+**Ready-made.** The [releases](https://github.com/EliasHanken/yapp/releases) named "Server" hold
+`yapp-server` for Linux on x86-64 and ARM (`aarch64` in the names). Take the newest one. Its
+SHA-256 is in the summary of the run that built it, under
+[server-release](https://github.com/EliasHanken/yapp/actions/workflows/server-release.yml): copy it
+from there and not from the release page, so that a file swapped on that page doesn't pass.
+
+```sh
+version=<the newest, such as 0.0.11>
+sha256=<from the run's summary>
+file=yapp-server-$version-x86_64-linux.tar.gz
+curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
+echo "$sha256  $file" | sha256sum -c && tar -xzf "$file" ./yapp-server \
+  && sudo install -m 0755 yapp-server /usr/local/bin/
+```
+
+It prints `OK` after the file's name. If it says `FAILED`, nothing is installed: don't use the file.
+
+**Or build it yourself**, with [rustup](https://rustup.rs) (it fetches the right version of Rust by
+itself) and a C compiler:
+
+```sh
+sudo apt install build-essential
 cargo build --release -p yapp-server
 sudo install -m 0755 target/release/yapp-server /usr/local/bin/
 ```
 
+That took 9 minutes on 4 cores and 2 GB of disk, and the compiler used 2.5 GB of memory, so a
+small rented server may run out.
+
 ## 2. Database
 
 ```sh
-sudo -u postgres createuser --pwprompt yapp      # choose a long password
+openssl rand -hex 24                             # a password: only letters and digits
+sudo -u postgres createuser --pwprompt yapp      # paste it here, twice
 sudo -u postgres createdb --owner yapp yapp
 ```
 
-Keep Postgres listening on localhost only. That is the default.
+The password goes into an address in a settings file that a shell reads too, where signs such as
+`/`, `&` and `$` mean something else. Keep Postgres listening on localhost only. That is the
+default.
 
 ## 3. A user and directories for the server
 
 ```sh
 sudo useradd --system --home /var/lib/yapp --create-home yapp
-sudo install -d -o yapp -m 0700 /var/lib/yapp/data /etc/yapp /etc/yapp/tls
+sudo install -d -o yapp -m 0700 /var/lib/yapp/data
+sudo install -d -o root -m 0755 /etc/yapp
+sudo install -d -o yapp -m 0700 /etc/yapp/tls
 ```
+
+`/etc/yapp` belongs to root, not to `yapp`: root's shell reads the settings there in the commands
+further down, so the server's own user must not be able to replace them.
 
 `/var/lib/yapp/data` holds uploaded files and profile pictures, so back it up with the
 database. At first start the server also makes `two-factor.key` there (32 random bytes,
 mode 0600), which seals two-step sign-in secrets and apps' webhook secrets; it refuses to start if that file is
 readable by anyone else or the wrong size. To keep it elsewhere, set
 `YAPP_TWO_FACTOR_KEY_FILE` (or `--two-factor-key-file`). It's backed up on its own, never
-with the database: see [Backups](#7-backups). Put the settings in `/etc/yapp/yapp.env`
-(mode 0600, owned by root):
+with the database: see [Backups](#7-backups).
+
+Make the settings file, which only root may read, and open it:
+
+```sh
+sudo install -m 0600 /dev/null /etc/yapp/yapp.env
+sudoedit /etc/yapp/yapp.env
+```
+
+Put this in it, with your password and your name:
 
 ```sh
 DATABASE_URL=postgres://yapp:<password>@127.0.0.1/yapp
@@ -59,7 +112,7 @@ YAPP_PUBLIC_ORIGIN=https://chat.example.org
 ## 4. Certificate
 
 The server does TLS itself and reads the certificate chain and key as PEM files. With
-[certbot](https://certbot.eff.org):
+[certbot](https://certbot.eff.org) (`sudo apt install certbot`):
 
 ```sh
 sudo certbot certonly --standalone -d chat.example.org \
@@ -258,8 +311,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
-(`/daily`) in a channel. **Chess** needs a game approved beside it (section
-6). Without this, the server runs as before, and a workspace's Apps page
+(`/daily`) in a channel. **Chess** comes with its game (section 6). Without this, the server runs as before, and a workspace's Apps page
 says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
@@ -318,8 +370,8 @@ journalctl -u yapp -u yapp-bots -n 20
 ```
 
 The bots reach the server on 127.0.0.1 alone, at a port the server picks at each start and
-writes beside the key; your proxy and your firewall need no change. This unit hasn't been
-tried on a real machine yet: report anything that doesn't match.
+writes beside the key; your proxy and your firewall need no change. The bots' log says it's
+waiting for the server for a second or so, then `running the official bots`.
 
 To turn the bots off, set `YAPP_NO_OFFICIAL_BOTS=1` (or `--no-official-bots`) and restart
 the server: nobody can add one, and those already added stop answering until you turn them
@@ -369,7 +421,7 @@ what the workspace looks like then, and names pictures it couldn't delete or did
 `--allow` lets them choose both again. The running server notices within 10 seconds and tells
 everyone's app. What a report kept is deleted 90 days after it closes.
 
-People can play only the games you approve. A web game is a folder with an `index.html`, everything it
+People can play only the games you approve, and chess, which comes with the server (below). A web game is a folder with an `index.html`, everything it
 loads, and a `yapp-game.toml`. It runs in a window of its own without internet, so whatever it would fetch
 from elsewhere is missing. **Look before you add one:** its files, its licence, and who made its pictures, sounds and
 fonts. A folder can say "MIT" and hold a font that isn't free to pass on.
@@ -400,16 +452,30 @@ A game may have **a program of its own**, for what one page can't keep: a world,
 server. It's an app like any bot, runs on a computer of whoever adds that app to a community, and connects here from
 there. `app` in the note says which one, and that app has to be registered here first. `add` prints who registered it. The
 program is told who sits where, by numbers and never by name, and what people do in that game. Without the line, or with
-another app's id, it hears nothing, and an app that no game names can't connect. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
+another app's id, it hears nothing, and an app that no game names can't connect. A change made here from the command line can take 15 seconds until a connected program is held to it, or a second while people play. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
 20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
 game that had none, what people had saved in that game goes:** the program could have known them again by it.
 
-**Chess** is such a game, and its program is one of YAPP's own bots (section 5), so that one runs beside your server. It's
-off until all three are done: the bots' process runs; you approve the page with `admin games add games/chess`, from this
-repository at your server's version (a bot of YAPP's own takes one game, and a second that
-names it is refused); and an admin of a community adds Chess under From YAPP. Each community that has it
-takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
-game outlives a restart of the bots, but not one of the server, nor getting up from the table.
+**Chess** is such a game, and it comes with the server: its program is one of YAPP's own bots (section 5), which runs
+beside your server, and its page is part of the server's program. You approve nothing by hand: as you install or update the
+server you say yes to the page in it. Once the bots' process runs, an admin of a community adds Chess under From YAPP, and
+people there can play. Nobody else is offered it. Each start of the server puts in the page that belongs to that version,
+also after you go back to an older one; what people saved stays. **If you don't want it:**
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove Chess'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games add --shipped chess'
+```
+
+The first takes it away, with what people saved in it, and no update brings it back; `admin games list` says that it's off.
+The second brings it back. While `--no-official-bots` turns off YAPP's bots, or an instance admin or a community's admin
+switches Chess off, nobody can play it there, and what people saved stays.
+If you approved the page by hand before, the server takes that copy over. If you have another game called Chess, or one
+that names our bot, that one stays, and the server's log says why ours isn't there: `remove` yours, and ours is there from
+the next start on. That doesn't switch ours off, but if it was off before, it stays off. `remove` prints which it is. A bot of YAPP's own takes one game,
+and a second that names it is refused. Each community that has chess
+takes one of the connections for bots of YAPP's own. A game outlives a restart of the bots. Someone who said that Chess may know
+them, which app 0.0.10 asks, finds it again after a restart of the server too; a guest doesn't.
 
 From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
 that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and
@@ -490,23 +556,25 @@ longer finds. Make a fresh backup when it's done.
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with
 checksums, into a new directory. It's safe to run while the server runs. It needs
-`pg_dump` of your Postgres version. Nightly, from root's crontab:
+`pg_dump` of your Postgres version. Nightly, from root's crontab (`sudo crontab -e`):
 
 ```sh
 0 3 * * * set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/backup.sh /var/backups/yapp/$(date +\%F)
 ```
 
-Copy the backups off the machine, and delete old ones.
+Copy the backups off the machine, and delete old ones. Two things aren't in them, so keep them
+somewhere safe yourself: your settings (`/etc/yapp/yapp.env`, which holds passwords), and which
+version of the server you ran, since an older one refuses a newer one's database.
 
 **The two-step sign-in key isn't in these backups, on purpose.** `two-factor.key` opens
 the two-step secrets in the database, so a stolen backup with both would hand them over.
 Copy it once to somewhere else, such as your password manager (`base64
 /var/lib/yapp/data/two-factor.key`); it never changes. When you restore, put it back
-at the same path, owned by the server's user with mode 0600, **before** starting the
-server; otherwise the server makes a new one, and nobody with two-step sign-in on can
-finish signing in. They can still get in with a recovery code, which turns two-step
-sign-in off, or you can turn it off for someone with `yapp-server admin two-factor-off
-<username>` once you're sure it's really them: it's a way into their account.
+**after** `restore.sh` and **before** starting the server, as [below](#restoring); otherwise the
+server makes a new one, and nobody with two-step sign-in on can finish signing in. They can
+still get in with a recovery code, which turns two-step sign-in off, or you can turn it off for
+someone with `yapp-server admin two-factor-off <username>` once you're sure it's really them:
+it's a way into their account.
 
 The same key seals apps' webhook secrets. **Restore the key file too, or rotate every
 app's secret.** Without the key, no app's webhook events are sent: each one fails as
@@ -514,9 +582,47 @@ app's secret.** Without the key, no app's webhook events are sent: each one fail
 server warns at start with how many apps are affected. Each app's developer fixes theirs
 on its Developer page (a new webhook secret) and puts the new secret in their bot.
 
-To restore, stop the server, then restore into an empty database and an empty data
-directory with `scripts/restore.sh BACKUP_DIR` (same environment variables), and start
-the server again.
+### Restoring
+
+`scripts/restore.sh` wants an empty database and an empty data directory, and refuses otherwise.
+
+**On a new machine,** follow steps 1 to 4 with your old `yapp.env` (and that password for the
+database), and the same version of the server or a newer one. Make the unit file in step 5, but
+don't start it: it would fill the database.
+
+**On the same machine,** stop the server and move what's there out of the way, then make an empty
+database:
+
+```sh
+sudo systemctl stop yapp
+sudo -u postgres psql -c 'ALTER DATABASE yapp RENAME TO yapp_old'
+sudo mv /var/lib/yapp/data /var/lib/yapp/data.old
+sudo -u postgres createdb --owner yapp yapp
+```
+
+**Then, on either,** restore:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/restore.sh /var/backups/yapp/<date>'
+```
+
+Put the key back. This asks for it, so it doesn't end up in your shell's history. Paste it as
+`base64` printed it, and press Enter; nothing shows as you paste:
+
+```sh
+read -rsp 'Key: ' key; echo "$key" | base64 -d | sudo install -o yapp -m 0600 /dev/stdin /var/lib/yapp/data/two-factor.key; unset key
+```
+
+And start the server:
+
+```sh
+sudo systemctl daemon-reload && sudo systemctl enable --now yapp
+```
+
+Sign in and look around before you delete `yapp_old` (`sudo -u postgres dropdb yapp_old`) and
+`data.old`. If `restore.sh` stops half-way, drop the database and the data directory it began on
+and make the database again before the next try. On a new machine, set up the nightly backup
+again: the crontab wasn't in the backup.
 
 `scripts/restore-test.sh` proves the whole round trip on a scratch Postgres: it seeds a
 server, backs it up, restores it, checks every table and file, and signs in on the copy.
@@ -568,6 +674,10 @@ Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate`
 unit applies database changes on start. Desktop apps reconnect by themselves. Your unit
 file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
 and without it the server runs without them.
+
+From server 0.0.11, chess comes with the server. If YAPP's own bots already run, there's nothing more to set up: an admin of a
+community adds Chess under From YAPP. If they don't, set them up first. If you don't want chess,
+[section 6](#6-the-first-account) says how to remove it.
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:

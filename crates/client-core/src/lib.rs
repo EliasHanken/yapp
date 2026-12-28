@@ -75,6 +75,7 @@ mod profiles;
 mod reads;
 mod recent_picks;
 mod recovery_codes;
+mod remembered;
 pub mod reminders;
 mod renewal;
 mod reports;
@@ -121,9 +122,10 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
+pub use games::known::ProgramThere;
 pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{
-    GameList, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS, held as games_held,
+    GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,
 };
 pub use hidden_notes::{StuckFile, name_of, names_of};
