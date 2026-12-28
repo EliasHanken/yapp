@@ -2,6 +2,7 @@
 //! name of its own here, for whoever shows it; the others are only listed.
 
 use super::{Key, Place, Sheet};
+use crate::docs::text_editor as page_text;
 use crate::panels::lines;
 use crate::running::look;
 use crate::running::roles::keys as roles;
@@ -49,6 +50,15 @@ const GOES_BACK: &[&str] = if cfg!(target_os = "macos") {
     &["mod-["]
 } else {
     &["alt-left", "mod-["]
+};
+
+/// Redo, as each system has it: ⇧⌘Z on macOS, Ctrl+Y on Windows. Linux has both.
+const REDOES: &[&str] = if cfg!(target_os = "macos") {
+    &["mod-shift-z"]
+} else if cfg!(target_os = "windows") {
+    &["mod-y", "mod-shift-z"]
+} else {
+    &["mod-shift-z", "mod-y"]
 };
 
 /// Quick capture's until you pick others, from any app: on macOS beside the system's own
@@ -723,6 +733,42 @@ const fn in_lines(keys: &'static [&'static str], does: &'static str, action: sup
     Key::new(keys, does, MULTILINE, action)
 }
 
+/// In the text of a page.
+const fn in_page(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, "TextInput && PageText", action)
+}
+
+/// By word, and to the ends of a page: with ⌥ and ⌘ on a Mac, with Ctrl elsewhere.
+const MAC: bool = cfg!(target_os = "macos");
+const WORD_LEFT: &[&str] = if MAC { &["alt-left"] } else { &["ctrl-left"] };
+const WORD_RIGHT: &[&str] = if MAC { &["alt-right"] } else { &["ctrl-right"] };
+const SELECT_WORD_LEFT: &[&str] = match MAC {
+    true => &["alt-shift-left"],
+    false => &["ctrl-shift-left"],
+};
+const SELECT_WORD_RIGHT: &[&str] = match MAC {
+    true => &["alt-shift-right"],
+    false => &["ctrl-shift-right"],
+};
+const DELETE_WORD_BACK: &[&str] = match MAC {
+    true => &["alt-backspace"],
+    false => &["ctrl-backspace"],
+};
+const DELETE_WORD_AHEAD: &[&str] = match MAC {
+    true => &["alt-delete"],
+    false => &["ctrl-delete"],
+};
+const TO_START: &[&str] = if MAC { &["cmd-up"] } else { &["ctrl-home"] };
+const TO_END: &[&str] = if MAC { &["cmd-down"] } else { &["ctrl-end"] };
+const SELECT_TO_START: &[&str] = match MAC {
+    true => &["cmd-shift-up"],
+    false => &["ctrl-shift-home"],
+};
+const SELECT_TO_END: &[&str] = match MAC {
+    true => &["cmd-shift-down"],
+    false => &["ctrl-shift-end"],
+};
+
 /// Fills in what's suggested, and goes on through a command's parts.
 pub const FILL_IN: Key = Key::new(
     &["tab"],
@@ -752,6 +798,14 @@ const USUAL_IN_TEXT: &[Key] = &[
     .goes_on(),
     in_text(&["home"], "The start", || Box::new(text_input::Home)).goes_on(),
     in_text(&["end"], "The end", || Box::new(text_input::End)).goes_on(),
+    Key::new(&["mod-z"], "Undo", "TextInput && can_undo", || {
+        Box::new(text_input::Undo)
+    })
+    .goes_on(),
+    Key::new(REDOES, "Redo", "TextInput && can_redo", || {
+        Box::new(text_input::Redo)
+    })
+    .goes_on(),
     in_text(&["mod-a"], "Select all", || Box::new(text_input::SelectAll)),
     COPY,
     in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut)),
@@ -770,6 +824,56 @@ const USUAL_IN_TEXT: &[Key] = &[
     .goes_on(),
     in_lines(&["shift-down"], "Select down", || {
         Box::new(text_input::SelectDown)
+    })
+    .goes_on(),
+    in_page(WORD_LEFT, "A word left", || Box::new(page_text::WordLeft)).goes_on(),
+    in_page(WORD_RIGHT, "A word right", || {
+        Box::new(page_text::WordRight)
+    })
+    .goes_on(),
+    in_page(SELECT_WORD_LEFT, "Select a word to the left", || {
+        Box::new(page_text::SelectWordLeft)
+    })
+    .goes_on(),
+    in_page(SELECT_WORD_RIGHT, "Select a word to the right", || {
+        Box::new(page_text::SelectWordRight)
+    })
+    .goes_on(),
+    in_page(DELETE_WORD_BACK, "Delete a word back", || {
+        Box::new(page_text::DeleteWordBack)
+    })
+    .goes_on(),
+    in_page(DELETE_WORD_AHEAD, "Delete a word ahead", || {
+        Box::new(page_text::DeleteWordAhead)
+    })
+    .goes_on(),
+    in_page(&["shift-home"], "Select to the start of the row", || {
+        Box::new(page_text::SelectToRowStart)
+    }),
+    in_page(&["shift-end"], "Select to the end of the row", || {
+        Box::new(page_text::SelectToRowEnd)
+    }),
+    in_page(TO_START, "The start of the page", || {
+        Box::new(page_text::ToStart)
+    }),
+    in_page(TO_END, "The end of the page", || Box::new(page_text::ToEnd)),
+    in_page(SELECT_TO_START, "Select to the start of the page", || {
+        Box::new(page_text::SelectToStart)
+    }),
+    in_page(SELECT_TO_END, "Select to the end of the page", || {
+        Box::new(page_text::SelectToEnd)
+    }),
+    in_page(&["pageup"], "A screen up", || Box::new(page_text::ScreenUp)).goes_on(),
+    in_page(&["pagedown"], "A screen down", || {
+        Box::new(page_text::ScreenDown)
+    })
+    .goes_on(),
+    in_page(&["shift-pageup"], "Select a screen up", || {
+        Box::new(page_text::SelectScreenUp)
+    })
+    .goes_on(),
+    in_page(&["shift-pagedown"], "Select a screen down", || {
+        Box::new(page_text::SelectScreenDown)
     })
     .goes_on(),
     FILL_IN,

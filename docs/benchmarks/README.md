@@ -190,4 +190,23 @@ scrolling by a line a frame, 1,200 frames each. On 2026-12-25, a release build o
 The last is made up: a font is looked for once for each character, and 60 new ones come in
 with a line. Page Down onto a whole box of them wasn't measured.
 
+`drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
+place, each through the window as a key comes and until the frame with it is painted. The
+goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing
+--features drawing-bench`) on a Windows PC that was building something else, the processor's
+work alone:
+
+| Page | A letter in the middle: middle | 95th percentile | Slowest | Opened: middle | Another width: middle |
+|---|---|---|---|---|---|
+| 2,000 lines | 0.717 ms | 1.113 ms | 2.054 ms | 27.0 ms | 11.7 ms |
+| 60 long paragraphs | 1.420 ms | 2.202 ms | 3.958 ms | 20.1 ms | 15.2 ms |
+| 2,000 lines of Markdown | 1.159 ms | 1.944 ms | 4.649 ms | 35.0 ms | 19.2 ms |
+| One paragraph | 29.131 ms | 36.074 ms | 40.861 ms | 46.7 ms | 41.1 ms |
+
+With a screen reader the first three take 2 to 5 ms a letter, 10.5 at most. The last misses
+the goal in a debug build, as all of a paragraph is shaped when a letter in it changes: a
+release build hasn't been measured. It also prints what the rule for writing together costs
+for one letter (`yapp_domain::DocEdit`): 0.17 ms to put it into the text, and 0.001 ms to move
+it past another.
+
 The CPU unit was checked by hand: a busy loop reads about 100% of one core.

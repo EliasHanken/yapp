@@ -18,6 +18,7 @@ mod page;
 mod reader;
 #[cfg(test)]
 mod tests;
+pub(crate) mod text_editor;
 mod tree;
 
 use gpui::{
@@ -31,6 +32,8 @@ use yapp_protocol::docs::DocSummaryDto;
 
 #[cfg(test)]
 pub(crate) use self::access::pretend_access;
+#[cfg(feature = "drawing-bench")]
+pub(crate) use self::editor::{DocEditor, Subject};
 pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
 pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
 #[cfg(test)]

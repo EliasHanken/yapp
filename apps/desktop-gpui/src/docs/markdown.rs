@@ -139,21 +139,21 @@ fn takes(kind: Kind, indent: usize) -> bool {
 }
 
 /// `---`, `***` or `___`, also with spaces between or more of them.
-fn is_line_across(words: &str) -> bool {
+pub(super) fn is_line_across(words: &str) -> bool {
     ['-', '*', '_'].iter().any(|mark| {
         words.chars().all(|c| c == *mark || c == ' ') && words.matches(*mark).count() >= 3
     })
 }
 
 /// A heading's level and words. `#general` is a channel, not one.
-fn heading(words: &str) -> Option<(u8, &str)> {
+pub(super) fn heading(words: &str) -> Option<(u8, &str)> {
     let text = words.trim_start_matches('#');
     let level = u8::try_from(words.len() - text.len()).ok()?;
     let text = text.strip_prefix(' ')?.trim();
     (1..=6).contains(&level).then_some((level, text))
 }
 
-fn item(words: &str) -> Option<(Mark, &str)> {
+pub(super) fn item(words: &str) -> Option<(Mark, &str)> {
     let point = ["- ", "* ", "+ "]
         .iter()
         .find_map(|m| words.strip_prefix(m));

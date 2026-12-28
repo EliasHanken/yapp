@@ -1,0 +1,530 @@
+//! The page editor: a text of up to 50,000 characters, written in Markdown and drawn close
+//! to how it reads (docs/plans/2026-12-27-docs.md, "What the editor lacks").
+//!
+//! - The text is a list of paragraphs ([`text`]). Each is measured once, and only those in
+//!   view are shaped and drawn ([`shape`], [`element`]).
+//! - It's as high as its text, in a page that scrolls. So it has the page's [`ScrollHandle`]:
+//!   what's read stays where it is when the text over it changes.
+//! - What's written comes out as [`Edited`], and [`TextEditor::apply_theirs`] puts in what
+//!   someone else wrote: the selection stays on its words, and undo takes back only what was
+//!   written here.
+//! - [`TextEditor::set_others`] has the cursors and selections of others. They move with
+//!   every edit until they're told anew.
+//!
+//! The keys and the events are those of [`crate::text_input`], with moves by word and page
+//! on top.
+
+mod element;
+mod input;
+mod moves;
+mod shape;
+#[cfg(test)]
+mod tests;
+mod text;
+
+use std::ops::Range;
+
+use gpui::{
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, Styled as _, Task, Window, div, px,
+};
+use yapp_client_core::format::{self, Format};
+use yapp_domain::{DocEdit, Stays};
+
+pub(crate) use self::moves::*;
+use self::shape::{Look, Seen};
+use self::text::{Count, PageText, Place};
+use crate::rich_text::RichColors;
+use crate::shell::input_colors;
+use crate::text_input::history::{Change, History, How, Selected, Through};
+use crate::text_input::{
+    Cancel, Changed, Copy, Cut, Enter, Escape, FormatBold, FormatCode, FormatItalic, FormatLink,
+    InputColors, Newline, Paste, PastedFiles, Redo, SelectAll, SendNow, Submit, Undo, a11y,
+    pasted_files,
+};
+use crate::text_model::{difference, normalize_pasted};
+use crate::theme::Theme;
+
+/// The word its key context has beside a text field's, for the keys only a page has.
+pub(crate) const PAGE_TEXT: &str = "PageText";
+
+/// Something was written here (typed, pasted, undone, …), as others need it to follow. It
+/// was made on the text before it, and comes once for each change, in order.
+pub(crate) struct Edited(
+    #[allow(dead_code)] // Slice 13 sends it.
+    pub  DocEdit,
+);
+
+/// Someone else's cursor, or what they have selected, in characters from the start.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Other {
+    pub color: Hsla,
+    /// Where they started, and where their cursor is: the same with nothing selected.
+    pub anchor: usize,
+    pub cursor: usize,
+}
+
+/// What's selected: from where it was started to where the caret is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Selection {
+    anchor: Place,
+    caret: Place,
+}
+
+impl Selection {
+    fn range(&self) -> Range<Place> {
+        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.anchor == self.caret
+    }
+}
+
+/// A paragraph that stays where it is on screen while the text over it changes.
+struct Held {
+    /// Its start, in characters from the start of the page.
+    at: usize,
+    /// How far from the start of the text it was drawn.
+    top: Pixels,
+    /// Where the page was scrolled to then.
+    offset: Pixels,
+}
+
+pub(crate) struct TextEditor {
+    theme: Theme,
+    focus_handle: FocusHandle,
+    label: SharedString,
+    placeholder: SharedString,
+    text: PageText,
+    selection: Selection,
+    /// At the place where a row wraps, the caret is at the end of the row and not at the
+    /// start of the next.
+    ends_row: bool,
+    /// Where ↑ and ↓ go along, until the caret moves otherwise.
+    along: Option<Pixels>,
+    /// What an input method is composing.
+    marked: Option<Range<Place>>,
+    history: History,
+    others: Vec<Other>,
+    /// The page it's in.
+    scroll: ScrollHandle,
+    /// The caret is to be brought into view.
+    reveal: bool,
+    held: Option<Held>,
+    look: Option<Look>,
+    width: Pixels,
+    seen: Option<Seen>,
+    /// The words the mouse went down on, while it's held: a drag goes on from all of them.
+    pressed: Option<Range<Place>>,
+    drags_on: Option<Task<()>>,
+    a11y_runs: a11y::RunIds,
+}
+
+impl EventEmitter<Edited> for TextEditor {}
+impl EventEmitter<Changed> for TextEditor {}
+impl EventEmitter<Submit> for TextEditor {}
+impl EventEmitter<Cancel> for TextEditor {}
+impl EventEmitter<PastedFiles> for TextEditor {}
+
+impl Focusable for TextEditor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl TextEditor {
+    /// An editor for `text`, in a page that scrolls with `scroll`. `label` is what a screen
+    /// reader calls it.
+    pub(crate) fn new(
+        text: &str,
+        label: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        scroll: ScrollHandle,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let text = PageText::new(text);
+        // As in every field, the caret is at the end. The page still opens at its start.
+        let end = text.end();
+        TextEditor {
+            theme,
+            focus_handle: cx.focus_handle().tab_stop(true),
+            label: label.into(),
+            placeholder: placeholder.into(),
+            text,
+            selection: Selection {
+                anchor: end,
+                caret: end,
+            },
+            ends_row: false,
+            along: None,
+            marked: None,
+            history: History::default(),
+            others: Vec::new(),
+            scroll,
+            reveal: false,
+            held: None,
+            look: None,
+            width: px(0.),
+            seen: None,
+            pressed: None,
+            drags_on: None,
+            a11y_runs: Default::default(),
+        }
+    }
+
+    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// The whole text. It's put together each time: not for every frame.
+    pub(crate) fn text(&self) -> String {
+        self.text.whole()
+    }
+
+    pub(crate) fn chars(&self) -> usize {
+        self.text.length(Count::Chars)
+    }
+
+    /// What's selected here, as others see it: where it was started and where the caret is,
+    /// in characters from the start.
+    pub(crate) fn selected_chars(&self) -> (usize, usize) {
+        let count = |place| self.text.count(Count::Chars, place);
+        (count(self.selection.anchor), count(self.selection.caret))
+    }
+
+    /// Others' cursors, to draw. They move with each edit by themselves.
+    #[allow(dead_code)] // Slice 14 has them.
+    pub(crate) fn set_others(&mut self, others: Vec<Other>, cx: &mut Context<Self>) {
+        if self.others != others {
+            self.others = others;
+            cx.notify();
+        }
+    }
+
+    /// Put in what someone else wrote, made on the text that's here now
+    /// ([`DocEdit::past_each_other`] gets it there). What's read stays where it is, the
+    /// selection stays on its words, and it's not among what undo takes back. Whether it went
+    /// in: one for a longer text doesn't.
+    #[allow(dead_code)] // Slice 13 has theirs.
+    pub(crate) fn apply_theirs(&mut self, edit: &DocEdit, cx: &mut Context<Self>) -> bool {
+        if edit.parts().last().is_some_and(|p| p.end() > self.chars()) {
+            return false;
+        }
+        if edit.is_empty() {
+            return true;
+        }
+        self.hold();
+        let selected = self.selected();
+        let marked = (self.marked.clone())
+            .map(|m| self.text.count(Count::Chars, m.start)..self.text.count(Count::Chars, m.end));
+        self.make(edit);
+        let to = |at| self.text.place(Count::Chars, at);
+        self.marked = marked
+            .map(|m| edit.stretch(m))
+            .map(|m| to(m.start)..to(m.end));
+        self.pressed = None;
+        self.put_selection(&selected.moved(edit));
+        self.history.others_wrote(edit);
+        cx.emit(Changed);
+        cx.notify();
+        true
+    }
+
+    /// What's selected, as byte offsets into [`Self::text`]; empty at the caret.
+    #[allow(dead_code)] // For a picture that's added (slice 9), as the three after it.
+    pub(crate) fn selection(&self) -> Range<usize> {
+        let count = |place| self.text.count(Count::Bytes, place);
+        let range = self.selection.range();
+        count(range.start)..count(range.end)
+    }
+
+    /// Put `text` in place of what's selected, as [`Self::replace`] does.
+    #[allow(dead_code)]
+    pub(crate) fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selection(), text, cx);
+    }
+
+    /// Put `text` in place of `range` (byte offsets), the caret after it, as one step to
+    /// undo. Not while an input method composes, as in every field.
+    #[allow(dead_code)]
+    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if self.marked.is_none() {
+            let place = |at| self.text.place(Count::Bytes, at);
+            let range = place(range.start)..place(range.end.max(range.start));
+            self.write(range, text, None, How::AtOnce, cx);
+        }
+    }
+
+    /// Put `open` before and `close` after what's selected, the caret then between them,
+    /// after what was selected. Not while an input method composes.
+    #[allow(dead_code)]
+    pub(crate) fn insert_pair(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        if self.marked.is_none() {
+            let range = self.selection.range();
+            let inner = self.text.slice(range.clone());
+            let caret = self.selection().start + open.len() + inner.len();
+            let text = format!("{open}{inner}{close}");
+            self.write(range, &text, Some(caret..caret), How::AtOnce, cx);
+        }
+    }
+
+    fn selected(&self) -> Selected {
+        let (anchor, caret) = self.selected_chars();
+        Selected {
+            range: anchor.min(caret)..anchor.max(caret),
+            reversed: caret < anchor,
+        }
+    }
+
+    fn put_selection(&mut self, selected: &Selected) {
+        let place = |at| self.text.place(Count::Chars, at);
+        let (start, end) = (place(selected.range.start), place(selected.range.end));
+        self.selection = match selected.reversed {
+            true => Selection {
+                anchor: end,
+                caret: start,
+            },
+            false => Selection {
+                anchor: start,
+                caret: end,
+            },
+        };
+        (self.ends_row, self.along) = (false, None);
+    }
+
+    /// Make `edit`, which is within the text, and give the one that takes it back. What's
+    /// kept beside the text by its characters moves along.
+    fn make(&mut self, edit: &DocEdit) -> DocEdit {
+        let mut back = DocEdit::default();
+        // From the last on, so that none moves those before it.
+        for part in edit.parts().iter().rev() {
+            let place = |at| self.text.place(Count::Chars, at);
+            let range = place(part.at)..place(part.end());
+            let gone = self.text.slice(range.clone());
+            self.text.replace(range, &part.text);
+            back = DocEdit::replacing(part.at, part.added(), gone).then(&back);
+        }
+        for other in &mut self.others {
+            other.anchor = edit.place(other.anchor, Stays::Before);
+            other.cursor = edit.place(other.cursor, Stays::Before);
+        }
+        if let Some(held) = &mut self.held {
+            held.at = edit.place(held.at, Stays::After);
+        }
+        back
+    }
+
+    /// Everything that's written here goes through this: `added` in place of `range`, with
+    /// `selected` after it (in bytes from the start), or else the caret behind it.
+    fn write(
+        &mut self,
+        range: Range<Place>,
+        added: &str,
+        selected: Option<Range<usize>>,
+        how: How,
+        cx: &mut Context<Self>,
+    ) {
+        let removed = self.text.slice(range.clone());
+        let at = self.text.count(Count::Chars, range.start);
+        let edit = DocEdit::replacing(at, removed.chars().count(), added);
+        let before = self.selected();
+        self.make(&edit);
+        let place = |at| self.text.place(Count::Bytes, at);
+        let (anchor, caret) = match selected {
+            Some(selected) => (place(selected.start), place(selected.end)),
+            None => {
+                let end = (self.text).place(Count::Chars, at + added.chars().count());
+                (end, end)
+            }
+        };
+        self.selection = Selection { anchor, caret };
+        let change = Change {
+            at,
+            removed,
+            added: added.to_owned(),
+        };
+        self.history.record(&change, before, self.selected(), how);
+        self.wrote(edit, cx);
+    }
+
+    /// `edit` was made here: tell it, and show where.
+    fn wrote(&mut self, edit: DocEdit, cx: &mut Context<Self>) {
+        (self.ends_row, self.along, self.reveal) = (false, None, true);
+        self.stop_dragging();
+        if !edit.is_empty() {
+            cx.emit(Edited(edit));
+            cx.emit(Changed);
+        }
+        cx.notify();
+    }
+
+    /// What a key or an input method replaces, if it doesn't say: what's being composed, or
+    /// else the selection.
+    fn replaced(&self) -> Range<Place> {
+        (self.marked.clone()).unwrap_or_else(|| self.selection.range())
+    }
+
+    /// Put `text` in place of `range` by a key: what was being composed is done.
+    fn type_over(
+        &mut self,
+        range: Range<Place>,
+        text: &str,
+        how: How,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.write(range, text, None, how, cx);
+        self.marked = None;
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_through(History::undo, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_through(History::redo, window, cx);
+    }
+
+    fn go_through(&mut self, step: Through, window: &mut Window, cx: &mut Context<Self>) {
+        let mut history = std::mem::take(&mut self.history);
+        let mut made = None;
+        let selected = step(&mut history, &mut |edit| {
+            made = Some(edit.clone());
+            let fits = edit.parts().last().is_none_or(|p| p.end() <= self.chars());
+            fits.then(|| self.make(edit))
+        });
+        self.history = history;
+        if let (Some(selected), Some(edit)) = (selected, made) {
+            self.put_selection(&selected);
+            self.wrote(edit, cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+    }
+
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        self.newline(&Newline, window, cx);
+    }
+
+    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_none() {
+            self.type_over(self.selection.range(), "\n", How::Keys, window, cx);
+        }
+    }
+
+    fn send_now(&mut self, _: &SendNow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_none() {
+            cx.emit(Submit);
+        }
+    }
+
+    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Cancel);
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            let text = self.text.slice(self.selection.range());
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            self.copy(&Copy, window, cx);
+            self.type_over(self.replaced(), "", How::AtOnce, window, cx);
+        }
+    }
+
+    /// Text goes in; a picture or files go to the owner, as [`PastedFiles`].
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let files = pasted_files(&item);
+        if let Some(text) = item.text() {
+            let text = normalize_pasted(&text, true);
+            self.type_over(self.replaced(), &text, How::AtOnce, window, cx);
+        } else if !files.is_empty() {
+            cx.emit(PastedFiles(files));
+        }
+    }
+
+    /// Toggle `format` on what's selected, as in a message.
+    pub(crate) fn format(&mut self, format: Format, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
+        let range = self.selection.range();
+        let count = |place| self.text.count(Count::Bytes, place);
+        let (text, selected) = (self.text(), count(range.start)..count(range.end));
+        let done = match format {
+            Format::Code => format::code(&text, selected),
+            other => format::toggle(&text, selected, other),
+        };
+        if let Some(done) = done {
+            let (range, added) = difference(&text, &done.text);
+            let place = |at| self.text.place(Count::Bytes, at);
+            let range = place(range.start)..place(range.end);
+            self.write(range, added, Some(done.selection), How::AtOnce, cx);
+        }
+    }
+
+    fn key_context(&self) -> gpui::KeyContext {
+        let mut context = gpui::KeyContext::default();
+        for name in ["TextInput", "multiline", "formatting", PAGE_TEXT] {
+            context.add(name);
+        }
+        let range = self.selection.range();
+        let blank = |text: &str| text.trim().is_empty();
+        // As in a message: with only spaces selected, there's nothing to format.
+        if !range.is_empty() && !blank(&self.text.slice(range)) {
+            context.add("selected");
+        }
+        if self.history.can_undo() {
+            context.add("can_undo");
+        }
+        if self.history.can_redo() {
+            context.add("can_redo");
+        }
+        context
+    }
+
+    fn colors(&self) -> (InputColors, RichColors) {
+        let t = &self.theme;
+        (input_colors(t), RichColors::of(t, t.colors.text))
+    }
+}
+
+impl Render for TextEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let element = div()
+            .id("page-text")
+            .flex()
+            .w_full()
+            .key_context(self.key_context())
+            .track_focus(&self.focus_handle)
+            .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::send_now))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &FormatBold, _, cx| this.format(Format::Bold, cx)))
+            .on_action(cx.listener(|this, _: &FormatItalic, _, cx| this.format(Format::Italic, cx)))
+            .on_action(cx.listener(|this, _: &FormatCode, _, cx| this.format(Format::Code, cx)))
+            .on_action(cx.listener(|this, _: &FormatLink, _, cx| this.format(Format::Link, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .child(element::Text(cx.entity()));
+        self.accessible(moves::listen(element, cx), window, cx)
+    }
+}
