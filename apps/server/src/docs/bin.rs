@@ -10,7 +10,8 @@
 //!   kept others from it may have been its place.
 //! - After that [`sweep`] deletes it for good, and nothing goes before: whoever wants to do harm
 //!   can't push out what they deleted. So there's a limit to what's in it, and each person has a
-//!   share of that ([`MAX_DOCS_IN_BIN_EACH`]), but for those who manage the workspace.
+//!   share of that ([`MAX_DOCS_IN_BIN_EACH`]). Those who manage the workspace have no share, and
+//!   go on to twice the limit, so that others can't keep them from tidying up.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -43,13 +44,19 @@ pub(super) async fn put_in(
     (view, with): (&View, DocId),
     docs: &[Uuid],
 ) -> Result<(), AppError> {
-    if !view.manages() {
-        let full = "you've deleted a lot here";
-        let whose = Some(actor);
-        ensure_room(&mut *tx, view.workspace, whose, docs.len(), full).await?;
-    }
+    let all = match view.manages() {
+        // So that they can still tidy up when others filled it. Not without end: what's in the bin
+        // doesn't count where docs are made.
+        true => 2 * MAX_DOCS_IN_BIN,
+        false => {
+            let (whose, full) = (Some(actor), "you've deleted a lot here");
+            let share = MAX_DOCS_IN_BIN_EACH;
+            ensure_room(&mut *tx, view.workspace, whose, share, docs.len(), full).await?;
+            MAX_DOCS_IN_BIN
+        }
+    };
     let full = "a lot was deleted here";
-    ensure_room(&mut *tx, view.workspace, None, docs.len(), full).await?;
+    ensure_room(&mut *tx, view.workspace, None, all, docs.len(), full).await?;
     // By the clock, not when this began: what's inside something was never deleted after it.
     sqlx::query(
         "UPDATE workspace_docs SET deleted_at = clock_timestamp(), deleted_by = $2, \
@@ -63,19 +70,16 @@ pub(super) async fn put_in(
     Ok(())
 }
 
-/// There's room for `more` in the bin of `workspace`: in the share of `whose`, or in all of it.
+/// There's room for `more` in the bin of `workspace`, which holds `most`: of `whose`, or in all.
 /// If not, it's refused because it's `full`, with the day there will be.
 async fn ensure_room(
     db: &mut PgConnection,
     workspace: WorkspaceId,
     whose: Option<UserId>,
+    most: usize,
     more: usize,
     full: &str,
 ) -> Result<(), AppError> {
-    let most = match whose {
-        Some(_) => MAX_DOCS_IN_BIN_EACH,
-        None => MAX_DOCS_IN_BIN,
-    };
     let Some(room) = most.checked_sub(more) else {
         return Err(AppError::InvalidRequest(
             "that's too many docs to delete at once: delete some of what's in it first".into(),
