@@ -1,0 +1,170 @@
+//! Pictures in a doc (`docs.pictures.v1`, docs/plans/2026-12-27-docs.md): added by those who
+//! may change it, seen by whoever sees it, by their own address too, whatever a text elsewhere
+//! names. Checked and cleaned of hidden notes as every picture is ([`crate::pictures`]).
+//!
+//! One stays while any kept version of its doc names it, so an old one still shows what it did.
+//! One that none names, taken out long ago or never saved, goes when it's a day old
+//! ([`sweep`]).
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use sqlx::PgConnection;
+use uuid::Uuid;
+use yapp_domain::{DocId, DocPictureId, UserId};
+use yapp_protocol::docs::DocPictureDto;
+use yapp_protocol::http::{ImageInfo, RateLimitKind};
+
+use super::tree::View;
+use crate::app::AppState;
+use crate::attachments::{self, Screened, UNSENT_TTL_HOURS};
+use crate::auth::AuthedSession;
+use crate::db;
+use crate::error::AppError;
+use crate::http::parse_id;
+use crate::pictures;
+
+/// What it has to be, for someone who sent something else.
+const NEEDED: &str = "a picture in a doc";
+
+/// Keep `body` as a picture for `doc`, as `actor`.
+pub async fn add(
+    state: &AppState,
+    actor: UserId,
+    doc: DocId,
+    body: Body,
+) -> Result<DocPictureDto, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    may_add(&mut conn, actor, doc).await?;
+    drop(conn);
+    let id = DocPictureId::new();
+    let max_bytes = state.config.max_attachment_bytes;
+    let key = id.to_string();
+    let received = pictures::take_in(state, actor, &key, body, max_bytes, NEEDED).await?;
+    let state = state.clone();
+    received
+        .keep(move |(file, image)| async move {
+            record(&state, actor, doc, id, file, image).await?;
+            Ok(DocPictureDto {
+                id,
+                width: image.width,
+                height: image.height,
+            })
+        })
+        .await
+}
+
+async fn may_add(db: &mut PgConnection, actor: UserId, doc: DocId) -> Result<(), AppError> {
+    let view = View::at(db, actor, doc).await?;
+    view.may_change(Some(doc))?;
+    match view.item(doc)?.kind.is_page() {
+        true => Ok(()),
+        false => Err(AppError::InvalidRequest(
+            "a folder has no pictures of its own".into(),
+        )),
+    }
+}
+
+async fn record(
+    state: &AppState,
+    actor: UserId,
+    doc: DocId,
+    id: DocPictureId,
+    file: Screened,
+    image: ImageInfo,
+) -> Result<(), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    // Sending it took a while: they may have lost the doc since.
+    may_add(&mut conn, actor, doc).await?;
+    let number = |n: u32| i32::try_from(n).map_err(|e| AppError::Internal(e.into()));
+    sqlx::query(
+        "INSERT INTO workspace_doc_pictures (id, doc_id, size, content_type, width, height) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id.as_uuid())
+    .bind(doc.as_uuid())
+    .bind(i64::try_from(file.size).map_err(|e| AppError::Internal(e.into()))?)
+    .bind(file.content_type)
+    .bind(number(image.width)?)
+    .bind(number(image.height)?)
+    .execute(&mut *conn)
+    .await
+    .map_err(db::not_found_if_gone)?;
+    Ok(())
+}
+
+/// `picture` of `doc`, for `viewer`: `NotFound` unless they see that doc and it's one of its own.
+pub async fn picture(
+    state: &AppState,
+    viewer: UserId,
+    doc: DocId,
+    picture: DocPictureId,
+) -> Result<(HeaderMap, Body), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    View::at(&mut conn, viewer, doc).await?;
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT content_type, size FROM workspace_doc_pictures WHERE id = $1 AND doc_id = $2",
+    )
+    .bind(picture.as_uuid())
+    .bind(doc.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    drop(conn);
+    let (content_type, size) = row.ok_or(AppError::NotFound)?;
+    pictures::send(state, &picture.to_string(), &content_type, size).await
+}
+
+/// Say that the files of the pictures in `docs`, which are being deleted, are to go too.
+pub(super) async fn unlist_of(tx: &mut PgConnection, docs: &[Uuid]) -> Result<(), AppError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM workspace_doc_pictures WHERE doc_id = ANY($1) RETURNING id",
+    )
+    .bind(docs)
+    .fetch_all(&mut *tx)
+    .await?;
+    attachments::unlist(tx, &ids).await
+}
+
+/// Delete the pictures that no kept version of their doc names, once they're as old as an
+/// upload that's never sent may get. Returns how many.
+pub(crate) async fn sweep(state: &AppState) -> Result<usize, AppError> {
+    let mut tx = state.pool.begin().await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM workspace_doc_pictures p \
+         WHERE p.created_at < now() - make_interval(hours => $1) AND NOT EXISTS ( \
+           SELECT 1 FROM workspace_doc_versions v \
+           WHERE v.doc_id = p.doc_id AND position('yapp:' || p.id::text IN v.body) > 0) \
+         RETURNING p.id",
+    )
+    .bind(UNSENT_TTL_HOURS)
+    .fetch_all(&mut *tx)
+    .await?;
+    attachments::unlist(&mut tx, &ids).await?;
+    tx.commit().await?;
+    attachments::delete_unlisted(state).await?;
+    Ok(ids.len())
+}
+
+/// `POST /v1/docs/{id}/pictures`: the file as the body.
+pub async fn post(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(doc): Path<String>,
+    body: Body,
+) -> Result<(StatusCode, Json<DocPictureDto>), AppError> {
+    let doc = parse_id::<DocId>(&doc)?;
+    state.limit(RateLimitKind::Uploads, session.user.id)?;
+    let picture = add(&state, session.user.id, doc, body).await?;
+    Ok((StatusCode::CREATED, Json(picture)))
+}
+
+/// `GET /v1/docs/{id}/pictures/{picture}`.
+pub async fn get(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((doc, id)): Path<(String, String)>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let (doc, id) = (parse_id::<DocId>(&doc)?, parse_id::<DocPictureId>(&id)?);
+    picture(&state, session.user.id, doc, id).await
+}

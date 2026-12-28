@@ -19,12 +19,20 @@
 //!   `roles`.
 //! - `GET /v1/docs/{id}/versions` ([`DocVersionsResponse`]): the kept ones, newest first.
 //! - `GET /v1/docs/{id}/versions/{version}` ([`DocDto`]): the doc as it was then.
+//! - `POST /v1/docs/{id}/pictures` (`docs.pictures.v1`), the file as the body: `201` and a
+//!   [`DocPictureDto`]. For those who may change the doc, which must be a page. PNG, JPEG, GIF
+//!   and WebP, no larger than an attachment may be, and against the same limit, `uploads`. The
+//!   server takes out what a camera hides in it.
+//! - `GET /v1/docs/{id}/pictures/{picture}`: the file, for whoever sees that doc.
+//!
+//! In a text a picture is `![what it shows](yapp:<id>)` ([`picture_address`]). One that no kept
+//! version names is deleted, a day after it was sent at the earliest; the others go with the doc.
 //!
 //! A doc of a workspace you aren't in is `not_found`, as one that doesn't exist.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{DocChangers, DocId, DocKind, RoleId, UserId, WorkspaceId};
+use yapp_domain::{DocChangers, DocId, DocKind, DocPictureId, RoleId, UserId, WorkspaceId};
 
 use crate::http::UserDto;
 
@@ -174,4 +182,43 @@ pub struct SetDocAccessRequest {
     pub change_roles: Vec<RoleId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub change_people: Vec<UserId>,
+}
+
+/// A picture for a doc, as the server keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocPictureDto {
+    pub id: DocPictureId,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a doc's text calls a picture of its own.
+pub fn picture_address(picture: DocPictureId) -> String {
+    format!("yapp:{picture}")
+}
+
+/// The picture that `address` is of, if it's written as [`picture_address`] writes it.
+pub fn picture_at(address: &str) -> Option<DocPictureId> {
+    let id = address.strip_prefix("yapp:")?.parse().ok()?;
+    (picture_address(id) == address).then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_has_one_address_and_nothing_else_is_one() {
+        let id = DocPictureId::new();
+        assert_eq!(picture_at(&picture_address(id)), Some(id));
+        for other in [
+            format!("yapp:{}", id.to_string().to_uppercase()),
+            format!("yapp: {id}"),
+            format!("https://yapp.example/{id}"),
+            id.to_string(),
+            "yapp:".to_owned(),
+        ] {
+            assert_eq!(picture_at(&other), None, "{other}");
+        }
+    }
 }

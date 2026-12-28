@@ -1,0 +1,203 @@
+//! Pictures in docs (`docs.pictures.v1`, docs/plans/2026-12-27-docs.md, slice 8): seen by
+//! whoever sees the doc and by nobody else, kept while a version names them, and clean.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
+mod support;
+#[path = "support/tree.rs"]
+mod tree;
+
+use reqwest::StatusCode;
+use serde_json::json;
+use sqlx::PgPool;
+use support::Ctx;
+use yapp_domain::{DocId, DocPictureId};
+use yapp_picture_notes::samples::{KINDS, PLACE, plain, with_notes};
+use yapp_picture_notes::{Kind, without_notes};
+use yapp_protocol::docs::{DocPictureDto, picture_address};
+
+impl Ctx {
+    async fn send_picture(&self, token: &str, doc: DocId, bytes: &[u8]) -> reqwest::Response {
+        let url = self.url(&format!("/v1/docs/{doc}/pictures"));
+        let request = self.http.post(url).bearer_auth(token);
+        request.body(bytes.to_vec()).send().await.unwrap()
+    }
+
+    async fn picture_in(&self, token: &str, doc: DocId) -> DocPictureId {
+        let r = self.send_picture(token, doc, plain(Kind::Png)).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json::<DocPictureDto>().await.unwrap().id
+    }
+
+    async fn doc_picture(&self, token: &str, doc: DocId, id: DocPictureId) -> reqwest::Response {
+        self.get(token, &format!("/v1/docs/{doc}/pictures/{id}"))
+            .await
+    }
+
+    async fn sees_picture(&self, token: &str, doc: DocId, id: DocPictureId) -> bool {
+        match self.doc_picture(token, doc, id).await.status() {
+            StatusCode::OK => true,
+            StatusCode::NOT_FOUND => false,
+            other => panic!("{other}"),
+        }
+    }
+
+    /// Save `text` as `doc`'s next version.
+    async fn write(&self, token: &str, doc: DocId, version: u32, text: &str) {
+        let body = json!({ "title": "Map", "text": text, "version": version });
+        let r = self
+            .put_json(token, &format!("/v1/docs/{doc}"), &body)
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    /// A day goes by, and what's no longer needed is deleted.
+    async fn a_day_later(&self) -> u64 {
+        sqlx::query(
+            "UPDATE workspace_doc_pictures SET created_at = created_at - interval '25 hours'",
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        yapp_server::attachments::sweep_unsent(self.srv.state())
+            .await
+            .unwrap()
+    }
+
+    async fn file_is_there(&self, id: DocPictureId) -> bool {
+        let objects = &self.srv.state().objects;
+        objects.open(&id.to_string()).await.unwrap().is_some()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_picture_is_seen_by_whoever_sees_its_doc_and_by_nobody_else(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let map = c.page(&alice, ws, "Map", Some(raids)).await;
+    let other = c.page(&alice, ws, "Other", None).await;
+    let id = c.picture_in(&alice, map).await;
+    let text = format!("![The way in]({})", picture_address(id));
+    c.write(&alice, map, 1, &text).await;
+    assert!(c.sees_picture(&bob, map, id).await);
+    // Naming it elsewhere, or asking for it there, shows nothing.
+    c.write(&alice, other, 1, &text).await;
+    assert!(!c.sees_picture(&bob, other, id).await);
+
+    // Closing what the doc is in counts at once, by the picture's own address too.
+    let close = json!({ "from": 1, "everyone": false });
+    let path = format!("/v1/docs/{raids}/access");
+    let r = c.put_json(&alice, &path, &close).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(!c.sees_picture(&bob, map, id).await);
+    assert!(!c.sees_picture(&bob, other, id).await);
+    assert!(c.sees_picture(&alice, map, id).await);
+    let hidden = c.doc_picture(&bob, map, id).await.text().await.unwrap();
+    let never = c.doc_picture(&bob, map, DocPictureId::new()).await;
+    assert_eq!(hidden, never.text().await.unwrap());
+    let nobody = c
+        .http
+        .get(c.url(&format!("/v1/docs/{map}/pictures/{id}")))
+        .send();
+    assert_eq!(nobody.await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // And moving it out of there opens it again.
+    assert_eq!(c.moved(&alice, map, None).await, StatusCode::NO_CONTENT);
+    assert!(c.sees_picture(&bob, map, id).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_those_who_may_change_a_page_add_pictures(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let folder = c.folder(&alice, ws, "Raids", None).await;
+    let map = c.page(&alice, ws, "Map", None).await;
+    let png = plain(Kind::Png);
+    let answered = async |token: &str, doc, bytes: &[u8]| {
+        let r = c.send_picture(token, doc, bytes).await;
+        r.status()
+    };
+    assert_eq!(answered(&bob, map, png).await, StatusCode::FORBIDDEN);
+    let nowhere = DocId::new();
+    assert_eq!(answered(&bob, nowhere, png).await, StatusCode::NOT_FOUND);
+    assert_eq!(answered(&alice, folder, png).await, StatusCode::BAD_REQUEST);
+    let script = b"<svg onload=alert(1)>";
+    let r = c.send_picture(&alice, map, script).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let says = r.text().await.unwrap();
+    let words = "a picture in a doc must be a PNG, JPEG, GIF or WebP image";
+    assert!(says.contains(&format!("\"{words}\"")), "{says}");
+    assert_eq!(answered(&alice, map, png).await, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_picture_is_kept_without_its_hidden_notes(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let map = c.page(&alice, c.s.ws_a, "Map", None).await;
+    for kind in KINDS {
+        let photo = with_notes(kind);
+        let r = c.send_picture(&alice, map, &photo).await;
+        assert_eq!(r.status(), StatusCode::CREATED, "{kind:?}");
+        let id = r.json::<DocPictureDto>().await.unwrap().id;
+        let r = c.doc_picture(&alice, map, id).await;
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+        let kept = r.bytes().await.unwrap().to_vec();
+        let place = PLACE.as_bytes();
+        assert!(!kept.windows(place.len()).any(|w| w == place), "{kind:?}");
+        assert_eq!(Some(kept), without_notes(&photo).unwrap(), "{kind:?}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_picture_goes_with_the_last_version_that_names_it(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let map = c.page(&alice, ws, "Map", None).await;
+    let (named, unsaved) = (
+        c.picture_in(&alice, map).await,
+        c.picture_in(&alice, map).await,
+    );
+    let swept = yapp_server::attachments::sweep_unsent(c.srv.state()).await;
+    assert_eq!(
+        swept.unwrap(),
+        0,
+        "both are new: someone may still be writing"
+    );
+    let text = format!("![x]({})", picture_address(named));
+    c.write(&alice, map, 1, &text).await;
+    c.write(&alice, map, 2, "Taken out").await;
+    assert_eq!(c.a_day_later().await, 1, "the one that was never saved");
+    assert!(!c.sees_picture(&alice, map, unsaved).await);
+    assert!(!c.file_is_there(unsaved).await);
+    assert!(
+        c.sees_picture(&bob, map, named).await,
+        "version 2 still shows it"
+    );
+
+    let forget = "DELETE FROM workspace_doc_versions WHERE doc_id = $1 AND version = 2";
+    let forget = sqlx::query(forget).bind(map.as_uuid());
+    forget.execute(&c.pool).await.unwrap();
+    assert_eq!(c.a_day_later().await, 1);
+    assert!(!c.file_is_there(named).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_doc_takes_its_pictures_along(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let raids = c.folder(&alice, c.s.ws_a, "Raids", None).await;
+    let map = c.page(&alice, c.s.ws_a, "Map", Some(raids)).await;
+    let id = c.picture_in(&alice, map).await;
+    assert!(c.file_is_there(id).await);
+    assert_eq!(c.deleted(&alice, raids, 1).await, StatusCode::NO_CONTENT);
+    assert!(!c.sees_picture(&alice, map, id).await);
+    c.a_day_later().await;
+    assert!(!c.file_is_there(id).await);
+}

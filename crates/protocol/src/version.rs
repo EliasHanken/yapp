@@ -389,6 +389,10 @@ pub const DOCS_TREE: &str = "docs.tree.v1";
 /// is sent only the docs its person sees all the same, and is refused what they can't change.
 pub const DOCS_ACCESS: &str = "docs.access.v1";
 
+/// Pictures in docs ([`crate::docs`], docs/plans/2026-12-27-docs.md): sending one, and
+/// `yapp:<id>` in a text. An app without it shows that as the text it is.
+pub const DOCS_PICTURES: &str = "docs.pictures.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -460,6 +464,7 @@ pub const FEATURES: &[&str] = &[
     DOCS,
     DOCS_TREE,
     DOCS_ACCESS,
+    DOCS_PICTURES,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -469,7 +474,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS, DOCS_PICTURES];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

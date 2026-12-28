@@ -13,6 +13,7 @@
 //!   doesn't exist.
 
 pub(crate) mod access;
+pub(crate) mod pictures;
 mod tree;
 
 use axum::Json;
@@ -443,6 +444,7 @@ pub async fn delete(
             record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
         }
     }
+    pictures::unlist_of(&mut tx, &ids).await?;
     sqlx::query("DELETE FROM workspace_docs WHERE id = ANY($1)")
         .bind(&ids)
         .execute(&mut *tx)
