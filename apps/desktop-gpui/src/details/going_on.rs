@@ -20,6 +20,9 @@ use crate::shell::Shell;
 /// part of the channel on the server.
 const RESTS: Duration = Duration::from_secs(30);
 
+/// A channel's pinned messages and its finds.
+type Shown = (Remote<Vec<MessageDto>>, Remote<Vec<Find>>);
+
 /// See the [module's words](self).
 pub(crate) struct GoingOn {
     channel: Option<ChannelId>,
@@ -28,7 +31,7 @@ pub(crate) struct GoingOn {
     pub(super) pinned: Remote<Vec<MessageDto>>,
     pub(super) found: Remote<Vec<Find>>,
     /// The same of the channels looked at before, to show until the newest is here.
-    before: HashMap<ChannelId, (Remote<Vec<MessageDto>>, Remote<Vec<Find>>)>,
+    before: HashMap<ChannelId, Shown>,
     /// Every find is shown, not only the first few.
     pub(super) all: bool,
     /// A file or link came since they were asked for.
