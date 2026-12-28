@@ -79,6 +79,8 @@ struct Place {
     id: WorkspaceId,
     name: String,
     docs: Remote<DocsResponse>,
+    /// What's said while they may be old: they couldn't be loaded again.
+    old: Option<String>,
     _load: Option<Task<()>>,
 }
 
@@ -269,17 +271,17 @@ impl DocsPage {
             let known = before.iter().position(|p| p.id == id);
             let (place, load) = match known.map(|at| before.swap_remove(at)) {
                 Some(place) => {
-                    let failed = matches!(place.docs, Remote::Failed(_));
+                    let failed = matches!(place.docs, Remote::Failed(_)) || place.old.is_some();
                     (Place { name, ..place }, failed)
                 }
                 None => {
                     let docs = Remote::Loading;
-                    let _load = None;
                     let place = Place {
                         id,
                         name,
                         docs,
-                        _load,
+                        old: None,
+                        _load: None,
                     };
                     (place, true)
                 }
@@ -373,7 +375,22 @@ impl DocsPage {
             let docs = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
                 if let Some(place) = this.places.iter_mut().find(|p| p.id == id) {
-                    place.docs = docs;
+                    let said = place.old.take();
+                    match docs {
+                        // What was there stays.
+                        Remote::Failed(why) if place.docs.loaded().is_some() => {
+                            let says = format!("This list may be old. {why}");
+                            place.old = Some(says.clone());
+                            if this.went_wrong.is_none() || this.went_wrong == said {
+                                this.went_wrong = Some(says);
+                            }
+                            return cx.notify();
+                        }
+                        docs => place.docs = docs,
+                    }
+                    if said.is_some() && this.went_wrong == said {
+                        this.went_wrong = None;
+                    }
                     let open = this.inside.as_mut();
                     let open = open.and_then(|i| {
                         let mut listed = place.docs().iter();

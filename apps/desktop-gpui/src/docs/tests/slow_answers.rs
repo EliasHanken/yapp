@@ -311,3 +311,19 @@ fn a_delete_confirmed_while_a_move_is_on_its_way_says_it_wasnt_done(cx: &mut Tes
     f.answers();
     f.sees("TreeItem", "The first. Ada, just now, 1 inside");
 }
+
+#[gpui::test]
+fn a_list_that_was_there_stays_when_it_cant_be_loaded_again(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.kept.lock().unwrap().broken = true;
+    f.click("open-docs");
+    f.is_told("This list may be old.");
+    assert!(f.has("TreeItem", "House rules. Ada, just now"));
+    // The connection is back.
+    f.kept.lock().unwrap().broken = false;
+    f.meanwhile("new");
+    f.shell(|s, _, cx| s.docs_changed(cx));
+    f.sees("TreeItem", "House rules. Tom, just now");
+    assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
+}
