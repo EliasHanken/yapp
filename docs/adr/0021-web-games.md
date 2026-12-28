@@ -2,7 +2,7 @@
 
 - Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
   points 8 and 9 added 2026-12-27, from the plan for networked games the founder approved on 2026-12-25;
-  "When a system gets games" proposed 2026-12-26, not yet decided
+  "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder)
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -77,9 +77,9 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
 
-## When a system gets games (proposed 2026-12-26)
+## When a system gets games (accepted 2026-12-28)
 
-This would replace "a second clean run a month later". The wait was there because a web view changes without us. It gave
+This replaces "a second clean run a month later". The wait was there because a web view changes without us. It gave
 two runs, a month apart, and said nothing of the version after. Edge brings a new version every two weeks, so waiting
 never catches up. Evidence can.
 
@@ -87,7 +87,8 @@ A web view's version (its first number, as 159) **has held** once all of this is
 
 1. **Twenty full attack runs of it on GitHub, over two days or more, all clean:** nothing wrong and nothing unknown.
    For the first release on Windows that goes for what people have, what comes next, and the oldest we allow, on two
-   Windows versions where GitHub has them.
+   Windows versions where GitHub has them. On 2026-12-28 it has what people have (159) on both, and the oldest (158) and
+   the next (160) on one.
 2. **A run that isn't clean starts the twenty anew.** Unless its cause is found, was in the trial and not in the
    window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
 3. **The walls are those that ship.** A change to them starts the twenty anew, for every version. A game inside the
