@@ -28,5 +28,6 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0019](0019-play-runtime.md) | YAPP Play, the game runtime | accepted (founder, 2026-12-24) |
 | [0020](0020-personal-ai-tokens-and-mcp.md) | Personal AI tokens and the MCP server (the AI decision record, part 1) | accepted (founder, 2026-12-20) |
 | [0021](0021-web-games.md) | Web games run in a program of their own | accepted (founder, 2026-12-24) |
+| [0022](0022-agents.md) | Agents, and what they may write (the AI decision record, part 2) | proposed |
 
 Template: [0000-template.md](0000-template.md).
