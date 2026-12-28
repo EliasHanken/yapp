@@ -822,7 +822,7 @@ fn no_window() -> GameWindow {
     GameWindow {
         program: "/nowhere/yapp-game".into(),
         data_dir: "/nowhere".into(),
-        web_views: Vec::new(),
+        may_open: crate::MayOpen::default(),
     }
 }
 

@@ -277,6 +277,64 @@ fn enter_plays_it_where_you_are_and_just_me_shows_nobody(cx: &mut TestAppContext
     assert!(app.until(|s| s.client.shown_game().is_none()));
 }
 
+/// Games are turned off, as our server would say it.
+fn turned_off(app: &mut Opened) {
+    let off = Word::read(br#"{"v":1,"made":1,"off":["macos"],"windows":{}}"#).unwrap();
+    app.shell(move |_, _, cx| {
+        let window = cx.global::<Games>().0.clone();
+        heard(System::Macos, &window, Some(&off), cx);
+    });
+}
+
+/// The list was open before games were turned off: it starts none any more, and says why.
+#[gpui::test]
+fn a_list_that_was_open_plays_nothing_once_games_are_off(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let [first, _] = listed(&mut app);
+    turned_off(&mut app);
+    let said = "Games are turned off for now. They come back by themselves.";
+    let not_begun = |app: &mut Opened| {
+        let heard = run_jobs_until(&app.rt, app.cx, |cx| tree(cx).has("Alert", said));
+        assert!(heard, "{:#?}", tree(app.cx).nodes);
+        let now = app.shell(move |s, _, _| (s.client.game_now(first), s.client.shown_game()));
+        assert_eq!(now, (GameNow::Closed, None));
+    };
+    app.cx.simulate_keystrokes("enter");
+    not_begun(&mut app);
+    // Said anew each time.
+    app.tab_to("Just me: 2048");
+    app.press("enter");
+    not_begun(&mut app);
+}
+
+/// The row's button, or the question who you are, was there before.
+#[gpui::test]
+fn a_press_beside_the_list_says_too_that_games_are_off(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let snake = game("2048");
+    let id = snake.id;
+    app.shell(move |s, _, _| s.client.pretend_games(vec![snake]));
+    turned_off(&mut app);
+    for seen in [true, false] {
+        let said = app.shell(move |s, _, cx| {
+            let place = GamePlace {
+                game: id,
+                channel: s.channel.unwrap(),
+            };
+            s.toasts = Default::default();
+            match seen {
+                true => s.start_in_channel(place, cx),
+                false => s.play_unseen(place, cx),
+            }
+            s.toasts.showing().map(|(said, _)| said.to_string())
+        });
+        let off = "Games are turned off for now. They come back by themselves.";
+        assert_eq!(said.as_deref(), Some(off), "{seen}");
+    }
+}
+
 #[gpui::test]
 fn one_that_stopped_says_why_and_what_helps(cx: &mut TestAppContext) {
     let mut app = opened(cx);
