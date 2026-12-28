@@ -4,7 +4,7 @@
 //! What comes meanwhile waits for a press, or for you to look at another window; there it's
 //! asked for now and then, not for every link.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
@@ -23,8 +23,12 @@ const RESTS: Duration = Duration::from_secs(30);
 /// See the [module's words](self).
 pub(crate) struct GoingOn {
     channel: Option<ChannelId>,
+    /// Whose `pinned` and `found` are, also once they're to be asked for again.
+    left: Option<ChannelId>,
     pub(super) pinned: Remote<Vec<MessageDto>>,
     pub(super) found: Remote<Vec<Find>>,
+    /// The same of the channels looked at before, to show until the newest is here.
+    before: HashMap<ChannelId, (Remote<Vec<MessageDto>>, Remote<Vec<Find>>)>,
     /// Every find is shown, not only the first few.
     pub(super) all: bool,
     /// A file or link came since they were asked for.
@@ -42,8 +46,10 @@ impl Default for GoingOn {
     fn default() -> Self {
         GoingOn {
             channel: None,
+            left: None,
             pinned: Remote::Loading,
             found: Remote::Loading,
+            before: HashMap::new(),
             all: false,
             newer: false,
             looked_to: Seq::ZERO,
@@ -88,11 +94,25 @@ impl Shell {
     /// Before drawing the panel for `channel`: ask for what it shows, once.
     pub(super) fn look_at(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         if self.going_on.channel != Some(channel) {
+            let mut last = std::mem::take(&mut self.going_on);
+            if let Some(left) = last.left {
+                last.before.insert(left, (last.pinned, last.found));
+            }
+            let seen = last.before.remove(&channel);
+            let (mut pinned, mut found) = seen.unwrap_or((Remote::Loading, Remote::Loading));
+            // What failed the last time is tried again.
+            pinned.retry();
+            found.retry();
             self.going_on = GoingOn {
                 channel: Some(channel),
-                asked: self.going_on.asked,
+                left: Some(channel),
+                pinned,
+                found,
+                before: last.before,
+                asked: last.asked,
                 ..GoingOn::default()
             };
+            self.what_went_is_gone();
             self.look_again(cx);
         }
     }
@@ -145,6 +165,14 @@ impl Shell {
         .detach();
     }
 
+    /// Which messages changed isn't said: all it lists are looked up, in one read.
+    fn what_went_is_gone(&mut self) {
+        match self.client.deleted_among(&self.going_on.messages()) {
+            Ok(gone) => self.going_on.take_away(&gone),
+            Err(e) => log::warn!("reading what was deleted: {e}"),
+        }
+    }
+
     /// The seq of the newest message held of the open channel.
     fn newest_here(&self) -> Seq {
         let rows = self.list.as_ref().map_or(0, |list| list.len());
@@ -160,11 +188,7 @@ impl Shell {
         if self.going_on.channel.is_none() || self.going_on.channel != self.channel {
             return;
         }
-        // Which messages changed isn't said: all it lists are looked up, in one read.
-        match self.client.deleted_among(&self.going_on.messages()) {
-            Ok(gone) => self.going_on.take_away(&gone),
-            Err(e) => log::warn!("reading what was deleted: {e}"),
-        }
+        self.what_went_is_gone();
         let (from, to) = (self.going_on.looked_to, self.newest_here());
         if to <= from {
             return;
