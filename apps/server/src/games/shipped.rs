@@ -18,7 +18,7 @@ use anyhow::{Context as _, ensure};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::ChannelId;
-use yapp_official_bots::Page;
+pub use yapp_official_bots::Page;
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 

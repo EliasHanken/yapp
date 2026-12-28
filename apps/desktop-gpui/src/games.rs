@@ -24,6 +24,7 @@ use showing::Showing;
 
 mod dialog;
 pub(crate) mod inside;
+pub(crate) mod knowing;
 pub(crate) mod row;
 mod showing;
 pub(crate) mod signs;
@@ -362,6 +363,7 @@ impl Shell {
     fn games_dialog_asks(&mut self, asks: Asks, window: &mut Window, cx: &mut Context<Self>) {
         match asks {
             Asks::Dismiss => self.close_modal(window, cx),
+            Asks::PlayIn(place) => self.play_in_channel(place, window, cx),
             Asks::Began(game, channel) => {
                 // By yourself, it stands where you are.
                 let channel = channel.or(self.channel.filter(|_| !self.page_open()));

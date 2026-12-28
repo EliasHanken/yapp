@@ -8,7 +8,9 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::game_inside::Place;
-use yapp_client_core::{ClientError, ClientHandle, GameList, GameNow, GameStop, GameWindow};
+use yapp_client_core::{
+    ClientError, ClientHandle, GameList, GameNow, GamePlace, GameStop, GameWindow,
+};
 use yapp_domain::{ChannelId, GameId, Presence, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
@@ -27,6 +29,8 @@ use crate::ui::problem::problem;
 /// The highest the list gets, and what's around it in the dialog.
 const LIST_HIGH: f32 = 320.0;
 const AROUND: f32 = 244.0;
+/// How much more is said of a game with a program, where there's room for that.
+const LONGER: f32 = 60.0;
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
@@ -34,6 +38,9 @@ const LIST_LOW: f32 = 56.0;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Asks {
     Dismiss,
+    /// You may have to say first who you are to the game's program: [`GamesDialog::play_in`]
+    /// comes after that.
+    PlayIn(GamePlace),
     /// This game was started, to be seen in that channel or by nobody else.
     Began(GameId, Option<ChannelId>),
     /// It doesn't start: the server or this app refused.
@@ -72,6 +79,24 @@ fn acts(now: GameNow, showing: &Showing, seen: bool) -> Vec<Act> {
         .chain([Act::JustMe])
         .chain(play_in)
         .collect()
+}
+
+/// How the chosen game opens, and where what it saves is.
+pub(super) fn opens_how(has_program: bool, low: bool) -> &'static str {
+    match has_program {
+        true if low => {
+            "It opens in its own window. What it saves stays here. If it knows you, its program also \
+             keeps things for you."
+        }
+        true => {
+            "It opens in its own window, without internet. What it saves stays on this computer. \
+             If it knows you, its program also keeps things for you, and they're there on your \
+             other computers."
+        }
+        false => {
+            "It opens in its own window, without internet. What it saves stays on this computer."
+        }
+    }
 }
 
 /// The server's games.
@@ -196,6 +221,16 @@ impl GamesDialog {
         acts(now, &self.showing, self.is_shown(game))
     }
 
+    /// Play it where others see it.
+    pub fn play_in(&mut self, place: GamePlace, cx: &mut Context<Self>) {
+        let GamePlace { game, channel } = place;
+        self.pressed = Some(game);
+        cx.emit(Asks::Began(game, Some(channel)));
+        let games = self.window.clone();
+        let playing = (self.client).begin_game(game, Some(channel), self.place, games);
+        self.run(playing, Some(game), cx);
+    }
+
     fn act(&mut self, act: Act, game: GameId, window: &mut Window, cx: &mut Context<Self>) {
         let (client, games) = (self.client.clone(), self.window.clone());
         match act {
@@ -210,10 +245,7 @@ impl GamesDialog {
                 cx.emit(Asks::Show(game));
             }
             Act::PlayIn(channel) => {
-                self.pressed = Some(game);
-                cx.emit(Asks::Began(game, Some(channel)));
-                let playing = client.begin_game(game, Some(channel), self.place, games);
-                self.run(playing, Some(game), cx);
+                cx.emit(Asks::PlayIn(GamePlace { game, channel }));
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
@@ -447,6 +479,12 @@ impl Render for GamesDialog {
         let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game.id));
         // In a low window the list scrolls: who sees it and the buttons stay in view.
         let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
+        let has_program = chosen.as_ref().is_some_and(|game| game.program.is_some());
+        let low = room < px(LIST_LOW + LONGER);
+        let room = match has_program && !low {
+            true => room - px(LONGER),
+            false => room,
+        };
         form::trap_focus(div().id("games"), &self.focus)
             .role(Role::Dialog)
             .aria_label(LABEL)
@@ -464,11 +502,7 @@ impl Render for GamesDialog {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 LABEL,
-                Some(
-                    "It opens in its own window, without internet. What it saves stays on this \
-                     computer."
-                        .into(),
-                ),
+                Some(opens_how(has_program, low).into()),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,

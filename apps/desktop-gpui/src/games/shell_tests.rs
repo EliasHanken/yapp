@@ -355,6 +355,30 @@ fn in_a_small_window_the_list_gives_way_and_the_foot_stays(cx: &mut TestAppConte
     assert!(foot.bottom() <= px(400.0), "{foot:?}");
 }
 
+/// What's said of one with a program is longer.
+#[gpui::test]
+fn in_a_small_window_the_foot_stays_for_a_game_with_a_program_too(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    for high in [400.0, 440.0, 480.0, 520.0] {
+        app.cx.simulate_resize(size(px(560.0), px(high)));
+        app.shell(|s, window, cx| {
+            let chess = GameDto {
+                program: Some(yapp_domain::AppId::new()),
+                ..game("Chess")
+            };
+            s.client.pretend_games(vec![chess]);
+            s.client.pretend_game_seats(vec![]);
+            s.client.pretend_my_status(Presence::Invisible, None);
+            if !s.has_modal() {
+                s.open_games(window, cx);
+            }
+        });
+        app.cx.run_until_parked();
+        let foot = app.cx.debug_bounds("games-foot").unwrap();
+        assert!(foot.bottom() <= px(high), "{high}: {foot:?}");
+    }
+}
+
 #[gpui::test]
 fn whoever_is_invisible_is_told_that_playing_shows_them(cx: &mut TestAppContext) {
     let mut app = opened(cx);

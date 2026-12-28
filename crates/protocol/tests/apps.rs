@@ -160,6 +160,7 @@ fn what_members_see_of_a_workspace_s_apps() {
         "workspace_apps_response",
         &WorkspaceAppsResponse {
             apps: vec![WorkspaceAppDto {
+                app_id: Some(AppId::from_uuid(uid(0x16))),
                 bot: bot(),
                 name: "Poll".into(),
                 description: Some("Quick polls".into()),
@@ -185,6 +186,7 @@ fn what_members_see_of_a_workspace_s_apps() {
     );
     // Nothing optional is sent when it's empty.
     let bare = serde_json::to_value(WorkspaceAppDto {
+        app_id: None,
         bot: bot(),
         name: "Poll".into(),
         description: None,
@@ -196,7 +198,7 @@ fn what_members_see_of_a_workspace_s_apps() {
         made_by_you: false,
     })
     .unwrap();
-    for absent in ["description", "added_by", "commands", "official"] {
+    for absent in ["app_id", "description", "added_by", "commands", "official"] {
         assert!(bare.get(absent).is_none(), "{absent}");
     }
 }

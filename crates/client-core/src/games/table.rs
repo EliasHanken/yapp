@@ -8,6 +8,9 @@
 //! less could tell the others who blocked whom. While there's no table it's told that nobody is
 //! there, and what it says goes nowhere. After a line that dropped it hears that it missed
 //! something before it hears the rest: the server keeps nothing for anybody.
+//!
+//! In a game with a program, the page that comes back to a table has to be to the program who it
+//! was before. If a yes to being known was said or taken back since, another page starts.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -18,7 +21,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::{CancellationToken, DropGuard};
-use yapp_domain::GameId;
+use yapp_domain::{AppId, GameId, GameTableId};
 use yapp_protocol::game_tables::{TableHello, TableHere, close as table_close};
 use yapp_protocol::gateway::close;
 use yapp_protocol::version::PROTOCOL_VERSION;
@@ -142,6 +145,16 @@ impl Table for Talks {
     }
 }
 
+/// Where the page last was. A table's id never comes back, and a number there not before 255
+/// others sat down: it's the same seat, and so long as it's held, the same person to the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    table: GameTableId,
+    seat: u8,
+    /// The game's, as listed when the page came there.
+    program: Option<AppId>,
+}
+
 impl Line {
     fn lock(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
@@ -164,7 +177,7 @@ impl Line {
         self.wanted.notified().await;
         let mut seat = self.sh.game_seats.seated();
         let mut again = AGAIN_FIRST;
-        let mut was_there = false;
+        let mut was_there = None;
         loop {
             let here = |seated: &Option<Seated>| seated.is_some_and(|s| s.game == game);
             let Ok(Some(at)) = seat.wait_for(here).await.map(|seated| *seated) else {
@@ -214,7 +227,7 @@ impl Line {
     }
 
     /// Talk at the table of `at` until that ends.
-    async fn talk(&self, at: Seated, was_there: &mut bool) -> End {
+    async fn talk(&self, at: Seated, was_there: &mut Option<Place>) -> End {
         let sh = &self.sh;
         let config = WebSocketConfig::default()
             .max_message_size(Some(LONGEST_MESSAGE))
@@ -234,6 +247,7 @@ impl Line {
             protocol: PROTOCOL_VERSION,
             token: sh.api.token().expose().to_owned(),
             table: at.table,
+            page: super::page_of_the_servers(sh, at.game),
         };
         let hello = Message::Text(hello.to_line().into());
         if !matches!(timeout(sh.link_check, ws.send(hello)).await, Ok(Ok(()))) {
@@ -273,11 +287,40 @@ impl Line {
             }
         };
         let reads = async {
+            // The seat is taken now, and until it's known who sits there to the game's program,
+            // the page doesn't hear that it's there, and nothing it says goes out.
+            // The seat it had before is the server's to end: whoever still has it is to the
+            // program who they were, whatever they said since.
+            let mut asks_who = super::has_program(sh, at.game);
+            let mut began = false;
             loop {
                 match timeout(sh.link_check * 2, from.next()).await {
                     Ok(Some(Ok(Message::Text(text)))) => {
+                        // Once for each line, and before it's asked who this is: the list may
+                        // name another program any time after that.
+                        let place = match began {
+                            true => None,
+                            false => self.place_in(at, &text),
+                        };
+                        let still = place.is_some() && place == *was_there;
+                        if std::mem::take(&mut asks_who) && !still {
+                            match super::is_who_it_was(sh, at.game).await {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    super::starts_afresh(sh, at.game);
+                                    return End::NotYours;
+                                }
+                                Err(e) => {
+                                    tracing::debug!(error = %e, "asking who knows you failed");
+                                    return End::Lost;
+                                }
+                            }
+                        }
                         text.split('\n')
-                            .for_each(|line| self.heard(at.game, line, was_there));
+                            .for_each(|line| self.heard(at.game, line, was_there.is_some()));
+                        if place.is_some() && self.lock().here.is_some() {
+                            (began, *was_there) = (true, place);
+                        }
                     }
                     Ok(Some(Ok(Message::Close(frame)))) => {
                         return match frame.map(|f| u16::from(f.code)) {
@@ -305,8 +348,18 @@ impl Line {
         }
     }
 
+    /// The place that `text` gives at the table of `at`.
+    fn place_in(&self, at: Seated, text: &str) -> Option<Place> {
+        let here = text.split('\n').find_map(TableHere::read)?;
+        Some(Place {
+            table: at.table,
+            seat: here.me,
+            program: super::program_of(&self.sh, at.game),
+        })
+    }
+
     /// A line of the server's. One this app doesn't know is passed over.
-    fn heard(&self, game: GameId, line: &str, was_there: &mut bool) {
+    fn heard(&self, game: GameId, line: &str, was_there: bool) {
         if let Some(here) = TableHere::read(line) {
             if here.program && !super::has_program(&self.sh, game) {
                 return super::got_a_program(&self.sh, game);
@@ -315,7 +368,7 @@ impl Line {
             let mut now = self.lock();
             if now.here.is_none() {
                 now.waits = Some(Waits::new(MOST_WAITS));
-                if std::mem::replace(was_there, true) {
+                if was_there {
                     self.ears.hear(Heard::Missed);
                 }
             }
