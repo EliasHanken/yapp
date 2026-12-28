@@ -112,7 +112,9 @@ pub(crate) fn left_of<'a>(now: &'a str, sent: &str) -> &'a str {
 impl Shell {
     /// Put the text of a message taken back into `timeline`'s draft: in its composer if
     /// one shows it, else in the draft kept for it. Whether it's there now: an input method in
-    /// the middle of a word keeps the composer's text as it is.
+    /// the middle of a word keeps the composer's text as it is, and `taken` is nowhere then
+    /// ([`Self::put_back_unsent`] gives it to you to copy).
+    #[must_use]
     pub(crate) fn put_back_draft(
         &mut self,
         timeline: Timeline,
