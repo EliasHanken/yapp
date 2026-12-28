@@ -871,6 +871,17 @@ impl Hub {
         });
     }
 
+    /// What `users` may do changed, or what everyone in `workspace` may: what was found for one of
+    /// them until now isn't taken any more ([`DocRefused::AskAgain`]). Those who have a doc open
+    /// are held to it by [`Self::hold_docs`].
+    pub fn docs_asked_before(&self, users: &[UserId], workspace: Option<WorkspaceId>) {
+        let now = Instant::now();
+        let docs = &mut self.write().docs;
+        docs.forget_old(now);
+        docs.lost.extend(users.iter().map(|user| (*user, now)));
+        docs.changed.extend(workspace.map(|place| (place, now)));
+    }
+
     /// What `users` see changed, or may have: they're out of every doc at once, and their devices
     /// open them again if they still may.
     pub fn docs_ask_again(&self, users: &[UserId]) {

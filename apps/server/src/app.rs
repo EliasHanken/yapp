@@ -732,7 +732,7 @@ impl AppState {
         crate::games::seats::recheck(self, users).await;
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
-        crate::docs::live::recheck(self, |reader| users.contains(&reader.user)).await;
+        crate::docs::live::recheck(self, crate::docs::live::Whose::People(users)).await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of

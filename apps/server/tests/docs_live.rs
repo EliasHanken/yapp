@@ -567,6 +567,32 @@ async fn whoever_may_only_read_from_now_on_stays_and_reads(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_time_out_while_a_doc_is_being_opened_holds(pool: PgPool) {
+    let f = Fx::new(pool, "Rules").await;
+    let c = &f.c;
+    let body = json!({ "everyone": true, "changers": "everyone", "from": 1 });
+    let path = format!("/v1/docs/{}/access", f.doc);
+    let r = c.put_json(&f.alice, &path, &body).await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    // It's known that Bob may write, and the app waits for the text.
+    let mut tx = c.pool.begin().await.unwrap();
+    let hold = "LOCK TABLE workspace_doc_edits IN ACCESS EXCLUSIVE MODE";
+    sqlx::query(hold).execute(&mut *tx).await.unwrap();
+    let opened = c.open(&f.bob, f.doc, None);
+    let timed_out = async {
+        c.someone_waits().await;
+        c.time_out(&f.alice, f.ws, c.s.bob, 60).await;
+        tx.rollback().await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(opened, timed_out);
+    assert_eq!(opened.doc.may_change, Some(false));
+    let edit = DocEdit::replacing(0, 0, "x");
+    let body = json!({ "id": DocEditId::new(), "on": 0, "edit": edit });
+    let r = c.send(&f.bob, f.doc, body).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_doc_and_a_signed_out_device_are_over(pool: PgPool) {
     let f = Fx::new(pool, "Notes").await;
     let c = &f.c;

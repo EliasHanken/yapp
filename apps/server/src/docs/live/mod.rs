@@ -773,11 +773,33 @@ async fn who_sees(
     Ok(sees)
 }
 
-/// What those `which` picks may do changed: hold them to it in the docs they have open. A role
+/// Whose right to change docs may be another one now.
+#[derive(Debug, Clone, Copy)]
+pub enum Whose<'a> {
+    People(&'a [UserId]),
+    /// Everyone's in it.
+    Workspace(WorkspaceId),
+    /// Nobody said that anything changed: it's looked at now and then.
+    Anyones,
+}
+
+/// What some people may do changed: hold them to it in the docs they have open. A role
 /// that went took them out already ([`crate::hub::Hub::docs_ask_again`]); this is for what a role
 /// has no part in, like a time-out.
-pub async fn recheck(state: &AppState, which: impl Fn(DocReader) -> bool) {
-    let readers = state.hub.doc_readers(&which);
+pub async fn recheck(state: &AppState, whose: Whose<'_>) {
+    // Before looking who has one open: someone who's opening one is among them in a moment, with
+    // what was found before this.
+    match whose {
+        Whose::People(users) => state.hub.docs_asked_before(users, None),
+        Whose::Workspace(workspace) => state.hub.docs_asked_before(&[], Some(workspace)),
+        Whose::Anyones => {}
+    }
+    let which = |reader: DocReader| match whose {
+        Whose::People(users) => users.contains(&reader.user),
+        Whose::Workspace(workspace) => reader.workspace == workspace,
+        Whose::Anyones => true,
+    };
+    let readers = state.hub.doc_readers(which);
     let places: HashSet<WorkspaceId> = readers.iter().map(|r| r.workspace).collect();
     for place in places {
         // One look at a time, or an older one could have the last word.
@@ -884,7 +906,7 @@ pub fn spawn(state: AppState) {
                     tracing::warn!(error = %e, "looking for docs that are due a version failed");
                 }
                 // For what nobody told us of, like a time-out that ran out.
-                recheck(&state, |_| true).await;
+                recheck(&state, Whose::Anyones).await;
             }
         }
     });
