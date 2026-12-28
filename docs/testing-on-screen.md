@@ -281,7 +281,7 @@ key escape
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `no-games` | As on a system that can't play games |
-| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen: **Settings › Developer › Play games inside YAPP**, on a Mac, in a development build |
+| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen, on a Mac with macOS 27; **Settings › Developer › Play games inside YAPP** turns it off |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
@@ -320,6 +320,13 @@ It **adds** to a walk and doesn't replace the last look on a real screen. It can
 
 It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
 alone and never in a release.
+
+## A new macOS
+
+Games open inside YAPP's window only on a macOS whose first number is in `SEEN_ON`
+(`crates/web-game/src/link/inside.rs`), and the place can stay empty without any error. So **look at each new
+27.x too**, though it's on that list already: a game inside, its keys, Pop out and back. If something is
+wrong there, take 27 off the list until it's mended; then games have their own window.
 
 ## What it's for
 

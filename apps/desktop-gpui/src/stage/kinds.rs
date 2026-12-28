@@ -134,6 +134,8 @@ pub(crate) struct InGame {
     pub ended: bool,
     /// Where the chat goes, if that's chosen here: outside your call nothing else has it.
     pub chat: Option<ChatPlace>,
+    /// Whether its program knows you, while you play one that has a program.
+    pub knows_you: Option<bool>,
 }
 
 /// Where a tile can go.
@@ -181,6 +183,10 @@ pub(crate) enum TileAction {
     StopSharing,
     /// Where the chat goes from now on.
     Chat(ChatPlace),
+    /// Say yes to your game's program after all.
+    LetKnow,
+    /// Take that back.
+    Forget,
     /// Close your game and get up.
     Leave,
     /// Put away that it stopped.
@@ -316,6 +322,10 @@ impl Brings {
         let person = [
             theirs.then_some(TileAction::Message),
             theirs.then_some(TileAction::ViewProfile),
+            (self.game.and_then(|game| game.knows_you)).map(|known| match known {
+                true => TileAction::Forget,
+                false => TileAction::LetKnow,
+            }),
         ];
         let end = [
             (theirs && opened).then_some(TileAction::StopWatching),
@@ -498,7 +508,11 @@ mod tests {
     fn a_game_has_its_own_way_out_and_the_chat_s_place_outside_a_call() {
         let game = |shown, ended: bool, chat| Brings {
             pops_out: !ended,
-            game: Some(InGame { ended, chat }),
+            game: Some(InGame {
+                ended,
+                chat,
+                knows_you: None,
+            }),
             ..tile(Kind::Game, true, shown)
         };
         let small = game(Shown::Small, false, None);
@@ -512,6 +526,11 @@ mod tests {
         assert_eq!(large, wanted);
         let ended = game(Shown::Large, true, None);
         assert_eq!(rows(&ended), [Back, OnlyThis, Close]);
+        for (known, says) in [(false, LetKnow), (true, Forget)] {
+            let mut with_a_program = game(Shown::Large, false, None);
+            with_a_program.game.as_mut().unwrap().knows_you = Some(known);
+            assert_eq!(rows(&with_a_program), [Back, PopOut, OnlyThis, says, Leave]);
+        }
     }
 
     #[test]
