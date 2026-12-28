@@ -40,7 +40,6 @@ use super::nameable::{self, Everyone};
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
-#[cfg(test)]
 use super::text_editor::{PressedName, TextEditor};
 use super::together::{Together, TogetherEvent};
 use crate::avatar::ProfileImages;
