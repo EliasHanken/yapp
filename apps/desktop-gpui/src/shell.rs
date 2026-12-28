@@ -1887,7 +1887,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The keys go back to the page you were on, the game you gave them to, or the composer you
+    /// The keys go back to the page you were on, the place of your game, or the composer you
     /// were writing in.
     pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_page(window, cx) && !self.focus_game(window, cx) {

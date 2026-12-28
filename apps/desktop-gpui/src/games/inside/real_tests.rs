@@ -177,6 +177,8 @@ fn it_has_the_keys_only_while_yapp_is_in_front(cx: &mut TestAppContext) {
     assert_eq!(t.heard_of("keys"), [json!(false)], "under a dialog");
     t.o.press("escape");
     t.o.cx.run_until_parked();
+    assert_eq!(t.heard_of("keys"), Vec::<Value>::new(), "not by itself");
+    t.o.press("enter");
     assert_eq!(t.heard_of("keys"), [json!(true)]);
     t.o.press("escape");
     assert_eq!(t.heard_of("keys"), [json!(false)]);

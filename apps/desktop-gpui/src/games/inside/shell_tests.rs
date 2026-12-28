@@ -288,7 +288,7 @@ fn enter_or_a_click_gives_it_the_keys_and_escape_takes_them_back(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_dialog_over_it_takes_the_keys_and_gives_them_back(cx: &mut TestAppContext) {
+fn after_a_dialog_the_keys_are_on_its_place(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.begins();
     let middle = t.at("game-area").center();
@@ -298,7 +298,12 @@ fn a_dialog_over_it_takes_the_keys_and_gives_them_back(cx: &mut TestAppContext) 
     assert!(!shows(&mut t.o, "keys-to-game"));
     t.o.press("escape");
     t.o.cx.run_until_parked();
-    assert!(shows(&mut t.o, "keys-to-game"), "as they were");
+    // It may have closed by itself while you typed: the rest isn't for the game.
+    assert!(t.keys_on_its_place() && !shows(&mut t.o, "keys-to-game"));
+    t.write("e4");
+    assert_eq!(t.written(), "");
+    t.o.press("enter");
+    assert!(shows(&mut t.o, "keys-to-game"), "you gave them again");
     // Going elsewhere ends it.
     t.goes_to(t.general);
     t.goes_to(t.chess);
@@ -604,9 +609,9 @@ fn another_game_takes_the_place(cx: &mut TestAppContext) {
     assert!(t.has("Region", "Lantern, the game") && !t.has("Region", "Chess, the game"));
 }
 
-/// Escape closes the menu of its bar, and the game has your keys again; the next one takes them.
+/// Escape closes the menu of its bar, and not the game with it.
 #[gpui::test]
-fn the_menu_of_its_bar_gives_the_keys_back(cx: &mut TestAppContext) {
+fn the_menu_of_its_bar_closes_alone(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.begins();
     t.clicks_it();
@@ -616,8 +621,6 @@ fn the_menu_of_its_bar_gives_the_keys_back(cx: &mut TestAppContext) {
     assert!(!t.has("MenuItem", "Let it know me…"), "it has no program");
     t.o.press("escape");
     assert!(!t.has("MenuItem", "Put away"));
-    assert!(t.large() && t.o.shell(|s, _, _| s.game_inside.hears()));
-    t.o.press("escape");
     assert!(t.large() && !t.o.shell(|s, _, _| s.game_inside.hears()));
     // At the bottom of the smallest window all of it is seen.
     t.o.press("cmd-shift-f");
@@ -803,9 +806,10 @@ fn a_game_thats_refused_leaves_yours_where_it_is(cx: &mut TestAppContext) {
     assert!(t.large() && t.has("Region", "Chess, the game"));
 }
 
-/// The sounds, a card, the search and a menu have your keys only meanwhile.
+/// After the sounds, a card, the search or a menu you're where the game is, and it hears
+/// nothing until you give it your keys again.
 #[gpui::test]
-fn what_lay_over_it_gives_the_keys_back_to_the_game(cx: &mut TestAppContext) {
+fn what_lay_over_it_leaves_the_keys_on_its_place(cx: &mut TestAppContext) {
     let mut t = table(cx);
     let lounge = t.lounge;
     t.in_a_call();
@@ -837,7 +841,8 @@ fn what_lay_over_it_gives_the_keys_back_to_the_game(cx: &mut TestAppContext) {
         t.o.cx.run_until_parked();
         assert!(!shows(&mut t.o, "keys-to-game"), "{what} has them");
         t.o.press("escape");
-        assert!(shows(&mut t.o, "keys-to-game"), "after the {what}");
+        assert!(!shows(&mut t.o, "keys-to-game"), "after the {what}");
+        assert!(t.keys_on_its_place(), "after the {what}");
         t.write("e4");
         assert_eq!(t.written(), "", "{what}");
     }
@@ -883,6 +888,7 @@ fn only_escape_and_command_stay_ours_while_it_has_the_keys(cx: &mut TestAppConte
     t.o.press(if ctrl_is_ours { "ctrl-k" } else { "cmd-k" });
     assert!(t.o.shell(|s, _, _| s.has_modal()));
     t.o.press("escape");
+    t.clicks_it();
     // With only the picture too.
     let large = if ctrl_is_ours {
         "ctrl-shift-f"

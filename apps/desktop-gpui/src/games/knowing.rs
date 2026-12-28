@@ -4,6 +4,8 @@
 //! It's asked once for a game's program in a community. A guest isn't asked again until YAPP
 //! quits, and can still say yes from the game's list.
 
+use std::time::{Duration, Instant};
+
 use gpui::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, Role,
@@ -155,6 +157,9 @@ impl Said {
     }
 }
 
+/// The question answers nothing for so long: what you press then was meant for what was there.
+const SETTLES: Duration = Duration::from_millis(500);
+
 /// The question. It has the keys at first, and Enter answers nothing there.
 pub(super) struct KnowDialog {
     theme: Theme,
@@ -164,6 +169,8 @@ pub(super) struct KnowDialog {
     whose: Whose,
     /// Asked as you press Play. Otherwise you play as a guest already, or somebody else does.
     to_play: bool,
+    /// When it came up: [`SETTLES`].
+    came: Instant,
     /// Your yes is on its way.
     saving: bool,
     error: Option<String>,
@@ -185,6 +192,7 @@ impl KnowDialog {
         match said {
             Said::NotNow => return cx.emit(said),
             _ if self.saving => return,
+            _ if cx.background_executor().now() < self.came + SETTLES => return,
             Said::Guest => {
                 self.client.play_as_guest(self.there);
                 return cx.emit(said);
@@ -262,6 +270,7 @@ impl Render for KnowDialog {
             let said = *said;
             button
                 .aria_label(label)
+                .debug_selector(move || format!("know-me: {label}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.answer(said, window, cx)))
         });
         form::trap_focus(div().id("know-me"), &self.focus)
@@ -441,6 +450,7 @@ impl Shell {
                 there,
                 whose,
                 to_play,
+                came: cx.background_executor().now(),
                 saving: false,
                 error: None,
                 focus: cx.focus_handle(),
@@ -483,7 +493,8 @@ impl Shell {
             let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
                 this.be_forgotten(there, name.clone(), cx)
             });
-            this.ask(confirmation, window, cx);
+            // It comes up after a wait, and an Enter meant for the game must not say yes.
+            this.ask(confirmation.or_stay("Cancel"), window, cx);
         });
     }
 

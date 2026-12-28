@@ -321,6 +321,13 @@ It **adds** to a walk and doesn't replace the last look on a real screen. It can
 It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
 alone and never in a release.
 
+## A new macOS
+
+Games open inside YAPP's window only on a macOS whose first number is in `SEEN_ON`
+(`crates/web-game/src/link/inside.rs`), and the place can stay empty without any error. So **look at each new
+27.x too**, though it's on that list already: a game inside, its keys, Pop out and back. If something is
+wrong there, take 27 off the list until it's mended; then games have their own window.
+
 ## What it's for
 
 A pass on screen catches what tests don't: layout, clipping, focus, a click that lands in

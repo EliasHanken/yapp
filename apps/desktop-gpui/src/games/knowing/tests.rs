@@ -243,7 +243,14 @@ impl Evening<'_> {
         self.server.lock().unwrap().there
     }
 
+    /// It asks, and has been there long enough to be answered.
     fn is_asked(&mut self) -> bool {
+        let asked = self.comes_up();
+        self.app.cx.executor().advance_clock(SETTLES);
+        asked
+    }
+
+    fn comes_up(&mut self) -> bool {
         self.app.until(|s| s.modal_is(ModalKind::KnowMe))
     }
 
@@ -517,12 +524,34 @@ fn a_guest_can_change_their_mind_and_take_it_back(cx: &mut TestAppContext) {
     e.app.press("enter");
     e.app.cx.simulate_keystrokes("end enter");
     assert!(e.app.until(|s| s.confirming.is_some()));
-    e.app.cx.simulate_keystrokes("enter");
+    e.app.tab_to(FORGET);
+    e.app.press("enter");
     assert!(e.app.until(move |s| !s.client.is_known_to(there)));
     e.app.run_jobs();
     assert_eq!(e.server.lock().unwrap().changes, ["PUT", "DELETE"]);
     let said = "Lantern was asked to forget you.";
     assert_eq!(e.toast().as_deref(), Some(said));
+}
+
+/// It comes up after a wait, and may do so under a click or a key that was meant for the game.
+#[gpui::test]
+fn what_you_press_as_it_comes_up_answers_nothing(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.plays();
+    assert!(e.comes_up());
+    e.app.tab_to("Yes, know me");
+    e.app.cx.run_until_parked();
+    let yes = e.app.cx.debug_bounds("know-me: Yes, know me");
+    let yes = yes.unwrap().center();
+    e.app.cx.simulate_click(yes, Default::default());
+    e.app.press("enter");
+    e.app.run_jobs();
+    assert!(e.has("Dialog", TITLE), "it's still asked");
+    assert!(e.server.lock().unwrap().changes.is_empty());
+    e.app.cx.executor().advance_clock(SETTLES);
+    e.app.cx.simulate_click(yes, Default::default());
+    assert!(e.started());
+    assert_eq!(e.server.lock().unwrap().changes, ["PUT"]);
 }
 
 /// While it's large inside YAPP the row isn't there: the menu of its bar has both.
@@ -557,8 +586,11 @@ fn inside_yapp_its_bar_has_the_answers_too(cx: &mut TestAppContext) {
     assert!(e.has("MenuItem", FORGET));
     e.app.cx.simulate_keystrokes("end up enter");
     assert!(e.app.until(|s| s.confirming.is_some()));
-    assert_eq!(e.server.lock().unwrap().changes, ["PUT"], "asked first");
-    e.app.cx.simulate_keystrokes("escape");
+    // It comes up after a wait, over a game that may have had you press Enter again and again.
+    e.app.cx.simulate_keystrokes("enter");
+    assert!(!e.app.shell(|s, _, _| s.confirming.is_some()));
+    e.app.run_jobs();
+    assert_eq!(e.server.lock().unwrap().changes, ["PUT"], "Enter says no");
     // It closed: nothing knows you there now.
     e.app.shell(move |s, _, cx| {
         let stuck = GameNow::Stopped(GameStop::Stuck);

@@ -3,8 +3,8 @@
 //! the channel you began it in. Elsewhere it's put away and not closed, and there again when
 //! you come back. How it looks is in [`view`].
 //!
-//! Its picture and its keys go to and from the game's own program: [`real`]. No release has it
-//! yet, and there every game has a window of its own (#804).
+//! Its picture and its keys go to and from the game's own program: [`real`]. Where that can't
+//! show its picture here, every game has a window of its own (#804).
 
 use gpui::{App, Context, FocusHandle, Global, Window};
 use yapp_client_core::call::ChatPlace;
@@ -20,8 +20,8 @@ mod hands;
 pub(super) mod real;
 mod view;
 
-/// Games open inside YAPP, says a test or a picture of the app. Everyone else has a switch
-/// ([`real::offered`]).
+/// Games open inside YAPP, says a test or a picture of the app. For everyone else it goes by
+/// the system ([`real::offered`]).
 pub(super) struct Offered(pub(super) Shows);
 
 /// What a game's place shows.
@@ -65,8 +65,8 @@ struct Yourself {
 }
 
 /// Whose the keys are, as far as the game goes. What lies over the window (a dialog, a card,
-/// a menu) has them only meanwhile: this stays as it is until you write somewhere, go on by
-/// Tab or press Escape.
+/// a menu) takes them from the game. Once it's gone they're on the game's place, and not the
+/// game's until you give them again: it may have closed by itself while you typed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Keys {
     #[default]
@@ -544,7 +544,7 @@ impl Shell {
         let inside = &mut self.game_inside;
         inside.keys = match inside.keys {
             _ if game.is_none() || writing => Keys::Elsewhere,
-            Keys::Given if !open => Keys::OnPlace,
+            Keys::Given if !open || !on => Keys::OnPlace,
             Keys::Elsewhere if on => Keys::OnPlace,
             keys => keys,
         };

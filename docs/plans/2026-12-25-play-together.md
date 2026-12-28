@@ -242,6 +242,10 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **The switch turns it off,** as first planned: Settings › Developer › **Play games inside YAPP**, only where they can be.
 - **More** in the bar opens the game's menu, which also has **Let it know me…** and **Forget me here** for a game with a
   program. The row that has them otherwise isn't there while the game is large.
+- **After a dialog, a card or a menu** the keys are on the game's place, and a click or Enter gives them to the game again. One
+  that closes by itself while you type would otherwise send the rest to the game.
+- **What comes up after a wait over a game** isn't answered by what was meant for the game: in "Forget me here" Enter says no,
+  and "May Chess know you again next time?" hears nothing for its first half second.
 - **The board has room with its settings open.** The page's rule for low places was one that WebKit drops, so the other
   player's name and clock were pushed out at the top, also in any low window on a Mac.
 
