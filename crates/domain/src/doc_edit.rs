@@ -213,16 +213,23 @@ impl DocEdit {
         }
         let mut rest = Chars::of(&new);
         let (mut old, mut start) = (0, 0);
+        // Where the first line begins that wasn't looked at: many parts may be on one, and
+        // looking at a long line for each of them would take seconds.
+        let mut unseen = 0;
         for part in &self.0 {
             // Bytes, of the new text.
             start += rest.take(part.at - old).map_or(0, str::len);
             old = part.end();
             let end = start + part.text.len();
-            let line_start = new[..start].rfind('\n').map_or(0, |i| i + 1);
-            let line_end = new[end..].find('\n').map_or(new.len(), |i| end + i);
-            let mut lines = new[line_start..line_end].split('\n');
-            if lines.any(has_hidden_characters) {
-                return Err(DocEditError::Hidden);
+            if end >= unseen {
+                let before = new.get(unseen..start).and_then(|text| text.rfind('\n'));
+                let line_start = before.map_or(unseen, |i| unseen + i + 1);
+                let line_end = new[end..].find('\n').map_or(new.len(), |i| end + i);
+                let mut lines = new[line_start..line_end].split('\n');
+                if lines.any(has_hidden_characters) {
+                    return Err(DocEditError::Hidden);
+                }
+                unseen = line_end + 1;
             }
             rest.take(part.added());
             start = end;
