@@ -4,10 +4,14 @@
 //! was. Windows has an icon by the clock for that (`staying.rs`). Where there's nothing to
 //! come back from, closing the window quits.
 //!
-//! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
-//! (for development: a spare screen to test on); the displays are logged at start.
+//! The window opens whole and centered on the main display, or on the one `YAPP_DISPLAY`
+//! names (for development: a spare screen to test on); the displays are logged at start.
 
-use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window};
+mod fitting;
+#[cfg(windows)]
+mod windows;
+
+use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Point, Size, Window};
 
 /// Set each time the app goes where nobody sees it, and says why: observe it for what
 /// must not go on unseen (your camera, your share, your terminal).
@@ -91,8 +95,8 @@ pub(crate) fn ask_for_attention(cx: &mut App) {
     });
 }
 
-/// Where the window opens: centered on the display `YAPP_DISPLAY` names, else the main
-/// one.
+/// Where a window with `size` inside opens: centered on the display `YAPP_DISPLAY` names,
+/// else the main one, and smaller where it wouldn't fit there with its title bar.
 pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
     let displays = cx.displays();
     for (i, d) in displays.iter().enumerate() {
@@ -100,7 +104,28 @@ pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pix
     }
     let wanted = std::env::var("YAPP_DISPLAY").ok();
     let id = chosen_display(wanted.as_deref(), displays.len()).map(|i| displays[i].id());
-    (id, Bounds::centered(id, size, cx))
+    let display = id
+        .and_then(|id| cx.find_display(id))
+        .or_else(|| cx.primary_display());
+    let bounds = match display {
+        Some(on) => fitting::asked(on.visible_bounds(), size, fitting::Frame::HERE),
+        None => Bounds::new(Point::default(), size),
+    };
+    (id, bounds)
+}
+
+/// Have `window`, just opened with [`placement`] for `size`, be as large as that and whole on
+/// its display. On Windows, one that opens on a display of another scale than the main one
+/// gets that scale twice: GPUI counts it in, and again when Windows tells the window about it
+/// on its way there. At 150 % beside 100 %, minimize and close were off the screen.
+#[cfg_attr(not(windows), allow(unused_variables))] // Elsewhere it opens as it was asked to.
+pub fn settle(window: &Window, size: Size<Pixels>, cx: &App) {
+    #[cfg(windows)]
+    if let Some(window) = crate::staying::handle(window) {
+        // GPUI hears of it at once, so not while it's in the middle of opening it.
+        cx.spawn(async move |_| windows::settle(window, size))
+            .detach();
+    }
 }
 
 /// Whether there is a display to open a window on. Linux without one starts headless,
