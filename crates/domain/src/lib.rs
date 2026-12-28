@@ -57,7 +57,7 @@ pub use dm_safety::{DmFrom, DmRequest};
 pub use doc::{
     DOC_BIN_DAYS, DocChangers, DocKind, DocText, DocTitle, DocTitleError, MAX_DOC_CHARS,
     MAX_DOC_DEPTH, MAX_DOC_LINES, MAX_DOC_PEOPLE, MAX_DOC_TITLE_CHARS, MAX_DOC_VERSIONS,
-    MAX_DOC_VERSIONS_A_DAY, MAX_DOCS, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN,
+    MAX_DOC_VERSIONS_A_DAY, MAX_DOCS, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH,
 };
 pub use doc_edit::{DocEdit, DocEditError, DocEditPart, MAX_DOC_EDIT_PARTS, Stays, move_undo_past};
 pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};

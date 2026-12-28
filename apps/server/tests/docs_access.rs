@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::types::Uuid;
 use support::{Ctx, error_code};
-use yapp_domain::{DocChangers, DocId, RoleId, UserId, WorkspaceId};
+use yapp_domain::{
+    DocChangers, DocId, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, RoleId, UserId, WorkspaceId,
+};
 use yapp_protocol::docs::{DocAccessResponse, DocDto};
 use yapp_protocol::http::{AuditAction, AuditLogResponse};
 
@@ -346,6 +348,67 @@ async fn whats_hidden_in_the_bin_opens_to_nobody_else_when_its_place_is_moved(po
     }
     assert!(f.tree(&f.bob).await.contains(&"Raids/Old/".to_owned()));
     assert!(f.tree(&f.alice).await.contains(&"Raids/Old/Pay".to_owned()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_person_fills_only_their_share_of_the_bin_and_pushes_out_nothing(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let wiki = f.c.folder(&f.alice, f.ws, "Wiki", None).await;
+    let r = f
+        .set(&f.alice, wiki, json!({ "changers": "everyone" }))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let page = async |title: &str, place| f.c.page(&f.alice, f.ws, title, Some(place)).await;
+    let (rules, plans, maps) = (
+        page("Rules", wiki).await,
+        page("Plans", wiki).await,
+        page("Maps", wiki).await,
+    );
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", Some(wiki)).await;
+    page("Bosses", raids).await;
+    // Bob deletes what Alice wrote, and then a lot more: there's room for one.
+    assert_eq!(f.c.deleted(&f.bob, rules, 0).await, StatusCode::NO_CONTENT);
+    let fill = async |by: UserId, docs: usize| {
+        let fill = "INSERT INTO workspace_docs \
+                    (id, workspace_id, deleted_at, deleted_with, deleted_by) \
+                    SELECT id, $1, now() - interval '10 days', id, $3 \
+                    FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, $2)) new";
+        let fill = sqlx::query(fill).bind(f.ws.as_uuid());
+        let fill = fill.bind(i32::try_from(docs).unwrap()).bind(by.as_uuid());
+        fill.execute(&f.c.pool).await.unwrap();
+    };
+    fill(f.c.s.bob, MAX_DOCS_IN_BIN_EACH - 2).await;
+    let day = "SELECT to_char((now() + interval '20 days') AT TIME ZONE 'UTC', 'FMDD FMMonth')";
+    let day: String = sqlx::query_scalar(day).fetch_one(&f.c.pool).await.unwrap();
+    let refused = async |doc: DocId, inside: usize| {
+        let r =
+            f.c.http
+                .delete(f.c.url(&format!("/v1/docs/{doc}?inside={inside}")));
+        let r = r.bearer_auth(&f.bob).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let said = r.text().await.unwrap();
+        let why = format!("you've deleted a lot here: there's room again on {day}");
+        assert!(said.contains(&why), "{said}");
+    };
+    // A folder counts with all that's in it.
+    refused(raids, 1).await;
+    assert_eq!(f.c.deleted(&f.bob, plans, 0).await, StatusCode::NO_CONTENT);
+    refused(maps, 0).await;
+
+    // The others go on deleting, and what was theirs is all there and comes back.
+    assert_eq!(f.c.deleted(&f.cy.1, maps, 0).await, StatusCode::NO_CONTENT);
+    for doc in [rules, plans, maps] {
+        let back = f.c.restored(&f.alice, doc).await;
+        assert_eq!(back, StatusCode::NO_CONTENT);
+    }
+    // Those who manage the workspace have no share, but there's an end for all.
+    fill(f.mo.0, MAX_DOCS_IN_BIN_EACH).await;
+    assert_eq!(f.c.deleted(&f.mo.1, maps, 0).await, StatusCode::NO_CONTENT);
+    let there = 2 * MAX_DOCS_IN_BIN_EACH - 1;
+    fill(f.mo.0, MAX_DOCS_IN_BIN - there).await;
+    for who in [&f.mo.1, &f.cy.1] {
+        assert_eq!(f.c.deleted(who, plans, 0).await, StatusCode::BAD_REQUEST);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

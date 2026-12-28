@@ -490,7 +490,7 @@ pub async fn delete(
         let action = AuditAction::DocDeleted;
         record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
     }
-    bin::put_in(&mut tx, actor, (view.workspace, doc), &ids).await?;
+    bin::put_in(&mut tx, actor, (&view, doc), &ids).await?;
     let seen = live::Seen::after(state, &mut tx, view.workspace, moved_up).await?;
     tx.commit().await?;
     seen.take_hold(state);
