@@ -579,7 +579,11 @@ impl DocsPage {
             ) => {
                 // Its own row, and not one that stands in its place now.
                 let row = cell.row_start(&spot.text);
-                row.and_then(|row| spot.still(row, &now))
+                // Its row may be as it was while the columns aren't.
+                let has_columns =
+                    !does.is_to_column() || spot.still(cell.table_start(), &now).is_some();
+                row.filter(|_| has_columns)
+                    .and_then(|row| spot.still(row, &now))
                     .and_then(|row| cell.in_row_at(&now, row))
                     .and_then(|cell| cells::change(&now, &cell, does, selected))
             }

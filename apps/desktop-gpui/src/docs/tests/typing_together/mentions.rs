@@ -147,6 +147,9 @@ impl Fx<'_> {
         });
         assert!(came);
         self.o.cx.run_until_parked();
+        // What a press on a name hears of is there a frame after the name.
+        self.o.cx.update(|window, _| window.refresh());
+        self.o.cx.run_until_parked();
     }
 }
 

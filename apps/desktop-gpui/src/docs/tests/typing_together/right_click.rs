@@ -304,3 +304,15 @@ fn a_menu_left_open_writes_into_no_other_page(cx: &mut TestAppContext) {
     assert_eq!(f.written().as_deref(), Some(RULES));
     assert!(f.o.says("That was on another page."));
 }
+
+#[gpui::test]
+fn a_column_isnt_added_once_someone_changed_the_columns(cx: &mut TestAppContext) {
+    let mut f = at_bob(cx, false);
+    f.elsewhere(2, DocEdit::replacing(0, 10, "|new|name|\n|-|-|"));
+    let now = f.page();
+    assert!(now.starts_with("|new|name|\n|-|-|\n|ann|"), "{now}");
+    f.choose("Table");
+    f.choose("Add a column to the left");
+    assert_eq!(f.page(), now);
+    assert!(f.o.says("Someone changed that meanwhile."));
+}
