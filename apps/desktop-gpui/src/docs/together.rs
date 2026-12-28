@@ -21,19 +21,24 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
-use yapp_domain::{DocEdit, DocEditError, DocId, DocPictureId, MAX_DOC_CHARS, MAX_DOC_LINES};
+use yapp_domain::{
+    DocEdit, DocEditError, DocId, DocPictureId, MAX_DOC_CHARS, MAX_DOC_LINES, UserId,
+};
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::DocSelection;
+use yapp_protocol::http::UserDto;
 
 use super::adding::{AddsTo, TakesPictures};
 use super::editor::room_left;
+use super::here::{Known, Paints, Person, name_of};
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
-use super::text_editor::{Edited, NotTaken, TextEditor};
+use super::text_editor::{Edited, NotTaken, Other, TextEditor};
 use crate::icons::Icon;
 use crate::job::Jobs;
 use crate::text_input::{Cancel, PastedFiles};
 use crate::theme::Theme;
+use crate::theme::contrast::{Need, darkened_under};
 use crate::ui::empty_state::empty_state;
 
 /// Everything has to be sent for so long before it says "Saved": while someone types, one word
@@ -59,6 +64,10 @@ pub(crate) struct Together {
     client: ClientHandle,
     live: Rc<LiveDoc>,
     now: LiveDocNow,
+    /// The others who have it open, those there first in front.
+    people: Vec<Person>,
+    known: Known,
+    paints: Paints,
     /// Once the text is here.
     editor: Option<Entity<TextEditor>>,
     /// How it reads, while that's shown.
@@ -109,6 +118,9 @@ impl Together {
             theme,
             rt: rt.clone(),
             client: client.clone(),
+            people: Vec::new(),
+            known: Known::default(),
+            paints: Paints::default(),
             now: live.now(),
             live,
             editor: None,
@@ -135,6 +147,7 @@ impl Together {
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
+        self.show_who_is_here(cx);
         cx.notify();
     }
 
@@ -179,6 +192,11 @@ impl Together {
     /// Something you wrote isn't on the server yet.
     pub(crate) fn has_unsent(&self) -> bool {
         self.now.unsent
+    }
+
+    /// There's no connection: what's written waits here.
+    pub(super) fn is_offline(&self) -> bool {
+        self.now.state == LiveState::Offline
     }
 
     pub(crate) fn went_wrong(&self) -> Option<&String> {
@@ -239,6 +257,7 @@ impl Together {
             self.get_pictures(cx);
         }
         self.mind_sending(cx);
+        self.show_who_is_here(cx);
         let has_turned = (self.editor.is_some(), self.reads()) != was;
         if has_turned || is_new {
             self.show_reader(cx);
@@ -309,8 +328,81 @@ impl Together {
         if named != self.named {
             self.named = named.clone();
             let doc = self.live.id();
-            (self.pictures).update(cx, |pictures, cx| pictures.show(doc, named, cx));
+            let workspace = self.about().map(|about| about.workspace_id);
+            self.pictures.update(cx, |pictures, cx| {
+                if let Some(workspace) = workspace {
+                    pictures.are_in(workspace);
+                }
+                pictures.show(doc, named, cx)
+            });
         }
+    }
+
+    /// The others who have it open.
+    pub(super) fn people(&self) -> &[Person] {
+        &self.people
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn user_changed(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.known.forget(user) {
+            self.show_who_is_here(cx);
+            cx.emit(TogetherEvent::Changed);
+        }
+    }
+
+    /// Scroll to where `user` is in the text.
+    pub(crate) fn go_to(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
+        let theirs = self.now.cursors.iter().find(|c| c.user_id == user);
+        if let (Some(cursor), Some(editor)) = (theirs, &self.editor) {
+            editor.update(cx, |e, cx| e.go_to_other(cursor.device, window, cx));
+        }
+    }
+
+    fn show_who_is_here(&mut self, cx: &mut Context<Self>) {
+        // Asked anew, which takes a moment: nobody went.
+        if self.now.state == LiveState::Opening {
+            return;
+        }
+        let me = self.client.user().id;
+        let people = self.now.people.iter().map(|p| p.user_id);
+        let people: Vec<UserId> = people.filter(|id| *id != me).collect();
+        let people = people.into_iter().map(|id| Person {
+            id,
+            user: self.who_is(id, cx),
+            paint: self.paints.of(id),
+            writes: self.now.cursors.iter().any(|c| c.user_id == id),
+        });
+        self.people = people.collect();
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let cursors = self.now.cursors.clone().into_iter().map(|cursor| {
+            let paint = self.paints.of(cursor.user_id);
+            Other {
+                id: cursor.device,
+                name: match cursor.user_id == me {
+                    true => "You, elsewhere".into(),
+                    false => name_of(self.who_is(cursor.user_id, cx).as_ref()),
+                },
+                color: paint.ring(&self.theme),
+                fill: darkened_under(gpui::white(), paint.fill(), Need::Words),
+                anchor: cursor.at.from,
+                cursor: cursor.at.to,
+            }
+        });
+        let cursors = cursors.collect();
+        editor.update(cx, |e, cx| e.set_others(cursors, cx));
+    }
+
+    fn who_is(&mut self, id: UserId, cx: &mut Context<Self>) -> Option<UserDto> {
+        self.known
+            .who(id, &self.client, &self.rt, cx, |this, user, cx| {
+                this.known.learn(user);
+                this.show_who_is_here(cx);
+                cx.emit(TogetherEvent::Changed);
+                cx.notify();
+            })
     }
 
     fn mind_sending(&mut self, cx: &mut Context<Self>) {

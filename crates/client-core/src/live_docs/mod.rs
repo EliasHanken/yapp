@@ -269,6 +269,8 @@ struct Going {
     turn: u64,
     /// Who is here was told while it was being opened, so after what the answer says.
     people_heard: bool,
+    /// Whether you may type, if that was told while it was being opened.
+    may_change_heard: Option<bool>,
     /// Not before then.
     next: Option<Instant>,
     /// When the next edit or cursor may go.
@@ -325,6 +327,7 @@ impl Going {
             trouble: false,
             turn: 0,
             people_heard: false,
+            may_change_heard: None,
             next: None,
             beat_at: None,
             unanswered: 0,
@@ -446,7 +449,7 @@ impl Going {
             return Step::Wait(wait);
         }
         if !self.opened {
-            self.people_heard = false;
+            (self.people_heard, self.may_change_heard) = (false, None);
             self.asked_at = Some(now);
             let have = self.doc.is_some().then(|| self.page.number());
             return Step::Open(OpenDocRequest { have });
@@ -556,7 +559,7 @@ impl Going {
     }
 
     fn was_opened(&mut self, turn: u64, answer: std::result::Result<OpenDocResponse, ApiError>) {
-        let answer = match answer {
+        let mut answer = match answer {
             Ok(answer) => answer,
             Err(ApiError::Status {
                 code: ErrorCode::NotFound,
@@ -575,6 +578,9 @@ impl Going {
         }
         self.page.goes_to(answer.number);
         self.beat = Duration::from_millis(answer.people.beat_ms).clamp(BEAT, BEAT * 20);
+        if self.may_change_heard.is_some() {
+            answer.doc.may_change = self.may_change_heard;
+        }
         if answer.doc.may_change != Some(true) {
             let had = self.page.give_up();
             self.copy(had, WhyCopied::ReadsOnly);
@@ -585,9 +591,23 @@ impl Going {
             return;
         }
         self.opened = true;
-        self.page.set_cursors(answer.cursors);
+        self.page.set_cursors(answer.device, answer.cursors);
         if !self.people_heard {
             self.people = answer.people.people;
+        }
+    }
+
+    /// You may change it from now on, or not any more.
+    fn hear_may_change(&mut self, may: bool) {
+        self.may_change_heard = Some(may);
+        let Some(doc) = self.doc.as_mut().filter(|d| d.may_change != Some(may)) else {
+            return;
+        };
+        doc.may_change = Some(may);
+        if !may {
+            // What's on its way may still have been in time. Once that's known, the rest is your
+            // copy.
+            self.open_again();
         }
     }
 
@@ -807,6 +827,10 @@ impl LiveDocs {
             going.people_heard = true;
             going.beat = Duration::from_millis(told.people.beat_ms).clamp(BEAT, BEAT * 20);
             going.people = told.people.people;
+            let you = going.people.iter().find(|p| p.user_id == sh.user.id);
+            if let Some(may) = you.map(|you| you.may_change) {
+                going.hear_may_change(may);
+            }
         });
     }
 
@@ -1132,6 +1156,17 @@ impl ClientHandle {
             going.unread || going.page.has_unsent()
         });
         unsent.count() + elsewhere
+    }
+
+    /// Pretend that what was written in `doc` couldn't be joined with it, as `text`.
+    #[cfg(feature = "testing")]
+    pub async fn pretend_doc_copy(&self, doc: DocId, title: &str, text: &str, why: WhyCopied) {
+        let (title, text) = (title.to_owned(), text.to_owned());
+        let copied = (self.shared.cache).add_doc_copy(doc, title, text, why, now_ms());
+        if copied.await.is_ok() {
+            LiveDocs::tell(&self.shared, doc, |going| going.copies += 1);
+            let _ = self.shared.events.send(ClientEvent::DocCopiesChanged);
+        }
     }
 
     /// How many docs have something on this device's disk that the server doesn't have.

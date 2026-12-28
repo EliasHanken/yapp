@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::TextEditor;
+use super::flags::{self, Flag};
 use super::moves::follow_drag;
 use super::shape::{Look, Seen, Shaped};
 use super::text::{Count, Part, Place};
@@ -29,9 +30,17 @@ pub(super) struct Frame {
     placeholder: Option<(Point<Pixels>, ShapedLine, Pixels)>,
     /// Others' carets, and yours if you have the keys and nothing is selected.
     carets: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Whose cursor is whose, over everything else.
+    flags: Vec<Flag>,
 }
 
 impl Frame {
+    /// The names that are shown, and where.
+    #[cfg(test)]
+    pub(super) fn names(&self) -> Vec<(String, Bounds<Pixels>)> {
+        self.flags.iter().filter_map(Flag::name).collect()
+    }
+
     /// How many boxes and carets it has.
     #[cfg(test)]
     pub(super) fn counts(&self) -> (usize, usize) {
@@ -139,10 +148,27 @@ impl Element for Text {
         for (bounds, color) in frame.carets.drain(..) {
             window.paint_quad(fill(bounds, color));
         }
+        flags::paint(&self.0, std::mem::take(&mut frame.flags), window, cx);
     }
 }
 
 impl TextEditor {
+    /// Bring `at` into view without the caret, a third of the way down.
+    pub(super) fn scroll_to(&mut self, at: Place, window: &mut Window) {
+        let Some((origin, view)) = self.seen.as_ref().map(|s| (s.bounds.origin, s.view)) else {
+            return;
+        };
+        let Some(row) = self.shape(at.paragraph, window) else {
+            return;
+        };
+        let now = origin.y + self.top(at.paragraph) + row.caret(at.byte, false).y;
+        let scrolled = self.scroll.offset();
+        let furthest = -self.scroll.max_offset().y.abs();
+        let y = scrolled.y + view.top() + view.size.height / 3. - now;
+        self.held = None;
+        (self.scroll).set_offset(point(scrolled.x, y.max(furthest).min(px(0.))));
+    }
+
     fn set_look(&mut self, look: Look) {
         if self.look.as_ref() != Some(&look) {
             if self.look.is_some() {
@@ -258,14 +284,14 @@ impl TextEditor {
                 (
                     place(o.anchor.min(o.cursor))..place(o.anchor.max(o.cursor)),
                     place(o.cursor),
-                    o.color,
+                    o,
                 )
             })
             .collect();
         let selected = self.selection.range();
         let theirs = others
             .iter()
-            .map(|(range, _, color)| (range, color.opacity(0.25)));
+            .map(|(range, _, other)| (range, other.color.opacity(0.25)));
         let ranges: Vec<_> = theirs.chain([(&selected, colors.selection)]).collect();
         for (ix, y, shaped) in &shaped_ones {
             let at = origin + point(px(0.), *y);
@@ -290,12 +316,20 @@ impl TextEditor {
                 let boxes = boxes.into_iter().map(|b| (b + at, *color));
                 frame.boxes.extend(boxes);
             }
-            for (_, cursor, color) in others.iter().filter(|(_, c, _)| c.paragraph == *ix) {
+            for (_, cursor, other) in others.iter().filter(|(_, c, _)| c.paragraph == *ix) {
                 let there = at + shaped.caret(cursor.byte, false);
                 let caret = Bounds::new(there, size(px(CARET), shaped.row));
-                frame.carets.push((caret, *color));
+                frame.carets.push((caret, other.color));
+                frame.flags.push(self.flag(other, caret, window));
             }
         }
+        let view = self.seen.as_ref().map(|seen| seen.view);
+        flags::arrange(
+            &mut frame.flags,
+            Bounds::new(origin, size(width, px(0.))),
+            view,
+            caret,
+        );
         if self.selection.is_empty()
             && let Some(caret) = caret
         {

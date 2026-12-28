@@ -17,6 +17,7 @@
 //! on top.
 
 mod element;
+mod flags;
 mod input;
 mod moves;
 mod shape;
@@ -24,8 +25,10 @@ mod shape;
 mod tests;
 mod text;
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
@@ -62,6 +65,9 @@ pub(crate) struct Edited(
 /// What breaks a line in Word and elsewhere, and is hidden to YAPP.
 const OTHER_BREAKS: [char; 5] = ['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
+/// So long after someone moved, their name is at their cursor.
+const NAMED_FOR: Duration = Duration::from_secs(5);
+
 /// Whoever keeps the text didn't take what was written here: nothing changed.
 pub(crate) struct NotTaken;
 
@@ -71,7 +77,12 @@ pub(crate) type Keeper = Rc<dyn Fn(&DocEdit) -> bool>;
 /// Someone else's cursor, or what they have selected, in characters from the start.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Other {
+    /// Their device, which stays the same while they move.
+    pub id: u32,
+    pub name: SharedString,
     pub color: Hsla,
+    /// Behind their name, which is white.
+    pub fill: Hsla,
     /// Where they started, and where their cursor is: the same with nothing selected.
     pub anchor: usize,
     pub cursor: usize,
@@ -124,6 +135,10 @@ pub(crate) struct TextEditor {
     /// there, so it goes in with it.
     joiner: Option<String>,
     others: Vec<Other>,
+    /// Whose names are shown at their cursors: they just moved.
+    named: HashMap<u32, Task<()>>,
+    /// Whose cursor the pointer is on, which shows their name too.
+    pointed: Option<u32>,
     /// Where something is to go that isn't here yet, in characters from the start.
     place: Option<usize>,
     /// The page it's in.
@@ -184,6 +199,8 @@ impl TextEditor {
             keeper: None,
             joiner: None,
             others: Vec::new(),
+            named: HashMap::new(),
+            pointed: None,
             place: None,
             scroll,
             reveal: false,
@@ -239,13 +256,49 @@ impl TextEditor {
         (count(self.selection.anchor), count(self.selection.caret))
     }
 
-    /// Others' cursors, to draw. They move with each edit by themselves.
-    #[allow(dead_code)] // Slice 14 has them.
+    /// Others' cursors, to draw. They move with each edit by themselves. Who's new or moved is
+    /// named for a while.
     pub(crate) fn set_others(&mut self, others: Vec<Other>, cx: &mut Context<Self>) {
-        if self.others != others {
-            self.others = others;
-            cx.notify();
+        if self.others == others {
+            return;
         }
+        let was = std::mem::replace(&mut self.others, others);
+        self.named
+            .retain(|id, _| self.others.iter().any(|o| o.id == *id));
+        let place = |other: &Other| (other.id, other.anchor, other.cursor);
+        let moved = self.others.iter().map(place);
+        let moved = moved.filter(|now| !was.iter().any(|before| place(before) == *now));
+        for (id, ..) in moved.collect::<Vec<_>>() {
+            self.name_for_a_while(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn name_for_a_while(&mut self, id: u32, cx: &mut Context<Self>) {
+        let passes = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NAMED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.named.remove(&id);
+                cx.notify();
+            });
+        });
+        self.named.insert(id, passes);
+    }
+
+    /// The name at `other`'s cursor is to be read.
+    fn shows_name(&self, id: u32) -> bool {
+        self.pointed == Some(id) || self.named.contains_key(&id)
+    }
+
+    /// Scroll to the cursor of `id`, and say whose it is. Yours stays where it is.
+    pub(crate) fn go_to_other(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let other = self.others.iter().find(|other| other.id == id);
+        let Some(at) = other.map(|o| self.text.place(Count::Chars, o.cursor)) else {
+            return;
+        };
+        self.name_for_a_while(id, cx);
+        self.scroll_to(at, window);
+        cx.notify();
     }
 
     /// Put in what someone else wrote, made on the text that's here now
@@ -403,7 +456,13 @@ impl TextEditor {
         // What's typed there goes on after it.
         self.place = self.place.map(|at| edit.place(at, Stays::Before));
         if let Some(held) = &mut self.held {
-            held.at = edit.place(held.at, Stays::After);
+            let mut parts = edit.parts().iter();
+            // Where what's held was replaced, such as by a page read anew, what replaced it is
+            // shown from its start.
+            held.at = match parts.find(|p| (p.at..p.end()).contains(&held.at)) {
+                Some(replaced) => edit.place(replaced.at, Stays::Before),
+                None => edit.place(held.at, Stays::After),
+            };
         }
         back
     }

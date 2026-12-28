@@ -16,7 +16,8 @@ use yapp_client_core::ClientEvent;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
 use yapp_client_core::paths::cache_path;
-use yapp_domain::{DocEdit, DocId, UserId};
+use yapp_domain::{DocChangers, DocEdit, DocId, UserId};
+use yapp_protocol::docs::SetDocAccessRequest;
 use yapp_protocol::docs_live::DocSelection;
 use yapp_server::testing::add_member;
 
@@ -184,6 +185,12 @@ async fn two_see_each_others_letters_and_cursors(pool: PgPool) {
             .any(|c| c.user_id == who && c.at == at(place))
     };
     assert!(eventually(T, || async { sees(&bobs, t.env.s.alice, 5) }).await);
+    bobs.doc.point(at(7));
+    assert!(eventually(T, || async { sees(&alices, t.env.s.bob, 7) }).await);
+    for (screen, you) in [(&alices, t.env.s.alice), (&bobs, t.env.s.bob)] {
+        let cursors = screen.doc.now().cursors;
+        assert!(cursors.iter().all(|c| c.user_id != you), "not your own");
+    }
     // It moves with what Bob writes, before the server says a word.
     bobs.write(0, 0, "x");
     assert!(sees(&bobs, t.env.s.alice, 6));
@@ -394,6 +401,95 @@ async fn a_page_you_may_only_read_by_now_keeps_what_you_wrote_as_a_copy(pool: Pg
     let edit = DocEdit::replacing(0, 0, "x");
     assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
     assert_eq!(bobs.doc.now().state, LiveState::Live, "and reads on");
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+/// Everyone sees the page, and `changers` change it.
+async fn is_changed_by(t: &Two, changers: DocChangers) {
+    let from = t.alice.doc_access(t.doc).await.unwrap().version;
+    let to = SetDocAccessRequest {
+        from,
+        everyone: true,
+        roles: Vec::new(),
+        people: Vec::new(),
+        changers,
+        change_roles: Vec::new(),
+        change_people: Vec::new(),
+    };
+    t.alice.set_doc_access(t.doc, &to).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_open_page_follows_who_may_change_it_both_ways(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    sqlx::query("UPDATE memberships SET role = 'member' WHERE workspace_id = $1 AND user_id = $2")
+        .bind(t.env.s.ws_a.as_uuid())
+        .bind(t.env.s.bob.as_uuid())
+        .execute(&t.env.pool)
+        .await
+        .unwrap();
+    let bob = t.env.client("bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    let alices = Screen::of(&t.alice, t.doc).await;
+    let edit = DocEdit::replacing(0, 0, "x");
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
+    let may = |may: bool| {
+        eventually(T, {
+            let bobs = &bobs;
+            move || async move { bobs.doc.now().doc.unwrap().may_change == Some(may) }
+        })
+    };
+
+    is_changed_by(&t, DocChangers::Everyone).await;
+    assert!(
+        may(true).await,
+        "without opening it again: {:?}",
+        bobs.doc.now()
+    );
+    bobs.write(4, 0, "!");
+    alices.shows("text!").await;
+    bobs.all_sent().await;
+
+    // What Bob writes as it's closed to them is in the page or in their copy, and not in both.
+    let closing = is_changed_by(&t, DocChangers::Managers);
+    let writing = async {
+        let mut wrote = 0;
+        while bobs.doc.now().doc.unwrap().may_change == Some(true) {
+            bobs.take();
+            if bobs
+                .doc
+                .write(&DocEdit::replacing(bobs.len(), 0, "?"))
+                .is_ok()
+            {
+                wrote += 1;
+                bobs.shows.borrow_mut().push('?');
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wrote
+    };
+    let ((), wrote) = tokio::join!(closing, writing);
+    assert!(may(false).await);
+    bobs.is(LiveState::Live).await;
+    bobs.all_sent().await;
+    let page = t.text().await;
+    bobs.shows(&page).await;
+    alices.shows(&page).await;
+    let all = format!("text!{}", "?".repeat(wrote));
+    let is_kept = eventually(T, || async {
+        let copies = bob.doc_copies().unwrap();
+        let copy = copies.first().map(|copy| copy.text.clone());
+        copy.as_deref().unwrap_or(&page) == all
+    });
+    assert!(is_kept.await, "{all:?}, {page:?}: {:?}", bob.doc_copies());
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
+
+    is_changed_by(&t, DocChangers::Everyone).await;
+    assert!(may(true).await, "and again");
+    bobs.write(0, 0, "New ");
+    alices.shows(&format!("New {page}")).await;
     bob.shutdown().await;
     t.alice.shutdown().await;
 }

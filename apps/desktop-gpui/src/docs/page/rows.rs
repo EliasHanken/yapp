@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::editor::Subject;
+use super::super::here;
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder, who_and_when};
@@ -122,6 +123,11 @@ impl DocsPage {
             true => format!("{title}. Folder, {}", about.join(", ")),
             false => format!("{title}. {}", about.join(", ")),
         };
+        let here = self.who_is_in(doc);
+        let says = match here.is_empty() {
+            true => says,
+            false => format!("{says}. Open now: {}", here::names(&here)),
+        };
         let arrow = match line.open {
             true => Icon::Unfold,
             false => Icon::Disclose,
@@ -207,6 +213,7 @@ impl DocsPage {
             .child(arrow)
             .child(icon(glyph, t.layout.icon, c.muted).flex_none())
             .child(self.two_lines(doc.title.clone(), about.join(" · ")))
+            .children(here::small_row(id, &here, &self.images, &t))
             .when(doc.closed, |d| {
                 d.child(icon(Icon::PrivateChannel, 14.0, c.muted).flex_none())
             })

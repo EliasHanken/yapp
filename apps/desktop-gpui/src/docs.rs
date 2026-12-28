@@ -13,6 +13,7 @@
 mod access;
 mod adding;
 mod editor;
+mod here;
 mod in_place;
 mod markdown;
 mod moving;
@@ -33,7 +34,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
-use yapp_domain::{DocId, DocKind, WorkspaceId};
+use yapp_domain::{DocId, DocKind, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 
 #[cfg(test)]
@@ -140,6 +141,35 @@ impl Shell {
         }
     }
 
+    /// Others opened docs in `workspace`, or left them.
+    pub(crate) fn docs_open_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.docs_open_changed(workspace, cx));
+        }
+    }
+
+    /// What you wrote in a doc couldn't be joined with it, or you discarded that. Where it can't
+    /// be seen it's said.
+    pub(crate) fn doc_copies_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.look_for_copies(cx));
+            return;
+        }
+        let newest = self.client.doc_copies().ok();
+        if let Some(copy) = newest.and_then(|copies| copies.into_iter().next()) {
+            let title = copy.title;
+            let says = format!("What you wrote in {title} isn’t all in it. Your copy is in Docs.");
+            self.show_toast(says, None, cx);
+        }
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.user_changed(user, cx));
+        }
+    }
+
     /// Which docs there are in `workspace`, or who sees them, changed.
     pub(crate) fn doc_list_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
@@ -222,6 +252,14 @@ impl Shell {
                     let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
                 })
                 .or_stay("Keep writing");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::DiscardCopy(copy) => {
+                let (ask, id) = (asks::discard_doc_copy(&copy.title), copy.id);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.discard_copy(id, cx));
+                })
+                .or_stay("Keep it");
                 self.ask(sure, window, cx);
             }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),

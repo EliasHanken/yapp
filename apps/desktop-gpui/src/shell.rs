@@ -1106,7 +1106,8 @@ impl Shell {
             // Drawn where it's shown, with what's around it.
             Some(ClientEvent::LiveDocChanged(doc)) => self.live_doc_changed(Some(doc), cx),
             Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
-            Some(ClientEvent::DocsOpenChanged(_) | ClientEvent::DocCopiesChanged) => {}
+            Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
+            Some(ClientEvent::DocCopiesChanged) => self.doc_copies_changed(cx),
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {
@@ -1183,6 +1184,7 @@ impl Shell {
                 }
                 self.channel_members.may_be_old();
                 self.workspace_apps.forget();
+                self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
