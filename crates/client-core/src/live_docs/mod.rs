@@ -276,6 +276,8 @@ struct Going {
     may_change_heard: Option<bool>,
     /// Not before then.
     next: Option<Instant>,
+    /// How far the server had said its edits go when it was asked for those missing here.
+    asked_up_to: u64,
     /// When the next edit or cursor may go.
     beat_at: Option<Instant>,
     unanswered: u32,
@@ -333,6 +335,7 @@ impl Going {
             people_heard: false,
             may_change_heard: None,
             next: None,
+            asked_up_to: 0,
             beat_at: None,
             unanswered: 0,
             asked_at: None,
@@ -460,6 +463,7 @@ impl Going {
             return Step::Open(OpenDocRequest { have });
         }
         if self.page.is_behind() {
+            self.asked_up_to = self.page.known();
             return Step::Missed(self.page.number());
         }
         if !is_used {
@@ -510,6 +514,7 @@ impl Going {
         self.trouble = false;
         self.people.clear();
         self.more_people = 0;
+        self.page.forget_told();
         self.page.forget_cursors();
         self.page.cursor_is_forgotten();
         self.changes += 1;
@@ -638,6 +643,8 @@ impl Going {
                 self.answered();
                 if self.page.hear(answer.edits).is_err() {
                     self.doesnt_fit();
+                } else if !to_edit {
+                    self.page.has_all(self.asked_up_to);
                 }
                 return;
             }

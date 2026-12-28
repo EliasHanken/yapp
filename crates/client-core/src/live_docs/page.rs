@@ -279,6 +279,26 @@ impl Page {
         self.known = self.known.max(number);
     }
 
+    /// The server is asked for the page anew. What it told before that is in its answer; if it was
+    /// set back since, it never comes again.
+    pub(super) fn forget_told(&mut self) {
+        self.early.clear();
+        self.known = 0;
+    }
+
+    /// How far the server said its edits go.
+    pub(super) fn known(&self) -> u64 {
+        self.known
+    }
+
+    /// The server gave all it has, asked once it had said that its edits go to `known`. If they
+    /// don't, nothing is missing.
+    pub(super) fn has_all(&mut self, known: u64) {
+        if self.known == known {
+            self.known = self.number;
+        }
+    }
+
     /// Some of the server's edits are missing here.
     pub(super) fn is_behind(&self) -> bool {
         self.known > self.number

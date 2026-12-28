@@ -6,7 +6,10 @@ use fastrand::Rng;
 use tokio::time::Instant;
 use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, Stays, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
-use yapp_protocol::docs_live::{DocCursorDto, DocCursors, DocEditedDto, DocSelection};
+use yapp_protocol::docs_live::{
+    DocCursorDto, DocCursors, DocEditedDto, DocEditsResponse, DocPeople, DocSelection,
+    OpenDocResponse,
+};
 use yapp_protocol::http::ErrorCode;
 
 use super::page::Page;
@@ -332,18 +335,7 @@ fn a_kept_edit_over_the_limits_of_one_thats_sent_is_read_back() {
 
 #[test]
 fn whats_kept_and_cant_be_read_becomes_a_copy_of_its_words() {
-    let doc = DocSummaryDto {
-        id: DocId::new(),
-        workspace_id: WorkspaceId::new(),
-        kind: yapp_domain::DocKind::default(),
-        parent: None,
-        closed: false,
-        may_change: Some(true),
-        title: "Plan".into(),
-        version: 1,
-        changed_by: None,
-        changed_at: time::OffsetDateTime::UNIX_EPOCH,
-    };
+    let doc = about();
     let title = serde_json::to_string(&doc).unwrap();
     // The number is missing; the edit is outside the text; not JSON; and a doc that isn't one.
     let id = DocEditId::new();
@@ -380,4 +372,87 @@ fn whats_kept_and_cant_be_read_becomes_a_copy_of_its_words() {
         assert_eq!(copy.title, "Plan", "{unsent}");
         assert_eq!(copy.why, WhyCopied::Unreadable, "{unsent}");
     }
+}
+
+fn about() -> DocSummaryDto {
+    DocSummaryDto {
+        id: DocId::new(),
+        workspace_id: WorkspaceId::new(),
+        kind: yapp_domain::DocKind::default(),
+        parent: None,
+        closed: false,
+        may_change: Some(true),
+        title: "Plan".into(),
+        version: 1,
+        changed_by: None,
+        changed_at: time::OffsetDateTime::UNIX_EPOCH,
+    }
+}
+
+/// The server was set back to the text after the edit `number`: it never had the later ones.
+fn set_back(number: u64) -> OpenDocResponse {
+    OpenDocResponse {
+        doc: about(),
+        number,
+        text: Some("older".into()),
+        edits: Vec::new(),
+        device: 1,
+        people: DocPeople::default(),
+        cursors: Vec::new(),
+    }
+}
+
+fn typed(number: u64) -> DocEditedDto {
+    DocEditedDto {
+        number,
+        id: DocEditId::new(),
+        user_id: None,
+        edit: DocEdit::replacing(0, 0, "x"),
+    }
+}
+
+#[test]
+fn a_server_set_back_to_an_older_text_isnt_asked_for_what_it_never_had() {
+    let mut going = with_something_unsent();
+    going.page.give_up();
+    going.doc = Some(about());
+    going.opened = true;
+    // One is held until the one before it comes.
+    going.page.hear(vec![typed(2), typed(3), typed(6)]).unwrap();
+    assert!(matches!(going.step(Instant::now()), Step::Missed(3)));
+    going.cut_off();
+    assert!(matches!(going.step(Instant::now()), Step::Open(_)));
+    going.was_opened(going.turn, Ok(set_back(1)));
+    let next = going.step(Instant::now());
+    assert!(matches!(next, Step::Wait(_)), "nothing is missing");
+    // Those that others write from here on are taken, and none from before.
+    for number in 2..=6 {
+        going.page.hear(vec![typed(number)]).unwrap();
+        assert_eq!(going.page.number(), number);
+    }
+    assert_eq!(going.page.text(), "xxxxxolder");
+}
+
+#[test]
+fn what_the_server_told_while_a_page_was_opened_is_still_asked_for() {
+    let mut going = with_something_unsent();
+    going.page.give_up();
+    going.doc = Some(about());
+    assert!(matches!(going.step(Instant::now()), Step::Open(_)));
+    // One that was too long for a frame, right after the answer was made.
+    going.page.goes_to(2);
+    going.was_opened(going.turn, Ok(set_back(1)));
+    assert!(matches!(going.step(Instant::now()), Step::Missed(1)));
+}
+
+#[test]
+fn a_server_that_says_there_is_nothing_more_isnt_asked_again() {
+    let mut going = with_something_unsent();
+    going.page.give_up();
+    going.doc = Some(about());
+    going.opened = true;
+    going.page.goes_to(9);
+    assert!(matches!(going.step(Instant::now()), Step::Missed(1)));
+    going.heard_back(false, Ok(DocEditsResponse { edits: Vec::new() }));
+    assert!(matches!(going.step(Instant::now()), Step::Wait(_)));
 }
