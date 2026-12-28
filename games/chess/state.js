@@ -78,6 +78,8 @@ class State {
     this.wentOn = false;
     /** At a table, as YAPP says. */
     this.there = false;
+    /** At none only as nobody was at this computer: YAPP sits the player down again. */
+    this.leftAlone = false;
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;
@@ -87,7 +89,8 @@ class State {
   }
 
   /** Who's at the table changed. */
-  here(me, people = []) {
+  here(me, people = [], program = false) {
+    this.leftAlone = !me && program;
     this.people = new Map(people.map(({ seat, name }) => [seat, name]));
     if (!me || (this.me && me.seat !== this.me)) this.forgetsSeats();
     this.me = me?.seat ?? null;
@@ -117,7 +120,9 @@ class State {
   goesOn(told) {
     const { you, moves } = told;
     if (!this.seatsAnew || !moves || told === this.game) return true;
-    const more = this.moves.length > 0 && this.moves.every((move, i) => move === moves[i]);
+    // Before the first move any game would do, but the one that isn't over is still played.
+    const same = this.moves.length > 0 || !this.game.over;
+    const more = same && this.moves.every((move, i) => move === moves[i]);
     return more && you === this.game.you;
   }
 
@@ -408,6 +413,11 @@ class State {
     if (this.there && this.silentSince !== null) this.say("there");
   }
 
+  /** Why the player is at no table. */
+  get noTable() {
+    return this.leftAlone ? LEFT_ALONE : "Trying to reach YAPP…";
+  }
+
   get away() {
     return !this.there || this.silentSince !== null;
   }
@@ -659,7 +669,7 @@ class State {
     if (!game) return null;
     const mine = side === game.you;
     if (mine && this.away) {
-      if (!this.there) return { text: "Trying to reach YAPP…", mark: "warn" };
+      if (!this.there) return { text: this.noTable, mark: "warn" };
       const text = this.callsOff
         ? "It's called off as soon as Chess is back"
         : "Chess isn't answering. The clocks stand still";

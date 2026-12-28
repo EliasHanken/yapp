@@ -669,7 +669,8 @@ impl Page {
 
     /// Waits until it hears that it has a seat.
     async fn sits(&mut self) {
-        let sits = |line: &String| line.starts_with(r#"{"here":{"me":"#) && line != NOBODY;
+        let sits =
+            |line: &String| line.starts_with(r#"{"here":{"me":"#) && line != NOBODY && line != AWAY;
         let at = || self.heard().iter().position(sits);
         assert!(
             eventually(T, || async { at().is_some() }).await,
@@ -692,6 +693,8 @@ impl Page {
 }
 
 const NOBODY: &str = r#"{"here":{"me":null,"lead":null,"people":[],"program":false}}"#;
+/// At no table, but only as nobody is at her computer.
+const AWAY: &str = r#"{"here":{"me":null,"lead":null,"people":[],"program":true}}"#;
 
 fn here(me: u8, lead: u8, people: &[(u8, &str)]) -> String {
     let people = people.iter();
@@ -1077,7 +1080,7 @@ async fn a_page_doesnt_come_back_as_somebody_else(pool: PgPool) {
     for (changes, comes_back) in [(&[][..], true), (&[false], false), (&[true, false], true)] {
         alice.set_idle(true).await.unwrap();
         sees(&alice, channel, &[]).await;
-        page.hears(NOBODY).await;
+        page.hears(AWAY).await;
         for may in changes {
             served.may_know_alice(&here, *may).await;
         }
@@ -1115,6 +1118,56 @@ async fn a_page_doesnt_come_back_as_somebody_else(pool: PgPool) {
     assert_eq!(alice.game_now(game), GameNow::Closed, "and it stays closed");
 }
 
+/// A page without a table hears why: nobody is at this computer, or the line is gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_page_hears_whether_only_its_player_is_away(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    served.may_know_alice(&here, true).await;
+    let proxy = FaultProxy::start(here.env.addr).await;
+    let alice = here.env.client_via(&proxy, "alice").await;
+    back_online(&[&alice]).await;
+    let mut page = Page::new(&here, "alice");
+    let (game, channel) = (the_game(&alice).await, here.env.s.a_general);
+    let plays = alice.play_game_in(GamePlace { game, channel }, page.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    page.says(r#""listens""#);
+    page.sits().await;
+
+    alice.set_idle(true).await.unwrap();
+    assert_eq!(
+        page.hears(AWAY).await,
+        [AWAY],
+        "never that the line is gone"
+    );
+    page.says(r#""afresh""#);
+    page.hears(AWAY).await;
+    // The way back: she touches the computer.
+    alice.set_idle(false).await.unwrap();
+    let before = page.heard();
+    assert!(!before.iter().any(|l| l == NOBODY), "{before:?}");
+    page.sits().await;
+
+    // A line that breaks after that is a line that broke.
+    assert!(proxy.cut_opened("GET /v1/games/table").await);
+    assert!(!page.hears(NOBODY).await.contains(&AWAY.to_owned()));
+    page.sits().await;
+
+    // And while she's away, too.
+    alice.set_idle(true).await.unwrap();
+    page.hears(AWAY).await;
+    proxy.set_accepting(false);
+    proxy.cut_all().await;
+    page.hears(NOBODY).await;
+    proxy.set_accepting(true);
+    page.hears(AWAY).await;
+    alice.set_idle(false).await.unwrap();
+    page.sits().await;
+}
+
 /// The server holds a seat while its table's line is down, and to the game's program whoever has
 /// it stays who they were: a yes said meanwhile, on any device, doesn't cost them the page they
 /// play with.
@@ -1145,7 +1198,7 @@ async fn a_yes_in_the_middle_of_a_game_keeps_its_page(pool: PgPool) {
 
     // She gets up and sits down again: only then would it be her old page as somebody else.
     alice.set_idle(true).await.unwrap();
-    page.hears(NOBODY).await;
+    page.hears(AWAY).await;
     alice.set_idle(false).await.unwrap();
     let stores = page.window.data_dir.join("game-stores");
     let new = eventually(T, || async { names(&stores).len() == 2 });

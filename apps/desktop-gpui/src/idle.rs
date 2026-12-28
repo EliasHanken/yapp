@@ -15,6 +15,10 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// How often to look.
 pub const CHECK_EVERY: Duration = Duration::from_secs(20);
 
+/// How often to look while idle. Whoever comes back to a game waits for this: a seat given up
+/// as nobody was here is taken again then.
+const CHECK_IDLE_EVERY: Duration = Duration::from_secs(2);
+
 /// Watches for input and decides when this device goes idle or comes back.
 pub struct IdleWatch {
     last_input: Instant,
@@ -26,6 +30,14 @@ impl IdleWatch {
         IdleWatch {
             last_input: now,
             idle: false,
+        }
+    }
+
+    /// How long until the next look.
+    fn next_look(&self) -> Duration {
+        match self.idle {
+            true => CHECK_IDLE_EVERY,
+            false => CHECK_EVERY,
         }
     }
 
@@ -48,17 +60,20 @@ impl IdleWatch {
 }
 
 impl Shell {
-    /// Look every [`CHECK_EVERY`] whether this device went idle or came back, and tell
+    /// Look now and then whether this device went idle or came back, and tell
     /// the server when it changes (the client re-sends it after reconnecting).
     pub(crate) fn watch_idle(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let mut wait = CHECK_EVERY;
             loop {
-                cx.background_executor().timer(CHECK_EVERY).await;
+                cx.background_executor().timer(wait).await;
                 let alive = this.update(cx, |shell, _| {
                     // Without a window nobody at this computer is looking at the app.
                     let anywhere = crate::HAS_DEVICES.then(system_idle).flatten();
-                    let Some(idle) = shell.idle.check(Instant::now(), anywhere) else {
-                        return;
+                    let changed = shell.idle.check(Instant::now(), anywhere);
+                    let next = shell.idle.next_look();
+                    let Some(idle) = changed else {
+                        return next;
                     };
                     let client = shell.client.clone();
                     shell.rt.spawn(async move {
@@ -66,9 +81,11 @@ impl Shell {
                             log::debug!("telling the server this device is idle={idle}: {e}");
                         }
                     });
+                    next
                 });
-                if alive.is_err() {
-                    return;
+                match alive {
+                    Ok(next) => wait = next,
+                    Err(_) => return,
                 }
             }
         })
@@ -145,8 +162,10 @@ mod tests {
         let start = Instant::now();
         let mut w = IdleWatch::new(start);
         assert_eq!(w.check(start + 9 * MIN, None), None, "not yet");
+        assert_eq!(w.next_look(), CHECK_EVERY);
         assert_eq!(w.check(start + 10 * MIN, None), Some(true));
         assert_eq!(w.check(start + 11 * MIN, None), None, "already idle");
+        assert_eq!(w.next_look(), CHECK_IDLE_EVERY, "somebody may be waiting");
         w.touch(start + 12 * MIN);
         assert_eq!(w.check(start + 12 * MIN, None), Some(false));
     }

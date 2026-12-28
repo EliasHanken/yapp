@@ -141,6 +141,8 @@ pub(crate) struct Seats {
     state: Mutex<State>,
     wake: Notify,
     seated: watch::Sender<Option<Seated>>,
+    /// The game this device got up from only because nobody is at this computer.
+    left_alone: watch::Sender<Option<GameId>>,
 }
 
 #[derive(Default)]
@@ -159,6 +161,9 @@ struct State {
     /// The game that closes to begin anew, while that's what you wished for last.
     anew: Option<GameId>,
     seat: Seat,
+    /// Nobody has touched this computer for a while, or somebody has and the seat isn't back.
+    left_alone: bool,
+    idle: bool,
     /// When this device last took a seat: what the frames say of an earlier one of yours is old.
     taken: Option<OffsetDateTime>,
     /// The last seat of yours the server ended: its answer to taking it may come later.
@@ -198,6 +203,13 @@ impl State {
     fn seated(&self) -> Option<Seated> {
         let (place, seated) = self.table?;
         (self.shown == Some(place) && self.seat != Seat::None).then_some(seated)
+    }
+
+    /// The game whose seat is given up, or was, as nobody is at this computer: it's taken again
+    /// by itself. Without the gateway nobody can say that this is why there's no table.
+    fn left_alone(&self) -> Option<GameId> {
+        let shown = self.shown.filter(|_| self.left_alone && self.connected);
+        shown.map(|place| place.game)
     }
 
     /// Where you want to be seen playing from now on.
@@ -451,7 +463,14 @@ impl Seats {
     /// Something [`ask`] looks at changed.
     pub(crate) fn look_again(&self) {
         {
-            let state = self.lock();
+            let mut state = self.lock();
+            if matches!(state.seat, Seat::Here(_)) || state.shown.is_none() {
+                state.left_alone &= state.idle;
+            }
+            self.left_alone.send_if_modified(|left| {
+                let now = state.left_alone();
+                std::mem::replace(left, now) != now
+            });
             let now = state.seated();
             self.seated.send_if_modified(|seated| {
                 let before = std::mem::replace(seated, now);
@@ -464,6 +483,21 @@ impl Seats {
     /// Which table this device sits at, from now on.
     pub(super) fn seated(&self) -> watch::Receiver<Option<Seated>> {
         self.seated.subscribe()
+    }
+
+    /// The game this device got up from only because nobody is at this computer.
+    pub(super) fn left_alone(&self) -> watch::Receiver<Option<GameId>> {
+        self.left_alone.subscribe()
+    }
+
+    /// Whether somebody is at this computer changed. Whoever is away isn't seen playing.
+    pub(crate) fn idle_is(&self, idle: bool) {
+        {
+            let mut state = self.lock();
+            state.idle = idle;
+            state.left_alone |= idle;
+        }
+        self.look_again();
     }
 
     /// The server said whether it has it, on connecting.
@@ -483,6 +517,7 @@ impl Seats {
         state.connected = false;
         let anyone = !state.all.is_empty();
         state.all.clear();
+        self.left_alone.send_replace(None);
         anyone
     }
 
