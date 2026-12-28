@@ -24,6 +24,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// How many mentions are listed at most.
 pub const MENTIONS_LIMIT: usize = 50;
@@ -338,8 +339,8 @@ impl Render for MessagePanel {
                     .id("mentions-list")
                     .role(Role::List)
                     .p(Theme::space(2))
-                    .overflow_y_scroll()
-                    .child(body),
+                    .child(body)
+                    .scrolls(&t),
             )
     }
 }

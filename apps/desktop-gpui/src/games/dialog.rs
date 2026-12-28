@@ -25,6 +25,7 @@ use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// The highest the list gets, and what's around it in the dialog.
 const LIST_HIGH: f32 = 320.0;
@@ -552,12 +553,11 @@ impl Render for GamesDialog {
                     )
                     .role(Role::RadioGroup)
                     .max_h(room.clamp(px(LIST_LOW), px(LIST_HIGH)))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .children(rows),
+                    .children(rows)
+                    .scrolls_with(&self.scroll, &t),
             )
             .children(who_sees.map(|who| {
                 div()

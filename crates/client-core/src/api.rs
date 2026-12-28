@@ -41,7 +41,7 @@ use yapp_protocol::http::{
     UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::roles::RolesWentResponse;
-use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_protocol::soundboard::{
     EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
 };
@@ -440,6 +440,14 @@ fn lines_path(at: &crate::live_lines::LinesPlace) -> Result<String, ApiError> {
     Ok(format!(
         "/v1/channels/{channel}/panels/{installation}/{panel}/lines/{sheet}"
     ))
+}
+
+/// Where the server hears of your share in `slot`.
+fn share_path(slot: ShareSlot) -> &'static str {
+    match slot {
+        ShareSlot::First => "/v1/voice/share",
+        ShareSlot::Second => "/v1/voice/second-share",
+    }
 }
 
 fn join(base: &Url, path: &str) -> Url {
@@ -1060,9 +1068,13 @@ impl Api {
             .map(drop)
     }
 
-    /// [`Api::start_share`], for one that is on in the call already.
-    pub(crate) async fn share_is_on(&self, req: &StartShareRequest) -> Result<(), ApiError> {
-        let on = self.http.say_on(join(&self.base, "/v1/voice/share"));
+    /// [`Api::start_share`], for the one in `slot` that is on in the call already.
+    pub(crate) async fn share_is_on(
+        &self,
+        slot: ShareSlot,
+        req: &StartShareRequest,
+    ) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, share_path(slot)));
         self.said(on.json(req)).await
     }
 
@@ -1087,8 +1099,8 @@ impl Api {
             .map(drop)
     }
 
-    pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
-        self.send(Method::DELETE, "/v1/voice/share").await
+    pub(crate) async fn stop_share(&self, slot: ShareSlot) -> Result<(), ApiError> {
+        self.send(Method::DELETE, share_path(slot)).await
     }
 
     /// From now on you talk aside to `to` in the call this device holds (`voice.aside.v1`).
