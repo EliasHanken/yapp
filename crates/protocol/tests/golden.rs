@@ -4057,15 +4057,13 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         CALLS_DIRECT, DOCS_ACCESS, DOCS_LIVE, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES,
         LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(
-        SERVER_ONLY_FEATURES,
-        [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS, DOCS_LIVE]
-    );
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
     assert!(named.contains(&VOICE_ASIDE), "{shows_it}");
     assert!(named.contains(&LINES_LIVE), "and follows them");
+    assert!(named.contains(&DOCS_LIVE), "client-core opens pages");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");

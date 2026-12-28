@@ -423,6 +423,14 @@ pub enum ClientEvent {
     /// There's more on a live sheet you follow, somebody came or left, or how it goes changed:
     /// read it from its [`Following`](crate::live_lines::Following).
     LiveLinesChanged(Box<crate::live_lines::LinesPlace>),
+    /// A page you have open changed: what's written, who's there, where their cursors are, or
+    /// how it goes. Read it from its [`LiveDoc`](crate::live_docs::LiveDoc).
+    LiveDocChanged(yapp_domain::DocId),
+    /// Who has which docs of a workspace open changed
+    /// ([`WatchingDocs::now`](crate::live_docs::WatchingDocs::now)).
+    DocsOpenChanged(WorkspaceId),
+    /// The list of a workspace's docs changed: fetch it again if it's shown.
+    DocsChanged(WorkspaceId),
     /// The answer to your press on `panel` is this message in its channel: show it to
     /// someone still on the panel. It may still be on its way here.
     TakeThere {
@@ -1041,6 +1049,7 @@ impl ClientHandle {
             extras: Default::default(),
             server_welcome: Default::default(),
             server_docs: Default::default(),
+            server_live_docs: Default::default(),
             server_two_factor: Default::default(),
             passkeys,
             server_webhooks: Default::default(),
@@ -1077,6 +1086,8 @@ impl ClientHandle {
             interactions: Default::default(),
             polls: Default::default(),
             live_lines: Default::default(),
+            live_docs: Default::default(),
+            live_docs_jobs: Default::default(),
             channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),
@@ -2545,6 +2556,7 @@ impl ClientHandle {
         for t in tasks {
             let _ = t.await;
         }
+        self.shared.live_docs_jobs.end().await;
         self.shared.games.end().await;
     }
 }
