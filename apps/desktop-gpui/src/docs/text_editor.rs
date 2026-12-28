@@ -21,6 +21,7 @@ mod element;
 mod flags;
 mod input;
 mod moves;
+mod naming;
 mod noted;
 mod shape;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
+use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
@@ -49,8 +51,8 @@ use crate::shell::input_colors;
 use crate::text_input::history::{Change, History, How, Selected, Through};
 use crate::text_input::{
     Cancel, Changed, Copy, Cut, Enter, Escape, FormatBold, FormatCode, FormatItalic, FormatLink,
-    InputColors, Newline, Paste, PastedFiles, Redo, SelectAll, SendNow, Submit, Undo, a11y,
-    pasted_files,
+    InputColors, Navigate, Newline, Paste, PastedFiles, Redo, SelectAll, SendNow, Submit, Undo,
+    a11y, pasted_files,
 };
 use crate::text_model::{difference, normalize_pasted};
 use crate::theme::Theme;
@@ -148,6 +150,8 @@ pub(crate) struct TextEditor {
     held_words: Option<Range<usize>>,
     /// Where something is to go that isn't here yet, in characters from the start.
     place: Option<usize>,
+    /// A list is open at the caret ([`Self::set_list_open`]).
+    list_open: bool,
     /// The page it's in.
     scroll: ScrollHandle,
     /// The caret is to be brought into view.
@@ -170,6 +174,7 @@ impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
 impl EventEmitter<Cancel> for TextEditor {}
+impl EventEmitter<Navigate> for TextEditor {}
 impl EventEmitter<PastedFiles> for TextEditor {}
 
 impl Focusable for TextEditor {
@@ -214,6 +219,7 @@ impl TextEditor {
             noted: Vec::new(),
             held_words: None,
             place: None,
+            list_open: false,
             scroll,
             reveal: false,
             held: None,
@@ -651,6 +657,9 @@ impl TextEditor {
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_to_list(ListKey::Enter, cx) {
+            return;
+        }
         self.newline(&Newline, window, cx);
     }
 
@@ -733,6 +742,9 @@ impl TextEditor {
         if !range.is_empty() && !blank(&self.text.slice(range)) {
             context.add("selected");
         }
+        if self.list_open {
+            context.add("takes_tab");
+        }
         if self.history.can_undo() {
             context.add("can_undo");
         }
@@ -770,6 +782,9 @@ impl Render for TextEditor {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(|this, _: &crate::text_input::Tab, _, cx| {
+                this.send_to_list(ListKey::Tab, cx);
+            }))
             .on_action(cx.listener(Self::send_now))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::copy))

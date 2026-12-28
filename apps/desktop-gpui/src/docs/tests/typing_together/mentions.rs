@@ -1,0 +1,106 @@
+//! Naming someone in a page you type in, through the whole app.
+
+use gpui::TestAppContext;
+
+use super::super::{Fx, RULES};
+use super::comments::with_comments;
+use crate::form::testing::run_jobs_until;
+use crate::shell_fixture::person;
+
+const TOM: (&str, &str) = ("ListBoxOption", "Tom, @tom");
+const BLIND: &str = "Tom can’t see this page, so they aren’t told.";
+
+/// In House rules, which you may write in, on a server that tells whom you name.
+fn at_rules(cx: &mut TestAppContext) -> Fx<'_> {
+    let f = with_comments(cx, true, Vec::new());
+    f.kept.lock().unwrap().blind = vec![person("Tom")];
+    f
+}
+
+fn starts_with(f: &mut Fx<'_>, start: &str) {
+    assert_eq!(f.written(), Some(format!("{start}{RULES}")));
+}
+
+#[gpui::test]
+fn a_name_is_picked_from_a_list_while_you_type_in_the_page(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("Ask @t");
+    f.sees(TOM.0, TOM.1);
+    // The arrows and Enter are the list's while it's open, and the page's after.
+    f.keys("down enter");
+    starts_with(&mut f, "Ask @tom ");
+    assert!(!f.has(TOM.0, TOM.1));
+    f.keys("enter");
+    starts_with(&mut f, "Ask @tom \n");
+    f.types("@to");
+    f.sees(TOM.0, TOM.1);
+    f.keys("tab");
+    starts_with(&mut f, "Ask @tom \n@tom ");
+    f.types("and @");
+    f.click("doc-names-0");
+    starts_with(&mut f, "Ask @tom \n@tom and @tom ");
+}
+
+#[gpui::test]
+fn the_list_goes_with_escape_and_when_you_go_elsewhere(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("@t");
+    f.sees(TOM.0, TOM.1);
+    f.keys("escape");
+    assert!(!f.has(TOM.0, TOM.1));
+    f.types("o");
+    assert!(!f.has(TOM.0, TOM.1), "not for this name again");
+    f.types(" @t");
+    f.sees(TOM.0, TOM.1);
+    f.keys("left left left");
+    assert!(!f.has(TOM.0, TOM.1));
+    // And another name has it again.
+    f.types(" @t");
+    f.sees(TOM.0, TOM.1);
+}
+
+#[gpui::test]
+fn in_a_block_of_code_nobody_is_named(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("@t");
+    f.sees(TOM.0, TOM.1);
+    f.keys("escape");
+    f.types("\n```\n@t");
+    assert!(!f.has(TOM.0, TOM.1), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn you_hear_once_that_someone_you_named_cant_see_the_page(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("Ask @t");
+    f.sees(TOM.0, TOM.1);
+    f.keys("enter");
+    f.sees("Status", BLIND);
+    f.click("doc-not-told-hide");
+    assert!(!f.has("Status", BLIND));
+    f.types("and @tom again");
+    f.o.cx.run_until_parked();
+    assert!(!f.has("Status", BLIND), "that was said");
+}
+
+#[gpui::test]
+fn a_name_typed_to_its_end_counts_too(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    // So fast that the people to offer aren't here yet.
+    f.types("@Tom, bring jam. ");
+    f.sees("Status", BLIND);
+}
+
+#[gpui::test]
+fn who_sees_the_page_is_named_without_a_word(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.kept.lock().unwrap().blind.clear();
+    f.types("@t");
+    f.sees(TOM.0, TOM.1);
+    f.keys("enter");
+    let kept = f.kept.clone();
+    let looked = run_jobs_until(&f.o.rt, f.o.cx, |_| kept.lock().unwrap().looked == 1);
+    assert!(looked, "it's asked");
+    f.o.cx.run_until_parked();
+    assert!(!f.has("Status", BLIND));
+}

@@ -209,8 +209,11 @@ async fn a_thread_is_answered_closed_and_opened_again(pool: PgPool) {
         assert_eq!(said, ["Who?", "Me"]);
         assert_eq!(threads[0].done_at.is_some(), is);
         assert_eq!(threads[0].done_by.as_ref().map(|u| u.id), by);
-        let may: Vec<bool> = threads[0].comments.iter().map(|c| c.may_delete).collect();
-        assert_eq!(may, [true, false]);
+    }
+    for (who, may) in [(&f.bob, [false, false]), (&f.cy.1, [false, true])] {
+        let comments = f.threads(who).await.remove(0).comments;
+        let said: Vec<bool> = comments.iter().map(|c| c.may_delete).collect();
+        assert_eq!(said, may, "with Bob's would go Cy's");
     }
 
     // Bob's takes nobody's answer along, and Alice's hand is free.
@@ -220,6 +223,7 @@ async fn a_thread_is_answered_closed_and_opened_again(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::CONFLICT);
     let r = c.delete(&f.cy.1, &f.path(&format!("/{answer}"))).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(f.threads(&f.bob).await[0].comments[0].may_delete);
     let r = c.delete(&f.alice, &f.path(&format!("/{first}"))).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert!(f.threads(&f.bob).await.is_empty());

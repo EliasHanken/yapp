@@ -89,15 +89,15 @@ impl Comments {
     fn ask_for_pictures(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.images.set_scale(window.scale_factor());
         let comments = self.threads.iter().flat_map(|t| &t.comments);
-        let authors = comments
-            .filter_map(|c| c.author.as_ref())
-            .chain(&self.names.offered);
+        let authors = comments.filter_map(|c| c.author.as_ref());
         let faces: Vec<_> = authors.filter_map(|user| user.avatar).collect();
         for picture in faces {
             (self.images).picture(picture, FACE, &self.client, &self.rt, cx, |this| {
                 &mut this.images
             });
         }
+        let (client, rt) = (&self.client, &self.rt);
+        (self.names).ask_for_pictures(client, rt, window, cx, |this| this.names.images());
     }
 
     fn render_head(&self, cx: &mut Context<Self>) -> Div {
@@ -170,56 +170,8 @@ impl Comments {
         if !self.offers_names(place, window, cx) {
             return None;
         }
-        let (t, c) = (self.theme, self.theme.colors);
-        let rows = self.names.offered.iter().enumerate().map(|(ix, user)| {
-            let name = name_of(Some(user));
-            let is_lit = ix == self.names.lit;
-            div()
-                .id(("doc-comment-name", ix))
-                .debug_selector(move || format!("doc-comment-name-{ix}"))
-                .role(Role::ListBoxOption)
-                .aria_label(SharedString::from(format!("{name}, @{}", user.username)))
-                .aria_selected(is_lit)
-                .px(Theme::space(2))
-                .py(px(4.0))
-                .flex()
-                .items_center()
-                .gap(Theme::space(2))
-                .rounded(px(t.radius.sm))
-                .cursor_pointer()
-                .when(is_lit, |d| d.bg(c.selected))
-                .hover(|s| s.bg(c.hover))
-                // The keys stay in the box.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        window.prevent_default();
-                        this.take_name(ix, cx);
-                    }),
-                )
-                .child(face(Some(user), FACE, &self.images, &t))
-                .child(div().min_w_0().truncate().child(name))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(c.muted)
-                        .child(format!("@{}", user.username)),
-                )
-        });
-        Some(
-            div()
-                .id("doc-comment-names")
-                .debug_selector(|| "doc-comment-names".to_owned())
-                .role(Role::ListBox)
-                .aria_label("People to mention")
-                .p(px(2.0))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(c.line)
-                .bg(c.panel)
-                .text_size(px(t.size.small))
-                .children(rows),
-        )
+        let id = "doc-comment-names";
+        Some((self.names).list(id, &self.theme, cx, Self::take_name))
     }
 
     /// A box with its button, `named`.

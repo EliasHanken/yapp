@@ -15,8 +15,8 @@ use yapp_protocol::docs::{
     MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest, picture_address,
 };
 use yapp_protocol::docs_comments::{
-    DocCommentDto, DocCommentsResponse, DocThreadDoneRequest, DocThreadDto, NewDocCommentRequest,
-    NewDocCommentResponse,
+    CantSeeResponse, DocCommentDto, DocCommentsResponse, DocThreadDoneRequest, DocThreadDto,
+    NewDocCommentRequest, NewDocCommentResponse,
 };
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse, UserDto};
@@ -50,6 +50,10 @@ struct Kept {
     access: Option<SetDocAccessRequest>,
     /// What's said about each doc.
     threads: Vec<DocThreadDto>,
+    /// Those who are asked about and can’t see any.
+    blind: Vec<UserDto>,
+    /// How often that was asked.
+    looked: usize,
     /// Who writes the comments that are sent.
     you: Option<UserDto>,
 }
@@ -185,6 +189,15 @@ impl Kept {
         };
         let versions = &self.docs[at];
         match (asked.method.as_str(), rest) {
+            ("GET", ["cant-see"]) => {
+                self.looked += 1;
+                let names = query.strip_prefix("names=").unwrap().split(',');
+                let names: Vec<&str> = names.collect();
+                let people = self.blind.iter();
+                let people = people.filter(|p| names.contains(&p.username.as_str()));
+                let people = people.cloned().collect();
+                json(200, &CantSeeResponse { people })
+            }
             ("GET", []) => json(200, versions.last().unwrap()),
             ("GET", ["versions"]) => {
                 let versions = versions.iter().rev().map(|d| d.summary.clone()).collect();

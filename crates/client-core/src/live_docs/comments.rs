@@ -8,9 +8,8 @@ use reqwest::Method;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_domain::{DocCommentId, DocId, DocMentionId};
 use yapp_protocol::docs_comments::{
-    CantSeeResponse, DocCommentsResponse, DocMentionDoneRequest, DocMentionDto,
-    DocMentionsResponse, DocThreadDoneRequest, DocThreadDto, DocWords, NewDocCommentRequest,
-    NewDocCommentResponse,
+    CantSeeResponse, DocMentionDoneRequest, DocMentionDto, DocMentionsResponse,
+    DocThreadDoneRequest, DocThreadDto, DocWords, NewDocCommentRequest, NewDocCommentResponse,
 };
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
@@ -152,7 +151,11 @@ impl ClientHandle {
     /// Pretend that the server has comments on docs, and answered `said` for `doc`: for an app's
     /// tests, whose offline client doesn't ask by itself.
     #[cfg(feature = "testing")]
-    pub fn pretend_doc_comments(&self, doc: DocId, said: DocCommentsResponse) {
+    pub fn pretend_doc_comments(
+        &self,
+        doc: DocId,
+        said: yapp_protocol::docs_comments::DocCommentsResponse,
+    ) {
         self.shared
             .server_doc_comments
             .store(true, Ordering::Relaxed);

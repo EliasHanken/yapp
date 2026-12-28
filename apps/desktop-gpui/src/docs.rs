@@ -18,6 +18,7 @@ mod here;
 mod in_place;
 mod markdown;
 mod moving;
+mod names;
 mod naming;
 mod page;
 mod pictures;

@@ -756,6 +756,35 @@ impl Render for DocsPage {
                 .child(icon(Icon::Failed, t.layout.icon, c.danger))
                 .child(problem(why, &t))
         });
+        let not_told = live.and_then(|live| Some((live.clone(), live.read(cx).not_told()?)));
+        let not_told = not_told.map(|(live, says)| {
+            let hide = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                live.update(cx, |live, cx| live.heard_not_told(cx))
+            };
+            div()
+                .flex_none()
+                .px(Theme::space(4))
+                .py(Theme::space(1))
+                .flex()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(
+                    div()
+                        .id("doc-not-told")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(says.clone()))
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(t.size.small))
+                        .text_color(c.muted)
+                        .child(says),
+                )
+                .child(
+                    icon_button("doc-not-told-hide", Icon::Close, "Hide this", &t)
+                        .debug_selector(|| "doc-not-told-hide".to_owned())
+                        .on_click(hide),
+                )
+        });
         div()
             .id("docs-page")
             .debug_selector(|| "docs-page".to_owned())
@@ -797,5 +826,6 @@ impl Render for DocsPage {
             )
             .children(shown)
             .children(wrong)
+            .children(not_told)
     }
 }

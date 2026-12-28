@@ -7,6 +7,7 @@
 //! [`Together::follow`]. Sending, waiting without a connection and joining it all is
 //! `yapp_client_core::live_docs`: closing the page loses nothing.
 
+mod mentions;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,7 @@ use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
+use self::mentions::Mentions;
 use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
@@ -38,7 +40,7 @@ use super::reader::{Heard, OnHeard, Reader};
 use super::text_editor::{Edited, NotTaken, Other, PressedOn, TextEditor};
 use crate::icons::Icon;
 use crate::job::Jobs;
-use crate::text_input::{Cancel, PastedFiles};
+use crate::text_input::{Cancel, Navigate, PastedFiles};
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, darkened_under};
 use crate::ui::empty_state::empty_state;
@@ -95,6 +97,7 @@ pub(crate) struct Together {
     wanted: Option<DocCommentId>,
     /// Bring these words into view when it's next drawn.
     show_words: Option<usize>,
+    mentions: Mentions,
     /// Why the last letter wasn't taken.
     refused: Rc<Cell<Option<CantWrite>>>,
     went_wrong: Option<String>,
@@ -149,6 +152,7 @@ impl Together {
             shows_comments: false,
             wanted: None,
             show_words: None,
+            mentions: Mentions::default(),
             refused: Rc::default(),
             went_wrong: None,
             is_sending: false,
@@ -427,7 +431,12 @@ impl Together {
             editor
         });
         self._subs = vec![
-            cx.subscribe(&editor, |this, _, _: &Edited, cx| {
+            cx.observe(&editor, |this, editor, cx| this.mind_names(&editor, cx)),
+            cx.subscribe(&editor, |this, _, key: &Navigate, cx| {
+                this.name_key(key.0, cx)
+            }),
+            cx.subscribe(&editor, |this, editor, _: &Edited, cx| {
+                this.offer_names(&editor, cx);
                 if this.went_wrong.take().is_some() {
                     cx.emit(TogetherEvent::Changed);
                 }
@@ -445,8 +454,10 @@ impl Together {
                     comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
                 }
             }),
-            cx.subscribe(&editor, |_, _, _: &Cancel, cx| {
-                cx.emit(TogetherEvent::Leave)
+            cx.subscribe(&editor, |this, editor, _: &Cancel, cx| {
+                if !this.stop_offering(&editor, cx) {
+                    cx.emit(TogetherEvent::Leave)
+                }
             }),
         ];
         editor
@@ -654,7 +665,13 @@ impl Together {
         reader.render(self.pictures.read(cx), &t, &on)
     }
 
-    fn render_editor(&self, editor: &Entity<TextEditor>, cx: &mut Context<Self>) -> Div {
+    fn render_editor(
+        &mut self,
+        editor: &Entity<TextEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let offered = self.render_offered(editor, window, cx);
         let t = self.theme;
         let under = {
             let editor = editor.clone();
@@ -676,7 +693,9 @@ impl Together {
                 div()
                     .debug_selector(|| "doc-text".to_owned())
                     .line_height(gpui::relative(1.6))
-                    .child(editor.clone()),
+                    .relative()
+                    .child(editor.clone())
+                    .children(offered),
             )
             .children(room_left(long, &t).map(|left| {
                 div()
@@ -757,7 +776,7 @@ impl Render for Together {
         if let Some(reader) = &self.reader {
             return self.render_reader(reader, cx).into_any_element();
         }
-        let Some(editor) = &self.editor else {
+        let Some(editor) = self.editor.clone() else {
             return div().into_any_element();
         };
         // Others see where you are once you're in the text.
@@ -765,6 +784,6 @@ impl Render for Together {
             let (from, to) = editor.read(cx).selected_chars();
             self.live.point(DocSelection { from, to });
         }
-        self.render_editor(editor, cx).into_any_element()
+        self.render_editor(&editor, window, cx).into_any_element()
     }
 }

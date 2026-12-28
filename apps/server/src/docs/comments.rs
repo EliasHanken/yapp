@@ -198,12 +198,15 @@ async fn comments(
         .map(|row| u64::try_from(row.as_of).unwrap_or(0))
         .min();
     let (number, edits, _) = super::live::text_since(state, viewer, doc, oldest).await?;
+    let own = |row: &Row| row.author_id == Some(viewer.as_uuid());
+    // As in [`remove`]: with a first comment go its answers.
+    let answered = |row: &Row| rows.iter().any(|r| r.thread == Some(row.id) && !own(r));
     let comment = |row: &Row| DocCommentDto {
         id: DocCommentId::from_uuid(row.id),
         author: row.author(),
         text: row.text.clone(),
         at: row.created_at,
-        may_delete: manages || row.author_id == Some(viewer.as_uuid()),
+        may_delete: manages || own(row) && !answered(row),
     };
     let first = rows.iter().filter(|row| row.thread.is_none());
     let threads = first.map(|first| {

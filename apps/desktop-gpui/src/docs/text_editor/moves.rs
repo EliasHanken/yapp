@@ -10,6 +10,8 @@ use gpui::{
 
 use super::text::Place;
 use super::{PressedOn, TextEditor};
+use yapp_client_core::composer::ListKey;
+
 use crate::text_input::history::How;
 use crate::text_input::{
     Backspace, Delete, Down, End, Home, Left, Right, SelectDown, SelectLeft, SelectRight, SelectUp,
@@ -129,6 +131,18 @@ impl TextEditor {
     }
 
     fn go(&mut self, to: To, selects: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let for_list = match to {
+            To::Up => Some(ListKey::Up),
+            To::Down => Some(ListKey::Down),
+            To::RowStart => Some(ListKey::Home),
+            To::RowEnd => Some(ListKey::End),
+            _ => None,
+        };
+        if let Some(key) = for_list.filter(|_| !selects)
+            && self.send_to_list(key, cx)
+        {
+            return;
+        }
         let selected = self.selection.range();
         let caret = self.selection.caret;
         // An arrow leaves a selection by its own side.

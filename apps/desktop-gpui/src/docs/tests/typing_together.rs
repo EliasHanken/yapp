@@ -2,6 +2,7 @@
 //! (`pretend_doc_opened`), so what's written here stays unsent.
 
 mod comments;
+mod mentions;
 
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;

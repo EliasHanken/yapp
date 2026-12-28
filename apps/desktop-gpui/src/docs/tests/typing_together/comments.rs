@@ -43,7 +43,11 @@ fn about_kind(by: &UserDto, text: &str) -> DocThreadDto {
 }
 
 /// House rules, open for typing together on a server with comments, which has these.
-fn with_comments(cx: &mut TestAppContext, may_change: bool, threads: Vec<DocThreadDto>) -> Fx<'_> {
+pub(super) fn with_comments(
+    cx: &mut TestAppContext,
+    may_change: bool,
+    threads: Vec<DocThreadDto>,
+) -> Fx<'_> {
     let mut f = at_rules_live(cx, may_change);
     f.o.cx.simulate_resize(size(px(1300.), px(900.)));
     let client = f.client();
@@ -94,11 +98,11 @@ impl Fx<'_> {
     }
 
     /// Where the words with comments are.
-    fn tinted(&mut self) -> Vec<std::ops::Range<usize>> {
+    fn tinted(&mut self) -> Vec<(usize, usize)> {
         self.shell(|s, _, cx| {
             let editor = s.docs_page().unwrap().read(cx).editor_for_tests(cx);
             let noted = editor.unwrap().read(cx).noted().to_vec();
-            noted.into_iter().map(|n| n.words).collect()
+            noted.iter().map(|n| (n.words.start, n.words.end)).collect()
         })
     }
 
@@ -134,13 +138,13 @@ fn what_others_said_stands_beside_the_page_and_its_words_are_marked(cx: &mut Tes
     let mira = person("Mira");
     let mut f = with_comments(cx, true, vec![about_kind(&mira, "To whom?")]);
     f.sees("Button", "Show the comments, 1 open");
-    assert_eq!(f.tinted(), [KIND.0..KIND.1], "also while they're hidden");
+    assert_eq!(f.tinted(), [KIND], "also while they're hidden");
     f.click("docs-comments");
     f.sees("Article", "Mira, just now: To whom?");
     assert!(f.has("Button", "Go to “kind”"), "{:#?}", f.named());
     // The mark stays on its words while others write.
     f.elsewhere(1, DocEdit::replacing(0, 0, "Hi! "));
-    assert_eq!(f.tinted(), [KIND.0 + 4..KIND.1 + 4]);
+    assert_eq!(f.tinted(), [(KIND.0 + 4, KIND.1 + 4)]);
     f.click("docs-comments");
     assert!(!f.has("Complementary", "Comments"));
 }
@@ -409,5 +413,5 @@ fn no_words_stand_out_once_the_comments_are_hidden(cx: &mut TestAppContext) {
     assert!(f.looks_at_one());
     f.click("docs-comments");
     assert!(!f.looks_at_one());
-    assert_eq!(f.tinted(), [KIND.0..KIND.1], "they're still marked");
+    assert_eq!(f.tinted(), [KIND], "they're still marked");
 }

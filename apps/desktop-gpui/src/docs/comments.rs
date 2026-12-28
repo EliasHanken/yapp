@@ -27,11 +27,10 @@ use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
-use self::names::Names;
+use super::names::{Names, not_told};
 use super::text_editor::{Noted, TextEditor};
 use super::together::Together;
 use crate::avatar::ProfileImages;
-use crate::blocking::shown_name;
 use crate::job::{Answer, Jobs};
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, CaretMoved, Changed, Navigate, Submit, TextInput};
@@ -93,6 +92,8 @@ pub(crate) struct Comments {
     about: Option<String>,
     answer: Option<(DocCommentId, Entity<TextInput>, [Subscription; 5])>,
     names: Names,
+    /// Which box they were last offered for.
+    names_at: Option<Place>,
     /// The one whose words are marked.
     chosen: Option<DocCommentId>,
     /// To choose once it's there.
@@ -196,6 +197,7 @@ impl Comments {
             about: None,
             answer: None,
             names: Names::default(),
+            names_at: None,
             chosen: None,
             wanted: None,
             shows_done: false,
@@ -650,24 +652,10 @@ fn only_place(text: &str, words: &str) -> Option<Range<usize>> {
     Some(from..from + words.chars().count())
 }
 
-/// "Jonas can't see this page, so they aren't told."
-fn not_told(people: &[UserDto]) -> Option<String> {
-    let (last, others) = people.split_last()?;
-    let who = match others {
-        [] => shown_name(last).to_owned(),
-        others => {
-            let others: Vec<&str> = others.iter().map(shown_name).collect();
-            format!("{} and {}", others.join(", "), shown_name(last))
-        }
-    };
-    Some(format!("{who} can’t see this page, so they aren’t told."))
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::shell_fixture::person;
 
     #[test]
     fn words_are_found_only_if_theres_no_doubt_which() {
@@ -675,17 +663,5 @@ mod tests {
         assert_eq!(only_place("jam and jam", "jam"), None);
         assert_eq!(only_place("**jam**y", "jamy"), None);
         assert_eq!(only_place("jam", ""), None);
-    }
-
-    #[test]
-    fn who_isnt_told_is_named() {
-        assert_eq!(not_told(&[]), None);
-        assert_eq!(
-            not_told(&[person("Jonas")]).unwrap(),
-            "Jonas can’t see this page, so they aren’t told."
-        );
-        let three = [person("Ada"), person("Mira"), person("Tom")];
-        let says = not_told(&three).unwrap();
-        assert!(says.starts_with("Ada, Mira and Tom can’t"), "{says}");
     }
 }
