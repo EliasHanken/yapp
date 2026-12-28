@@ -1,0 +1,466 @@
+//! Comments on docs (`docs.comments.v1`, docs/plans/2026-12-27-docs.md, slice 15): threads about
+//! some words of a page, or about the page.
+//!
+//! - Everyone who sees the page reads them and may write one, answer and close a thread. Who
+//!   sees it is asked at each of these, by [`super::tree`] as everywhere.
+//! - **They stay on their words.** Where a thread's words stand is kept as of an edit
+//!   (`as_of`), and moved past the edits since when it's read ([`moved`]). A version, after
+//!   which old edits may go, brings it up to date first ([`bring_along`]). Once all of its words
+//!   are gone, a thread is about the page, and says what they were.
+//! - The word filter, time-outs, lockdowns and the rules count as for a message. Bots have no way
+//!   in here.
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, put};
+use axum::{Json, Router};
+use sqlx::{FromRow, PgConnection};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_domain::{
+    DocCommentId, DocCommentText, DocId, MAX_DOC_COMMENTS, MAX_DOC_COMMENTS_CHARS, Stays, UserId,
+};
+use yapp_protocol::docs_comments::{
+    DocCommentDto, DocCommentsResponse, DocThreadDoneRequest, DocThreadDto, DocWords,
+    NewDocCommentRequest, NewDocCommentResponse,
+};
+use yapp_protocol::docs_live::{DocEditedDto, DocSelection};
+use yapp_protocol::http::UserDto;
+
+use super::mentions;
+use super::tree::View;
+use crate::app::AppState;
+use crate::auth::AuthedSession;
+use crate::error::AppError;
+use crate::finish::to_the_end;
+use crate::http::{json_error, parse_id};
+use crate::profiles::user_dto;
+
+/// How much of a thread's words is kept.
+const MOST_WORDS: usize = 200;
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/v1/docs/{id}/comments",
+            get(get_comments).post(post_comment),
+        )
+        .route("/v1/docs/{id}/comments/{comment}", delete(delete_comment))
+        .route("/v1/docs/{id}/comments/{thread}/done", put(put_done))
+}
+
+#[derive(FromRow)]
+struct Row {
+    id: Uuid,
+    thread: Option<Uuid>,
+    text: String,
+    words: String,
+    from_char: Option<i32>,
+    to_char: Option<i32>,
+    as_of: i64,
+    created_at: OffsetDateTime,
+    done_at: Option<OffsetDateTime>,
+    author_id: Option<Uuid>,
+    username: Option<String>,
+    display_name: Option<String>,
+    avatar_id: Option<Uuid>,
+    bot: Option<bool>,
+    done_by: Option<Uuid>,
+    done_username: Option<String>,
+    done_display_name: Option<String>,
+    done_avatar_id: Option<Uuid>,
+    done_bot: Option<bool>,
+}
+
+impl Row {
+    fn at(&self) -> Option<DocSelection> {
+        selection(self.from_char, self.to_char)
+    }
+
+    fn author(&self) -> Option<UserDto> {
+        Some(user_dto(
+            self.author_id?,
+            self.username.clone()?,
+            self.display_name.clone()?,
+            self.avatar_id,
+            self.bot.unwrap_or(false),
+        ))
+    }
+
+    fn done_by(&self) -> Option<UserDto> {
+        Some(user_dto(
+            self.done_by?,
+            self.done_username.clone()?,
+            self.done_display_name.clone()?,
+            self.done_avatar_id,
+            self.done_bot.unwrap_or(false),
+        ))
+    }
+}
+
+fn selection(from: Option<i32>, to: Option<i32>) -> Option<DocSelection> {
+    Some(DocSelection {
+        from: usize::try_from(from?).ok()?,
+        to: usize::try_from(to?).ok()?,
+    })
+}
+
+fn stored(place: usize) -> i32 {
+    i32::try_from(place).unwrap_or(i32::MAX)
+}
+
+/// `at` past those of `edits` after `as_of`. `None` once nothing of it is left.
+fn moved(at: DocSelection, as_of: u64, edits: &[DocEditedDto]) -> Option<DocSelection> {
+    let mut since = edits.iter().filter(|edit| edit.number > as_of);
+    since.try_fold(at, |at, edit| {
+        let at = at.moved_past(&edit.edit, Stays::Before);
+        (at.from < at.to).then_some(at)
+    })
+}
+
+/// The oldest edit that a thread of `doc` stands as of, if one is about some words.
+pub(super) async fn oldest(db: &mut PgConnection, doc: DocId) -> Result<Option<u64>, AppError> {
+    let oldest: Option<i64> = sqlx::query_scalar(
+        "SELECT min(as_of) FROM doc_comments WHERE doc_id = $1 AND from_char IS NOT NULL",
+    )
+    .bind(doc.as_uuid())
+    .fetch_one(db)
+    .await?;
+    Ok(oldest.and_then(|number| u64::try_from(number).ok()))
+}
+
+/// Have every thread of `doc` stand as of the edit `number`, past `edits`: all of them since the
+/// [`oldest`]. If those aren't there any more, which shouldn't be, the threads are about the page:
+/// a comment never keeps the page itself from being stored.
+pub(super) async fn bring_along(
+    db: &mut PgConnection,
+    doc: DocId,
+    number: u64,
+    edits: Option<&[DocEditedDto]>,
+) -> Result<(), AppError> {
+    let rows: Vec<(Uuid, Option<i32>, Option<i32>, i64)> = sqlx::query_as(
+        "SELECT id, from_char, to_char, as_of FROM doc_comments \
+         WHERE doc_id = $1 AND from_char IS NOT NULL",
+    )
+    .bind(doc.as_uuid())
+    .fetch_all(&mut *db)
+    .await?;
+    let (mut ids, mut from, mut to) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, was_from, was_to, as_of) in rows {
+        let as_of = u64::try_from(as_of).unwrap_or(0);
+        let at = selection(was_from, was_to).and_then(|at| moved(at, as_of, edits?));
+        ids.push(id);
+        from.push(at.map(|at| stored(at.from)));
+        to.push(at.map(|at| stored(at.to)));
+    }
+    sqlx::query(
+        "UPDATE doc_comments c SET from_char = n.from_char, to_char = n.to_char, as_of = $5 \
+         FROM unnest($1::uuid[], $2::int[], $3::int[]) AS n(id, from_char, to_char) \
+         WHERE c.id = n.id AND c.doc_id = $4",
+    )
+    .bind(ids)
+    .bind(from)
+    .bind(to)
+    .bind(doc.as_uuid())
+    .bind(i64::try_from(number).unwrap_or(i64::MAX))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Everything said about `doc`, for `viewer`.
+async fn comments(
+    state: &AppState,
+    viewer: UserId,
+    doc: DocId,
+) -> Result<DocCommentsResponse, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let view = View::at(&mut conn, viewer, doc).await?;
+    let manages = view.may_set_access(doc).is_ok();
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT c.id, c.thread, c.text, c.words, c.from_char, c.to_char, c.as_of, \
+             c.created_at, c.done_at, c.done_by, c.author_id, a.username, a.display_name, \
+             a.avatar_id, a.kind = 'bot' AS bot, d.username AS done_username, \
+             d.display_name AS done_display_name, d.avatar_id AS done_avatar_id, \
+             d.kind = 'bot' AS done_bot \
+             FROM doc_comments c LEFT JOIN users a ON a.id = c.author_id \
+             LEFT JOIN users d ON d.id = c.done_by \
+             WHERE c.doc_id = $1 ORDER BY c.created_at, c.id",
+    )
+    .bind(doc.as_uuid())
+    .fetch_all(&mut *conn)
+    .await?;
+    drop(conn);
+    // After the rows: every edit since any of them is there.
+    let placed = rows.iter().filter(|row| row.from_char.is_some());
+    let oldest = placed
+        .map(|row| u64::try_from(row.as_of).unwrap_or(0))
+        .min();
+    let (number, edits, _) = super::live::text_since(state, viewer, doc, oldest).await?;
+    let comment = |row: &Row| DocCommentDto {
+        id: DocCommentId::from_uuid(row.id),
+        author: row.author(),
+        text: row.text.clone(),
+        at: row.created_at,
+        may_delete: manages || row.author_id == Some(viewer.as_uuid()),
+    };
+    let first = rows.iter().filter(|row| row.thread.is_none());
+    let threads = first.map(|first| {
+        let answers = rows.iter().filter(|row| row.thread == Some(first.id));
+        let as_of = u64::try_from(first.as_of).unwrap_or(0);
+        DocThreadDto {
+            id: DocCommentId::from_uuid(first.id),
+            at: first.at().and_then(|at| moved(at, as_of, &edits)),
+            words: first.words.clone(),
+            done_at: first.done_at,
+            done_by: first.done_by(),
+            comments: std::iter::once(first).chain(answers).map(comment).collect(),
+        }
+    });
+    let threads = threads.collect();
+    Ok(DocCommentsResponse { number, threads })
+}
+
+/// Add `req`'s comment to `doc`, by `author`. Who is mentioned in it is told, if they see it.
+async fn add(
+    state: &AppState,
+    author: UserId,
+    doc: DocId,
+    req: NewDocCommentRequest,
+) -> Result<NewDocCommentResponse, AppError> {
+    let invalid = |e: String| AppError::InvalidRequest(e);
+    let text = DocCommentText::parse(&req.text).map_err(|e| invalid(e.to_string()))?;
+    if req.thread.is_some() && req.about.is_some() {
+        return Err(invalid("an answer is about what its thread is".into()));
+    }
+    let mut conn = state.pool.acquire().await?;
+    View::at(&mut conn, author, doc).await?.may_comment(doc)?;
+    drop(conn);
+    let (as_of, at, words) = match req.about {
+        Some(about) => find_words(state, author, doc, about).await?,
+        None => (0, None, String::new()),
+    };
+    let mut tx = state.pool.begin().await?;
+    let view = View::at(&mut tx, author, doc).await?;
+    view.may_comment(doc)?;
+    let texts = [text.as_str()];
+    crate::word_filter::screen_name(&mut tx, author, view.workspace, &texts).await?;
+    // One at a time, for the limit, and so that a thread doesn't go while it's answered.
+    super::live::hold(&mut tx, doc).await?;
+    let known: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT doc_id, author_id FROM doc_comments WHERE id = $1")
+            .bind(req.id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(known) = known {
+        return match known == (doc.as_uuid(), Some(author.as_uuid())) {
+            // Sent again: the answer got lost.
+            true => mentions::cant_see(&mut tx, &view, doc, text.as_str()).await,
+            false => Err(invalid("another comment has this id".into())),
+        }
+        .map(|cant_see| NewDocCommentResponse { cant_see });
+    }
+    if let Some(thread) = req.thread {
+        ensure_thread(&mut tx, doc, thread).await?;
+    }
+    let (count, chars): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), coalesce(sum(char_length(text) + char_length(words)), 0) \
+         FROM doc_comments WHERE doc_id = $1",
+    )
+    .bind(doc.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    let new = text.as_str().chars().count() + words.chars().count();
+    let chars = usize::try_from(chars).unwrap_or(usize::MAX);
+    if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_DOC_COMMENTS
+        || chars.saturating_add(new) > MAX_DOC_COMMENTS_CHARS
+    {
+        return Err(invalid(
+            "there's too much said about this page: delete some of it first".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO doc_comments \
+         (id, doc_id, thread, author_id, text, words, from_char, to_char, as_of) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(req.id.as_uuid())
+    .bind(doc.as_uuid())
+    .bind(req.thread.map(|thread| thread.as_uuid()))
+    .bind(author.as_uuid())
+    .bind(text.as_str())
+    .bind(words)
+    .bind(at.map(|at| stored(at.from)))
+    .bind(at.map(|at| stored(at.to)))
+    .bind(i64::try_from(as_of).unwrap_or(i64::MAX))
+    .execute(&mut *tx)
+    .await?;
+    let told = mentions::in_comment(&mut tx, &view, doc, (req.id, author), text.as_str()).await?;
+    let cant_see = mentions::cant_see(&mut tx, &view, doc, text.as_str()).await?;
+    tx.commit().await?;
+    state.hub.doc_comments(doc);
+    mentions::announce(state, &told);
+    Ok(NewDocCommentResponse { cant_see })
+}
+
+/// Where the words `about` names stand now, as of which edit, and what they are.
+async fn find_words(
+    state: &AppState,
+    author: UserId,
+    doc: DocId,
+    about: DocWords,
+) -> Result<(u64, Option<DocSelection>, String), AppError> {
+    let asked = DocSelection {
+        from: about.from,
+        to: about.to,
+    };
+    let (number, edits, text) = super::live::text_since(state, author, doc, Some(about.on)).await?;
+    let at = (asked.from < asked.to).then_some(asked);
+    let at = at.and_then(|at| moved(at, about.on, &edits));
+    let at = at
+        .filter(|at| at.to <= text.chars().count())
+        .ok_or({ AppError::Conflict("those words aren't there any more: choose them again") })?;
+    let words = text.chars().skip(at.from).take(at.to - at.from);
+    Ok((number, Some(at), words.take(MOST_WORDS).collect()))
+}
+
+async fn ensure_thread(
+    tx: &mut PgConnection,
+    doc: DocId,
+    thread: DocCommentId,
+) -> Result<(), AppError> {
+    let is_there: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM doc_comments \
+         WHERE id = $1 AND doc_id = $2 AND thread IS NULL)",
+    )
+    .bind(thread.as_uuid())
+    .bind(doc.as_uuid())
+    .fetch_one(tx)
+    .await?;
+    is_there.then_some(()).ok_or(AppError::NotFound)
+}
+
+/// Close `thread`, or open it again.
+async fn set_done(
+    state: &AppState,
+    actor: UserId,
+    (doc, thread): (DocId, DocCommentId),
+    done: bool,
+) -> Result<(), AppError> {
+    let mut tx = state.pool.begin().await?;
+    View::at(&mut tx, actor, doc).await?.may_comment(doc)?;
+    ensure_thread(&mut tx, doc, thread).await?;
+    let changed = sqlx::query(
+        "UPDATE doc_comments SET done_at = CASE WHEN $2 THEN now() END, \
+         done_by = CASE WHEN $2 THEN $3 END WHERE id = $1 AND (done_at IS NULL) = $2",
+    )
+    .bind(thread.as_uuid())
+    .bind(done)
+    .bind(actor.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if changed.rows_affected() > 0 {
+        state.hub.doc_comments(doc);
+    }
+    Ok(())
+}
+
+/// Delete `comment` of `doc`, and what answers it. Someone's first comment that others answered
+/// goes only with those who may delete the answers too.
+async fn remove(
+    state: &AppState,
+    actor: UserId,
+    doc: DocId,
+    comment: DocCommentId,
+) -> Result<(), AppError> {
+    let mut tx = state.pool.begin().await?;
+    let view = View::at(&mut tx, actor, doc).await?;
+    let manages = view.may_set_access(doc).is_ok();
+    super::live::hold(&mut tx, doc).await?;
+    let authors: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, author_id FROM doc_comments WHERE doc_id = $1 AND (id = $2 OR thread = $2)",
+    )
+    .bind(doc.as_uuid())
+    .bind(comment.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    let own = |(_, author): &(Uuid, Option<Uuid>)| *author == Some(actor.as_uuid());
+    let first = authors.iter().find(|(id, _)| *id == comment.as_uuid());
+    let first = first.ok_or(AppError::NotFound)?;
+    if !manages && !own(first) {
+        return Err(AppError::Forbidden);
+    }
+    if !manages && !authors.iter().all(own) {
+        return Err(AppError::Conflict(
+            "others answered this: mark it as done instead",
+        ));
+    }
+    let told: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT m.user_id FROM doc_mentions m JOIN doc_comments c ON c.id = m.comment_id \
+         WHERE c.id = $1 OR c.thread = $1",
+    )
+    .bind(comment.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM doc_comments WHERE id = $1")
+        .bind(comment.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    state.hub.doc_comments(doc);
+    let told: Vec<UserId> = told.into_iter().map(UserId::from_uuid).collect();
+    mentions::announce(state, &told);
+    Ok(())
+}
+
+/// `GET /v1/docs/{id}/comments`.
+async fn get_comments(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+) -> Result<Json<DocCommentsResponse>, AppError> {
+    let id = parse_id::<DocId>(&id)?;
+    state.limit_doc_edits(session.user.id)?;
+    Ok(Json(comments(&state, session.user.id, id).await?))
+}
+
+/// `POST /v1/docs/{id}/comments`.
+async fn post_comment(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(id): Path<String>,
+    body: Result<Json<NewDocCommentRequest>, JsonRejection>,
+) -> Result<Json<NewDocCommentResponse>, AppError> {
+    let id = parse_id::<DocId>(&id)?;
+    let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    to_the_end(async move { add(&state, session.user.id, id, req).await.map(Json) }).await
+}
+
+/// `PUT /v1/docs/{id}/comments/{thread}/done`.
+async fn put_done(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((id, thread)): Path<(String, String)>,
+    body: Result<Json<DocThreadDoneRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let which = (parse_id::<DocId>(&id)?, parse_id::<DocCommentId>(&thread)?);
+    let Json(DocThreadDoneRequest { done }) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    to_the_end(async move { set_done(&state, session.user.id, which, done).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/docs/{id}/comments/{comment}`.
+async fn delete_comment(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((id, comment)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let (id, comment) = (parse_id::<DocId>(&id)?, parse_id::<DocCommentId>(&comment)?);
+    state.limit_change(session.user.id)?;
+    to_the_end(async move { remove(&state, session.user.id, id, comment).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

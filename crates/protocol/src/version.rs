@@ -398,6 +398,11 @@ pub const DOCS_PICTURES: &str = "docs.pictures.v1";
 /// edit of what differs.
 pub const DOCS_LIVE: &str = "docs.live.v1";
 
+/// Comments on docs, and mentions in both ([`crate::docs_comments`],
+/// docs/plans/2026-12-27-docs.md). The frames `doc.comments` and `doc.mentions` go to connections
+/// that name [`DOCS_LIVE`]; one that doesn't know them passes over them.
+pub const DOCS_COMMENTS: &str = "docs.comments.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -471,6 +476,7 @@ pub const FEATURES: &[&str] = &[
     DOCS_ACCESS,
     DOCS_PICTURES,
     DOCS_LIVE,
+    DOCS_COMMENTS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

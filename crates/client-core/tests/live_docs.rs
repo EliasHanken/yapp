@@ -12,10 +12,9 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, back_online, cut_off, eventually};
-use yapp_client_core::ClientEvent;
-use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
 use yapp_client_core::paths::cache_path;
+use yapp_client_core::{ClientEvent, ClientHandle};
 use yapp_domain::{DocEdit, DocId, UserId};
 use yapp_protocol::docs_live::DocSelection;
 use yapp_server::testing::add_member;
@@ -666,6 +665,62 @@ async fn whats_kept_and_cant_be_read_isnt_lost(pool: PgPool) {
     bob.forget_doc_copy(copy.id).await.unwrap();
     copies_change(&mut events).await;
     assert_eq!(bob.doc_copies().unwrap(), []);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_comment_stays_on_its_words_on_everyones_screen(pool: PgPool) {
+    let t = Two::new(pool, "Bring bread").await;
+    let bob = t.env.client("bob").await;
+    back_online(&[&bob]).await;
+    let alices = Screen::of(&t.alice, t.doc).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    let mut news = bob.events();
+    // About words the server hasn't heard of yet.
+    alices.write(11, 0, " and jam");
+    let jam = DocSelection { from: 16, to: 19 };
+    let cant_see = alices.doc.comment(Some(jam), "@bob which one?").await;
+    assert!(cant_see.unwrap().is_empty());
+    let on = |screen: &Screen| -> Vec<Option<String>> {
+        screen.take();
+        let text: Vec<char> = screen.shows.borrow().chars().collect();
+        let words = |at: DocSelection| text[at.from..at.to].iter().collect();
+        let threads = screen.doc.threads();
+        threads.into_iter().map(|t| t.at.map(words)).collect()
+    };
+    let jam = || vec![Some("jam".to_owned())];
+    assert!(eventually(T, || async { on(&bobs) == jam() }).await);
+    bobs.write(0, 0, "Please ");
+    assert_eq!(on(&bobs), jam(), "before the server says a word");
+    alices.write(12, 3, "with");
+    assert_eq!(on(&alices), jam());
+    bobs.all_sent().await;
+    alices.all_sent().await;
+    alices.shows("Please Bring bread with jam").await;
+    assert_eq!(on(&alices), jam());
+
+    // Bob is told, answers, and is done with it.
+    let told = async { while !matches!(news.recv().await, Ok(ClientEvent::DocMentionsChanged)) {} };
+    tokio::time::timeout(T, told).await.expect("he's told");
+    let mention = bob.doc_mentions().await.unwrap().remove(0);
+    let thread = bobs.doc.threads().remove(0);
+    assert_eq!((mention.doc_id, mention.thread), (t.doc, Some(thread.id)));
+    bob.set_doc_mention_done(mention.id, true).await.unwrap();
+    assert!(bob.doc_mentions().await.unwrap()[0].done);
+    bobs.doc.answer(thread.id, "Apricot").await.unwrap();
+    bobs.doc.set_thread_done(thread.id, true).await.unwrap();
+    let closed = || async {
+        let threads = alices.doc.threads();
+        threads.len() == 1 && threads[0].comments.len() == 2 && threads[0].done_at.is_some()
+    };
+    assert!(eventually(T, closed).await);
+
+    // Its words go, it stays; and then it's deleted.
+    let gone = alices.len() - 3;
+    alices.write(gone, 3, "");
+    assert_eq!(on(&alices), [None]);
+    assert!(eventually(T, || async { on(&bobs) == [None] }).await);
+    alices.doc.delete_comment(thread.id).await.unwrap();
+    assert!(eventually(T, || async { bobs.doc.threads().is_empty() }).await);
     bob.shutdown().await;
     t.alice.shutdown().await;
 }

@@ -14,6 +14,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use yapp_domain::{DocEdit, DocEditError, DocEditId, DocEditPart, Stays};
+use yapp_protocol::docs_comments::{DocCommentsResponse, DocThreadDto, DocWords};
 use yapp_protocol::docs_live::{DocCursorDto, DocCursors, DocEditedDto, DocSelection};
 
 /// So many of the newest edits are held, to move cursors past that were told before them.
@@ -89,6 +90,12 @@ fn joined(pieces: impl IntoIterator<Item = DocEdit>) -> DocEdit {
     pieces.fold(DocEdit::default(), |all, next| all.then(&next))
 }
 
+/// Some words after `edit`: `None` once they're gone.
+fn words_after(at: DocSelection, edit: &DocEdit) -> Option<DocSelection> {
+    let at = at.moved_past(edit, Stays::Before);
+    (at.from < at.to).then_some(at)
+}
+
 /// The server's edits don't fit what's here: it has to be read anew.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DoesntFit;
@@ -117,6 +124,10 @@ pub(super) struct Page {
     cursor_told: bool,
     /// How often the text was another one at once.
     anew: u64,
+    /// What's said about the page, its places in `theirs`.
+    threads: Vec<DocThreadDto>,
+    /// Words somebody chose to write about, in `text`.
+    marks: HashMap<u64, Option<DocSelection>>,
 }
 
 impl Unsent {
@@ -223,6 +234,7 @@ impl Page {
         }
         self.views.insert(view, untaken);
         self.own_cursor = self.own_cursor.map(|at| at.moved_past(&own, Stays::After));
+        self.move_marks(&own);
         Ok(())
     }
 
@@ -309,6 +321,9 @@ impl Page {
         for cursor in self.cursors.values_mut() {
             cursor.at = cursor.at.moved_past(&new.edit, Stays::Before);
         }
+        for thread in &mut self.threads {
+            thread.at = thread.at.and_then(|at| words_after(at, &new.edit));
+        }
         let shown = match self.sent.take_if(|sent| sent.id == new.id) {
             // Your own, which is in the text already.
             Some(sent) if sent.edit == new.edit => DocEdit::default(),
@@ -342,6 +357,70 @@ impl Page {
             *untaken = untaken.then(edit);
         }
         self.own_cursor = self.own_cursor.map(|at| at.moved_past(edit, Stays::Before));
+        self.move_marks(edit);
+    }
+
+    fn move_marks(&mut self, edit: &DocEdit) {
+        for mark in self.marks.values_mut() {
+            *mark = mark.and_then(|at| words_after(at, edit));
+        }
+    }
+
+    /// Hold on to the words `at` in the text `view` shows, as `mark`.
+    pub(super) fn mark(&mut self, mark: u64, view: u64, at: DocSelection) {
+        let at = DocSelection {
+            from: at.from.min(at.to),
+            to: at.from.max(at.to),
+        };
+        let at = match self.views.get(&view) {
+            Some(untaken) => words_after(at, untaken),
+            None => Some(at),
+        };
+        self.marks.insert(mark, at.filter(|at| at.from < at.to));
+    }
+
+    /// Where the words of `mark` are to the server. `None` if they're gone.
+    pub(super) fn marked(&self, mark: u64) -> Option<DocWords> {
+        let at = self.marks.get(&mark).copied().flatten()?;
+        Some(DocWords {
+            on: self.number,
+            from: at.from,
+            to: at.to,
+        })
+    }
+
+    pub(super) fn drop_mark(&mut self, mark: u64) {
+        self.marks.remove(&mark);
+    }
+
+    /// What's said about the page. False if it's of a text this one can't be compared with: then
+    /// it's to be asked again.
+    pub(super) fn set_threads(&mut self, said: DocCommentsResponse) -> bool {
+        self.goes_to(said.number);
+        let Some(missed) = self.number.checked_sub(said.number) else {
+            return false;
+        };
+        let missed = usize::try_from(missed).unwrap_or(usize::MAX);
+        let Some(skipped) = self.recent.len().checked_sub(missed) else {
+            return false;
+        };
+        self.threads = said.threads;
+        for thread in &mut self.threads {
+            for (_, edit) in self.recent.iter().skip(skipped) {
+                thread.at = thread.at.and_then(|at| words_after(at, edit));
+            }
+        }
+        true
+    }
+
+    /// What's said about the page, in the text a view shows once it took what's there for it.
+    pub(super) fn threads(&self) -> Vec<DocThreadDto> {
+        let own = self.own();
+        let mut threads = self.threads.clone();
+        for thread in &mut threads {
+            thread.at = thread.at.and_then(|at| words_after(at, &own));
+        }
+        threads
     }
 
     /// Hold `edits` until the page is there: they came before its text.
@@ -358,6 +437,7 @@ impl Page {
         let had = self.start_anew(0, String::new());
         self.early.clear();
         self.later.clear();
+        self.threads.clear();
         (self.known, self.own_cursor) = (0, None);
         had
     }

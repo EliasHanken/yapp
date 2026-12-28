@@ -1194,6 +1194,8 @@ pub fn router(state: AppState) -> Router {
             get(crate::docs::get_version),
         )
         .merge(crate::docs::live::http::routes())
+        .merge(crate::docs::comments::routes())
+        .merge(crate::docs::mentions::routes())
         .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),

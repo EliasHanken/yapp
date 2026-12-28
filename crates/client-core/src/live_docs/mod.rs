@@ -13,6 +13,7 @@
 //! - Others' cursors, and who has the page open, are in memory only.
 //! - Texts are never logged.
 
+pub(crate) mod comments;
 mod lists;
 mod page;
 #[cfg(test)]
@@ -156,6 +157,7 @@ pub struct DocCopy {
 /// A page that's open for as long as this is held.
 pub struct LiveDoc {
     open: Arc<OpenDoc>,
+    shared: Arc<Shared>,
     view: u64,
 }
 
@@ -276,6 +278,9 @@ struct Going {
     unanswered: u32,
     /// When it was last asked to be opened.
     asked_at: Option<Instant>,
+    /// From when on what's said about it is to be asked for, if the server has comments. What's
+    /// written goes first, and never waits because this failed.
+    threads_due: Option<Instant>,
     changes: u64,
     copies: u64,
     new_copies: Vec<NewCopy>,
@@ -295,6 +300,11 @@ struct Going {
     unread: bool,
 }
 
+/// So long what's written waits for an answer about comments at the most.
+const THREADS_WITHIN: Duration = Duration::from_secs(3);
+/// When that didn't come, it's asked for again after this.
+const THREADS_AGAIN: Duration = Duration::from_secs(10);
+
 /// What's next for a page.
 enum Step {
     /// What's on disk of it is still to be read.
@@ -305,6 +315,7 @@ enum Step {
     Keep(Option<Box<(DocSummaryDto, Unsent)>>),
     Open(OpenDocRequest),
     Missed(u64),
+    Threads,
     Send(EditDocRequest),
     Point(DocCursorRequest),
     /// Nobody shows it here, and the server has everything.
@@ -329,6 +340,7 @@ impl Going {
             beat_at: None,
             unanswered: 0,
             asked_at: None,
+            threads_due: None,
             changes: 0,
             copies: 0,
             new_copies: Vec::new(),
@@ -483,6 +495,13 @@ impl Going {
                 return Step::Point(DocCursorRequest { on, at });
             }
         }
+        if let Some(due) = self.threads_due.filter(|_| self.page.has_views()) {
+            if due <= now {
+                self.threads_due = None;
+                return Step::Threads;
+            }
+            not_before(due);
+        }
         Step::Wait(wait)
     }
 
@@ -585,6 +604,7 @@ impl Going {
             return;
         }
         self.opened = true;
+        self.threads_due = Some(Instant::now());
         self.page.set_cursors(answer.cursors);
         if !self.people_heard {
             self.people = answer.people.people;
@@ -818,6 +838,13 @@ impl LiveDocs {
         });
     }
 
+    /// What's said about `doc` changed.
+    pub(crate) fn commented(sh: &Shared, doc: DocId) {
+        LiveDocs::tell(sh, doc, |going| {
+            going.threads_due = Some(Instant::now());
+        });
+    }
+
     pub(crate) fn has_title(sh: &Shared, doc: DocId, title: String) {
         LiveDocs::tell(sh, doc, |going| {
             if let Some(doc) = &mut going.doc {
@@ -1047,6 +1074,28 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             let answer = api.get_json(&format!("{path}/edits?after={after}")).await;
             open.lock().heard_back(false, answer);
         }
+        Step::Threads => {
+            if !sh.server_doc_comments.load(Ordering::Relaxed) {
+                return false;
+            }
+            let comments = format!("{path}/comments");
+            let answer = tokio::time::timeout(THREADS_WITHIN, api.get_json(&comments)).await;
+            let mut going = open.lock();
+            let now = Instant::now();
+            match answer {
+                Ok(Ok(said)) => {
+                    if !going.page.set_threads(said) {
+                        going.threads_due.get_or_insert(now);
+                    }
+                }
+                failed => {
+                    if let Ok(Err(e)) = failed {
+                        tracing::debug!("asking what's said about a doc failed: {e}");
+                    }
+                    going.threads_due.get_or_insert(now + THREADS_AGAIN);
+                }
+            }
+        }
         Step::Send(request) => {
             let answer = async {
                 let path = format!("{path}/edits");
@@ -1094,6 +1143,7 @@ impl ClientHandle {
         let view = self.shared.live_docs.views.fetch_add(1, Ordering::Relaxed);
         LiveDoc {
             open: LiveDocs::begin(&self.shared, doc, Some(view)),
+            shared: self.shared.clone(),
             view,
         }
     }

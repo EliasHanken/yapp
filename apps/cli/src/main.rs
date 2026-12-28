@@ -461,6 +461,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::DocsOpenChanged(_)
                         | ClientEvent::DocCopiesChanged
                         | ClientEvent::DocsChanged(_)
+                        | ClientEvent::DocMentionsChanged
                         | ClientEvent::TakeThere { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. }

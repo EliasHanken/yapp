@@ -135,6 +135,14 @@ id_type!(
     DocEditId
 );
 id_type!(
+    /// A comment on a doc, made up by whoever writes it. A thread goes by its first one's.
+    DocCommentId
+);
+id_type!(
+    /// That someone was mentioned in a doc, or in a comment on one.
+    DocMentionId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );

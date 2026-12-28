@@ -365,6 +365,23 @@ impl DocEdit {
         new + (at - old)
     }
 
+    /// Where the letter at `at` in the text after this edit was before it: `None` if it's one this
+    /// edit put in.
+    pub fn before(&self, at: usize) -> Option<usize> {
+        let (mut old, mut new) = (0, 0);
+        for part in &self.0 {
+            let start = new + (part.at - old);
+            if at < start {
+                break;
+            }
+            if at < start + part.added() {
+                return None;
+            }
+            (old, new) = (part.end(), start + part.added());
+        }
+        Some(old + (at - new))
+    }
+
     /// Where a stretch of text is after this edit: a selection, or the words a comment is about.
     /// It never grows by what's put at its ends. A replacement within it stays part of it. It's
     /// empty once all of it is gone; one that was empty is moved as a place.

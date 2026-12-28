@@ -15,7 +15,9 @@
 //!   doesn't exist.
 
 pub(crate) mod access;
+pub(crate) mod comments;
 pub mod live;
+pub(crate) mod mentions;
 pub(crate) mod pictures;
 mod tree;
 
@@ -312,8 +314,11 @@ pub async fn add(
     record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
     let made = read_as(&mut tx, &view, doc, None).await?;
+    let place = (workspace, doc);
+    let told = mentions::in_page(&mut tx, place, text.as_str(), &[], Some(actor)).await?;
     let lists = live::lists_now(state, &mut tx, workspace, vec![doc]).await?;
     tx.commit().await?;
+    mentions::announce(state, &told);
     state.hub.doc_added(&lists);
     Ok(made)
 }

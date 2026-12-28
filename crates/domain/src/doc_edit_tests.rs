@@ -575,3 +575,12 @@ fn an_edit_with_too_many_parts_is_sent_in_pieces() {
     }
     assert_eq!(in_pieces, whole);
 }
+
+#[test]
+fn a_letter_is_found_where_it_was_unless_the_edit_put_it_there() {
+    let edit = DocEdit::replacing(1, 1, "XY").then(&DocEdit::replacing(5, 0, "Z"));
+    assert_eq!(edit.apply("abcde").unwrap(), "aXYcdZe");
+    let before: Vec<Option<usize>> = (0..7).map(|at| edit.before(at)).collect();
+    let expected = [Some(0), None, None, Some(2), Some(3), None, Some(4)];
+    assert_eq!(before, expected);
+}

@@ -1,0 +1,419 @@
+//! Comments on docs, and mentions in both (`docs.comments.v1`, docs/plans/2026-12-27-docs.md,
+//! slices 15 and 16): comments stay on their words, and only who sees a page learns of either.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
+mod support;
+#[path = "support/tree.rs"]
+mod tree;
+
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Ctx, comes_true, next_matching};
+use yapp_domain::{DocCommentId, DocEdit, DocEditId, DocId, UserId, WorkspaceId};
+use yapp_protocol::docs_comments::{
+    CantSeeResponse, DocCommentsResponse, DocMentionDto, DocMentionsResponse, DocThreadDto,
+    NewDocCommentResponse,
+};
+use yapp_protocol::docs_live::DocSelection;
+use yapp_protocol::gateway::ServerFrame;
+use yapp_server::app::Config;
+
+/// Alice owns the workspace, Bob and Cy are members; a page that everyone sees and Alice writes.
+struct Fx {
+    c: Ctx,
+    ws: WorkspaceId,
+    alice: String,
+    bob: String,
+    cy: (UserId, String),
+    doc: DocId,
+}
+
+impl Fx {
+    async fn new(pool: PgPool, text: &str) -> Fx {
+        let config = Config {
+            doc_upkeep_every: Duration::from_millis(50),
+            ..Config::default()
+        };
+        let c = Ctx::with_config(pool, config).await;
+        let ws = c.s.ws_a;
+        let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+        let cy = c.joined("cy", ws, "member").await;
+        let body = json!({ "title": "Plan", "text": text });
+        let path = format!("/v1/workspaces/{ws}/docs");
+        let made: Value = c
+            .post_json(&alice, &path, &body)
+            .await
+            .json()
+            .await
+            .unwrap();
+        let doc = serde_json::from_value(made["id"].clone()).unwrap();
+        Fx {
+            c,
+            ws,
+            alice,
+            bob,
+            cy,
+            doc,
+        }
+    }
+
+    fn path(&self, rest: &str) -> String {
+        format!("/v1/docs/{}/comments{rest}", self.doc)
+    }
+
+    async fn say(&self, token: &str, body: Value) -> reqwest::Response {
+        self.c.post_json(token, &self.path(""), &body).await
+    }
+
+    /// A comment by `token` on what stands from `from` to `to` after the edit `on`.
+    async fn about(
+        &self,
+        token: &str,
+        (on, from, to): (u64, usize, usize),
+        text: &str,
+    ) -> DocCommentId {
+        let id = DocCommentId::new();
+        let about = json!({ "on": on, "from": from, "to": to });
+        let body = json!({ "id": id, "text": text, "about": about });
+        let r = self.say(token, body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+        id
+    }
+
+    async fn threads(&self, token: &str) -> Vec<DocThreadDto> {
+        let r = self.c.get(token, &self.path("")).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+        r.json::<DocCommentsResponse>().await.unwrap().threads
+    }
+
+    async fn write(&self, on: u64, edit: DocEdit) {
+        let path = format!("/v1/docs/{}", self.doc);
+        let (open, nothing) = (format!("{path}/open"), json!({}));
+        let r = self.c.put_json(&self.alice, &open, &nothing).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
+        let r = self
+            .c
+            .post_json(&self.alice, &format!("{path}/edits"), &body)
+            .await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    }
+
+    async fn mentions(&self, token: &str) -> Vec<DocMentionDto> {
+        let r = self.c.get(token, "/v1/account/doc-mentions").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<DocMentionsResponse>().await.unwrap().mentions
+    }
+
+    async fn close_to(&self, people: &[UserId]) {
+        let now = sqlx::query_scalar("SELECT access_version FROM workspace_docs WHERE id = $1");
+        let now: i32 = now
+            .bind(self.doc.as_uuid())
+            .fetch_one(&self.c.pool)
+            .await
+            .unwrap();
+        let body = json!({ "everyone": false, "people": people, "roles": [], "from": now });
+        let path = format!("/v1/docs/{}/access", self.doc);
+        let r = self.c.put_json(&self.alice, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    }
+}
+
+fn at(from: usize, to: usize) -> Option<DocSelection> {
+    Some(DocSelection { from, to })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_comment_stays_on_its_words_as_the_page_is_edited(pool: PgPool) {
+    let mut f = Fx::new(pool, "Bring bread and jam").await;
+    f.about(&f.bob, (0, 6, 11), "Which one?").await;
+    let thread = f.threads(&f.alice).await.remove(0);
+    assert_eq!((thread.at, thread.words.as_str()), (at(6, 11), "bread"));
+    assert_eq!(thread.comments[0].author.as_ref().unwrap().id, f.c.s.bob);
+
+    f.write(0, DocEdit::replacing(0, 0, "Do ")).await;
+    // Said about the text before that edit.
+    f.about(&f.cy.1, (0, 16, 19), "Yes").await;
+    f.write(1, DocEdit::replacing(12, 0, "fresh ")).await;
+    let places = async |f: &Fx| -> Vec<_> {
+        let threads = f.threads(&f.alice).await;
+        threads.into_iter().map(|t| (t.words, t.at)).collect()
+    };
+    let expected = [
+        ("bread".to_owned(), at(9, 20)),
+        ("jam".to_owned(), at(25, 28)),
+    ];
+    assert_eq!(places(&f).await, expected);
+
+    // Also once a version is made and the edits are gone, and the server starts again.
+    for sql in [
+        "UPDATE workspace_doc_texts SET changed_at = changed_at - interval '1 hour'",
+        "UPDATE workspace_doc_edits SET at = at - interval '8 days'",
+    ] {
+        sqlx::query(sql).execute(&f.c.pool).await.unwrap();
+    }
+    let left = async || {
+        let left = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workspace_doc_edits");
+        left.fetch_one(&f.c.pool).await.unwrap() == 0
+    };
+    assert!(comes_true(left).await, "the edits go");
+    f.c.restart().await;
+    assert_eq!(places(&f).await, expected);
+
+    // Without its words it's about the page.
+    f.write(2, DocEdit::replacing(20, 8, "")).await;
+    let threads = f.threads(&f.bob).await;
+    assert_eq!((threads[1].at, threads[1].words.as_str()), (None, "jam"));
+    assert_eq!(threads[0].at, at(9, 20));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_thread_is_answered_closed_and_opened_again(pool: PgPool) {
+    let f = Fx::new(pool, "Bring bread").await;
+    let c = &f.c;
+    let mut alices = c.gateway_with(&f.alice, &["docs.live.v1"]).await;
+    let open = format!("/v1/docs/{}/open", f.doc);
+    c.put_json(&f.alice, &open, &json!({})).await;
+    let first = DocCommentId::new();
+    let body = json!({ "id": first, "text": "Who?" });
+    assert_eq!(f.say(&f.bob, body.clone()).await.status(), StatusCode::OK);
+    let told = |frame| matches!(frame, ServerFrame::DocComments { .. }).then_some(());
+    next_matching(&mut alices, "doc.comments", told).await;
+    // Sent twice, it's there once; and nobody else's id is theirs.
+    assert_eq!(f.say(&f.bob, body.clone()).await.status(), StatusCode::OK);
+    assert_eq!(f.say(&f.cy.1, body).await.status(), StatusCode::BAD_REQUEST);
+    let answer = DocCommentId::new();
+    let body = json!({ "id": answer, "text": "Me", "thread": first });
+    assert_eq!(f.say(&f.cy.1, body).await.status(), StatusCode::OK);
+    let body = json!({ "id": DocCommentId::new(), "text": "?", "thread": answer });
+    let r = f.say(&f.cy.1, body).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "an answer is no thread");
+
+    let done = f.path(&format!("/{first}/done"));
+    for (is, by) in [(true, Some(f.cy.0)), (false, None)] {
+        let r = c.put_json(&f.cy.1, &done, &json!({ "done": is })).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        let threads = f.threads(&f.bob).await;
+        assert_eq!(threads.len(), 1);
+        let said: Vec<&str> = threads[0]
+            .comments
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect();
+        assert_eq!(said, ["Who?", "Me"]);
+        assert_eq!(threads[0].done_at.is_some(), is);
+        assert_eq!(threads[0].done_by.as_ref().map(|u| u.id), by);
+        let may: Vec<bool> = threads[0].comments.iter().map(|c| c.may_delete).collect();
+        assert_eq!(may, [true, false]);
+    }
+
+    // Bob's takes nobody's answer along, and Alice's hand is free.
+    let r = c.delete(&f.bob, &f.path(&format!("/{answer}"))).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = c.delete(&f.bob, &f.path(&format!("/{first}"))).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let r = c.delete(&f.cy.1, &f.path(&format!("/{answer}"))).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = c.delete(&f.alice, &f.path(&format!("/{first}"))).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(f.threads(&f.bob).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_who_sees_the_page_reads_or_writes_comments(pool: PgPool) {
+    let f = Fx::new(pool, "Secret").await;
+    let c = &f.c;
+    let first = f.about(&f.bob, (0, 0, 6), "Hm").await;
+    f.close_to(&[c.s.alice, f.cy.0]).await;
+    let carol = c.login("carol").await;
+    let new = || json!({ "id": DocCommentId::new(), "text": "x" });
+    for token in [&f.bob, &carol] {
+        let answers = [
+            c.get(token, &f.path("")).await,
+            f.say(token, new()).await,
+            c.put_json(
+                token,
+                &f.path(&format!("/{first}/done")),
+                &json!({ "done": true }),
+            )
+            .await,
+            c.delete(token, &f.path(&format!("/{first}"))).await,
+            c.get(token, &format!("/v1/docs/{}/cant-see?names=cy", f.doc))
+                .await,
+        ];
+        for r in answers {
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        }
+    }
+    assert_eq!(f.threads(&f.cy.1).await.len(), 1);
+    c.time_out(&f.alice, f.ws, f.cy.0, 10).await;
+    assert_ne!(f.say(&f.cy.1, new()).await.status(), StatusCode::OK);
+    assert_eq!(f.threads(&f.cy.1).await.len(), 1, "they still read");
+
+    for (body, why) in [
+        (json!({ "id": DocCommentId::new(), "text": " " }), "nothing"),
+        (
+            json!({ "id": DocCommentId::new(), "text": "x".repeat(2001) }),
+            "long",
+        ),
+    ] {
+        let r = f.say(&f.alice, body).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{why}");
+    }
+    let about = json!({ "on": 0, "from": 3, "to": 99 });
+    let body = json!({ "id": DocCommentId::new(), "text": "x", "about": about });
+    assert_eq!(f.say(&f.alice, body).await.status(), StatusCode::CONFLICT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_mentioned_in_a_page_is_told_once_and_only_if_they_see_it(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let mut bobs = c.gateway_with(&f.bob, &["docs.live.v1"]).await;
+    f.write(0, DocEdit::replacing(4, 0, "\nBread: @bo")).await;
+    f.write(1, DocEdit::replacing(15, 0, "b, soon. @alice too"))
+        .await;
+    let told = |frame| matches!(frame, ServerFrame::DocMentions).then_some(());
+    // Writing has to pause first.
+    let listed = comes_true(async || f.mentions(&f.bob).await.len() == 1).await;
+    assert!(listed);
+    next_matching(&mut bobs, "doc.mentions", told).await;
+    let mention = f.mentions(&f.bob).await.remove(0);
+    assert_eq!(mention.line, "Bread: @bob, soon. @alice too");
+    assert_eq!((mention.doc_id, mention.title.as_str()), (f.doc, "Plan"));
+    assert_eq!(mention.by.as_ref().unwrap().id, c.s.alice);
+    assert_eq!((mention.thread, mention.done), (None, false));
+    assert!(f.mentions(&f.alice).await.is_empty(), "not of one's own");
+
+    let done = format!("/v1/account/doc-mentions/{}", mention.id);
+    let r = c.put_json(&f.cy.1, &done, &json!({ "done": true })).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "somebody else's");
+    let r = c.put_json(&f.bob, &done, &json!({ "done": true })).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(f.mentions(&f.bob).await[0].done);
+
+    // Bob can't see it any more: it's gone from his list, and Cy is told when he may see it.
+    f.close_to(&[c.s.alice]).await;
+    assert!(f.mentions(&f.bob).await.is_empty());
+    let cant = c
+        .get(
+            &f.alice,
+            &format!("/v1/docs/{}/cant-see?names=bob,alice,CY,nobody", f.doc),
+        )
+        .await;
+    let cant: CantSeeResponse = cant.json().await.unwrap();
+    let cant: Vec<UserId> = cant.people.iter().map(|person| person.id).collect();
+    assert_eq!(cant, [c.s.bob, f.cy.0]);
+    f.write(2, DocEdit::replacing(0, 0, "@cy @bob\n")).await;
+    let looked = "SELECT count(*) FROM workspace_doc_texts WHERE number = 3";
+    let looked = async || {
+        let looked = sqlx::query_scalar::<_, i64>(looked);
+        looked.fetch_one(&c.pool).await.unwrap() == 1
+    };
+    assert!(comes_true(looked).await);
+    assert!(f.mentions(&f.cy.1).await.is_empty());
+    f.close_to(&[c.s.alice, f.cy.0]).await;
+    assert!(f.mentions(&f.cy.1).await.is_empty(), "not by that alone");
+    f.write(3, DocEdit::replacing(0, 0, "x ")).await;
+    assert!(comes_true(async || f.mentions(&f.cy.1).await.len() == 1).await);
+    f.close_to(&[c.s.alice, c.s.bob]).await;
+    let bobs = f.mentions(&f.bob).await;
+    assert_eq!((bobs.len(), bobs[0].done), (1, true), "once a page");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mention_in_a_comment_goes_with_it(pool: PgPool) {
+    let f = Fx::new(pool, "@bob @cy").await;
+    let c = &f.c;
+    // One that's made with the page.
+    assert_eq!(f.mentions(&f.bob).await.len(), 1);
+    f.close_to(&[c.s.alice, c.s.bob]).await;
+    let first = DocCommentId::new();
+    let body = json!({ "id": first, "text": "@bob and @cy, look" });
+    let r = f.say(&f.alice, body).await;
+    let answer: NewDocCommentResponse = r.json().await.unwrap();
+    let cant: Vec<UserId> = answer.cant_see.iter().map(|person| person.id).collect();
+    assert_eq!(cant, [f.cy.0]);
+    let bobs = f.mentions(&f.bob).await;
+    assert_eq!((bobs.len(), bobs[0].thread), (2, Some(first)));
+    assert!(f.mentions(&f.cy.1).await.is_empty());
+
+    c.delete(&f.alice, &f.path(&format!("/{first}"))).await;
+    assert_eq!(f.mentions(&f.bob).await.len(), 1);
+    c.put_json(
+        &f.bob,
+        &format!("/v1/account/blocks/{}", c.s.alice),
+        &json!({}),
+    )
+    .await;
+    assert!(f.mentions(&f.bob).await.is_empty(), "blocked");
+    let body = json!({ "id": DocCommentId::new(), "text": "@bob" });
+    f.say(&f.alice, body).await;
+    c.delete(&f.bob, &format!("/v1/account/blocks/{}", c.s.alice))
+        .await;
+    assert_eq!(f.mentions(&f.bob).await.len(), 1, "nor was he told of that");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_comment_is_found_past_more_edits_than_are_in_memory(pool: PgPool) {
+    let mut f = Fx::new(pool, "Bring bread").await;
+    f.about(&f.bob, (0, 6, 11), "Which one?").await;
+    f.write(0, DocEdit::replacing(0, 0, "x")).await;
+    let edits = format!("/v1/docs/{}/edits", f.doc);
+    for on in 1..230 {
+        let edit = DocEdit::replacing(0, 0, "x");
+        let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
+        let r = f.c.post_json(&f.alice, &edits, &body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    }
+    assert_eq!(f.threads(&f.cy.1).await[0].at, at(236, 241));
+    // The version that's made takes it along, and the edits may go then.
+    let sql = "UPDATE workspace_doc_texts SET changed_at = changed_at - interval '1 hour'";
+    sqlx::query(sql).execute(&f.c.pool).await.unwrap();
+    let taken = async || {
+        let as_of = sqlx::query_scalar::<_, i64>("SELECT as_of FROM doc_comments");
+        as_of.fetch_one(&f.c.pool).await.unwrap() == 230
+    };
+    assert!(comes_true(taken).await, "it's as of the newest edit");
+    assert_eq!(f.threads(&f.cy.1).await[0].at, at(236, 241));
+    f.c.restart().await;
+    assert_eq!(f.threads(&f.cy.1).await[0].at, at(236, 241));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_said_about_a_page_has_a_limit(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let full = async |count: i32, chars: i32| {
+        let sql = "DELETE FROM doc_comments";
+        sqlx::query(sql).execute(&f.c.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO doc_comments (id, doc_id, author_id, text) \
+             SELECT gen_random_uuid(), $1, $2, repeat('x', $4) FROM generate_series(1, $3)",
+        )
+        .bind(f.doc.as_uuid())
+        .bind(f.c.s.bob.as_uuid())
+        .bind(count)
+        .bind(chars)
+        .execute(&f.c.pool)
+        .await
+        .unwrap();
+    };
+    let say = async || {
+        let body = json!({ "id": DocCommentId::new(), "text": "x" });
+        f.say(&f.cy.1, body).await.status()
+    };
+    for (count, chars) in [(499, 1), (99, 2000)] {
+        full(count, chars).await;
+        assert_eq!(say().await, StatusCode::OK, "{count} of {chars}");
+    }
+    for (count, chars) in [(500, 1), (100, 2000)] {
+        full(count, chars).await;
+        assert_eq!(say().await, StatusCode::BAD_REQUEST, "{count} of {chars}");
+    }
+}
