@@ -329,16 +329,19 @@ fn person_in(room: &str, person: &Value) -> Option<Present> {
 }
 
 /// What `track` of a `ListParticipants` reply sends, if it is what its source says: sound
-/// from a microphone or of a share, a picture from a camera or of a share.
-/// [`MediaSource::Unknown`] if it isn't, or has no source we know.
+/// from a microphone or of a share, a picture from a camera or of a share. A picture that names
+/// no source is a second screen ([`track_source`]). [`MediaSource::Unknown`] if it isn't, or has
+/// no source we know.
 fn sent(track: &Value) -> MediaSource {
     // Protobuf's JSON leaves out a field at its default: AUDIO, and UNKNOWN for a source.
     let kind = track["type"].as_str().unwrap_or("AUDIO");
-    let named = track["source"].as_str().and_then(media_source);
-    let source = named.unwrap_or(MediaSource::Unknown);
+    let name = track["source"].as_str().unwrap_or("UNKNOWN");
+    let source = media_source(name).unwrap_or(MediaSource::Unknown);
     let as_it_says = match source {
         MediaSource::Microphone | MediaSource::ScreenShareAudio => kind == "AUDIO",
-        MediaSource::ScreenShare | MediaSource::Camera => kind == "VIDEO",
+        MediaSource::ScreenShare | MediaSource::Camera | MediaSource::SecondScreen => {
+            kind == "VIDEO"
+        }
         MediaSource::Unknown => true,
     };
     match as_it_says {
@@ -385,12 +388,17 @@ fn media_source(name: &str) -> Option<MediaSource> {
 }
 
 /// LiveKit's name for `source` in a token's `canPublishSources`, if it has one.
+///
+/// A second screen goes without a source, which LiveKit calls "unknown" and lets nobody send
+/// who isn't given it. As a second "screen_share" older apps would receive both of whoever they
+/// watch, in turns; what names no source they never ask for.
 fn track_source(source: MediaSource) -> Option<&'static str> {
     match source {
         MediaSource::Microphone => Some("microphone"),
         MediaSource::ScreenShare => Some("screen_share"),
         MediaSource::ScreenShareAudio => Some("screen_share_audio"),
         MediaSource::Camera => Some("camera"),
+        MediaSource::SecondScreen => Some("unknown"),
         MediaSource::Unknown => None,
     }
 }
@@ -601,6 +609,21 @@ mod tests {
         // With token_revocation off, LiveKit answers 404 for someone who isn't there.
         let (not_revoking, _) = fake_livekit(StatusCode::NOT_FOUND).await;
         assert!(!not_revoking.revokes_tokens().await.unwrap());
+    }
+
+    /// Only a picture may go without a source: that's a second screen, for those who may share.
+    #[test]
+    fn a_picture_without_a_source_is_a_second_screen_and_a_sound_without_one_is_nobodys() {
+        assert_eq!(
+            sent(&json!({ "type": "VIDEO" })),
+            MediaSource::SecondScreen,
+            "protobuf's JSON leaves out UNKNOWN"
+        );
+        assert_eq!(sent(&json!({})), MediaSource::Unknown, "AUDIO is left out");
+        let camera_sound = json!({ "source": "CAMERA" });
+        assert_eq!(sent(&camera_sound), MediaSource::Unknown);
+        let newer = json!({ "type": "VIDEO", "source": "HOLOGRAM" });
+        assert_eq!(sent(&newer), MediaSource::Unknown);
     }
 
     #[test]

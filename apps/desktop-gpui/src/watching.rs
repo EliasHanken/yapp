@@ -493,6 +493,7 @@ mod tests {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }
     }
 

@@ -506,6 +506,7 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            second_share: None,
             aside: None,
         };
         let nobody = |_| false;

@@ -50,6 +50,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
