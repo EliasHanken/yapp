@@ -26,6 +26,7 @@ use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
 
@@ -1009,7 +1010,13 @@ pub(crate) fn section(t: &Theme, title: &'static str) -> gpui::Stateful<gpui::Di
 }
 
 /// A quiet line under a control saying what it does or what to know about it.
-pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
+#[track_caller]
+pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    note(text, t).text_size(px(t.size.small))
+}
+
+/// The same, only drawn: inside something whose own name says it already.
+pub(crate) fn drawn_helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
     div()
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
@@ -1484,6 +1491,18 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |p, cx| p.select_tab(tab, cx)));
         cx.run_until_parked();
         (view, cx, rt, client)
+    }
+
+    /// What each page is for, and what its settings do, isn't only drawn: and a sentence a
+    /// control says already isn't there a second time.
+    #[gpui::test]
+    fn a_screen_reader_finds_what_a_page_explains_once(cx: &mut TestAppContext) {
+        for tab in ALL_TABS {
+            let (_view, cx, _rt, _client) = panel(cx, tab);
+            let tree = a11y_tree::tree(cx);
+            assert!(tree.has("Note", tab.description()), "{tab:?}");
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+        }
     }
 
     fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {

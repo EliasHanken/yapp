@@ -576,6 +576,6 @@ fn a_private_voice_room_is_told_from_an_open_one(cx: &mut TestAppContext) {
     home.channels[1].kind = yapp_domain::ChannelKind::Private;
     let o = open(cx, vec![home], Vec::new());
     let tree = a11y_tree::tree(o.cx);
-    tree.labelled("Voice channel lounge");
+    tree.labelled("Voice channel lounge, open");
     tree.labelled("Voice channel office, private");
 }

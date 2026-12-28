@@ -384,10 +384,5 @@ impl AiToolsPage {
 
 /// A calm line of explanation, read out as a note.
 fn note(id: &'static str, said: &'static str, t: &Theme) -> AnyElement {
-    div()
-        .id(id)
-        .role(Role::Note)
-        .aria_label(said)
-        .child(helper_text(said, t))
-        .into_any_element()
+    helper_text(said, t).id(id).into_any_element()
 }

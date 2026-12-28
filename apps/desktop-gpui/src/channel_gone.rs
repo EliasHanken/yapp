@@ -21,7 +21,7 @@ use crate::keeping_out::{told, told_briefly};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 use crate::unsent;
 use crate::voice::prose_name;
 
@@ -319,7 +319,7 @@ impl Shell {
             Some(hint) => format!("{title}. {hint}"),
             None => title.clone(),
         };
-        let page = empty_state(Icon::Channel, title, hint.map(SharedString::from), &t)
+        let page = drawn_empty_state(Icon::Channel, title, hint.map(SharedString::from), &t)
             .id("channel-gone")
             .role(Role::Status)
             .aria_label(said);

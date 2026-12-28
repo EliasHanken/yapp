@@ -14,6 +14,7 @@ use crate::icons::{Icon, icon};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::note::note;
 
 actions!(yapp_form, [FocusNextField, FocusPrevField]);
 
@@ -236,6 +237,7 @@ pub fn choice_card(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(title)
+        .aria_description(hint.clone())
         .aria_toggled(chosen.into())
         .map(reachable)
         .flex_1()
@@ -280,6 +282,16 @@ pub const ICON_INSET: f32 = (crate::theme::LAYOUT.icon_button - crate::theme::LA
 /// handler) on the right, and an optional line under them across the full width. The
 /// button's cross, not its hover box, lines up with the content's right edge.
 pub fn dialog_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    close: Stateful<Div>,
+    t: &Theme,
+) -> Div {
+    drawn_dialog_header(title, None, close, t).children(subtitle.map(|line| note(line, t)))
+}
+
+/// The same with its line only drawn, for a dialog that says it in its own description.
+pub fn drawn_dialog_header(
     title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
     close: Stateful<Div>,
@@ -570,6 +582,15 @@ mod tests {
                     &t,
                 ))
         }
+    }
+
+    #[gpui::test]
+    fn a_dialogs_line_is_there_for_a_screen_reader_once(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Header);
+        let tree = crate::a11y_tree::tree(cx);
+        let line = "A home for your group, with its own channels and members, and more.";
+        assert!(tree.has("Note", line));
+        assert_eq!(tree.times_said(line), 1);
     }
 
     struct Fields {

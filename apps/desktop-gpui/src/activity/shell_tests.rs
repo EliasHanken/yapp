@@ -321,7 +321,7 @@ fn done_takes_the_red_count_along_and_undo_puts_both_back(cx: &mut TestAppContex
     assert!(o.on().ends_with("@offline one"), "the next one");
     assert_eq!(o.red(), 1);
     assert_eq!(o.toast().as_deref(), Some("Done"));
-    assert!(o.has("Activity, 3 new"));
+    assert!(o.has("Activity, open, 3 new"));
 
     o.press("cmd-z");
     assert_eq!(o.rows(), 3);

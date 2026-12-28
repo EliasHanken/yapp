@@ -75,6 +75,28 @@ impl A11yTree {
             .collect()
     }
 
+    /// How many nodes say `words`, as their name or in it, in their description or as their
+    /// value: more than one, and a screen reader reads it as often.
+    pub fn times_said(&self, words: &str) -> usize {
+        let says = |n: &&A11yNode| {
+            let all = [&n.label, &n.description, &n.value];
+            all.into_iter().flatten().any(|said| said.contains(words))
+        };
+        self.nodes.iter().filter(says).count()
+    }
+
+    /// The explaining sentences (`ui::note`) that a second note or anything else says too.
+    /// One that's only the end of another note is fine: each is about its own setting.
+    pub fn notes_said_twice(&self) -> Vec<&str> {
+        let notes = self.with_role("Note").into_iter();
+        let notes: Vec<&str> = notes.filter_map(|n| n.label.as_deref()).collect();
+        let said_twice = |words: &&str| {
+            let longer = |note: &&&str| **note != *words && note.contains(words);
+            self.times_said(words) - notes.iter().filter(longer).count() > 1
+        };
+        notes.iter().copied().filter(said_twice).collect()
+    }
+
     /// The names of the buttons right in the node labelled `label`, in order.
     pub fn buttons_in(&self, label: &str) -> Vec<String> {
         let inside = self.children_of(self.labelled(label)).into_iter();

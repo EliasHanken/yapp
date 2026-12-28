@@ -18,6 +18,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
+use crate::ui::row::named;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
@@ -55,13 +56,9 @@ impl Rail {
     }
 }
 
-/// What a workspace's icon says to a screen reader. That it's `open` is in the words, since
-/// Windows tells nobody that a button is selected.
+/// What a workspace's icon says to a screen reader.
 fn spoken(name: &str, open: bool, attention: &Attention) -> SharedString {
-    let name = match open {
-        true => format!("Workspace {name}, open"),
-        false => format!("Workspace {name}"),
-    };
+    let name = named(format!("Workspace {name}"), open);
     match attention {
         Attention::None => name,
         Attention::Unread => format!("{name}, unread"),

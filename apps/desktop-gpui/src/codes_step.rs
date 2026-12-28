@@ -22,6 +22,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 
 /// The step is over (codes saved, or "Later"): open the chat.
@@ -207,9 +208,10 @@ impl Render for CodesStep {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Make your recovery codes"),
                 )
-                .child(div().text_color(c.muted).child(
+                .child(note(
                     "You have no saved recovery codes, so you'd have no way back in if you \
                      forget your password. Enter it to make some.",
+                    &t,
                 ))
                 .child(form::field("Password", &self.password, &t, window, cx))
                 .when_some(self.error.clone(), |d, e| {
@@ -235,6 +237,36 @@ impl Render for CodesStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nobody gives their password without knowing what for, or puts the codes away without
+    /// knowing that they're shown only now.
+    #[gpui::test]
+    fn a_screen_reader_finds_why_and_that_the_codes_are_shown_once(cx: &mut gpui::TestAppContext) {
+        let (rt, client, _dir) = form::testing::offline_client();
+        let handle = crate::job::Jobs::on(rt.handle());
+        let (step, cx) =
+            cx.add_window_view(|window, cx| CodesStep::new(handle, client, window, cx));
+        let tree = crate::a11y_tree::tree(cx);
+        let inside = tree.children_of(tree.labelled("Make your recovery codes"));
+        let why = inside[0].label.as_deref().unwrap_or_default();
+        assert!(why.starts_with("You have no saved recovery codes"), "{why}");
+        assert!(tree.notes_said_twice().is_empty());
+
+        cx.update(|window, cx| {
+            step.update(cx, |step, cx| {
+                let batch = yapp_domain::RecoveryBatchId::new();
+                let codes = RecoveryCodes::new(batch, vec!["yapp_r_AAAA-BBBB-CCCC-0000".into()]);
+                step.show(codes, window, cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let tree = crate::a11y_tree::tree(cx);
+        let inside = tree.children_of(tree.labelled("Your recovery codes"));
+        let what = inside[0].label.as_deref().unwrap_or_default();
+        assert!(what.contains("YAPP shows them only now"), "{what}");
+        assert!(tree.notes_said_twice().is_empty());
+    }
 
     #[gpui::test]
     fn codes_that_ran_out_leave_you_in_the_password_box(cx: &mut gpui::TestAppContext) {

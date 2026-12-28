@@ -31,7 +31,7 @@ use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::pill;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 
 /// The people in `request` besides you.
 pub(crate) fn others(request: &DmRequestDto, me: UserId) -> Vec<&UserDto> {
@@ -160,7 +160,10 @@ pub(crate) fn requests_row(
             .end(pill::count(count, pill::Count::Unread, t))
             .build(t)
             .role(Role::Button)
-            .aria_label(SharedString::from(requests_label(friends, messages)))
+            .aria_label(SharedString::from(named(
+                requests_label(friends, messages),
+                open,
+            )))
             .debug_selector(|| "open-requests".to_owned()),
     )
 }

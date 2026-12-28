@@ -109,6 +109,17 @@ impl Page<'_> {
     }
 }
 
+/// What a page is for is there for a screen reader, and no sentence is there twice.
+#[gpui::test]
+fn a_screen_reader_finds_what_each_page_explains_once(cx: &mut TestAppContext) {
+    for tab in RunPage::GROUPS.concat() {
+        let p = page(cx, Standing::built_in(Role::Owner), tab);
+        let tree = a11y_tree::tree(p.cx);
+        assert!(tree.has("Note", tab.description()), "{tab:?}");
+        assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+    }
+}
+
 #[test]
 fn each_switch_opens_its_pages_and_no_others() {
     use RunPage::*;

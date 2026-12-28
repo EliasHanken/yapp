@@ -49,7 +49,7 @@ use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::menu::ShowMenu;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::ui::section_label::{heading_button, section_label};
 
 /// The most online friends the sidebar lists; the rest are on the Friends page.
@@ -197,7 +197,7 @@ pub(crate) fn all_friends_row(total: usize, open: bool, t: &Theme) -> Stateful<D
         .selected(open)
         .build(t)
         .role(Role::Button)
-        .aria_label(SharedString::from(all_friends_label(total)))
+        .aria_label(SharedString::from(named(all_friends_label(total), open)))
         .debug_selector(|| "open-friends".to_owned())
 }
 

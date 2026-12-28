@@ -463,7 +463,7 @@ impl Render for SoundPickerDialog {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
+            .child(form::drawn_dialog_header(
                 TITLE,
                 about.map(Into::into),
                 icon_button("sound-picker-close", Icon::Close, "Close (Esc)", &t)

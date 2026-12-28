@@ -348,7 +348,11 @@ mod tests {
         under_each_page(cx, |o, page| {
             o.tab_to("Channel general");
             o.press("enter");
-            assert_eq!(focused(o).as_deref(), Some("Channel general"), "{page}");
+            assert_eq!(
+                focused(o).as_deref(),
+                Some("Channel general, open"),
+                "{page}"
+            );
             o.press("enter");
             assert_eq!(draft(o), "half a thought", "after {page}");
         });

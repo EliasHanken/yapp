@@ -628,10 +628,7 @@ impl LookPage {
         });
         let name_stays = back.is_some().then(|| {
             let says = "The name stays as it is.";
-            helper_text(says, &t)
-                .id("look-name-stays")
-                .role(Role::Note)
-                .aria_label(says)
+            helper_text(says, &t).id("look-name-stays")
         });
         let nobodys = self.draft.look(Sent::default());
         let made_up = nobodys.colour.is_none()

@@ -585,6 +585,9 @@ impl EventsPage {
                     false => "When someone plans one in a channel you read, it’s here.",
                 };
                 empty_state(Icon::Calendar, "Nothing coming up", Some(how.into()), &t)
+                    .id("events-empty")
+                    .role(Role::Status)
+                    .aria_label("Nothing coming up")
                     .into_any_element()
             }
             Some(all) => {

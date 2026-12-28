@@ -158,6 +158,9 @@ impl WebhooksPage {
                 Some("Make one above for GitHub, CI or a script.".into()),
                 &t,
             )
+            .id("webhooks-empty")
+            .role(Role::Status)
+            .aria_label("No webhooks yet")
             .into_any_element(),
             Remote::Loaded(list) => div()
                 .id("webhooks-list")

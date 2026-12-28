@@ -18,6 +18,7 @@ use crate::file_dialog;
 use crate::form;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::note;
 use crate::ui::problem::outcome;
 
 /// The sheet is done, and the codes are gone from here.
@@ -256,9 +257,10 @@ impl Render for RecoverySheet {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Save your recovery codes"),
             )
-            .child(div().text_color(c.muted).child(
+            .child(note::note(
                 "If you forget your password, one of these lets you set a new one. Each works \
                  once. Keep them somewhere safe: YAPP shows them only now.",
+                &t,
             ))
             .child(
                 div()

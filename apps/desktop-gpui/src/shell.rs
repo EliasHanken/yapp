@@ -59,7 +59,7 @@ use crate::ui::in_view;
 use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
@@ -3236,6 +3236,7 @@ impl Shell {
         let c = t.colors;
         // Under Activity, the requests or Friends page, the channel isn't on screen.
         let active = self.channel == Some(channel) && !self.page_open();
+        let aria = named(aria, active);
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),

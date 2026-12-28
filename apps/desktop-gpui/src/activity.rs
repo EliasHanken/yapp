@@ -41,7 +41,7 @@ use crate::search::{Reply, Target};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::pill;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::ui::way_back::back_to;
 
 /// Where Activity stands in the shell.
@@ -64,10 +64,11 @@ struct OpenActivity {
 }
 
 /// What a screen reader says for the sidebar's row.
-fn row_label(number: u32) -> String {
+fn row_label(number: u32, open: bool) -> String {
+    let name = named("Activity", open);
     match number {
-        0 => "Activity".to_owned(),
-        n => format!("Activity, {n} new"),
+        0 => name,
+        n => format!("{name}, {n} new"),
     }
 }
 
@@ -433,7 +434,7 @@ impl Shell {
         }
         row.build(&t)
             .role(Role::Button)
-            .aria_label(SharedString::from(row_label(number)))
+            .aria_label(SharedString::from(row_label(number, open)))
             .debug_selector(|| "open-activity".to_owned())
             .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
             .into_any_element()

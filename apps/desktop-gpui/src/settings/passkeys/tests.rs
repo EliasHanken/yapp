@@ -143,7 +143,7 @@ fn one_for_the_servers_old_address_is_added_again(cx: &mut TestAppContext) {
 fn adding_says_the_password_stays(cx: &mut TestAppContext) {
     let mut p = page(cx, Vec::new());
     p.on(|p, window, cx| p.open(Step::Password, window, cx));
-    assert!(a11y_tree::tree(p.cx).has("Label", view::PASSWORD_STAYS));
+    assert!(a11y_tree::tree(p.cx).has("Note", view::PASSWORD_STAYS));
 }
 
 #[gpui::test]

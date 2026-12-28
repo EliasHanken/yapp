@@ -205,7 +205,6 @@ impl MessagePanel {
             .id("panel-empty")
             .role(Role::Status)
             .aria_label(empty)
-            .aria_description(hint)
     }
 }
 

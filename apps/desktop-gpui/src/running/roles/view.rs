@@ -24,7 +24,7 @@ use crate::person_roles::still_row;
 use crate::remote::Remote;
 use crate::role_look::{self, COLOURS, RoleLook, glyph, tile};
 use crate::settings::ai_tools::notice_line;
-use crate::settings::{choice_card, helper_text};
+use crate::settings::{choice_card, drawn_helper_text, helper_text};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
@@ -237,7 +237,7 @@ impl RolesPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.make(request.clone(), cx)))
                 .child(tile(glyph(s.icon).0, None, TILE, &t))
                 .child(div().font_weight(FontWeight::MEDIUM).child(s.name))
-                .child(helper_text(s.says, &t))
+                .child(drawn_helper_text(s.says, &t))
         });
         let tiles: Vec<_> = tiles.collect();
         choice_card(&t)
@@ -572,7 +572,7 @@ impl RolesPage {
                     .flex_1()
                     .min_w_0()
                     .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(helper_text(says, &t)),
+                    .child(drawn_helper_text(says, &t)),
             )
             .child(
                 div()
@@ -657,7 +657,7 @@ impl RolesPage {
                     .child(icon(channel_icon(channel), 14.0, t.colors.muted))
                     .child(div().min_w_0().truncate().child(name.clone()))
                     .children(lock)
-                    .child(helper_text(gets, &t))
+                    .child(drawn_helper_text(gets, &t))
             })
             .collect();
         let unseen = role.opens_unseen.then(|| {

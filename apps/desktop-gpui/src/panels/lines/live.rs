@@ -36,7 +36,7 @@ use crate::shell::Shell;
 use crate::terminal_screen::skipped;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 use crate::ui::problem::alert;
 
@@ -470,7 +470,7 @@ impl LinesBox {
                     .aria_label(format!("{title}. {BEFORE}"))
                     .track_focus(&self.focus.clone().tab_stop(false))
                     .child(
-                        empty_state(Icon::Terminal, title, Some(BEFORE.into()), t)
+                        drawn_empty_state(Icon::Terminal, title, Some(BEFORE.into()), t)
                             .children(moves_row([watch])),
                     )
                     .into_any_element(),
@@ -487,7 +487,7 @@ impl LinesBox {
                 .track_focus(&self.focus.clone().tab_stop(true))
                 .key_context(super::KEY_CONTEXT)
                 .on_action(cx.listener(|_, _: &super::Leave, _, cx| cx.emit(LinesEvent::Left)))
-                .child(empty_state(icon, title, hint.map(Into::into), t))
+                .child(drawn_empty_state(icon, title, hint.map(Into::into), t))
                 .into_any_element(),
         )
     }

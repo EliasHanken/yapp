@@ -1126,7 +1126,6 @@ impl SearchOverlay {
             .id("search-nothing")
             .role(Role::Status)
             .aria_label(title)
-            .aria_description(hint)
     }
 }
 

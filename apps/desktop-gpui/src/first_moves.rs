@@ -148,7 +148,6 @@ impl Shell {
             .debug_selector(|| "no-messages".into())
             .role(Role::Status)
             .aria_label(title)
-            .aria_description(hint)
             .into_any_element()
     }
 

@@ -55,7 +55,7 @@ use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, MenuEvent};
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::voice::prose_name;
 
 /// Where events stand in the shell.
@@ -238,7 +238,7 @@ impl Shell {
             .selected(open)
             .build(&t)
             .role(Role::Button)
-            .aria_label("Events")
+            .aria_label(named("Events", open))
             .debug_selector(|| "open-events".to_owned())
             .on_click(cx.listener(|this, _, window, cx| this.open_events(window, cx)))
             .into_any_element()
