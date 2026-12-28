@@ -285,13 +285,13 @@ async fn the_bin_keeps_a_doc_for_thirty_days(pool: PgPool) {
     let about: i64 = sqlx::query_scalar(about).fetch_one(&c.pool).await.unwrap();
     assert_eq!(about, 2, "made and deleted");
 
-    // Nothing in it goes early: when it's full nothing more is deleted.
+    // Nothing in it goes early: when it's full, for her at twice the limit, nothing more is deleted.
     let one = c.page(&alice, ws, "One more", None).await;
     let fill = "INSERT INTO workspace_docs (id, workspace_id, deleted_at, deleted_with) \
                 SELECT id, $1, now(), id FROM (SELECT gen_random_uuid() AS id \
                 FROM generate_series(1, $2)) new";
     let fill = sqlx::query(fill).bind(ws.as_uuid());
-    let fill = fill.bind(i32::try_from(MAX_DOCS_IN_BIN).unwrap() - 1);
+    let fill = fill.bind(i32::try_from(2 * MAX_DOCS_IN_BIN).unwrap() - 1);
     fill.execute(&c.pool).await.unwrap();
     assert_eq!(c.deleted(&alice, one, 0).await, StatusCode::BAD_REQUEST);
     assert_eq!(c.tree(&alice, ws).await, ["One more"]);
