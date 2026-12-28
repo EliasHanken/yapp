@@ -11,7 +11,7 @@ use yapp_protocol::game_program::KnownToDto;
 
 use super::seats::GamePlace;
 use super::stores::{Keeps, Yes};
-use super::workspace_of;
+use super::{program_of, workspace_of};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::Result;
@@ -63,15 +63,7 @@ impl ClientHandle {
     /// The program that `place`'s game has, if it's in a community. In a conversation everybody
     /// is a guest.
     pub fn program_at(&self, place: GamePlace) -> Option<ProgramThere> {
-        let app = {
-            let held = self.shared.games.lock();
-            held.list
-                .as_ref()?
-                .ids
-                .get(&place.game)
-                .copied()
-                .flatten()?
-        };
+        let app = program_of(&self.shared, place.game)?;
         let workspace = workspace_of(&self.shared, place.channel)?;
         Some(ProgramThere { workspace, app })
     }
@@ -119,7 +111,11 @@ impl ClientHandle {
     pub async fn let_know_me(&self, there: ProgramThere) -> Result<()> {
         self.shared.api.send(Method::PUT, &there.path()).await?;
         self.shared.games.lock().guest_of.remove(&there);
-        ask(&self.shared).await.map(drop)
+        // It's said, whatever comes of this. Before you play there it's asked anew.
+        if let Err(e) = ask(&self.shared).await {
+            tracing::debug!(error = %e, "asking who knows you failed");
+        }
+        Ok(())
     }
 
     /// It may not any more: you get up from its table there, its page closes here, and it's
@@ -141,6 +137,15 @@ impl ClientHandle {
             self.hide_game(*game);
         }
         self.shared.games.close(|game| pages.contains(game)).await;
-        ask(&self.shared).await.map(drop)
+        if let Err(e) = ask(&self.shared).await {
+            tracing::debug!(error = %e, "asking who knows you failed");
+            let mut held = self.shared.games.lock();
+            if let Some(known_to) = held.list.as_mut().and_then(|list| list.known_to.as_mut()) {
+                Arc::make_mut(known_to).retain(|to| !there.is(to));
+            }
+            drop(held);
+            let _ = self.shared.events.send(ClientEvent::GamesChanged);
+        }
+        Ok(())
     }
 }

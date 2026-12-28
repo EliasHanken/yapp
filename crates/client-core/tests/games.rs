@@ -15,6 +15,7 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use support::proxy::FaultProxy;
 use support::{Env, PW, back_online, eventually, gone_offline, http, server_config};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
@@ -1106,6 +1107,88 @@ async fn a_page_doesnt_come_back_as_somebody_else(pool: PgPool) {
     becomes(&alice, game, GameNow::Closed).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(alice.game_now(game), GameNow::Closed, "and it stays closed");
+}
+
+/// The server holds a seat while its table's line is down, and to the game's program whoever has
+/// it stays who they were: a yes said meanwhile, on any device, doesn't cost them the page they
+/// play with.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_yes_in_the_middle_of_a_game_keeps_its_page(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    let proxy = FaultProxy::start(here.env.addr).await;
+    let alice = here.env.client_via(&proxy, "alice").await;
+    back_online(&[&alice]).await;
+    let mut page = Page::new(&here, "alice");
+    let (game, channel) = (the_game(&alice).await, here.env.s.a_general);
+    let plays = alice.play_game_in(GamePlace { game, channel }, page.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    page.says(r#""listens""#);
+    let as_a_guest = self::here(1, 1, &[(1, "Guest 1")]);
+    page.hears(&as_a_guest).await;
+
+    served.may_know_alice(&here, true).await;
+    assert!(proxy.cut_opened("GET /v1/games/table").await);
+    page.hears(NOBODY).await;
+    // Another page would have to say first that it listens.
+    page.hears(&as_a_guest).await;
+    assert_eq!(alice.game_now(game), GameNow::Open);
+
+    // She gets up and sits down again: only then would it be her old page as somebody else.
+    alice.set_idle(true).await.unwrap();
+    page.hears(NOBODY).await;
+    alice.set_idle(false).await.unwrap();
+    let stores = page.window.data_dir.join("game-stores");
+    let new = eventually(T, || async { names(&stores).len() == 2 });
+    assert!(new.await, "{:?}", names(&stores));
+    becomes(&alice, game, GameNow::Open).await;
+    page.says(r#""listens""#);
+    page.sits().await;
+}
+
+/// The server did it, and only what's asked after that fails: it isn't said to have failed.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_yes_and_taking_it_back_count_once_the_server_has_them(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    let proxy = FaultProxy::start(here.env.addr).await;
+    let alice = here.env.client_via(&proxy, "alice").await;
+    back_online(&[&alice]).await;
+    the_game(&alice).await;
+    let there = ProgramThere {
+        workspace: here.env.s.ws_a,
+        app: served.app,
+    };
+    let asks = "GET /v1/games/players";
+    let without_the_list = async |job: JoinHandle<Result<(), ClientError>>| {
+        while !job.is_finished() {
+            proxy.cut_unanswered(asks).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        job.await.unwrap()
+    };
+    alice.play_as_guest(there);
+    proxy.hold_answers(Some(asks));
+    let client = alice.clone();
+    let yes = tokio::spawn(async move { client.let_know_me(there).await });
+    without_the_list(yes).await.unwrap();
+    assert!(!alice.is_guest_of(there));
+    proxy.hold_answers(None);
+    assert_eq!(alice.who_knows_me().await.unwrap().len(), 1);
+    assert!(alice.is_known_to(there));
+
+    proxy.hold_answers(Some(asks));
+    let client = alice.clone();
+    let back = tokio::spawn(async move { client.forget_me(there).await });
+    without_the_list(back).await.unwrap();
+    assert!(!alice.is_known_to(there), "she's asked again");
+    proxy.hold_answers(None);
+    assert_eq!(alice.who_knows_me().await.unwrap(), []);
 }
 
 /// Asked once in a community: a yes counts on every device, a guest is one until YAPP quits, and

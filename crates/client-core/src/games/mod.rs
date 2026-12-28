@@ -315,6 +315,12 @@ fn has_program(sh: &Shared, game: GameId) -> bool {
     held.plays.get(&game).is_some_and(|p| p.has_program)
 }
 
+/// The app of `game`'s program, as last listed.
+fn program_of(sh: &Shared, game: GameId) -> Option<AppId> {
+    let held = sh.games.lock();
+    held.list.as_ref()?.ids.get(&game).copied().flatten()
+}
+
 /// The package the window of `game` was opened with, if that came with the server: at a table the
 /// server compares it, and gives such a page names where others hear of guests.
 fn page_of_the_servers(sh: &Shared, game: GameId) -> Option<GameDigest> {
@@ -350,11 +356,10 @@ fn starts_afresh(sh: &Shared, game: GameId) {
 /// If so, no yes was said or taken back since, on any device. Whoever takes one back later gets
 /// up from the table, and one said later counts only from the next time they sit down.
 async fn is_who_it_was(sh: &Shared, game: GameId) -> Result<bool> {
-    let (program, before) = {
+    let program = program_of(sh, game);
+    let before = {
         let held = sh.games.lock();
-        let program = held.list.as_ref().and_then(|list| list.ids.get(&game));
-        let before = held.plays.get(&game).and_then(|p| p.keeps.clone());
-        (program.copied().flatten(), before)
+        held.plays.get(&game).and_then(|p| p.keeps.clone())
     };
     let channel = sh.game_seats.shown().map(|place| place.channel);
     Ok(before == Some(keeps(sh, program, channel).await?))
