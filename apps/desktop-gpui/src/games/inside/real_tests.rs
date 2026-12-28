@@ -9,6 +9,7 @@ use yapp_client_core::VoiceInput;
 use yapp_client_core::game_inside::PictureId;
 
 use super::*;
+use crate::games::inside::real::TO_COME;
 use crate::games::inside::real::picture::{CanBe, repeats, strikes};
 use crate::lifecycle::PutAway;
 
@@ -381,7 +382,8 @@ fn without_a_picture_it_has_its_own_window(cx: &mut TestAppContext) {
             s.game_begins(place, cx);
         });
         t.o.cx.run_until_parked();
-        assert!(t.large(), "its place says how it goes");
+        assert!(t.large());
+        assert!(t.has("Status", "Opening Chess…"));
         if wrote {
             t.o.press("a");
         }
@@ -390,7 +392,14 @@ fn without_a_picture_it_has_its_own_window(cx: &mut TestAppContext) {
         assert!(!t.large());
         assert_eq!(t.heard().contains(&json!("show")), !wrote);
         let row = t.row("You and Bo are playing Chess. In its own window");
-        assert_eq!(row, ["Show Chess", "Leave Chess"], "it can't be put back");
+        assert_eq!(row, ["Show Chess", "Put Chess back", "Leave Chess"]);
+        // One press, and it's here after all.
+        t.o.tab_to("Put Chess back");
+        t.o.press("enter");
+        assert_eq!(t.heard_of("in").len(), 1, "with its place");
+        t.has_picture(picture(7));
+        assert!(t.large());
+        assert_eq!(t.shown(), picture(7));
     }
 }
 
@@ -433,7 +442,7 @@ fn its_own_window_stays_behind_once_you_go_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn put_back_it_has_two_seconds_to_come(cx: &mut TestAppContext) {
+fn put_back_it_has_a_while_to_come(cx: &mut TestAppContext) {
     for comes in [true, false] {
         let mut t = real(cx);
         t.you_sit();
@@ -447,7 +456,12 @@ fn put_back_it_has_two_seconds_to_come(cx: &mut TestAppContext) {
         t.o.press("enter");
         assert!(t.large());
         assert_eq!(t.heard_of("in").len(), 1, "with its place");
-        t.waits(Duration::from_millis(1900));
+        t.waits(Duration::from_secs(6));
+        assert!(
+            t.large(),
+            "its window may have to leave the full screen first"
+        );
+        t.waits((TO_COME - Duration::from_millis(100)).saturating_sub(Duration::from_secs(6)));
         assert!(t.large());
         if comes {
             t.has_picture(picture(8));
@@ -497,7 +511,7 @@ fn the_second_game_may_come_from_a_window_of_its_own(cx: &mut TestAppContext) {
             s.client.pretend_game_now(place.game, GameNow::Open);
             s.game_begins(place, cx);
         });
-        t.waits(Duration::from_millis(1900));
+        t.waits(TO_COME - Duration::from_millis(100));
         assert_eq!(t.shown(), picture(7));
         assert!(!t.heard().contains(&json!("out")));
         if comes {
@@ -572,7 +586,7 @@ fn one_that_begins_anew_elsewhere_is_yours_there(cx: &mut TestAppContext) {
             s.game_begins(place, cx);
         });
         t.goes(GameNow::Closed);
-        t.waits(Duration::from_millis(2100));
+        t.waits(TO_COME * 2);
         t.o.shell(move |s, _, _| {
             s.client.pretend_shown_game(Some(GamePlace {
                 game,
@@ -613,7 +627,7 @@ fn left_while_it_begins_anew_it_takes_no_place(cx: &mut TestAppContext) {
     assert!(!t.large());
 }
 
-/// Each has its own two seconds, and only the one you pressed Play for comes to the front.
+/// Each has its own time, and only the one you pressed Play for comes to the front.
 #[gpui::test]
 fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {
     let mut t = real(cx);
@@ -624,18 +638,18 @@ fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {
     t.o.tab_to("Put Chess back");
     t.o.press("enter");
     assert!(t.large());
-    t.waits(Duration::from_millis(1000));
+    t.waits(TO_COME / 2);
     let place = t.lantern();
     t.o.shell(move |s, _, cx| {
         s.client.pretend_game_now(place.game, GameNow::Open);
         s.game_begins(place, cx);
     });
     t.heard();
-    t.waits(Duration::from_millis(1100));
+    t.waits(TO_COME / 2 + Duration::from_millis(100));
     let heard = t.heard();
     assert!(heard.contains(&json!("out")), "{heard:?}");
     assert!(!heard.contains(&json!("show")), "{heard:?}");
-    t.waits(Duration::from_millis(1000));
+    t.waits(TO_COME / 2);
     assert!(!t.large(), "nothing stays on its way");
     let asked =
         t.o.shell(move |s, _, _| s.client.pretend_game_was_asked(place.game));

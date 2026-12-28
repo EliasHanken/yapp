@@ -38,12 +38,12 @@ const RING: f32 = 2.0;
 const CLOSE_BY: f32 = 3.0;
 
 /// How it goes with it, in its place, while there's no picture of it.
-fn in_its_place(now: GameNow, picture: bool) -> Option<String> {
+fn in_its_place(name: &str, now: GameNow, picture: bool) -> Option<String> {
     match now {
         GameNow::Fetching => Some("Getting it…".to_owned()),
-        GameNow::Opening => Some("Opening…".to_owned()),
+        GameNow::Opening => Some(format!("Opening {name}…")),
         // From its own window back into YAPP.
-        GameNow::Open if !picture => Some("Opening…".to_owned()),
+        GameNow::Open if !picture => Some(format!("Opening {name}…")),
         GameNow::Stopped(stop) => Some(why(stop)),
         GameNow::Closed => Some("It closed".to_owned()),
         GameNow::Open => None,
@@ -102,7 +102,7 @@ impl Shell {
         let brings = self.brings(TileId::Game(self.client.user_id()))?;
         let now = self.client.game_now(place.game);
         let no_picture = !self.has_a_picture(place.game, cx);
-        let says = in_its_place(now, !no_picture);
+        let says = in_its_place(&brings.name, now, !no_picture);
         let c = self.theme.colors;
         let name = SharedString::from(brings.name.clone());
         let players = self.players_at(place);

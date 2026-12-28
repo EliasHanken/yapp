@@ -32,14 +32,16 @@ const TO_SAVE: Duration = Duration::from_secs(2);
 const _: () = assert!(TO_SAVE.as_millis() < TO_LEAVE.as_millis());
 
 /// How long a page may take to load. It can put that off for ever, and a game is used by then:
-/// one inside the app, which shows nothing yet, gets a window of its own.
-const TO_LOAD: Duration = Duration::from_secs(10);
+/// one inside the app, which shows nothing yet, gets a window of its own. The first game after a
+/// while may need many seconds on a Mac short of memory, and the next ones half of one.
+const TO_LOAD: Duration = Duration::from_secs(30);
 /// One that loads may be busy with that alone, so it may leave more looks without an answer
 /// before anybody is asked about it.
 const LOADS_FOR: u32 = 4;
 /// How long after it has loaded a page may take to draw its first picture for the app. Then
-/// the game gets a window of its own.
-const TO_DRAW: Duration = Duration::from_secs(2);
+/// the game gets a window of its own. Mostly it's there in a fifth of a second, but on a Mac
+/// short of memory it took more than two seconds, and nobody wants a window for that.
+const TO_DRAW: Duration = Duration::from_secs(20);
 /// How long the system may take to bring a window back from the full screen.
 const TO_SHRINK: Duration = Duration::from_secs(5);
 
@@ -57,6 +59,7 @@ pub struct Limits {
     pub patience: u32,
     pub gives_up: u32,
     pub to_load: Duration,
+    pub to_draw: Duration,
     /// How much memory the game may take ([`memory`]).
     pub max_memory: u64,
     /// The most the store's folder takes ([`kept`]).
@@ -140,6 +143,15 @@ impl Limits {
         self.walls
     }
 
+    /// Why nobody waits any longer for a page that has loaded, or hasn't, once it had this long.
+    fn waited_enough(&self, loaded: bool, waited: Duration) -> Option<&'static str> {
+        let (most, why) = match loaded {
+            true => (self.to_draw, "the page drew no picture"),
+            false => (self.to_load, "the page doesn't finish loading"),
+        };
+        (waited > most).then_some(why)
+    }
+
     pub fn ours() -> Limits {
         Limits {
             walls: true,
@@ -147,6 +159,7 @@ impl Limits {
             patience: PATIENCE,
             gives_up: GIVES_UP,
             to_load: TO_LOAD,
+            to_draw: TO_DRAW,
             max_memory: memory::limit(locks::memory_here()),
             max_kept: kept::MOST_ON_DISK,
             quiet: false,
@@ -734,15 +747,15 @@ impl Shown {
     /// Give up on a page that doesn't load, or inside the app doesn't draw.
     fn look_at_the_wait(&mut self) {
         let Some(page) = &self.page else { return };
-        let (most, why) = match page.loaded {
-            // The system draws no window that's covered, so that says nothing there.
-            true if page.inside.is_none() => return,
-            true => (TO_DRAW, "the page drew no picture"),
-            false => (self.limits.to_load, "the page doesn't finish loading"),
-        };
-        if page.waits.is_none_or(|since| since.elapsed() <= most) {
+        // The system draws no window that's covered, so that says nothing there.
+        if page.loaded && page.inside.is_none() {
             return;
         }
+        let waited = page.waits.map(|since| since.elapsed());
+        let Some(why) = waited.and_then(|waited| self.limits.waited_enough(page.loaded, waited))
+        else {
+            return;
+        };
         if page.inside.is_some() {
             self.go_out(Some(why));
         }
@@ -988,6 +1001,18 @@ mod tests {
         let mut from: &[u8] = b"show\n\nleave\nhalf a li";
         let lines: Vec<_> = std::iter::from_fn(|| next_line(&mut from)).collect();
         assert_eq!(lines, ["show", "", "leave"]);
+    }
+
+    /// A Mac short of memory took more than two seconds for a first picture, and once more
+    /// than ten until a page was there at all.
+    #[test]
+    fn a_page_that_comes_late_isnt_given_up_on() {
+        let ours = Limits::ours();
+        let late = Duration::from_secs(15);
+        for loaded in [false, true] {
+            assert_eq!(ours.waited_enough(loaded, late), None, "{loaded}");
+            assert!(ours.waited_enough(loaded, 3 * late).is_some(), "{loaded}");
+        }
     }
 
     #[test]

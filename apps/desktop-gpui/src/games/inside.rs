@@ -42,10 +42,8 @@ enum Stand {
     Large,
     /// Put away: in its channel's row, and on its tile in a call.
     Away,
-    /// In a window of its own, as you like it.
+    /// In a window of its own: you like it there, or its picture didn't come here.
     Out,
-    /// The same, as it couldn't be here.
-    Fell,
 }
 
 impl Stand {
@@ -193,7 +191,7 @@ impl Shell {
             // What stood here fell out while this one was on its way, and so did this one.
             None if self.fell_out(place.game, cx) => {
                 self.game_inside.coming = None;
-                self.stand_game(place, Stand::Fell, cx);
+                self.stand_game(place, Stand::Out, cx);
                 return self.it_has_its_own_window(place.game, cx);
             }
             // Nobody has said yet whether it may.
@@ -470,7 +468,7 @@ impl Shell {
         Some(match it.map(|it| it.stand) {
             Some(Stand::Large | Stand::Away) => Yours::PutAway,
             Some(Stand::Out) if real::offered(&self.client, cx).is_some() => Yours::PoppedOut,
-            Some(Stand::Out | Stand::Fell) | None => Yours::Open,
+            Some(Stand::Out) | None => Yours::Open,
         })
     }
 
@@ -568,7 +566,7 @@ impl Shell {
             name: self.game_name(it.place.game)?,
             shown: match it.stand {
                 Stand::Large => Shown::Large,
-                Stand::Away | Stand::Out | Stand::Fell => Shown::Small,
+                Stand::Away | Stand::Out => Shown::Small,
             },
             pops_out: on,
             game: Some(InGame {

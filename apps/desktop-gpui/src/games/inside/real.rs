@@ -33,8 +33,10 @@ pub(super) mod picture;
 use picture::Picture;
 
 /// How long a game that was open already has to bring its picture. Then it stays in its own
-/// window. One that is just starting has said by itself when it's there.
-const TO_COME: Duration = Duration::from_secs(2);
+/// window. It has drawn itself before, so it needs less than a first picture may take, but its
+/// window may have to leave the full screen first. One that is just starting says by itself
+/// when it's there.
+pub(super) const TO_COME: Duration = Duration::from_secs(10);
 
 /// What the shell keeps of the game's own program.
 #[derive(Default)]
@@ -135,7 +137,7 @@ impl Shell {
         if let Some(it) = &mut self.game_inside.it
             && it.place.game == game
         {
-            it.stand = Stand::Fell;
+            it.stand = Stand::Out;
         }
         let waited = &mut self.game_inside.real.just_played;
         if waited.take_if(|played| *played == game).is_some() {
