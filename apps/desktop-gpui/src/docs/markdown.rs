@@ -83,6 +83,8 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
     let mut code = code_blocks(markdown).into_iter().peekable();
     // Where the code or the table that was read last ends.
     let mut taken_until = 0;
+    // Lines before this were read as a table's, and it was none.
+    let mut tried_until = 0;
     let mut start = 0;
     for line in markdown.split('\n') {
         let at = start;
@@ -136,10 +138,13 @@ pub(crate) fn blocks(markdown: &str) -> Vec<Block> {
                 _ => out.push(Block::new(Kind::Quote, text)),
             }
             (open, indents) = (true, Vec::new());
-        } else if let Some((table, len)) = {
-            let until = code.peek().map_or(markdown.len(), |b| b.range.start);
-            table::starting(&markdown[at..until.max(at)])
-        } {
+        } else if let Some((table, len)) = (at >= tried_until)
+            .then(|| {
+                let until = code.peek().map_or(markdown.len(), |b| b.range.start);
+                table::starting(&markdown[at..until.max(at)])
+            })
+            .and_then(|read| read.map_err(|tried| tried_until = at + tried).ok())
+        {
             taken_until = at + len;
             out.push(Block {
                 table: Some(table),
@@ -329,6 +334,26 @@ mod tests {
         assert_eq!(read[1].table.as_ref().unwrap().cells.len(), 4);
         assert_eq!(read[2].text, "So far.");
         assert_eq!(read[3].text, "a | b\nc | d", "no line under its names");
+    }
+
+    #[test]
+    fn lines_that_were_tried_as_a_table_arent_tried_again() {
+        // Every line but the last could be the one under a table's names.
+        let tables = |text: &str| {
+            let read = blocks(text).into_iter();
+            read.filter(|b| b.kind == Kind::Table).count()
+        };
+        let rows = "|-|\n".repeat(20_000);
+        let began = std::time::Instant::now();
+        assert_eq!(tables(&rows), 0, "too large, and so is no part of it one");
+        assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
+        let wrong = "|-|\n".repeat(1_900) + "|a|b|\n";
+        assert_eq!(tables(&wrong), 0);
+        assert_eq!(
+            tables(&(wrong + "|-|-|\n")),
+            1,
+            "one can begin where it ends"
+        );
     }
 
     #[test]
