@@ -528,6 +528,11 @@ impl Seats {
         state.wishes
     }
 
+    /// Where you want to be seen playing.
+    pub(super) fn shown(&self) -> Option<GamePlace> {
+        self.lock().shown
+    }
+
     /// `game` isn't to begin anew any more, if it was.
     pub(super) fn not_anew(&self, game: GameId) {
         let mut state = self.lock();

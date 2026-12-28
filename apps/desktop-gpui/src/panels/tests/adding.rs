@@ -63,6 +63,7 @@ fn a_bot(name: &str) -> UserDto {
 /// What the workspace says of the app of `bot`, which may do this.
 fn app_of(bot: &UserDto, scopes: &[&str]) -> WorkspaceAppDto {
     WorkspaceAppDto {
+        app_id: None,
         bot: bot.clone(),
         name: bot.display_name.clone(),
         description: None,
@@ -803,6 +804,7 @@ fn an_empty_panel_you_made_says_how_to_start_it(cx: &mut TestAppContext) {
         o.shell(|s, _, cx| {
             let bot = s.open_panel().expect("open").bot.clone();
             let app = WorkspaceAppDto {
+                app_id: None,
                 made_by_you: yours,
                 ..app_of(&bot, &["widgets"])
             };

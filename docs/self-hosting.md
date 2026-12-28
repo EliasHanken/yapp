@@ -453,7 +453,7 @@ A game may have **a program of its own**, for what one page can't keep: a world,
 server. It's an app like any bot, runs on a computer of whoever adds that app to a community, and connects here from
 there. `app` in the note says which one, and that app has to be registered here first. `add` prints who registered it. The
 program is told who sits where, by numbers and never by name, and what people do in that game. Without the line, or with
-another app's id, it hears nothing, and an app that no game names can't connect. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
+another app's id, it hears nothing, and an app that no game names can't connect. A change made here from the command line can take 15 seconds until a connected program is held to it, or a second while people play. A server takes 50 such connections, 10 of them for the communities of one owner (YAPP's own bots have 200 and 20 of their own), and
 20 tables where somebody plays alone with a program, beside the 20 where people play together. **When you name an app for a
 game that had none, what people had saved in that game goes:** the program could have known them again by it.
 

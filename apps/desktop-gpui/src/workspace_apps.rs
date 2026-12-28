@@ -181,6 +181,7 @@ mod tests {
 
     fn app(bot: &UserDto, official: bool) -> WorkspaceAppDto {
         WorkspaceAppDto {
+            app_id: None,
             bot: bot.clone(),
             name: bot.display_name.clone(),
             description: None,

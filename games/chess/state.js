@@ -68,6 +68,8 @@ class State {
     this.unsavedAt = 0;
     /** "Wait" was pressed: the other is still gone, and that's fine. */
     this.waits = false;
+    /** Who's there by seat, as YAPP says. */
+    this.people = new Map();
     /** At a table, as YAPP says. */
     this.there = false;
     this.heardAt = this.now();
@@ -79,7 +81,9 @@ class State {
   }
 
   /** Who's at the table changed. */
-  here(me) {
+  here(me, people = []) {
+    this.people = new Map(people.map(({ seat, name }) => [seat, name]));
+    if (this.game) this.game = this.named(this.game);
     const was = this.there;
     this.there = Boolean(me);
     if (this.there && !was) this.afresh();
@@ -88,6 +92,22 @@ class State {
       this.dropAsked();
       this.sent = null;
     }
+  }
+
+  /**
+   * The game with the names YAPP told this page. The bot knows only seats and is told no name,
+   * so nothing that's said to it may have one.
+   */
+  named(game) {
+    const { names, seats = [], next } = game.guests ?? game;
+    const before = this.game;
+    const as = (guest, i) => {
+      // Who isn't at the table is who they were here.
+      const was = before?.guests.names[i] === guest ? before.names[i] : guest;
+      return this.people.get(seats[i]) ?? was;
+    };
+    const guests = { names, seats, next };
+    return { ...game, guests, names: names.map(as), next: next && (this.people.get(game.next_seat) ?? next) };
   }
 
   /** Ask for everything, as a page that has nothing. */
@@ -167,8 +187,9 @@ class State {
     Object.assign(this, { where, game: null, moves: [], sent: null, asksMove: null, then: null });
   }
 
-  stands(game) {
+  stands(told) {
     const before = this.game;
+    const game = this.named(told);
     const { asksPremove: asked } = this;
     // It's only played on a move that arrives as it happens.
     const next = !game.moves && before && game.ply === before.ply + 1;
