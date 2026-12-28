@@ -28,7 +28,7 @@ pub(crate) struct Opened<'a> {
     pub(crate) shell: Entity<Shell>,
     pub(crate) cx: &'a mut VisualTestContext,
     pub(crate) rt: tokio::runtime::Runtime,
-    dir: tempfile::TempDir,
+    pub(crate) dir: tempfile::TempDir,
 }
 
 pub(crate) fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> ChannelDto {

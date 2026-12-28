@@ -243,6 +243,10 @@ impl DocsPage {
             self.was_in = Some(inside.about);
             cx.notify();
         }
+        // Coming back starts at the list, unless something is being written.
+        if self.writing.is_none() {
+            self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
+        }
     }
 
     /// Docs was chosen in the sidebar: the list, as it is now, unless something is being
@@ -250,6 +254,7 @@ impl DocsPage {
     pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
         if self.writing.is_none() {
             (self.inside, self.went_wrong) = (None, None);
+            self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
         }
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
@@ -412,6 +417,12 @@ impl DocsPage {
         }
     }
 
+    /// How many pictures of the open page are in memory.
+    #[cfg(test)]
+    pub(crate) fn pictures_here(&self, cx: &App) -> usize {
+        self.pictures.read(cx).are_here()
+    }
+
     /// Whether the page that's open says that only some see it.
     #[cfg(test)]
     pub(crate) fn says_only_some(&self) -> bool {
@@ -476,6 +487,9 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
+        if self.inside.is_none() {
+            self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
+        }
         self.text_scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
