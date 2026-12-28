@@ -427,6 +427,7 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
     use Body::{Image, Json, None};
     let config = Config {
         mcp: true,
+        docs: true,
         ..Config::default()
     };
     let c = Ctx::with_config(pool, config).await;
@@ -482,6 +483,8 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
     let word = json!({ "pattern": "durian", "action": "hold" });
     let word = made(("POST", workspace("/word-filter"), Json(word))).await;
     let word = id(&word, "/id");
+    let doc = Json(json!({ "title": "Old" }));
+    let doc = id(&made(("POST", workspace("/docs"), doc)).await, "/id");
     let said = c.said(&bob, ch, "hello").await;
     for _ in 0..2 {
         let text = json!({ "client_message_id": ClientMessageId::new(), "body": "durian" });
@@ -571,6 +574,24 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
             workspace("/welcome"),
             Json(json!({ "description": "Hi" })),
         ),
+        ("POST", workspace("/docs"), Json(json!({ "title": "New" }))),
+        (
+            "PUT",
+            format!("/v1/docs/{doc}"),
+            Json(json!({ "title": "Old", "text": "Hi", "version": 1 })),
+        ),
+        (
+            "PUT",
+            format!("/v1/docs/{doc}/place"),
+            Json(json!({ "parent": null })),
+        ),
+        (
+            "PUT",
+            format!("/v1/docs/{doc}/access"),
+            Json(json!({ "from": 1, "everyone": true })),
+        ),
+        ("POST", format!("/v1/docs/{doc}/pictures"), Image),
+        ("DELETE", format!("/v1/docs/{doc}"), None),
         (
             "POST",
             workspace("/word-filter"),

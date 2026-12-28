@@ -27,6 +27,8 @@ mod declines;
 mod developer;
 mod directory;
 mod dm_requests;
+mod doc_pictures;
+mod docs;
 mod downloaded;
 pub mod emoji;
 mod engine;
@@ -52,6 +54,7 @@ pub mod known_servers;
 mod landing;
 mod left_at;
 pub mod link_cards;
+pub mod live_docs;
 pub mod live_lines;
 mod logging;
 mod look;
@@ -121,6 +124,8 @@ pub use client::{
     LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
+pub use doc_pictures::DocPictureFile;
+pub use docs::DocSaved;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::known::ProgramThere;
 pub use games::seats::{GameHere, GamePlace, NotShown};

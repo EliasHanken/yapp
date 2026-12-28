@@ -541,6 +541,9 @@ openings! {
         let home = s.workspaces[0].id;
         s.name_a_new_section(home, window, cx)
     },
+    DocName => |s, window, cx| crate::docs::pretend_naming(s, window, cx),
+    MoveDoc => |s, window, cx| crate::docs::pretend_moving(s, window, cx),
+    DocAccess => |s, window, cx| crate::docs::pretend_access(s, window, cx),
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
     Games => |s, window, cx| {
         crate::games::pretend_window(cx);

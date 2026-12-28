@@ -129,6 +129,9 @@ pub(crate) enum ModalKind {
     KeptOut,
     AddPanel,
     SectionName,
+    DocName,
+    MoveDoc,
+    DocAccess,
     EventForm,
 }
 
@@ -281,6 +284,10 @@ pub struct Shell {
     pub(crate) activity: crate::activity::Activity,
     /// What's coming: the page, and what the cards need (see `channel_events.rs`).
     pub(crate) events: crate::channel_events::Events,
+    /// The Docs page, from when it was first opened (see `docs.rs`).
+    pub(crate) docs: Option<crate::docs::Docs>,
+    /// There's a "Your copy" of a doc: Docs is there for it even when you're in no workspace.
+    pub(crate) has_doc_copies: bool,
     /// Your friends and friend requests, as client-core last held them.
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
@@ -622,6 +629,7 @@ impl Shell {
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
+                this.see_doc_mentions(cx);
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
@@ -709,6 +717,7 @@ impl Shell {
         let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
+        let has_doc_copies = client.doc_copies().is_ok_and(|copies| !copies.is_empty());
         let mut shell = Shell {
             theme,
             rt,
@@ -764,6 +773,8 @@ impl Shell {
             friends: None,
             activity: Default::default(),
             events: crate::channel_events::Events::new(cx),
+            docs: None,
+            has_doc_copies,
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
             friend_acting: HashSet::new(),
@@ -928,18 +939,7 @@ impl Shell {
         })
         .detach();
         // However it quits: a notice's words are nowhere else.
-        cx.on_app_quit(|shell, cx| {
-            let saved = (shell.lost_edits.is_some() && !shell.signing_out).then(|| {
-                shell.keep_drafts_now(cx);
-                shell.drafts.flush()
-            });
-            async move {
-                if let Some(saved) = saved {
-                    let _ = saved.await;
-                }
-            }
-        })
-        .detach();
+        cx.on_app_quit(Shell::quits).detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -1114,6 +1114,13 @@ impl Shell {
             Some(_) => {}
         }
         match ev {
+            // Drawn where it's shown, with what's around it.
+            Some(ClientEvent::LiveDocChanged(doc)) => self.live_doc_changed(Some(doc), cx),
+            Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
+            Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
+            Some(ClientEvent::DocCopiesChanged(new)) => self.doc_copies_changed(new, cx),
+            // They're in Activity: client-core reads them and says `InboxChanged`.
+            Some(ClientEvent::DocMentionsChanged) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {
@@ -1191,6 +1198,7 @@ impl Shell {
                 self.channel_members.may_be_old();
                 self.ahead.changed(None);
                 self.workspace_apps.forget();
+                self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
@@ -1230,8 +1238,8 @@ impl Shell {
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
             // The sidebar's Activity row, red counts and the open Activity page.
             Some(ClientEvent::InboxChanged) => self.activity_changed(cx),
-            Some(ClientEvent::InboxChangeRefused { messages, done }) => {
-                self.activity_refused(&messages, done, cx)
+            Some(ClientEvent::InboxChangeRefused { rows, done }) => {
+                self.activity_refused(&rows, done, cx)
             }
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
@@ -1441,6 +1449,11 @@ impl Shell {
                 self.channels_changed(cx);
                 // Where you may make events and join their voice channels, too.
                 self.show_events(cx);
+                self.docs_changed(cx);
+                if ev.is_none() {
+                    self.live_doc_changed(None, cx);
+                    self.doc_copies_changed(None, cx);
+                }
                 self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
@@ -1567,7 +1580,7 @@ impl Shell {
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         // A channel takes the main area back from Activity, the requests or Friends page.
-        self.close_pages();
+        self.close_pages(cx);
         self.show_channel(channel, cx);
     }
 
@@ -2018,6 +2031,7 @@ impl Shell {
         self.retheme_activity(cx);
         self.retheme_sounds(cx);
         self.retheme_events(cx);
+        self.retheme_docs(cx);
         self.retheme_terminals(cx);
         cx.notify();
     }
@@ -2689,6 +2703,7 @@ impl Shell {
             Command::WelcomePage => self.open_welcome(window, cx),
             Command::Activity => self.open_activity(window, cx),
             Command::Events => self.open_events(window, cx),
+            Command::Docs => self.open_docs(window, cx),
             Command::CatchUp => self.catch_up(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
@@ -3222,6 +3237,7 @@ impl Shell {
             .when(self.offers_reminders(), |d| {
                 d.child(self.render_reminders_place(cx))
             })
+            .when(self.offers_docs(), |d| d.child(self.render_docs_place(cx)))
     }
 
     /// One channel or conversation in the sidebar list.
@@ -4023,6 +4039,10 @@ impl Render for Shell {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
                                 } else if let Some(page) = self.events_page() {
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(page.clone())
+                                } else if let Some(page) = self.docs_page() {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
                                         .child(page.clone())

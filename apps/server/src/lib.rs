@@ -27,6 +27,7 @@ pub mod db;
 pub mod direct;
 pub mod direct_calls;
 pub mod dm_requests;
+pub mod docs;
 pub mod error;
 pub mod features;
 pub mod files_and_links;
