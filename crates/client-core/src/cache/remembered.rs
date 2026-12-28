@@ -902,15 +902,27 @@ mod tests {
         assert_eq!(here.cache.remembered_member(left, ida.id).unwrap(), None);
     }
 
+    /// The store's files in `dir` that hold what's stored: the database and its log. Only
+    /// `-shm` is left out: it says where in the log each page is and holds no text, and
+    /// Windows refuses to read it while the store is open, as SQLite's locks are in it.
+    fn stored_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path());
+        let files: Vec<_> = files
+            .filter(|f| f.file_name().unwrap() != "c.sqlite3-shm")
+            .collect();
+        assert!(files.contains(&dir.join("c.sqlite3")));
+        assert!(files.contains(&dir.join("c.sqlite3-wal")));
+        files
+    }
+
     /// How often `what` is in the store's files, its log included.
     fn on_disk(dir: &std::path::Path, what: &str) -> usize {
-        let files = std::fs::read_dir(dir).unwrap();
-        let count = |path: std::path::PathBuf| {
+        let count = |path| {
             let bytes = std::fs::read(path).unwrap();
             let found = bytes.windows(what.len());
             found.filter(|w| *w == what.as_bytes()).count()
         };
-        files.map(|f| count(f.unwrap().path())).sum()
+        stored_in(dir).into_iter().map(count).sum()
     }
 
     /// Wait for the store to have caught up with what it has to do.
@@ -1148,11 +1160,8 @@ mod tests {
         raw.execute("UPDATE channels SET draft = ''", []).unwrap();
         // As it's left by an app that quit without closing the store.
         let next = tempfile::tempdir().unwrap();
-        for file in std::fs::read_dir(here.dir.path()).unwrap() {
-            let file = file.unwrap();
-            if !file.file_name().to_string_lossy().ends_with("-shm") {
-                std::fs::copy(file.path(), next.path().join(file.file_name())).unwrap();
-            }
+        for file in stored_in(here.dir.path()) {
+            std::fs::copy(&file, next.path().join(file.file_name().unwrap())).unwrap();
         }
         assert!(on_disk(next.path(), "zebra") > 0);
         let _cache = Cache::open(&next.path().join("c.sqlite3")).unwrap();
