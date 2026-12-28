@@ -21,8 +21,8 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use yapp_client_core::game_inside::{Act, At, Held, Mouse, PictureId, Place, ToPage};
 use yapp_client_core::{
-    ClientError, ClientEvent, ClientHandle, GameNow, GamePlace, GameStop, GameWindow, NotShown,
-    ProgramThere,
+    ClientError, ClientEvent, ClientHandle, GameNow, GamePlace, GameStop, GameWindow, MayOpen,
+    NotShown, ProgramThere,
 };
 use yapp_domain::{AppId, ChannelId, GameId, UserId};
 use yapp_protocol::games::GameKind;
@@ -75,7 +75,7 @@ impl Here {
             window: GameWindow {
                 program,
                 data_dir: env.dir.path().join("alice"),
-                web_views: Vec::new(),
+                may_open: MayOpen::default(),
             },
             store: ObjectStore::local(objects),
             env,
@@ -649,7 +649,7 @@ impl Page {
             window: GameWindow {
                 program,
                 data_dir: here.env.dir.path().join(name),
-                web_views: Vec::new(),
+                may_open: MayOpen::default(),
             },
             read: 0,
         }
@@ -1485,6 +1485,100 @@ async fn begins_anew(
     let leaving = here.window.program.with_extension("leaving");
     assert!(eventually(T, || async { leaving.exists() }).await);
     (alice, place(elsewhere), anew)
+}
+
+/// Whoever has a copy of the window from before plays nothing with it, until games are back.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_game_opens_once_games_are_off(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let (game, channel) = (the_game(&alice).await, here.env.s.a_general);
+    let copy = here.window.clone();
+    here.window.may_open.turn_off();
+    for seen_in in [None, Some(channel)] {
+        let refused = alice.begin_game(game, seen_in, None, copy.clone()).await;
+        assert!(matches!(refused, Err(ClientError::GamesOff)), "{refused:?}");
+        assert_eq!(alice.game_now(game), GameNow::Closed);
+        assert_eq!(alice.shown_game(), None);
+    }
+    assert!(here.seen().is_empty());
+
+    here.window.may_open.turn_on(Vec::new());
+    alice.play_game(game, copy).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+}
+
+/// It goes on, and others may see it now. Where it would close first to begin anew, it stays.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_open_game_goes_on_when_games_are_turned_off(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let game = the_game(&alice).await;
+    let place = |channel| GamePlace { game, channel };
+    let general = place(here.env.s.a_general);
+    alice.play_game(game, here.window.clone()).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    here.window.may_open.turn_off();
+    let shown = alice.play_game_in(general, here.window.clone());
+    shown.await.unwrap();
+    assert_eq!(alice.shown_game(), Some(general));
+    alice.stop_game(game);
+    becomes(&alice, game, GameNow::Closed).await;
+
+    Served::new(&here).await.is_named(&here).await;
+    alice.fetch_games().await.unwrap();
+    here.window.may_open.turn_on(Vec::new());
+    let plays = alice.play_game_in(general, here.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    here.window.may_open.turn_off();
+    let elsewhere = insert_channel(&here.env.pool, here.env.s.ws_a, "elsewhere", "public").await;
+    let anew = alice.play_game_in(place(elsewhere), here.window.clone());
+    let refused = anew.await;
+    assert!(matches!(refused, Err(ClientError::GamesOff)), "{refused:?}");
+    assert_eq!(alice.game_now(game), GameNow::Open);
+    assert_eq!(alice.shown_game(), Some(general));
+}
+
+/// They were turned off after the press, while the window from before still closed.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn turned_off_while_it_begins_anew_no_other_window_opens(pool: PgPool) {
+    let here = Here::new(pool, LEAVES_LATE).await;
+    let (alice, place, anew) = begins_anew(&here).await;
+    here.window.may_open.turn_off();
+    std::fs::write(here.window.program.with_extension("may"), "").unwrap();
+    anew.await.unwrap().unwrap();
+    becomes(&alice, place.game, GameNow::Stopped(GameStop::TurnedOff)).await;
+}
+
+/// The page closes, as it's somebody else's now, and none comes after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_page_that_would_start_afresh_stays_closed_once_games_are_off(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let served = Served::new(&here).await;
+    served.is_named(&here).await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let mut page = Page::new(&here, "alice");
+    let (game, channel) = (the_game(&alice).await, here.env.s.a_general);
+    let plays = alice.play_game_in(GamePlace { game, channel }, page.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    sees(&alice, channel, &[(game, vec![alice.user_id()])]).await;
+    page.says(r#""listens""#);
+    page.sits().await;
+
+    alice.set_idle(true).await.unwrap();
+    sees(&alice, channel, &[]).await;
+    served.may_know_alice(&here, true).await;
+    page.window.may_open.turn_off();
+    alice.set_idle(false).await.unwrap();
+    becomes(&alice, game, GameNow::Stopped(GameStop::TurnedOff)).await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

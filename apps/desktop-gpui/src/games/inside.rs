@@ -11,8 +11,8 @@ use yapp_client_core::call::ChatPlace;
 use yapp_client_core::{ClientHandle, GameNow, GamePlace};
 use yapp_domain::{ChannelId, GameId};
 
+use super::GamesDialog;
 use super::words::Yours;
-use super::{Games, GamesDialog};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{Brings, InGame, Kind, Shown, TileId};
 
@@ -437,11 +437,11 @@ impl Shell {
 
     /// Play `place`'s game there, and nobody else sees it.
     pub(super) fn play_unseen(&mut self, place: GamePlace, cx: &mut Context<Self>) {
-        let Some(Games(games)) = cx.try_global::<Games>() else {
+        let Some(games) = self.game_window(cx) else {
             return;
         };
         let inside = self.place_for_a_game(cx);
-        let playing = (self.client).begin_game(place.game, None, inside, games.clone());
+        let playing = (self.client).begin_game(place.game, None, inside, games);
         self.game_begins(place, cx);
         self.start_game(place.game, playing, cx);
     }

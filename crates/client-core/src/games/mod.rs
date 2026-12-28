@@ -37,8 +37,8 @@ use crate::error::{ClientError, Result};
 
 use stores::Keeps;
 use talk::Ears;
-pub use window::GameWindow;
 use window::{Asked, Asks, News};
+pub use window::{GameWindow, MayOpen};
 pub use word::GamesWord;
 pub use yapp_web_game::held;
 
@@ -84,6 +84,8 @@ pub enum GameStop {
     OldWebView,
     /// The walls round a game haven't held in this computer's web view yet.
     Untried,
+    /// Games were turned off before its window was there.
+    TurnedOff,
     /// The package couldn't be fetched, or wasn't the approved one.
     NotFetched,
     /// Its window couldn't be opened safely, or at all.
@@ -457,23 +459,30 @@ async fn play(
     let news = |news| heard(sh, game.id, news);
     let running = async {
         let file = tokio::fs::File::open(&package).await?;
+        let size = file.metadata().await?.len();
+        // Asked last, as fetching it took a while and `window` may be from long before.
+        let Some(web_views) = window.may_open.web_views() else {
+            return Ok(None);
+        };
         let start = Start::Play(Play {
-            size: file.metadata().await?.len(),
+            size,
             digest: game.digest.to_string(),
             name: game.name.to_string(),
             store: store.0,
             stores: window.stores(),
             inside,
-            web_views: window.web_views.clone(),
+            web_views,
         });
         // Only now, with its window about to be there, can the game be at a table.
         let tables = sh.games.lock().tables.clone();
         let tables = tables.unwrap_or_else(|| Arc::new(table::AtTheServer(sh.clone())));
         let mut table = tables.open(game.id, ears);
-        window::run(&window.program, &start, Some(file), asks, news, &mut *table).await
+        let run = window::run(&window.program, &start, Some(file), asks, news, &mut *table);
+        run.await.map(Some)
     };
     let end = match running.await {
-        Ok(end) => end,
+        Ok(Some(end)) => end,
+        Ok(None) => return GameNow::Stopped(GameStop::TurnedOff),
         Err(e) => {
             tracing::warn!(error = %e, "the game window didn't work");
             End::Failed
