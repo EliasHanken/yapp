@@ -665,7 +665,13 @@ impl DocsPage {
     /// Back a step. Says whether there was one.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some((editor, _)) = &self.writing {
-            match editor.read(cx).has_unsaved(cx) {
+            let editor = editor.read(cx);
+            match editor.has_unsaved(cx) {
+                // It couldn't be discarded: the server has it by now, or will.
+                _ if editor.is_saving() => {
+                    let says = "It’s being saved. You can leave once that’s done.";
+                    cx.emit(DocsAsk::Say(says.into()));
+                }
                 true => cx.emit(DocsAsk::Discard),
                 false => self.stop_writing(window, cx),
             }

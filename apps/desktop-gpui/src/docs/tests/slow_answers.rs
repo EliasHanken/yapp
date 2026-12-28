@@ -327,3 +327,38 @@ fn a_list_that_was_there_stays_when_it_cant_be_loaded_again(cx: &mut TestAppCont
     f.sees("TreeItem", "House rules. Tom, just now");
     assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
 }
+
+#[gpui::test]
+fn whats_being_saved_cant_be_discarded(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    f.click("docs-edit");
+    f.types(" One.");
+    f.slow();
+    f.keys("cmd-s");
+    f.keys("escape");
+    assert!(!f.o.says("Discard what you wrote?"));
+    f.is_told("It’s being saved.");
+    f.answers();
+    f.sees("Button", "History");
+    assert_eq!(f.texts(), [format!("{RULES} One.")]);
+}
+
+#[gpui::test]
+fn a_save_whose_answer_was_lost_isnt_someone_elses(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    f.click("docs-edit");
+    f.types(" One.");
+    f.kept.lock().unwrap().lost = true;
+    f.keys("cmd-s");
+    f.has_rules(&format!("{RULES} One."));
+    let said = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+        !crate::a11y_tree::tree(cx).with_role("Alert").is_empty()
+    });
+    assert!(said, "{:#?}", f.named());
+    f.kept.lock().unwrap().lost = false;
+    f.keys("cmd-s");
+    f.sees("Button", "History");
+    assert_eq!(f.kept.lock().unwrap().docs[0].len(), 2, "saved once");
+}

@@ -228,6 +228,10 @@ impl DocEditor {
         &self.text
     }
 
+    pub(crate) fn is_saving(&self) -> bool {
+        self.busy
+    }
+
     /// Whether leaving would lose something you wrote.
     pub(crate) fn has_unsaved(&self, cx: &App) -> bool {
         let (title, text) = (self.title.read(cx).text(), self.text.read(cx).text());
@@ -276,7 +280,12 @@ impl DocEditor {
             };
             match client.save_doc(doc, version, title, text).await? {
                 DocSaved::Saved(saved) => Ok((*saved, true)),
-                DocSaved::ChangedMeanwhile => Ok((client.doc(doc).await?, false)),
+                DocSaved::ChangedMeanwhile => {
+                    let now = client.doc(doc).await?;
+                    // Sent before, it went in, and only the answer was lost.
+                    let is_this = now.summary.title == title && now.text == text;
+                    Ok((now, is_this))
+                }
             }
         });
         (self.busy, self.went_wrong) = (true, None);
