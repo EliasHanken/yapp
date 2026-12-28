@@ -53,6 +53,8 @@ pub(crate) enum Subject {
 
 pub(crate) enum EditorEvent {
     Saved(Box<DocDto>),
+    /// This is saved, and more was written since: it goes on.
+    SavedSoFar(Box<DocDto>),
     /// Leave it: whoever shows it asks first if something would be lost.
     Leave,
     Link(SharedString, SharedString),
@@ -192,13 +194,20 @@ impl DocEditor {
         }
     }
 
+    /// The title and the text, as they are now.
+    fn written(&self, cx: &App) -> (String, String) {
+        let title = self.title.read(cx).text().to_owned();
+        (title, self.text.read(cx).text())
+    }
+
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
         // With a picture on its way, it would be left out.
         if self.busy || self.adding.is_some() {
             return;
         }
-        let title = DocTitle::parse(self.title.read(cx).text()).map_err(|e| e.to_string());
-        let text = DocText::parse(&self.text.read(cx).text()).map_err(|e| e.to_string());
+        let sent = self.written(cx);
+        let title = DocTitle::parse(&sent.0).map_err(|e| e.to_string());
+        let text = DocText::parse(&sent.1).map_err(|e| e.to_string());
         let (title, text) = match title.and_then(|title| Ok((title, text?))) {
             Ok(both) => both,
             Err(why) => {
@@ -233,7 +242,17 @@ impl DocEditor {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Remote::Loaded((doc, true)) => cx.emit(EditorEvent::Saved(Box::new(doc))),
+                    // A picture on its way will be written, too.
+                    Remote::Loaded((doc, true))
+                        if this.adding.is_none() && this.written(cx) == sent =>
+                    {
+                        cx.emit(EditorEvent::Saved(Box::new(doc)))
+                    }
+                    Remote::Loaded((doc, true)) => {
+                        this.subject = Subject::Change(Box::new(doc.clone()));
+                        this.theirs = None;
+                        cx.emit(EditorEvent::SavedSoFar(Box::new(doc)));
+                    }
                     Remote::Loaded((theirs, false)) => {
                         // Shown already, it's an older one by now.
                         if let Some(Reading::Theirs(reader)) = &mut this.reading {
