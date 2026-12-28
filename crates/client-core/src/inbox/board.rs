@@ -11,7 +11,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::inbox::InboxItemDto;
 
-use super::merge::{Conversation, READING_FINISHES, Sources, merge};
+use super::merge::{Conversation, DocRow, READING_FINISHES, Sources, merge};
 use super::rows::{InboxPlace, InboxPlaceKind};
 use crate::cache::{ChannelPlace, DirectView};
 use crate::channel_events::ends_at;
@@ -31,6 +31,7 @@ pub(crate) struct Look {
     requests: bool,
     reports: bool,
     blocks: bool,
+    doc_mentions: bool,
     /// Messages or read marks changed in these.
     channels: HashSet<ChannelId>,
     /// These have a new name or picture.
@@ -50,6 +51,7 @@ impl Look {
             requests: true,
             reports: true,
             blocks: true,
+            doc_mentions: true,
             ..Look::default()
         }
     }
@@ -71,6 +73,13 @@ impl Look {
     pub(super) fn reminders() -> Look {
         Look {
             reminders: true,
+            ..Look::default()
+        }
+    }
+
+    pub(super) fn doc_mentions() -> Look {
+        Look {
+            doc_mentions: true,
             ..Look::default()
         }
     }
@@ -127,12 +136,22 @@ impl Look {
             requests,
             reports,
             blocks,
+            doc_mentions,
             channels,
             people,
             time,
         } = self;
         ![
-            directory, items, threads, reminders, events, requests, reports, blocks, time,
+            directory,
+            items,
+            threads,
+            reminders,
+            events,
+            requests,
+            reports,
+            blocks,
+            doc_mentions,
+            time,
         ]
         .into_iter()
         .any(|&look| look)
@@ -197,6 +216,9 @@ impl Board {
         }
         if look.reports || look.directory {
             self.look_at_reports(sh)?;
+        }
+        if look.doc_mentions || look.directory || !look.people.is_empty() {
+            self.look_at_doc_mentions(sh)?;
         }
         if look.blocks {
             self.sources.blocked = sh.blocks.all();
@@ -323,11 +345,27 @@ impl Board {
         Ok(())
     }
 
+    fn look_at_doc_mentions(&mut self, sh: &Shared) -> Result<()> {
+        let names = sh.cache.workspace_names()?;
+        let docs = sh.inbox.docs();
+        self.sources.doc_mentions = (docs.open())
+            .filter_map(|(mention, seen)| {
+                Some(DocRow {
+                    mention: mention.clone(),
+                    workspace: names.get(&mention.workspace_id)?.clone(),
+                    seen,
+                })
+            })
+            .collect();
+        Ok(())
+    }
+
     /// `user` has a new name or picture: the items they wrote show it.
     fn rename(&mut self, sh: &Shared, user: UserId) -> Result<()> {
         let Some(now) = sh.cache.user(user)? else {
             return Ok(());
         };
+        sh.inbox.docs().rename(&now);
         for item in self.items.values_mut() {
             if item.dto.message.author.id == user && item.dto.message.author != now {
                 let mut dto = InboxItemDto::clone(&item.dto);
@@ -416,6 +454,16 @@ impl Shared {
     }
 }
 
+/// Whether after `event` the server may list other mentions in docs: it tells of a new one, and
+/// of docs you lose or see again only where their list is shown.
+fn asks_for_doc_mentions(sh: &Shared, event: &ClientEvent) -> bool {
+    match event {
+        ClientEvent::DocMentionsChanged | ClientEvent::BlocksChanged => true,
+        ClientEvent::DocsChanged(workspace) => sh.inbox.docs().are_in(*workspace),
+        _ => false,
+    }
+}
+
 /// Keep the list up with `events` (subscribed to before anything could change).
 pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
     sh.look_at_inbox(Look::everything());
@@ -432,10 +480,14 @@ pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
             }
         };
         let mut look = Look::default();
+        let mut docs_too = false;
         tokio::select! {
             event = events.recv() => match event {
-                Ok(event) => look.note(&event),
-                Err(RecvError::Lagged(_)) => look = Look::everything(),
+                Ok(event) => {
+                    look.note(&event);
+                    docs_too |= asks_for_doc_mentions(&sh, &event);
+                }
+                Err(RecvError::Lagged(_)) => (look, docs_too) = (Look::everything(), true),
                 Err(RecvError::Closed) => return,
             },
             () = time_came => look.time = true,
@@ -444,10 +496,16 @@ pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
         // What came meanwhile is looked at together.
         loop {
             match events.try_recv() {
-                Ok(event) => look.note(&event),
-                Err(TryRecvError::Lagged(_)) => look = Look::everything(),
+                Ok(event) => {
+                    look.note(&event);
+                    docs_too |= asks_for_doc_mentions(&sh, &event);
+                }
+                Err(TryRecvError::Lagged(_)) => (look, docs_too) = (Look::everything(), true),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
+        }
+        if docs_too {
+            sh.inbox.want_doc_mentions();
         }
         if !look.is_nothing() {
             sh.look_at_inbox(look);

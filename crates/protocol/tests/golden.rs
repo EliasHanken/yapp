@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::SHARE_SECOND),
+        Some(&yapp_protocol::version::DOCS_COMMENTS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4061,22 +4061,23 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
-        SHARE_SECOND, VOICE_ASIDE, app_features,
+        CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
+        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, SHARE_SECOND]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
     assert!(named.contains(&VOICE_ASIDE), "{shows_it}");
     assert!(named.contains(&LINES_LIVE), "and follows them");
+    assert!(
+        named.contains(&yapp_protocol::version::DOCS_LIVE),
+        "client-core opens pages"
+    );
+    assert!(named.contains(&DOCS_COMMENTS), "and comments on them");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
-    assert!(
-        !named.contains(&SHARE_SECOND),
-        "a call carries no second share yet"
-    );
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
@@ -4193,6 +4194,214 @@ fn golden_soundboard() {
     );
     assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":"a","x":1}"#).is_err());
     assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":" "}"#).is_err());
+}
+
+#[test]
+fn golden_docs() {
+    use yapp_domain::{DocId, DocKind};
+    use yapp_protocol::docs::{
+        DocBinResponse, DocDto, DocInBinDto, DocSummaryDto, DocVersionsResponse, DocsResponse,
+        MoveDocRequest, NewDocRequest, SaveDocRequest,
+    };
+    let summary = DocSummaryDto {
+        id: DocId::from_uuid(uid(9)),
+        workspace_id: WorkspaceId::from_uuid(uid(2)),
+        kind: DocKind::Page,
+        parent: None,
+        closed: false,
+        may_change: None,
+        title: "House rules".into(),
+        version: 2,
+        changed_by: Some(user()),
+        changed_at: datetime!(2026-12-27 10:00:00 UTC),
+        authors: vec![
+            user(),
+            UserDto {
+                id: UserId::from_uuid(uid(3)),
+                username: "tom".into(),
+                display_name: "Tom".into(),
+                ..user()
+            },
+        ],
+        more_authors: 2,
+    };
+    let first = DocSummaryDto {
+        version: 1,
+        changed_by: None,
+        authors: Vec::new(),
+        more_authors: 0,
+        ..summary.clone()
+    };
+    check(
+        "docs",
+        &DocsResponse {
+            docs: vec![summary.clone()],
+            may_write: true,
+        },
+    );
+    // A tree (`docs.tree.v1`): a folder, and a page in it.
+    let folder = DocSummaryDto {
+        id: DocId::from_uuid(uid(10)),
+        kind: DocKind::Folder,
+        closed: true,
+        may_change: Some(true),
+        title: "For members".into(),
+        ..first.clone()
+    };
+    let inside = DocSummaryDto {
+        parent: Some(folder.id),
+        ..summary.clone()
+    };
+    check(
+        "docs_in_a_tree",
+        &DocsResponse {
+            docs: vec![folder.clone(), inside],
+            may_write: false,
+        },
+    );
+    check(
+        "doc_bin",
+        &DocBinResponse {
+            docs: vec![DocInBinDto {
+                doc: folder.clone(),
+                inside: 2,
+                deleted_at: datetime!(2026-12-27 11:00:00 UTC),
+                deleted_by: Some(user()),
+            }],
+        },
+    );
+    check(
+        "new_folder_request",
+        &NewDocRequest {
+            title: "For members".into(),
+            text: String::new(),
+            kind: DocKind::Folder,
+            parent: Some(folder.id),
+        },
+    );
+    for (name, parent) in [
+        ("move_doc_request", Some(folder.id)),
+        ("move_doc_to_the_top_request", None),
+    ] {
+        check(name, &MoveDocRequest { parent });
+    }
+    check(
+        "doc_versions",
+        &DocVersionsResponse {
+            versions: vec![summary.clone(), first],
+            changed_since: true,
+        },
+    );
+    let text = "# House rules\n\n- Be kind".to_owned();
+    check(
+        "doc",
+        &DocDto {
+            summary,
+            text: text.clone(),
+            number: Some(7),
+        },
+    );
+    let title = "House rules".to_owned();
+    check(
+        "new_doc_request",
+        &NewDocRequest {
+            title: title.clone(),
+            text: text.clone(),
+            kind: DocKind::Page,
+            parent: None,
+        },
+    );
+    check(
+        "save_doc_request",
+        &SaveDocRequest {
+            title,
+            text,
+            version: 1,
+            number: Some(7),
+        },
+    );
+    check(
+        "audit_actions_docs",
+        &[
+            AuditAction::DocAdded,
+            AuditAction::DocChanged,
+            AuditAction::DocDeleted,
+            AuditAction::DocMoved,
+            AuditAction::DocAccessChanged,
+            AuditAction::DocRestored,
+        ],
+    );
+    assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());
+    assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","x":1}"#).is_err());
+    assert!(serde_json::from_str::<NewDocRequest>(r#"{"title":"a","kind":"sheet"}"#).is_err());
+}
+
+/// A picture for a doc (`docs.pictures.v1`).
+#[test]
+fn golden_doc_picture() {
+    let id = yapp_domain::DocPictureId::from_uuid(uid(10));
+    check(
+        "doc_picture",
+        &yapp_protocol::docs::DocPictureDto {
+            id,
+            width: 640,
+            height: 480,
+        },
+    );
+    assert_eq!(
+        yapp_protocol::docs::picture_address(id),
+        "yapp:01900000-0000-7000-8000-00000000000a"
+    );
+}
+
+/// Who sees and who changes a doc (`docs.access.v1`).
+#[test]
+fn golden_doc_access() {
+    use yapp_domain::{DocChangers, RoleId};
+    use yapp_protocol::docs::{DocAccessResponse, SetDocAccessRequest};
+    let (raids, writers) = (RoleId::from_uuid(uid(2)), RoleId::from_uuid(uid(3)));
+    let open = DocAccessResponse {
+        version: 1,
+        everyone: true,
+        roles: Vec::new(),
+        people: Vec::new(),
+        changers: DocChangers::AsAbove,
+        change_roles: Vec::new(),
+        change_people: Vec::new(),
+    };
+    check("doc_access_open", &open);
+    check(
+        "doc_access",
+        &DocAccessResponse {
+            version: 4,
+            everyone: false,
+            roles: vec![raids],
+            people: vec![user()],
+            changers: DocChangers::Some,
+            change_roles: vec![writers],
+            change_people: vec![user()],
+        },
+    );
+    check(
+        "set_doc_access_request",
+        &SetDocAccessRequest {
+            from: 4,
+            everyone: false,
+            roles: vec![raids],
+            people: vec![UserId::from_uuid(uid(1))],
+            changers: DocChangers::Some,
+            change_roles: vec![writers],
+            change_people: vec![UserId::from_uuid(uid(1))],
+        },
+    );
+    check("doc_changers", &DocChangers::ALL);
+    for refused in [
+        r#"{"from":1}"#,
+        r#"{"from":1,"everyone":true,"who":"all"}"#,
+        r#"{"from":1,"everyone":true,"changers":"the_moon"}"#,
+    ] {
+        assert!(serde_json::from_str::<SetDocAccessRequest>(refused).is_err());
+    }
 }
 
 #[test]

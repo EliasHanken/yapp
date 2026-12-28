@@ -87,6 +87,52 @@ pub fn cancel_event(name: &str) -> Ask {
     }
 }
 
+/// `kind`: "page" or "folder"; `inside`: how many others go with it.
+pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> Ask {
+    let what = match inside {
+        0 => "it".to_owned(),
+        1 => format!("this {kind} and the doc in it"),
+        n => format!("this {kind} and the {n} docs in it"),
+    };
+    Ask {
+        title: format!("Delete {title}?"),
+        detail: format!("Everyone in {workspace} loses {what}. You can undo it right after."),
+        action: "Delete",
+    }
+}
+
+/// Before a comment on a doc is deleted, with the `answers` to it.
+pub fn delete_doc_comment(answers: usize) -> Ask {
+    let detail = match answers {
+        0 => "It can’t be brought back.".to_owned(),
+        1 => "The answer to it goes too. They can’t be brought back.".to_owned(),
+        n => format!("The {n} answers to it go too. They can’t be brought back."),
+    };
+    Ask {
+        title: "Delete this comment?".into(),
+        detail,
+        action: "Delete",
+    }
+}
+
+/// Before leaving a doc that's being written.
+pub fn discard_doc() -> Ask {
+    Ask {
+        title: "Discard what you wrote?".into(),
+        detail: "It isn’t saved, and it can’t be brought back.".into(),
+        action: "Discard",
+    }
+}
+
+/// Before what you wrote in the page `title`, and couldn't be joined with it, is dropped.
+pub fn discard_doc_copy(title: &str) -> Ask {
+    Ask {
+        title: format!("Discard your copy of {title}?"),
+        detail: "What you wrote in it is nowhere else, and it can’t be brought back.".into(),
+        action: "Discard",
+    }
+}
+
 pub fn leave_workspace(workspace: &str) -> Ask {
     Ask {
         title: format!("Leave {workspace}?"),
@@ -388,28 +434,58 @@ pub fn delete_webhook(name: &str, channel: &str) -> Ask {
     }
 }
 
-/// Signing out here, with a voice message that isn't sent if `unsent`.
-pub fn sign_out(unsent: bool) -> Ask {
-    let voice = if unsent {
-        "Your voice message isn't sent and is deleted too. "
-    } else {
-        ""
-    };
+/// What's only here and goes with signing out, or with quitting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unsent {
+    /// A voice message.
+    pub voice: bool,
+    /// Something written in Docs.
+    pub doc: bool,
+    /// What was written in a page and couldn't be joined with it.
+    pub copies: bool,
+}
+
+/// Signing out here, which deletes what's `unsent`.
+pub fn sign_out(unsent: Unsent) -> Ask {
+    let mut goes = String::new();
+    if unsent.voice {
+        goes += "Your voice message isn't sent and is deleted too. ";
+    }
+    if unsent.doc {
+        goes += "What you wrote last in Docs isn't saved on the server and is deleted too. ";
+    }
+    if unsent.copies {
+        goes += "Your copies of pages in Docs are deleted too. ";
+    }
     Ask {
         title: "Sign out of this device?".into(),
         detail: format!(
             "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
-             {voice}Signing in again needs your password."
+             {goes}Signing in again needs your password."
         ),
         action: "Sign out",
     }
 }
 
-/// Quitting (or restarting) with a voice message that isn't sent.
-pub fn lose_voice_message() -> Ask {
+/// Quitting (or restarting) with something that isn't sent or saved.
+pub fn quit_and_lose(unsent: Unsent) -> Ask {
+    let (title, detail) = match (unsent.voice, unsent.doc) {
+        (true, true) => (
+            "Quit and lose your voice message and what you wrote in Docs?",
+            "Neither is sent or saved yet, and they're only kept while YAPP is open.",
+        ),
+        (false, true) => (
+            "Quit and lose what you wrote in Docs?",
+            "It isn't saved yet, and it's only kept while YAPP is open.",
+        ),
+        (_, false) => (
+            "Quit and lose your voice message?",
+            "It isn't sent yet, and it's only kept while YAPP is open.",
+        ),
+    };
     Ask {
-        title: "Quit and lose your voice message?".into(),
-        detail: "It isn't sent yet, and it's only kept while YAPP is open.".into(),
+        title: title.into(),
+        detail: detail.into(),
         action: "Quit",
     }
 }
@@ -625,18 +701,23 @@ mod tests {
     }
 
     #[test]
+    fn signing_out_names_all_that_goes_with_it() {
+        let says = |voice, doc, copies| sign_out(Unsent { voice, doc, copies }).detail;
+        let nothing = says(false, false, false);
+        for words in ["voice message", "in Docs", "Your copies"] {
+            assert!(!nothing.contains(words), "{nothing}");
+            assert!(says(true, true, true).contains(words));
+        }
+        assert!(says(false, false, true).contains("Your copies of pages in Docs are deleted too."));
+    }
+
+    #[test]
     fn the_button_says_the_action() {
         assert_eq!(remove_member("a", "b").action, "Remove");
         assert_eq!(ban("a", "b").action, "Ban");
         assert_eq!(block("a").action, "Block");
         assert_eq!(revoke_invite(None, 0, 1).action, "Revoke");
-        assert_eq!(sign_out(false).action, "Sign out");
-        assert!(!sign_out(false).detail.contains("voice message"));
-        assert!(
-            sign_out(true)
-                .detail
-                .contains("Your voice message isn't sent")
-        );
+        assert_eq!(sign_out(Unsent::default()).action, "Sign out");
         assert_eq!(delete_message("x").action, "Delete");
     }
 

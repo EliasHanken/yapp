@@ -36,7 +36,7 @@ fn whose(official: bool) -> Whose {
 fn the_question_says_whose_it_is_and_promises_only_what_yapp_keeps() {
     let theirs = whose(false).about();
     assert!(theirs.starts_with(
-        "Small Blocks is made by Bo. Tove added its program here, and it runs outside YAPP."
+        "Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it."
     ));
     assert!(theirs.contains("could work out who you are"));
     let ours = whose(true).about();
@@ -46,7 +46,7 @@ fn the_question_says_whose_it_is_and_promises_only_what_yapp_keeps() {
     let me = UserId::new();
     let unknown = Whose::of(&game("Lantern"), None, me);
     assert!(!unknown.official && unknown.reads().is_none());
-    assert!(unknown.about().contains("Its program runs outside YAPP."));
+    assert!(unknown.about().contains("YAPP doesn't run its program."));
     let mut app = app_of(AppId::new());
     let mine = app.added_by.as_mut().unwrap();
     mine.id = me;
@@ -75,7 +75,7 @@ fn only_a_page_that_comes_with_the_server_is_called_yapps() {
 
     let (about, guest) = says(&game("Chess"));
     assert!(about.starts_with("Chess is made by Gabriele Cirulli. "));
-    assert!(!about.contains("comes with YAPP") && !about.contains("runs outside YAPP"));
+    assert!(!about.contains("comes with YAPP") && !about.contains("doesn't run"));
     assert!(about.contains("could work out who you are"), "{about}");
     assert!(!guest.contains("your name"), "its page is told of guests");
 }
@@ -83,9 +83,13 @@ fn only_a_page_that_comes_with_the_server_is_called_yapps() {
 #[test]
 fn the_list_promises_no_more_than_a_game_keeps_to() {
     let says = crate::games::dialog::opens_how;
-    assert!(says(false, false).ends_with("What it saves stays on this computer."));
-    for low in [false, true] {
-        assert!(says(true, low).contains("If it knows you, its program also keeps things for you"));
+    let own = says(false, false, false);
+    assert!(own.starts_with("It opens in its own window, without internet."));
+    assert!(own.ends_with("What it saves stays on this computer."));
+    for (inside, low) in [(false, false), (false, true), (true, false), (true, true)] {
+        let program = says(true, inside, low);
+        assert!(program.contains("If it knows you, its program also keeps things for you"));
+        assert_eq!(program.starts_with("It opens beside the chat"), inside);
     }
 }
 
@@ -239,7 +243,14 @@ impl Evening<'_> {
         self.server.lock().unwrap().there
     }
 
+    /// It asks, and has been there long enough to be answered.
     fn is_asked(&mut self) -> bool {
+        let asked = self.comes_up();
+        self.app.cx.executor().advance_clock(SETTLES);
+        asked
+    }
+
+    fn comes_up(&mut self) -> bool {
         self.app.until(|s| s.modal_is(ModalKind::KnowMe))
     }
 
@@ -513,12 +524,82 @@ fn a_guest_can_change_their_mind_and_take_it_back(cx: &mut TestAppContext) {
     e.app.press("enter");
     e.app.cx.simulate_keystrokes("end enter");
     assert!(e.app.until(|s| s.confirming.is_some()));
-    e.app.cx.simulate_keystrokes("enter");
+    e.app.tab_to(FORGET);
+    e.app.press("enter");
     assert!(e.app.until(move |s| !s.client.is_known_to(there)));
     e.app.run_jobs();
     assert_eq!(e.server.lock().unwrap().changes, ["PUT", "DELETE"]);
     let said = "Lantern was asked to forget you.";
     assert_eq!(e.toast().as_deref(), Some(said));
+}
+
+/// It comes up after a wait, and may do so under a click or a key that was meant for the game.
+#[gpui::test]
+fn what_you_press_as_it_comes_up_answers_nothing(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.plays();
+    assert!(e.comes_up());
+    e.app.tab_to("Yes, know me");
+    e.app.cx.run_until_parked();
+    let yes = e.app.cx.debug_bounds("know-me: Yes, know me");
+    let yes = yes.unwrap().center();
+    e.app.cx.simulate_click(yes, Default::default());
+    e.app.press("enter");
+    e.app.run_jobs();
+    assert!(e.has("Dialog", TITLE), "it's still asked");
+    assert!(e.server.lock().unwrap().changes.is_empty());
+    e.app.cx.executor().advance_clock(SETTLES);
+    e.app.cx.simulate_click(yes, Default::default());
+    assert!(e.started());
+    assert_eq!(e.server.lock().unwrap().changes, ["PUT"]);
+}
+
+/// While it's large inside YAPP the row isn't there: the menu of its bar has both.
+#[gpui::test]
+fn inside_yapp_its_bar_has_the_answers_too(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.app.cx.update(|_, cx| crate::games::pretend_inside(cx));
+    e.is_open();
+    let place = e.place;
+    e.app.shell(move |s, _, cx| s.game_begins(place, cx));
+    assert!(shows(&mut e.app, "large-game") && !shows(&mut e.app, "game-row"));
+    let bar = "Lantern, what you can do";
+    let has_more = tree(e.app.cx).buttons_in(bar).contains(&"More".to_owned());
+    assert!(has_more, "{:?}", tree(e.app.cx).buttons_in(bar));
+    e.app.tab_to("More");
+    e.app.press("enter");
+    assert!(e.has("MenuItem", "Let it know me…"));
+    assert!(!e.has("MenuItem", FORGET));
+    // Leave is the last.
+    e.app.cx.simulate_keystrokes("end up enter");
+    assert!(e.is_asked());
+    e.app.tab_to("Yes, know me");
+    e.app.press("enter");
+    let there = e.there();
+    assert!(e.app.until(move |s| s.client.is_known_to(there)));
+    e.app.run_jobs();
+    assert!(shows(&mut e.app, "large-game"), "it stays where it is");
+
+    e.app.tab_to("More");
+    e.app.press("enter");
+    assert!(!e.has("MenuItem", "Let it know me…"));
+    assert!(e.has("MenuItem", FORGET));
+    e.app.cx.simulate_keystrokes("end up enter");
+    assert!(e.app.until(|s| s.confirming.is_some()));
+    // It comes up after a wait, over a game that may have had you press Enter again and again.
+    e.app.cx.simulate_keystrokes("enter");
+    assert!(!e.app.shell(|s, _, _| s.confirming.is_some()));
+    e.app.run_jobs();
+    assert_eq!(e.server.lock().unwrap().changes, ["PUT"], "Enter says no");
+    // It closed: nothing knows you there now.
+    e.app.shell(move |s, _, cx| {
+        let stuck = GameNow::Stopped(GameStop::Stuck);
+        s.client.pretend_game_now(place.game, stuck);
+        s.game_inside_changed(place.game, cx);
+    });
+    e.app.tab_to("More");
+    e.app.press("enter");
+    assert!(e.has("MenuItem", "Close") && !e.has("MenuItem", FORGET));
 }
 
 #[gpui::test]

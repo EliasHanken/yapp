@@ -200,10 +200,10 @@ impl Run {
                 self.shares = !self.shares;
                 if self.shares {
                     // Not while it reconnects.
-                    self.shares = you.share(WINDOW).await.is_ok();
+                    self.shares = you.share(ShareSlot::First, WINDOW).await.is_ok();
                     you.share_sound(true);
                 } else {
-                    you.stop_sharing().await;
+                    you.stop_sharing(ShareSlot::First).await;
                 }
             }
             Step::Mute => self.mute(!self.muted),

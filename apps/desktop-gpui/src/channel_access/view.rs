@@ -28,6 +28,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::way_back::{self, GoBack, back_to};
 
 /// How high the cards are before they scroll.
@@ -117,12 +118,14 @@ impl Render for AccessPage {
                     .gap(Theme::space(3))
                     // Never higher than what's seen of the dialog in a low window.
                     .max_h(CARDS_HIGH.min(window.viewport_size().height - px(48.0)))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    // The scrollbar is beside the cards.
+                    .mr(-Theme::space(4))
+                    .pr(Theme::space(4))
                     .children(
                         (cards.into_iter().enumerate())
                             .map(|(at, card)| in_view(("access-card", at), card)),
-                    ),
+                    )
+                    .scrolls_with(&self.scroll, &t),
             ))
             .children((self.render_save_bar(cx)).map(|bar| in_view("access-save-part", bar)))
     }
@@ -407,7 +410,8 @@ impl AccessPage {
             let id = role.id;
             let flip = (on || !full)
                 .then(|| cx.listener(move |this, _, _, cx| this.change(|d| d.flip(what, id), cx)));
-            let chip = role_chip(what, role, on, &self.theme);
+            let key = what.map_or("see", ChannelUse::as_str);
+            let chip = role_chip(key, role, on, &self.theme);
             match flip {
                 Some(flip) => chip.on_click(flip),
                 None => chip.opacity(0.5).cursor_default(),
@@ -438,10 +442,9 @@ impl AccessPage {
     }
 }
 
-/// A role to list: ticked when it is.
-fn role_chip(what: Option<ChannelUse>, role: &RoleDto, on: bool, t: &Theme) -> Stateful<Div> {
+/// A role to list for `what`: ticked when it is.
+pub(crate) fn role_chip(what: &str, role: &RoleDto, on: bool, t: &Theme) -> Stateful<Div> {
     let c = t.colors;
-    let what = what.map_or("see", ChannelUse::as_str);
     div()
         .id(SharedString::from(format!("access-{what}-{}", role.id)))
         .role(Role::CheckBox)

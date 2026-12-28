@@ -523,7 +523,7 @@ impl Scene {
 
     /// A window goes to all from now on, with its sound, and Bo and Cem have it open.
     async fn share(&mut self) {
-        self.you.call.share(WINDOW).await.unwrap();
+        self.you.call.share(ShareSlot::First, WINDOW).await.unwrap();
         self.share_sound().await;
     }
 
@@ -1026,8 +1026,13 @@ async fn sounds_that_were_never_sent_leave_no_place_to_take() {
     scene.mute(true);
     scene.said.now.store(STOPPED, Ordering::SeqCst);
     send_it_unasked(&scene.you, &relay).await;
-    scene.you.call.share(WINDOW).await.unwrap();
-    (scene.you.call.sharer.sent.sound).offer(Some(Arc::new(NoSound)));
+    scene
+        .you
+        .call
+        .share(ShareSlot::First, WINDOW)
+        .await
+        .unwrap();
+    (scene.you.call.own_sound).offer(Some(Arc::new(NoSound)));
     scene.share_sound().await;
     tokio::time::sleep(ON_ITS_WAY).await;
     scene.choose(&["Bo"]).await;
@@ -1134,7 +1139,12 @@ async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
     };
     let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
     send_it_unasked(&scene.you, &relay).await;
-    scene.you.call.share(WINDOW).await.unwrap();
+    scene
+        .you
+        .call
+        .share(ShareSlot::First, WINDOW)
+        .await
+        .unwrap();
     // The media server knows of what's announced from here on, and the call isn't told yet.
     relay.hold_announced(0);
     scene.choose(&["Bo"]).await;

@@ -78,6 +78,7 @@ mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
+mod docs;
 mod double_click;
 mod draft_gif;
 mod draft_pictures;
@@ -267,7 +268,7 @@ mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
 
-use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
@@ -361,6 +362,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
+        quitting::close_the_client(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -381,13 +383,7 @@ pub fn run() {
         }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
-                display_id,
-                focus: true,
-                ..Default::default()
-            },
+            lifecycle::window_options(display_id, bounds),
             move |window, cx| {
                 lifecycle::manage(window, cx);
                 cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))

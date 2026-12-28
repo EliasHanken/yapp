@@ -34,6 +34,7 @@ pub struct Env {
 pub fn server_config() -> Config {
     Config {
         sends_per_user: (100_000, Duration::from_secs(1)),
+        docs: true,
         ..Config::default()
     }
 }

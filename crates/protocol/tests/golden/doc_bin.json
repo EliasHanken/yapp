@@ -1,0 +1,23 @@
+{
+  "docs": [
+    {
+      "deleted_at": "2026-12-27T11:00:00Z",
+      "deleted_by": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "doc": {
+        "changed_at": "2026-12-27T10:00:00Z",
+        "closed": true,
+        "id": "01900000-0000-7000-8000-00000000000a",
+        "kind": "folder",
+        "may_change": true,
+        "title": "For members",
+        "version": 1,
+        "workspace_id": "01900000-0000-7000-8000-000000000002"
+      },
+      "inside": 2
+    }
+  ]
+}
