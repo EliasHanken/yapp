@@ -345,9 +345,10 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
   .says .beside { text-align: left; }
   .says .buttons { margin-left: auto; }
 }
+/* One condition for each rule: WebKit drops a rule whose conditions have a comma between them. */
 /* Low: the board and the clocks, the rest beside it. The buttons under the board stay in the
    middle, whatever is said above and below them. */
-@container game (max-height: 480px) and (min-width: 501px), (max-height: 400px) {
+@container game ((max-height: 480px) and (min-width: 501px)) or (max-height: 400px) {
   #layout {
     --board: min((100cqh - 16px) * 386 / var(--tall, 375), 100cqw - 190px);
     width: calc(100cqw - 16px);

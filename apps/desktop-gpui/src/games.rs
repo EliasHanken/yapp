@@ -58,8 +58,14 @@ impl Global for Games {}
 enum NoGames {
     /// The walls don't hold on this system yet, or there are none.
     #[cfg_attr(
-        all(target_os = "macos", not(test)),
-        expect(dead_code, reason = "a Mac has walls")
+        all(
+            target_os = "macos",
+            not(any(test, all(debug_assertions, feature = "drawing-bench")))
+        ),
+        expect(
+            dead_code,
+            reason = "a Mac has walls, and only `pretend_none` says it hasn't"
+        )
     )]
     System,
     /// This macOS is older than those they held on.
@@ -222,19 +228,19 @@ pub(crate) fn pretend_inside(cx: &mut App) {
     cx.set_global(inside::Offered(inside::Shows::StandIn));
 }
 
-/// Whether games can be tried inside YAPP here: a switch for developers.
-pub(crate) fn try_inside() -> bool {
-    inside::real::can_be_tried()
+/// Whether games can be inside YAPP here, so that there's a switch that keeps them out.
+pub(crate) fn can_be_inside(cx: &App) -> bool {
+    inside::real::can_be(cx)
 }
 
-/// They do, with the picture of their own program, as with the developers' switch on a Mac.
+/// They do, with the picture of their own program, as on a Mac.
 #[cfg(test)]
 pub(crate) fn pretend_real_inside(cx: &mut App) {
     pretend_window(cx);
     cx.set_global(inside::Offered(inside::Shows::Real));
 }
 
-/// They don't, as for everyone now.
+/// They don't, as on Windows.
 #[cfg(test)]
 pub(crate) fn pretend_not_inside(cx: &mut App) {
     cx.remove_global::<inside::Offered>();

@@ -83,6 +83,8 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
         TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
         TileAction::Chat(place) => (Icon::Message, chat_place::named(place)),
+        TileAction::LetKnow => (Icon::Profile, "Let it know me…"),
+        TileAction::Forget => (Icon::Delete, crate::games::knowing::FORGET),
         TileAction::Leave => (Icon::SignOut, "Leave"),
         TileAction::Close => (Icon::Close, "Close"),
     }
@@ -103,7 +105,7 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
         TileAction::Back => row.shortcut(keys::CLOSE.shown()),
         TileAction::OnlyThis | TileAction::TheRestToo => row.shortcut(keys::ONLY_PICTURE.shown()),
-        TileAction::StopSharing => row.danger(),
+        TileAction::StopSharing | TileAction::Forget => row.danger(),
         _ => row,
     }
 }
@@ -344,6 +346,9 @@ impl Shell {
             }
             (TileAction::PopOut, TileId::Game(_)) => self.pop_game_out(window, cx),
             (TileAction::Leave | TileAction::Close, _) => self.leave_your_game(window, cx),
+            (TileAction::LetKnow | TileAction::Forget, _) => {
+                self.be_known_to_your_game(action == TileAction::LetKnow, window, cx)
+            }
             (TileAction::Chat(place), _) => self.place_chat(place, window, cx),
             (TileAction::Back, TileId::Game(_)) => {
                 self.back_beside_the_others(cx);

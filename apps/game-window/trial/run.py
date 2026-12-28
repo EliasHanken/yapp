@@ -620,6 +620,7 @@ class Trial:
             self.check("it closes when asked", window.tell("leave") or (window.wait("ended", 5) or (0, ""))[1] == "closed", window.lines)
         self.put_away(place)
         self.never_loads(place)
+        self.draws_late(place)
         self.out_before_its_there(place)
         self.busy_inside(place)
         self.popups()
@@ -630,7 +631,7 @@ class Trial:
             struck = self.struck_here(window)
             self.check("without walls a real key reaches the hidden page", {"keydown", "keyup"} <= struck, struck)
         for fault in ("system", "calls", "number", "drawn"):
-            with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
+            with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_TO_DRAW=2000, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
                 opened = window.wait("opened", 10)
                 state = window.value("now()")
                 # Its page hears of its window's size a moment after the window has it.
@@ -796,7 +797,7 @@ class Trial:
     def put_away(self, place):
         """Put away before it's there: nothing happens until it's shown again."""
         for fault in (None, "number", "drawn"):
-            with self.window("inside", inside=place, **({"TRIAL_FAULT": fault} if fault else {})) as window:
+            with self.window("inside", inside=place, TRIAL_TO_DRAW=2000, **({"TRIAL_FAULT": fault} if fault else {})) as window:
                 window.page(shown=False)
                 time.sleep(4)
                 quiet = not window.wait("own-window", 0) and not window.wait("opened", 0) and self.in_sight(window) == [] and window.ask("silent")
@@ -838,6 +839,16 @@ class Trial:
                 window.run(script)
                 ended = window.wait("ended", 15)
                 self.check(f"while it loads: {end}", isinstance(there, dict) and ended and ended[1] == end and not window.wait("opened", 0), (there, window.lines))
+
+    def draws_late(self, place):
+        """A page that is drawn long after it has loaded, as on a computer that's busy or short of memory."""
+        for shown, limits, inside in (("inside", {}, True), ("a window of its own once its time is over", {"TRIAL_TO_DRAW": 2000}, False)):
+            with self.window("inside", inside=place, TRIAL_FAULT="late", **limits) as window:
+                opened = window.wait("opened", 30)
+                own = window.wait("own-window", 0)
+                in_time = opened and (opened[0] >= 5000 or not inside)
+                right = in_time and bool(own) != inside and bool(window.pictures) == inside
+                self.check(f"a page that draws late: {shown}, after {opened and round(opened[0])} ms", right, window.lines)
 
     def out_before_its_there(self, place):
         """Asked out and in again before its page may load: it was on the screen, and leaves it as a window that was."""
