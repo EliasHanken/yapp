@@ -103,6 +103,7 @@ fn main() {
         "src/playout_processing.cpp",
         "src/playout_source.cpp", // YAPP
         "src/opus_codec.cpp", // YAPP
+        "src/device_by_id_test.cpp", // YAPP
         "src/audio_mixer.cpp",
         "src/av1_bitstream.cpp",
         "src/packet_trailer.cpp",

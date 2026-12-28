@@ -106,7 +106,12 @@ bool AudioDeviceController::set_playout_device_by_guid(rust::String guid) const 
     char device_guid[webrtc::kAdmMaxGuidSize] = {0};
     if (adm_proxy_->PlayoutDeviceName(i, name, device_guid) == 0) {
       if (device_guid[0] != '\0' && target_guid == std::string(device_guid)) {
+#if defined(WEBRTC_WIN)
+        // YAPP patch: its place in the list can become another's.
+        return adm_proxy_->PickPlayoutDevice(target_guid) == 0;
+#else
         return adm_proxy_->SetPlayoutDevice(i) == 0;
+#endif
       }
     }
   }
@@ -159,7 +164,12 @@ bool AudioDeviceController::set_recording_device_by_guid(rust::String guid) cons
     char device_guid[webrtc::kAdmMaxGuidSize] = {0};
     if (adm_proxy_->RecordingDeviceName(i, name, device_guid) == 0) {
       if (device_guid[0] != '\0' && target_guid == std::string(device_guid)) {
+#if defined(WEBRTC_WIN)
+        // YAPP patch: its place in the list can become another's.
+        return adm_proxy_->PickRecordingDevice(target_guid) == 0;
+#else
         return adm_proxy_->SetRecordingDevice(i) == 0;
+#endif
       }
     }
   }

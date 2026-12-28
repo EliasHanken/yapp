@@ -17,6 +17,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -178,6 +179,13 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   int32_t SetRecordingDevice(uint16_t index) override;
   int32_t SetRecordingDevice(WindowsDeviceType device) override;
 
+#if defined(WEBRTC_WIN)
+  // YAPP patch: the device with this id, wherever it is in the list by the time it's opened.
+  // While it's away none is opened.
+  int32_t PickPlayoutDevice(const std::string& id);
+  int32_t PickRecordingDevice(const std::string& id);
+#endif
+
   int32_t PlayoutIsAvailable(bool* available) override;
   int32_t InitPlayout() override;
   bool PlayoutIsInitialized() const override;
@@ -297,7 +305,7 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   int32_t UseDefaultRecordingDevice() RTC_RUN_ON(worker_thread_);
 
   // YAPP patch: the platform ADM's InitPlayout and InitRecording, on the default device as it
-  // is now unless one was picked.
+  // is now unless one was picked. On Windows it's the right one by its id, or none.
   int32_t InitPlatformPlayout() RTC_RUN_ON(worker_thread_);
   int32_t InitPlatformRecording() RTC_RUN_ON(worker_thread_);
 
@@ -342,7 +350,8 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // numeric index or a Windows default device type, matching the two
   // SetPlayoutDevice/SetRecordingDevice overloads, so an explicit index 0
   // and a Windows default device type both survive the replay.
-  using DeviceSelection = std::variant<uint16_t, WindowsDeviceType>;
+  // YAPP patch: or, on Windows, the id of the device that was picked.
+  using DeviceSelection = std::variant<uint16_t, WindowsDeviceType, std::string>;
   std::optional<DeviceSelection> selected_playout_device_
       RTC_GUARDED_BY(worker_thread_);
   std::optional<DeviceSelection> selected_recording_device_

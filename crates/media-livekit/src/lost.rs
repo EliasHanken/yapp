@@ -35,7 +35,9 @@
 //!
 //! With no pick, the call moves to whatever is Windows' default for calls meanwhile, such
 //! as the computer's own speakers, and back again. With a pick, it waits for that one:
-//! there's no way back to the default then (see [`crate::devices`]).
+//! there's no way back to the default then (see [`crate::devices`]). Either is opened by its
+//! id, never by a place in the list that has become another's (`device_by_id.h` in our
+//! webrtc-sys).
 //!
 //! Tests never open a device: the logic runs against a pretend one below. What Windows says
 //! is read by `windows.rs`, which nothing here runs.

@@ -86,6 +86,12 @@ webrtc-sys (C++ glue and its cxx bridges):
   off, and from then on counts all that the process plays (measured on Windows 11,
   `crates/media-livekit/tests/windows_call.rs`). It's looked up again each time playing or
   recording is set up, as libwebrtc does by role. The other systems are as they were.
+- `device_by_id.h`, `device_by_id_test.cpp` (new), `adm_proxy.{h,cpp}`,
+  `audio_device_controller.cpp`: on Windows, a device is opened by its id, the default's or
+  the picked one's. libwebrtc keeps only its place in the list and reads the list anew as it
+  opens, so a headset that came or went could make that another device, also a microphone
+  nobody chose. Afterwards the id at that place is checked: if it's another, it's closed and
+  tried once more, and then left closed. A picked device that's away isn't replaced.
 - `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
   after its lock. Upstream does so under it, and if it's then the last to hold one, it
   waits for the signaling thread, which may be waiting for that lock: the call stood still

@@ -15,8 +15,9 @@
  */
 
 #include "livekit/adm_proxy.h"
+#include "livekit/device_by_id.h"
 
-#include <cstring>
+#include <string>
 
 #include "api/audio/audio_device.h"
 #include "api/audio/create_audio_device_module.h"
@@ -35,25 +36,40 @@ namespace livekit_ffi {
 #if defined(WEBRTC_WIN)
 namespace {
 
-// YAPP patch: where the default device for calls is in a list of `count` devices, of which
-// `name_of(index, name, guid)` tells one. libwebrtc's Windows module takes -1 for that default
-// (audio_device_core_win.cc, PlayoutDeviceName and RecordingDeviceName). None if there is none.
-template <typename NameOf>
-std::optional<uint16_t> DefaultForCalls(int16_t count, NameOf&& name_of) {
-  char name[webrtc::kAdmMaxDeviceNameSize] = {0};
-  char wanted[webrtc::kAdmMaxGuidSize] = {0};
-  if (name_of(static_cast<uint16_t>(-1), name, wanted) != 0 || wanted[0] == '\0') {
-    return std::nullopt;
+// YAPP patch: the place libwebrtc's Windows module takes for the default for calls
+// (audio_device_core_win.cc, PlayoutDeviceName and RecordingDeviceName).
+constexpr uint16_t kDefaultForCalls = static_cast<uint16_t>(-1);
+
+// YAPP patch: the platform ADM's speakers, for `device_by_id.h`. Each look at the list is a new
+// one. An id is empty where there's no such device.
+struct Speakers {
+  webrtc::AudioDeviceModule& adm;
+
+  int Count() { return adm.PlayoutDevices(); }
+  std::string IdAt(uint16_t place) {
+    char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+    char id[webrtc::kAdmMaxGuidSize] = {0};
+    return adm.PlayoutDeviceName(place, name, id) == 0 ? id : "";
   }
-  for (int16_t i = 0; i < count; i++) {
-    char guid[webrtc::kAdmMaxGuidSize] = {0};
-    if (name_of(static_cast<uint16_t>(i), name, guid) == 0 &&
-        std::strcmp(guid, wanted) == 0) {
-      return static_cast<uint16_t>(i);
-    }
+  int32_t Set(uint16_t place) { return adm.SetPlayoutDevice(place); }
+  int32_t Init() { return adm.InitPlayout(); }
+  int32_t Stop() { return adm.StopPlayout(); }
+};
+
+// YAPP patch: and its microphones.
+struct Microphones {
+  webrtc::AudioDeviceModule& adm;
+
+  int Count() { return adm.RecordingDevices(); }
+  std::string IdAt(uint16_t place) {
+    char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+    char id[webrtc::kAdmMaxGuidSize] = {0};
+    return adm.RecordingDeviceName(place, name, id) == 0 ? id : "";
   }
-  return std::nullopt;
-}
+  int32_t Set(uint16_t place) { return adm.SetRecordingDevice(place); }
+  int32_t Init() { return adm.InitRecording(); }
+  int32_t Stop() { return adm.StopRecording(); }
+};
 
 }  // namespace
 #endif
@@ -176,14 +192,14 @@ bool AdmProxy::EnsurePlatformAdmCreated() {
   if (selected_playout_device_.has_value()) {
     if (auto* index = std::get_if<uint16_t>(&*selected_playout_device_)) {
       platform_adm_->SetPlayoutDevice(*index);
-    } else {
+    } else if (std::holds_alternative<WindowsDeviceType>(*selected_playout_device_)) {
       UseDefaultPlayoutDevice();
     }
   }
   if (selected_recording_device_.has_value()) {
     if (auto* index = std::get_if<uint16_t>(&*selected_recording_device_)) {
       platform_adm_->SetRecordingDevice(*index);
-    } else {
+    } else if (std::holds_alternative<WindowsDeviceType>(*selected_recording_device_)) {
       UseDefaultRecordingDevice();
     }
   }
@@ -396,11 +412,8 @@ void AdmProxy::SwitchRecordingAdm() {
 // takes all this process plays for one. The same device taken from the list isn't counted.
 int32_t AdmProxy::UseDefaultPlayoutDevice() {
 #if defined(WEBRTC_WIN)
-  auto device = DefaultForCalls(
-      platform_adm_->PlayoutDevices(), [this](uint16_t index, char* name, char* guid) {
-        RTC_DCHECK_RUN_ON(worker_thread_);
-        return platform_adm_->PlayoutDeviceName(index, name, guid);
-      });
+  Speakers speakers{*platform_adm_};
+  auto device = PlaceOf(speakers, speakers.IdAt(kDefaultForCalls));
   if (device.has_value()) {
     return platform_adm_->SetPlayoutDevice(*device);
   }
@@ -413,11 +426,8 @@ int32_t AdmProxy::UseDefaultPlayoutDevice() {
 
 int32_t AdmProxy::UseDefaultRecordingDevice() {
 #if defined(WEBRTC_WIN)
-  auto device = DefaultForCalls(
-      platform_adm_->RecordingDevices(), [this](uint16_t index, char* name, char* guid) {
-        RTC_DCHECK_RUN_ON(worker_thread_);
-        return platform_adm_->RecordingDeviceName(index, name, guid);
-      });
+  Microphones microphones{*platform_adm_};
+  auto device = PlaceOf(microphones, microphones.IdAt(kDefaultForCalls));
   if (device.has_value()) {
     return platform_adm_->SetRecordingDevice(*device);
   }
@@ -428,13 +438,22 @@ int32_t AdmProxy::UseDefaultRecordingDevice() {
 #endif
 }
 
-// YAPP patch: which device is the default, and where it is in the list, may have changed since
-// it was chosen. A device that was picked stays.
+// YAPP patch: which device is the default, and where it or a picked one is in the list, may have
+// changed since it was chosen, and may do so as it opens (`device_by_id.h`).
 int32_t AdmProxy::InitPlatformPlayout() {
 #if defined(WEBRTC_WIN)
-  if (!platform_adm_->PlayoutIsInitialized() && selected_playout_device_.has_value() &&
-      std::holds_alternative<WindowsDeviceType>(*selected_playout_device_)) {
-    UseDefaultPlayoutDevice();
+  if (!platform_adm_->PlayoutIsInitialized() && selected_playout_device_.has_value()) {
+    Speakers speakers{*platform_adm_};
+    if (auto* id = std::get_if<std::string>(&*selected_playout_device_)) {
+      return OpenById(speakers, *id);
+    }
+    if (std::holds_alternative<WindowsDeviceType>(*selected_playout_device_)) {
+      auto id = speakers.IdAt(kDefaultForCalls);
+      if (PlaceOf(speakers, id).has_value()) {
+        return OpenById(speakers, id);
+      }
+      UseDefaultPlayoutDevice();
+    }
   }
 #endif
   return platform_adm_->InitPlayout();
@@ -442,9 +461,18 @@ int32_t AdmProxy::InitPlatformPlayout() {
 
 int32_t AdmProxy::InitPlatformRecording() {
 #if defined(WEBRTC_WIN)
-  if (!platform_adm_->RecordingIsInitialized() && selected_recording_device_.has_value() &&
-      std::holds_alternative<WindowsDeviceType>(*selected_recording_device_)) {
-    UseDefaultRecordingDevice();
+  if (!platform_adm_->RecordingIsInitialized() && selected_recording_device_.has_value()) {
+    Microphones microphones{*platform_adm_};
+    if (auto* id = std::get_if<std::string>(&*selected_recording_device_)) {
+      return OpenById(microphones, *id);
+    }
+    if (std::holds_alternative<WindowsDeviceType>(*selected_recording_device_)) {
+      auto id = microphones.IdAt(kDefaultForCalls);
+      if (PlaceOf(microphones, id).has_value()) {
+        return OpenById(microphones, id);
+      }
+      UseDefaultRecordingDevice();
+    }
   }
 #endif
   return platform_adm_->InitRecording();
@@ -584,6 +612,36 @@ int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType device) {
     return 0;
   });
 }
+
+#if defined(WEBRTC_WIN)
+// YAPP patch
+int32_t AdmProxy::PickPlayoutDevice(const std::string& id) {
+  return RunOnWorker([this, &id] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    selected_playout_device_ = DeviceSelection(id);
+    if (!platform_adm_) {
+      return 0;
+    }
+    Speakers speakers{*platform_adm_};
+    auto place = PlaceOf(speakers, id);
+    return place.has_value() ? speakers.Set(*place) : -1;
+  });
+}
+
+// YAPP patch
+int32_t AdmProxy::PickRecordingDevice(const std::string& id) {
+  return RunOnWorker([this, &id] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    selected_recording_device_ = DeviceSelection(id);
+    if (!platform_adm_) {
+      return 0;
+    }
+    Microphones microphones{*platform_adm_};
+    auto place = PlaceOf(microphones, id);
+    return place.has_value() ? microphones.Set(*place) : -1;
+  });
+}
+#endif
 
 int32_t AdmProxy::PlayoutIsAvailable(bool* available) {
   return RunOnWorker([this, available] {
