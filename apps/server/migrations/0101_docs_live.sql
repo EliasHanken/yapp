@@ -41,6 +41,8 @@ CREATE TABLE workspace_doc_authors (
     version integer NOT NULL CHECK (version > 0),
     user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     at      timestamptz NOT NULL DEFAULT now(),
+    -- They wrote an older version that was thinned out: this one names them, and isn't theirs.
+    of_older boolean NOT NULL DEFAULT false,
     PRIMARY KEY (doc_id, version, user_id)
 );
 CREATE INDEX workspace_doc_authors_user ON workspace_doc_authors (user_id);

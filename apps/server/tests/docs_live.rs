@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, PATIENCE, Ws, comes_true, next_matching, with_docs};
 use tokio::time::timeout;
-use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, UserId, WorkspaceId};
+use yapp_domain::{
+    DocEdit, DocEditId, DocId, MAX_DOC_CHARS, MAX_DOC_VERSIONS_A_DAY, UserId, WorkspaceId,
+};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse};
 use yapp_protocol::docs_live::{
     DocCursors, DocEdited, DocEditedDto, DocEditsResponse, DocOpenDto, DocSelection,
@@ -449,7 +451,44 @@ async fn an_app_that_saves_whole_pages_saves_past_whats_typed(pool: PgPool) {
     let open = c.open(&f.alice, f.doc, None).await;
     assert_eq!((open.number, open.text.unwrap()), (3, saved.text));
     let kept = c.doc_versions(&f.alice, f.doc).await;
-    assert_eq!((kept.versions.len(), kept.changed_since), (3, false));
+    // Alice's first is gone: she wrote the second within a few minutes.
+    assert!(!kept.changed_since);
+    let kept: Vec<u32> = kept.versions.iter().map(|v| v.version).collect();
+    assert_eq!(kept[..2], [3, 2]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_wipes_the_history_by_saving_a_lot(pool: PgPool) {
+    let f = Fx::new(pool, "as it was").await;
+    let c = &f.c;
+    c.later("3 days").await;
+    let (_, tom) = c.joined("tom", f.ws, "admin").await;
+    let save = async |who: &str, version: usize, text: &str| {
+        let body = json!({ "title": "Plan", "text": text, "version": version });
+        let r = c.put_json(who, &format!("/v1/docs/{}", f.doc), &body).await;
+        assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    };
+    save(&f.alice, 1, "what Alice wrote just now").await;
+    // Two who take turns, in the same hour: what one person saves in a moment is one anyway.
+    for version in 2..=70 {
+        let who = [&tom, &f.mo.1][version % 2];
+        save(who, version, &format!("spam {version}")).await;
+    }
+    let kept = c.doc_versions(&f.alice, f.doc).await.versions;
+    let versions: Vec<u32> = kept.iter().map(|v| v.version).collect();
+    assert_eq!(
+        (versions[0], &versions[versions.len() - 2..]),
+        (71, &[2, 1][..])
+    );
+    assert!(kept.len() <= MAX_DOC_VERSIONS_A_DAY + 2, "{versions:?}");
+    for (version, text) in [(1, "as it was"), (2, "what Alice wrote just now")] {
+        let path = format!("/v1/docs/{}/versions/{version}", f.doc);
+        let was: DocDto = c.get(&f.alice, &path).await.json().await.unwrap();
+        assert_eq!(was.text, text);
+    }
+    // Those whose versions went are named on the next one, which stays its writer's.
+    let named = kept.iter().filter(|v| v.authors.len() == 2).count();
+    assert!(named > 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]

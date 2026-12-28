@@ -21,8 +21,10 @@ pub const MAX_DOCS_IN_ALL: usize = 1_000;
 pub const MAX_DOC_PEOPLE: usize = 100;
 /// How deep a doc may stand: 1 is at the top.
 pub const MAX_DOC_DEPTH: usize = 6;
-/// How many versions of a doc are kept, the newest among them.
-pub const MAX_DOC_VERSIONS: usize = 50;
+/// How many versions of a doc are kept, the newest among them: fewer the older they get.
+pub const MAX_DOC_VERSIONS: usize = 250;
+/// How many of the last day are kept before whoever saves has to make room with their own.
+pub const MAX_DOC_VERSIONS_A_DAY: usize = 50;
 
 /// What stands in a workspace's tree of docs. Both may hold others.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

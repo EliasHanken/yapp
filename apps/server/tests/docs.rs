@@ -14,7 +14,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, comes_true, error_code};
-use yapp_domain::{DocId, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, UserId, WorkspaceId};
+use yapp_domain::{DocId, MAX_DOC_CHARS, MAX_DOCS, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocVersionsResponse, DocsResponse};
 use yapp_protocol::http::{AuditAction, AuditLogResponse};
 use yapp_protocol::version::FEATURES;
@@ -241,15 +241,15 @@ async fn docs_have_limits(pool: PgPool) {
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{title:?}");
     }
 
-    // Only the newest versions are kept.
-    let last = u32::try_from(MAX_DOC_VERSIONS).unwrap() + 2;
-    for version in 1..last {
+    // What one person saves in a moment is one version, and the one before it.
+    for version in 1..=10 {
         let body = json!({ "title": "Long", "text": version.to_string(), "version": version });
         assert_eq!(c.save(&alice, id, body).await.status(), StatusCode::OK);
     }
     let kept = c.doc_versions(&alice, id).await;
-    assert_eq!(kept.len(), MAX_DOC_VERSIONS);
-    assert_eq!((kept[0], kept[MAX_DOC_VERSIONS - 1]), (last, 3));
+    assert_eq!(kept[..2], [11, 10]);
+    // One more if it began just before the clock's next five minutes.
+    assert!(kept.len() <= 3, "{kept:?}");
 
     // Two at once, with room for one.
     fill(&c.pool, ws, c.s.alice, MAX_DOCS - 2).await;

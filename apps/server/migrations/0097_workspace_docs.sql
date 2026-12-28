@@ -10,7 +10,7 @@ CREATE TABLE workspace_docs (
 );
 CREATE INDEX workspace_docs_workspace ON workspace_docs (workspace_id);
 
--- A doc as each save left it. Only the newest few are kept.
+-- A doc as each save left it. Fewer are kept the older they get.
 CREATE TABLE workspace_doc_versions (
     doc_id     uuid NOT NULL REFERENCES workspace_docs (id) ON DELETE CASCADE,
     version    integer NOT NULL CHECK (version > 0),
