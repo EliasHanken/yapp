@@ -35,7 +35,7 @@ const KEYS: &str = "Up and Down move through the list. Enter opens.";
 
 /// A window this wide shows a doc's name in the header and its buttons in words. In a
 /// narrower one the buttons are icons, and the name is only over the text, right below.
-const WORDS_FROM: f32 = 760.0;
+pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
 
 impl DocsPage {
     fn header(&self) -> Div {
@@ -466,7 +466,10 @@ impl DocsPage {
                 .text_color(c.muted)
                 .child("This doc is empty.")
                 .into_any_element(),
-            false => text.reader.render(&t, &on).into_any_element(),
+            false => text
+                .reader
+                .render(self.pictures.read(cx), &t, &on)
+                .into_any_element(),
         };
         let title = SharedString::from(about.title.clone());
         let region = div()

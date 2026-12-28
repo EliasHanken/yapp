@@ -4054,10 +4054,10 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, DOCS_ACCESS, DOCS_PICTURES, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES,
-        LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        CALLS_DIRECT, DOCS_ACCESS, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
+        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    let not_yet = [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS, DOCS_PICTURES];
+    let not_yet = [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS];
     assert_eq!(SERVER_ONLY_FEATURES, not_yet);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");

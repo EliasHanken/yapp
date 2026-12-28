@@ -1,7 +1,7 @@
 //! Docs in the app (`docs.v1`, docs/plans/2026-12-27-docs.md): pages of Markdown that a
 //! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them, shows
 //! one ([`reader`], from the blocks of [`markdown`]) with its history, and has the editor
-//! ([`editor`]). The shell opens links and asks before something is lost.
+//! ([`editor`]). A doc's own pictures are in [`pictures`]. The shell opens links and asks before something is lost.
 //!
 //! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
 //! the page aside with what's being written in it, until you're back.
@@ -11,6 +11,7 @@
 mod editor;
 mod markdown;
 mod page;
+mod pictures;
 mod reader;
 mod table;
 #[cfg(test)]

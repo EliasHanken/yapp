@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use gpui::{Modifiers, TestAppContext};
 use serde::Serialize;
 use time::OffsetDateTime;
-use yapp_domain::{ChannelKind, DocId, DocKind, WorkspaceId};
+use yapp_domain::{ChannelKind, DocId, DocKind, DocPictureId, WorkspaceId};
 use yapp_protocol::docs::{
-    DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest, SaveDocRequest,
+    DocDto, DocPictureDto, DocSummaryDto, DocVersionsResponse, DocsResponse, NewDocRequest,
+    SaveDocRequest, picture_address,
 };
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail};
 
@@ -27,6 +28,8 @@ struct Kept {
     may_write: bool,
     /// It doesn't answer as it should.
     broken: bool,
+    /// Only when asked for a picture.
+    pictures_broken: bool,
 }
 
 fn json(status: u16, body: &impl Serialize) -> (u16, String) {
@@ -56,6 +59,9 @@ fn version(of: &DocDto, version: u32, by: &str, title: String, text: String) -> 
         text,
     }
 }
+
+/// What every picture that's sent is called.
+const PICTURE: DocPictureId = DocPictureId::from_uuid(uuid::Uuid::from_u128(7));
 
 impl Kept {
     fn add(&mut self, workspace: WorkspaceId, title: &str, text: &str) -> DocDto {
@@ -128,6 +134,11 @@ impl Kept {
                     versions.iter().find(|d| d.summary.version == n).unwrap(),
                 )
             }
+            ("GET", ["pictures", _]) if self.pictures_broken => refused(500, ErrorCode::Internal),
+            ("POST", ["pictures"]) => {
+                let (id, width, height) = (PICTURE, 1, 1);
+                json(201, &DocPictureDto { id, width, height })
+            }
             ("PUT", []) => {
                 let new: SaveDocRequest = serde_json::from_str(&asked.body).unwrap();
                 match new.version == versions.last().unwrap().summary.version {
@@ -171,6 +182,7 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
     let mut f = Fx { o, kept, ws };
     f.shell(|s, _, cx| {
         s.client.pretend_docs();
+        s.client.pretend_doc_pictures();
         cx.notify();
     });
     f
@@ -316,6 +328,12 @@ fn in_the_narrowest_window_every_button_is_inside_it(cx: &mut TestAppContext) {
         assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
     }
     assert!(f.has("Button", "History") && f.has("Button", "Edit"));
+    f.click("docs-edit");
+    for button in ["doc-add-picture", "doc-preview", "doc-leave", "doc-save"] {
+        let at = f.o.cx.debug_bounds(button).expect(button);
+        assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
+    }
+    f.click("doc-leave");
     f.click("docs-history");
     f.sees("Heading", "History of House rules");
 }
@@ -495,4 +513,97 @@ fn a_table_shows_in_the_preview_before_its_saved(cx: &mut TestAppContext) {
     f.click("doc-preview");
     f.sees("ColumnHeader", "Tries");
     assert!(f.has("Cell", "Tries: 12"), "{:#?}", f.named());
+}
+
+/// What a program puts on the test's clipboard when a picture is copied, with `words` beside it.
+fn copied_picture(f: &mut Fx<'_>, words: Option<&str>) {
+    use yapp_picture_notes::{Kind, samples::plain};
+    let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, plain(Kind::Png).to_vec());
+    let mut item = gpui::ClipboardItem::new_image(&png);
+    if let Some(words) = words {
+        item.entries
+            .extend(gpui::ClipboardItem::new_string(words.into()).entries);
+    }
+    f.o.cx.write_to_clipboard(item);
+}
+
+#[gpui::test]
+fn a_pasted_picture_stands_on_a_line_of_its_own_to_say_what_it_shows(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    f.click("docs-edit");
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.sees("Button", "Save");
+    f.types("The way in");
+    f.click("doc-preview");
+    // This server has forgotten it, so its place says so.
+    f.sees("Image", "Not in this page any more: The way in");
+    f.click("doc-save");
+    f.sees("Button", "Edit");
+    f.sees("Image", "Not in this page any more: The way in");
+    let line = format!("![The way in]({})", picture_address(PICTURE));
+    let kept = f.kept.lock().unwrap();
+    assert_eq!(kept.texts()[0], format!("{RULES}\n{line}"));
+}
+
+#[gpui::test]
+fn a_chosen_picture_is_named_after_its_file_until_you_say_more(cx: &mut TestAppContext) {
+    use yapp_picture_notes::{Kind, samples::plain};
+    let mut f = gamers(cx, true);
+    let dir = tempfile::tempdir().unwrap();
+    let chosen = dir.path().join("cave_map.png");
+    std::fs::write(&chosen, plain(Kind::Png)).unwrap();
+    f.at_rules();
+    f.click("docs-edit");
+    // From the title: what's typed next still says what the picture shows.
+    f.keys("shift-tab");
+    f.click("doc-add-picture");
+    f.o.cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    f.sees("Button", "Save");
+    f.types(", level 2");
+    f.click("doc-save");
+    f.sees("Button", "Edit");
+    f.sees("Image", "Not in this page any more: cave map, level 2");
+}
+
+#[gpui::test]
+fn words_copied_with_a_picture_of_them_are_pasted_as_words(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.click("docs-new-1");
+    f.keys("tab");
+    copied_picture(&mut f, Some("Boss\r\nZul"));
+    f.keys("cmd-v");
+    f.click("doc-preview");
+    f.sees("Paragraph", "Boss\nZul");
+}
+
+#[gpui::test]
+fn a_new_doc_is_saved_before_it_has_pictures(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.click("docs-new-1");
+    f.click("doc-add-picture");
+    assert!(!f.o.cx.did_prompt_for_paths());
+    let says = "Save it once first. Then it can have pictures.";
+    let named = f.named();
+    assert!(named.iter().any(|n| n.contains(says)), "{named:#?}");
+}
+
+#[gpui::test]
+fn a_picture_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, false);
+    f.meanwhile(&format!(
+        "Look\n![The way in]({})",
+        picture_address(PICTURE)
+    ));
+    f.kept.lock().unwrap().pictures_broken = true;
+    f.click("open-docs");
+    f.sees("ListItem", "House rules. Tom, just now");
+    f.click("doc-House rules");
+    f.sees("Image", "Couldn’t load: The way in");
+    f.kept.lock().unwrap().pictures_broken = false;
+    f.click("doc-picture-retry-1");
+    f.sees("Image", "Not in this page any more: The way in");
 }

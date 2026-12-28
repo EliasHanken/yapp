@@ -6,6 +6,7 @@
 //! the server said with the list. How it's drawn is in [`view`].
 
 mod view;
+pub(super) use view::WORDS_FROM;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -16,7 +17,8 @@ use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
-use super::editor::{DocEditor, EditorEvent, Subject};
+use super::editor::{DocEditor, EditorEvent, Subject, read_with};
+use super::pictures::DocPictures;
 use super::reader::Reader;
 use crate::job::Answer;
 use crate::remote::Remote;
@@ -103,6 +105,8 @@ pub(crate) struct DocsPage {
     client: ClientHandle,
     tz: TimeZone,
     places: Vec<Place>,
+    /// Those of the open doc.
+    pictures: Entity<DocPictures>,
     /// The doc the keys are on in the list.
     cursor: Option<DocId>,
     inside: Option<Inside>,
@@ -140,10 +144,13 @@ impl DocsPage {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
+        let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
+        cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         DocsPage {
             theme,
             rt,
             client,
+            pictures,
             tz: TimeZone::system(),
             places: Vec::new(),
             cursor: None,
@@ -344,7 +351,9 @@ impl DocsPage {
                         if matches!(inside.part, Part::Newest) {
                             inside.about = doc.summary.clone();
                         }
-                        let reader = Reader::new(&doc.text);
+                        let reader = this.pictures.update(cx, |pictures, cx| {
+                            read_with(pictures, doc.summary.id, &doc.text, cx)
+                        });
                         Remote::Loaded(Text { doc, reader })
                     }
                     Remote::Failed(why) => Remote::Failed(why),
@@ -442,12 +451,15 @@ impl DocsPage {
     fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
         self.writing = None;
         self.cursor = Some(doc.summary.id);
+        let reader = (self.pictures).update(cx, |pictures, cx| {
+            read_with(pictures, doc.summary.id, &doc.text, cx)
+        });
         self.inside = Some(Inside {
             about: doc.summary.clone(),
             part: Part::Newest,
             text: Remote::Loaded(Text {
                 doc: doc.clone(),
-                reader: Reader::new(&doc.text),
+                reader,
             }),
             versions: Remote::Loading,
             at: 0,
