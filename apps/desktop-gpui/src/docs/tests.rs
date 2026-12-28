@@ -24,6 +24,7 @@ use crate::rooms::shell_tests::{Opened, channel, two_workspaces};
 use crate::shell::Shell;
 use crate::shell_fixture::person;
 
+mod pictures;
 mod slow_answers;
 
 /// The server's docs, each with its versions, oldest first.

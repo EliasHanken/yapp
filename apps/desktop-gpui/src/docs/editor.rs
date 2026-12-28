@@ -192,6 +192,12 @@ impl DocEditor {
         .detach();
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        pictures.update(cx, |pictures, _| {
+            pictures.are_in(match &subject {
+                Subject::New(spot) => spot.workspace,
+                Subject::Change(doc) => doc.summary.workspace_id,
+            })
+        });
         DocEditor {
             theme,
             rt,
@@ -226,6 +232,10 @@ impl DocEditor {
     #[cfg(feature = "drawing-bench")]
     pub(crate) fn text_for_bench(&self) -> &Entity<TextEditor> {
         &self.text
+    }
+
+    pub(crate) fn is_saving(&self) -> bool {
+        self.busy
     }
 
     /// Whether leaving would lose something you wrote.
@@ -276,7 +286,12 @@ impl DocEditor {
             };
             match client.save_doc(doc, version, title, text).await? {
                 DocSaved::Saved(saved) => Ok((*saved, true)),
-                DocSaved::ChangedMeanwhile => Ok((client.doc(doc).await?, false)),
+                DocSaved::ChangedMeanwhile => {
+                    let now = client.doc(doc).await?;
+                    // Sent before, it went in, and only the answer was lost.
+                    let is_this = now.summary.title == title && now.text == text;
+                    Ok((now, is_this))
+                }
             }
         });
         (self.busy, self.went_wrong) = (true, None);

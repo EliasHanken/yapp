@@ -243,6 +243,10 @@ impl DocsPage {
             self.was_in = Some(inside.about);
             cx.notify();
         }
+        // Coming back starts at the list, unless something is being written.
+        if self.writing.is_none() {
+            self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
+        }
     }
 
     /// Docs was chosen in the sidebar: the list, as it is now, unless something is being
@@ -250,6 +254,7 @@ impl DocsPage {
     pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
         if self.writing.is_none() {
             (self.inside, self.went_wrong) = (None, None);
+            self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
         }
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
@@ -412,6 +417,12 @@ impl DocsPage {
         }
     }
 
+    /// How many pictures of the open page are in memory.
+    #[cfg(test)]
+    pub(crate) fn pictures_here(&self, cx: &App) -> usize {
+        self.pictures.read(cx).are_here()
+    }
+
     /// Whether the page that's open says that only some see it.
     #[cfg(test)]
     pub(crate) fn says_only_some(&self) -> bool {
@@ -476,6 +487,11 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
+        let place = self.inside.as_ref().map(|i| i.about.workspace_id);
+        self.pictures.update(cx, |pictures, cx| match place {
+            Some(workspace) => pictures.are_in(workspace),
+            None => pictures.let_go(cx),
+        });
         self.text_scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
@@ -665,7 +681,13 @@ impl DocsPage {
     /// Back a step. Says whether there was one.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some((editor, _)) = &self.writing {
-            match editor.read(cx).has_unsaved(cx) {
+            let editor = editor.read(cx);
+            match editor.has_unsaved(cx) {
+                // It couldn't be discarded: the server has it by now, or will.
+                _ if editor.is_saving() => {
+                    let says = "It’s being saved. You can leave once that’s done.";
+                    cx.emit(DocsAsk::Say(says.into()));
+                }
                 true => cx.emit(DocsAsk::Discard),
                 false => self.stop_writing(window, cx),
             }

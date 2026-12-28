@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Image, ImageCacheError, ImageSource, ImgResourceLoader,
+    AnyElement, App, Context, Div, Image, ImageCacheError, ImageSource, Img, ImgResourceLoader,
     InteractiveElement as _, IntoElement as _, ParentElement as _, RenderImage, Resource, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px, relative,
 };
-use yapp_domain::{AttachmentId, Tone};
+use yapp_domain::{AttachmentId, DocPictureId, Tone};
 
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -33,6 +33,7 @@ pub(crate) enum Which {
     File(AttachmentId),
     /// A GIF from the library, by its message's local id.
     Gif(i64),
+    Doc(DocPictureId),
 }
 
 /// Where it comes from.
@@ -44,7 +45,7 @@ pub(crate) enum Source {
 
 /// Whether pictures wait for you to press Play. Only Focus asks for that: anywhere else a
 /// GIF that stops is a GIF that looks broken.
-fn wait_for_you(tone: Tone) -> bool {
+pub(crate) fn wait_for_you(tone: Tone) -> bool {
     tone == Tone::Focus
 }
 
@@ -60,7 +61,7 @@ enum Shown {
 
 /// One picture, as far as it has played.
 #[derive(Debug, Default)]
-struct Playing {
+pub(crate) struct Playing {
     /// How long it takes to go round, once it's been read; nothing for one frame.
     round: Rc<Cell<Option<Duration>>>,
     /// When you pressed Play.
@@ -68,6 +69,11 @@ struct Playing {
 }
 
 impl Playing {
+    /// Play was pressed.
+    pub(crate) fn press(&mut self) {
+        self.since = Some(Instant::now());
+    }
+
     fn shown(&self, now: Instant) -> Shown {
         let Some(round) = self.round.get() else {
             return Shown::Still;
@@ -129,7 +135,11 @@ impl Source {
             if let Some(Ok(image)) = &loaded
                 && round.get().is_none()
             {
-                round.set(Some(goes_round_in(image)));
+                round.set(Some(match cx.reduce_motion() {
+                    // Pressed, it still wouldn't.
+                    true => Duration::ZERO,
+                    false => goes_round_in(image),
+                }));
                 window.request_animation_frame();
             }
             loaded
@@ -149,6 +159,35 @@ pub(crate) fn may_move(content_type: &str) -> bool {
     matches!(content_type, "image/gif" | "image/webp")
 }
 
+/// The picture, `dressed`, and while it rests the Play button to lay over it, without what
+/// that does ([`Playing::press`]). One without a `playing` doesn't wait to be played. `name` is
+/// what the button plays.
+pub(crate) fn drawn(
+    which: Which,
+    source: Source,
+    playing: Option<&Playing>,
+    name: &str,
+    dressed: impl FnOnce(Img) -> Img,
+    t: &Theme,
+) -> (AnyElement, Option<Stateful<Div>>) {
+    // GPUI plays a picture with an id (it keeps its frame there), and shows the first
+    // frame of one without.
+    let id = SharedString::from(format!("picture-{which:?}"));
+    let Some(playing) = playing else {
+        let picture = dressed(img(source.plain())).id(id);
+        return (picture.into_any_element(), None);
+    };
+    let picture = dressed(img(source.timed(playing.round.clone())));
+    match playing.shown(Instant::now()) {
+        Shown::Moving => (picture.id(id).into_any_element(), None),
+        Shown::Still => (picture.into_any_element(), None),
+        Shown::Resting => {
+            let button = play_button(format!("play-{which:?}"), name, t);
+            (picture.into_any_element(), Some(button))
+        }
+    }
+}
+
 impl Shell {
     /// How lively it is where you are: your own choice, or the open channel's workspace's.
     pub(crate) fn tone_here(&self) -> Tone {
@@ -165,26 +204,15 @@ impl Shell {
         name: &str,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        // GPUI plays a picture with an id (it keeps its frame there), and shows the first
-        // frame of one without.
-        let id = SharedString::from(format!("picture-{which:?}"));
-        if !wait_for_you(self.tone_here()) || cx.reduce_motion() {
-            let picture = img(source.plain()).id(id).size_full();
-            return (picture.into_any_element(), None);
-        }
-        let playing = self.pictures.0.entry(which).or_default();
-        let shown = playing.shown(Instant::now());
-        let picture = img(source.timed(playing.round.clone())).size_full();
-        let picture = match shown {
-            Shown::Moving => picture.id(id).into_any_element(),
-            Shown::Resting | Shown::Still => picture.into_any_element(),
-        };
-        let button = (shown == Shown::Resting).then(|| {
-            play_button(format!("play-{which:?}"), name, &self.theme)
+        let waits = wait_for_you(self.tone_here()) && !cx.reduce_motion();
+        let playing = waits.then(|| &*self.pictures.0.entry(which).or_default());
+        let (picture, button) = drawn(which, source, playing, name, Img::size_full, &self.theme);
+        let button = button.map(|button| {
+            button
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // Not the picture under it, which opens.
                     cx.stop_propagation();
-                    this.pictures.0.entry(which).or_default().since = Some(Instant::now());
+                    this.pictures.0.entry(which).or_default().press();
                     cx.notify();
                 }))
                 .into_any_element()
