@@ -4258,6 +4258,7 @@ fn golden_docs() {
         "doc_versions",
         &DocVersionsResponse {
             versions: vec![summary.clone(), first],
+            changed_since: true,
         },
     );
     let text = "# House rules\n\n- Be kind".to_owned();
@@ -4266,6 +4267,7 @@ fn golden_docs() {
         &DocDto {
             summary,
             text: text.clone(),
+            number: Some(7),
         },
     );
     let title = "House rules".to_owned();
@@ -4284,6 +4286,7 @@ fn golden_docs() {
             title,
             text,
             version: 1,
+            number: Some(7),
         },
     );
     check(

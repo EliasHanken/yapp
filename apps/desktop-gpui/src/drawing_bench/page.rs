@@ -151,6 +151,7 @@ fn doc(text: &str) -> DocDto {
             changed_at: time::OffsetDateTime::UNIX_EPOCH,
         },
         text: text.into(),
+        number: None,
     }
 }
 

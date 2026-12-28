@@ -124,6 +124,12 @@ impl Ctx {
         self.put_json(token, &path, &body).await.status()
     }
 
+    async fn doc_versions(&self, token: &str, doc: DocId) -> DocVersionsResponse {
+        let r = self.get(token, &format!("/v1/docs/{doc}/versions")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
     async fn read_doc(&self, token: &str, doc: DocId) -> DocDto {
         let r = self.get(token, &format!("/v1/docs/{doc}")).await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -359,37 +365,68 @@ async fn everything_answered_is_there_after_the_server_starts_again(pool: PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn an_older_app_reads_what_was_typed_and_saves_past_it(pool: PgPool) {
+async fn whoever_reads_a_page_gets_what_was_typed_and_makes_no_version(pool: PgPool) {
+    let f = Fx::new(pool, "one").await;
+    let c = &f.c;
+    c.open(&f.alice, f.doc, None).await;
+    c.types(&f.alice, f.doc, 0, 3, "!").await;
+    c.later("4 minutes").await;
+    for reader in [&f.bob, &f.mo.1, &f.alice] {
+        let read = c.read_doc(reader, f.doc).await;
+        assert_eq!((read.text.as_str(), read.number), ("one!", Some(1)));
+        assert_eq!(read.summary.version, 1);
+        assert_eq!(read.summary.changed_by.unwrap().id, c.s.alice);
+        let ago = time::OffsetDateTime::now_utc() - read.summary.changed_at;
+        assert!(
+            (3..6).contains(&ago.whole_minutes()),
+            "when she typed: {ago}"
+        );
+    }
+    let kept = c.doc_versions(&f.mo.1, f.doc).await;
+    assert_eq!((kept.versions.len(), kept.changed_since), (1, true));
+    let first = &kept.versions[0];
+    let ago = time::OffsetDateTime::now_utc() - first.changed_at;
+    assert!(ago.whole_minutes() < 6, "{ago}");
+    let path = format!("/v1/docs/{}/versions/1", f.doc);
+    let was: DocDto = c.get(&f.mo.1, &path).await.json().await.unwrap();
+    assert_eq!((was.text.as_str(), was.number), ("one", None));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_saves_whole_pages_saves_past_whats_typed(pool: PgPool) {
     let f = Fx::new(pool, "one\n\ntwo\n\nthree").await;
     let c = &f.c;
     c.open(&f.alice, f.doc, None).await;
     c.types(&f.alice, f.doc, 0, 3, "!").await;
-    // It was made just now, and a version for each letter would push out what History keeps.
-    assert_eq!(c.read_doc(&f.mo.1, f.doc).await.summary.version, 1);
-    c.later("2 minutes").await;
     let read = c.read_doc(&f.mo.1, f.doc).await;
-    assert_eq!(
-        (read.summary.version, read.text.as_str()),
-        (2, "one!\n\ntwo\n\nthree")
-    );
-    assert_eq!(read.summary.changed_by.unwrap().id, c.s.alice);
+    assert_eq!(read.text, "one!\n\ntwo\n\nthree");
 
     // Alice goes on typing while Mo changes something else in what they read.
     c.types(&f.alice, f.doc, 1, 4, "!!").await;
     let mut alices = c.live(&f.alice).await;
-    let put = async |version: u32, title: &str, text: &str| {
-        let body = json!({ "title": title, "text": text, "version": version });
+    let put = async |(version, number): (u32, Option<u64>), title: &str, text: &str| {
+        let body = json!({ "title": title, "text": text, "version": version, "number": number });
         c.put_json(&f.mo.1, &format!("/v1/docs/{}", f.doc), &body)
             .await
     };
-    let r = put(2, "Plans", "one!\n\ntwo\n\nthree and four").await;
+    // Which text it was written on has to be said: Alice's first "!" would be there twice.
+    let unsaid = put((1, None), "Plans", "one!\n\ntwo\n\nthree and four").await;
+    assert_eq!(unsaid.status(), StatusCode::CONFLICT);
+    let never = put((1, Some(9)), "Plans", "nine").await;
+    assert_eq!(never.status(), StatusCode::CONFLICT);
+    let r = put((1, read.number), "Plans", "one!\n\ntwo\n\nthree and four").await;
     assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
     let saved: DocDto = r.json().await.unwrap();
-    assert_eq!(saved.summary.version, 3);
     assert_eq!(
         saved.text, "one!!!\n\ntwo\n\nthree and four",
         "both are in it"
     );
+    assert_eq!((saved.summary.version, saved.number), (3, Some(3)));
+    // What Alice typed until then is a version of its own.
+    let path = format!("/v1/docs/{}/versions/2", f.doc);
+    let was: DocDto = c.get(&f.alice, &path).await.json().await.unwrap();
+    assert_eq!(was.text, "one!!!\n\ntwo\n\nthree");
+    assert_eq!(was.summary.changed_by.unwrap().id, c.s.alice);
     // In either order.
     let (mut edit, mut title) = (None, None);
     while edit.is_none() || title.is_none() {
@@ -404,17 +441,52 @@ async fn an_older_app_reads_what_was_typed_and_saves_past_it(pool: PgPool) {
     assert_eq!(edit.unwrap().edits.last().unwrap().user_id, Some(f.mo.0));
     assert_eq!(title.unwrap(), "Plans");
 
-    let late = put(2, "Plans", "all of it").await;
+    let late = put((1, Some(1)), "Plans", "all of it").await;
     assert_eq!(late.status(), StatusCode::CONFLICT);
-    let same = put(3, "Plans", &saved.text).await;
+    let same = put((3, saved.number), "Plans", &saved.text).await;
     assert_eq!(same.json::<DocDto>().await.unwrap().summary.version, 3);
     let open = c.open(&f.alice, f.doc, None).await;
     assert_eq!((open.number, open.text.unwrap()), (3, saved.text));
-    let kept = c
-        .get(&f.alice, &format!("/v1/docs/{}/versions", f.doc))
-        .await;
-    let kept: DocVersionsResponse = kept.json().await.unwrap();
-    assert_eq!(kept.versions.len(), 3);
+    let kept = c.doc_versions(&f.alice, f.doc).await;
+    assert_eq!((kept.versions.len(), kept.changed_since), (3, false));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_version_of_what_you_read_isnt_somebody_elses(pool: PgPool) {
+    let config = Config {
+        doc_upkeep_every: Duration::from_millis(50),
+        ..with_docs()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "one").await;
+    let c = &f.c;
+    c.open(&f.alice, f.doc, None).await;
+    c.types(&f.alice, f.doc, 0, 3, " two").await;
+    let read = c.read_doc(&f.mo.1, f.doc).await;
+    c.later("6 minutes").await;
+    let is = async |n: usize| c.doc_versions(&f.alice, f.doc).await.versions.len() == n;
+    assert!(comes_true(async || is(2).await).await, "writing paused");
+    let save = async |on: &DocDto, title: &str, text: &str| {
+        let body = json!({
+            "title": title, "text": text, "version": on.summary.version, "number": on.number,
+        });
+        let path = format!("/v1/docs/{}", f.doc);
+        c.put_json(&f.mo.1, &path, &body).await
+    };
+    let r = save(&read, "Plan", "one two three").await;
+    assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    let saved: DocDto = r.json().await.unwrap();
+    assert_eq!(
+        (saved.summary.version, saved.text.as_str()),
+        (3, "one two three")
+    );
+
+    // Another name is.
+    assert_eq!(
+        save(&saved, "Plans", &saved.text).await.status(),
+        StatusCode::OK
+    );
+    let late = save(&saved, "Plan", "one").await;
+    assert_eq!(late.status(), StatusCode::CONFLICT);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -861,7 +933,7 @@ async fn what_was_written_while_another_typed_for_an_hour_is_joined(pool: PgPool
     assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
 
     // One that saves whole pages, on the version from before all that.
-    let body = json!({ "title": "Plan", "text": "hello there", "version": 1 });
+    let body = json!({ "title": "Plan", "text": "hello there", "version": 1, "number": 0 });
     let r = c
         .put_json(&f.alice, &format!("/v1/docs/{}", f.doc), &body)
         .await;

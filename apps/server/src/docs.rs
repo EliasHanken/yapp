@@ -54,19 +54,27 @@ use crate::profiles::user_dto;
 /// its title and what JSON writes around it.
 pub const MAX_BODY_BYTES: usize = MAX_DOC_CHARS * 4 + 56 * 1024;
 
-/// SQL: a [`DocRow`] for each version `v` of a doc `d`, but for its text.
+/// SQL: a [`DocRow`] for each version `v` of a doc `d`, but for its text. Where [`from_docs!`]
+/// found that more was written since, who did and when.
 macro_rules! doc_columns {
     () => {
-        "SELECT d.id, d.workspace_id, d.kind, d.parent_id, v.version, v.title, v.changed_at, u.id AS by_id, \
+        "SELECT d.id, d.workspace_id, d.kind, d.parent_id, v.version, v.title, \
+         coalesce(t.changed_at, v.changed_at) AS changed_at, u.id AS by_id, \
          u.username, u.display_name, u.avatar_id, u.kind = 'bot' AS bot"
     };
 }
 
-/// SQL: where [`doc_columns!`] come from.
+/// SQL: where [`doc_columns!`] come from. `$as_it_is` is whether what was typed since the version
+/// counts.
 macro_rules! from_docs {
-    () => {
-        " FROM workspace_docs d JOIN workspace_doc_versions v ON v.doc_id = d.id \
-         LEFT JOIN users u ON u.id = v.changed_by "
+    ($as_it_is:literal) => {
+        concat!(
+            " FROM workspace_docs d JOIN workspace_doc_versions v ON v.doc_id = d.id \
+             LEFT JOIN workspace_doc_texts t ON t.doc_id = d.id AND t.since IS NOT NULL AND ",
+            $as_it_is,
+            " LEFT JOIN users u \
+             ON u.id = CASE WHEN t.doc_id IS NULL THEN v.changed_by ELSE t.changed_by END "
+        )
     };
 }
 
@@ -125,6 +133,7 @@ impl From<WholeDocRow> for DocDto {
         DocDto {
             summary: r.row.into(),
             text: r.body,
+            number: None,
         }
     }
 }
@@ -153,7 +162,7 @@ pub async fn docs(
     let view = View::of(&mut conn, viewer, workspace).await?;
     let rows: Vec<DocRow> = sqlx::query_as(concat!(
         doc_columns!(),
-        from_docs!(),
+        from_docs!("true"),
         "WHERE d.workspace_id = $1 AND v.version = d.version ORDER BY lower(v.title), d.id",
     ))
     .bind(workspace.as_uuid())
@@ -169,26 +178,32 @@ pub async fn docs(
     })
 }
 
-/// [`read`], with what the doc is to whoever `view` is for.
+/// `doc` as it is now, with what's typed in it, or as `version` left it; and what it is to whoever
+/// `view` is for.
 async fn read_as(
     db: &mut PgConnection,
     view: &View,
     doc: DocId,
     version: Option<i32>,
 ) -> Result<DocDto, AppError> {
-    let doc = read(db, doc, version).await?;
-    Ok(DocDto {
-        summary: view.told(doc.summary),
-        ..doc
-    })
+    let read = read(&mut *db, doc, version).await?;
+    let mut says = DocDto {
+        summary: view.told(read.summary),
+        ..read
+    };
+    if version.is_none() && says.summary.kind.is_page() {
+        let now = live::text_now(db, doc).await?;
+        (says.text, says.number) = (now.text, Some(now.number));
+    }
+    Ok(says)
 }
 
-/// `doc` as it is now, or as `version` left it.
+/// `doc` as its newest version has it, or as `version` left it.
 async fn read(db: &mut PgConnection, doc: DocId, version: Option<i32>) -> Result<DocDto, AppError> {
     let row: Option<WholeDocRow> = sqlx::query_as(concat!(
         doc_columns!(),
         ", v.body",
-        from_docs!(),
+        from_docs!("$2::int IS NULL"),
         "WHERE d.id = $1 AND v.version = coalesce($2, d.version)",
     ))
     .bind(doc.as_uuid())
@@ -198,11 +213,15 @@ async fn read(db: &mut PgConnection, doc: DocId, version: Option<i32>) -> Result
     row.map(DocDto::from).ok_or(AppError::NotFound)
 }
 
-/// `doc` as it is now, for `viewer`.
+/// `doc` as it is now, for `viewer`. Reading makes no version.
 pub async fn doc(pool: &PgPool, viewer: UserId, doc: DocId) -> Result<DocDto, AppError> {
-    let mut conn = pool.acquire().await?;
-    let view = View::at(&mut conn, viewer, doc).await?;
-    read_as(&mut conn, &view, doc, None).await
+    let mut tx = pool.begin().await?;
+    // The text, its number and its version have to be of the same moment.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let view = View::at(&mut tx, viewer, doc).await?;
+    read_as(&mut tx, &view, doc, None).await
 }
 
 /// `doc` as `version` left it, while that's kept, for `viewer`, who has to be allowed to change it:
@@ -231,14 +250,22 @@ pub async fn versions(
     view.may_change(Some(doc))?;
     let rows: Vec<DocRow> = sqlx::query_as(concat!(
         doc_columns!(),
-        from_docs!(),
+        from_docs!("false"),
         "WHERE d.id = $1 ORDER BY v.version DESC",
     ))
     .bind(doc.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
+    let changed_since = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_doc_texts \
+         WHERE doc_id = $1 AND since IS NOT NULL)",
+    )
+    .bind(doc.as_uuid())
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(DocVersionsResponse {
         versions: rows.into_iter().map(DocSummaryDto::from).collect(),
+        changed_since,
     })
 }
 
@@ -569,17 +596,7 @@ pub async fn get_doc(
     Path(id): Path<String>,
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
-    let me = session.user.id;
-    let told = doc(&state.pool, me, id).await?;
-    // To the end: it may make a version, for whoever is typing too.
-    let behind = to_the_end({
-        let state = state.clone();
-        async move { live::catch_up(&state, id).await }
-    });
-    match behind.await? {
-        true => Ok(Json(doc(&state.pool, me, id).await?)),
-        false => Ok(Json(told)),
-    }
+    Ok(Json(doc(&state.pool, session.user.id, id).await?))
 }
 
 /// `PUT /v1/docs/{id}`.

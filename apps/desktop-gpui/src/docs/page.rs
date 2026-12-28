@@ -26,7 +26,7 @@ use jiff::tz::TimeZone;
 use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocId, UserId, WorkspaceId};
-use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
+use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse};
 use yapp_protocol::http::UserDto;
 
 use self::copies::Seeing;
@@ -133,7 +133,7 @@ struct Inside {
     part: Part,
     /// Of the newest version, or the older one.
     text: Remote<Text>,
-    versions: Remote<Vec<DocSummaryDto>>,
+    versions: Remote<DocVersionsResponse>,
     /// Where the keys are in the history.
     at: usize,
     /// Its newest text, on a server where people type together.
@@ -552,7 +552,7 @@ impl DocsPage {
 
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
         if let Some(inside) = &mut self.inside {
-            let count = inside.versions.loaded().map_or(0, Vec::len);
+            let count = inside.versions.loaded().map_or(0, |all| all.versions.len());
             if let Some(last) = count.checked_sub(1) {
                 inside.at = to(inside.at, last).min(last);
             }
@@ -569,7 +569,10 @@ impl DocsPage {
     fn open_at_keys(&mut self, cx: &mut Context<Self>) {
         match &self.inside {
             Some(inside) => {
-                let version = inside.versions.loaded().and_then(|all| all.get(inside.at));
+                let version = inside
+                    .versions
+                    .loaded()
+                    .and_then(|all| all.versions.get(inside.at));
                 if let Some(version) = version.cloned() {
                     self.open_version(version, cx);
                 }
@@ -677,14 +680,7 @@ impl DocsPage {
             return;
         };
         let (client, doc) = (self.client.clone(), inside.about.id);
-        let is_live = inside.live.is_some();
-        let job = self.rt.spawn(async move {
-            // While people type, the newest version is made when somebody asks for the page.
-            if is_live {
-                client.doc(doc).await?;
-            }
-            client.doc_versions(doc).await
-        });
+        let job = (self.rt).spawn(async move { client.doc_versions(doc).await });
         inside.versions = Remote::Loading;
         inside._load = Some(cx.spawn(async move |this, cx| {
             let versions = Remote::from_result(job.await);
@@ -697,13 +693,16 @@ impl DocsPage {
         }));
     }
 
-    /// Open `version` of the open doc. The newest is the doc itself.
+    /// Open `version` of the open doc. The newest is the doc itself, unless more was written since.
     fn open_version(&mut self, version: DocSummaryDto, cx: &mut Context<Self>) {
         let Some(inside) = &mut self.inside else {
             return;
         };
         let versions = inside.versions.loaded();
-        let newest = versions.and_then(|all| all.first()).map(|v| v.version);
+        let newest = versions.filter(|all| !all.changed_since);
+        let newest = newest
+            .and_then(|all| all.versions.first())
+            .map(|v| v.version);
         inside.part = match newest == Some(version.version) {
             true => Part::Newest,
             false => Part::Old(version),
@@ -902,16 +901,19 @@ impl DocsPage {
         let Some(inside) = self.inside.as_ref().filter(|_| self.asking.is_none()) else {
             return;
         };
-        let newest = inside.versions.loaded().and_then(|all| all.first());
+        let newest = inside
+            .versions
+            .loaded()
+            .and_then(|all| all.versions.first());
         let (Some(text), Some(newest)) = (inside.text.loaded(), newest) else {
             return;
         };
-        let (client, old, on) = (self.client.clone(), text.doc.clone(), newest.version);
+        let (client, old, newest) = (self.client.clone(), text.doc.clone(), newest.version);
         let (about, workspace) = (inside.about.clone(), inside.about.workspace_id);
         let (id, version) = (old.summary.id, old.summary.version);
         let job = self
             .rt
-            .spawn(async move { client.save_doc(id, on, &old.summary.title, &old.text).await });
+            .spawn(async move { client.restore_doc(&old, newest).await });
         self.carry_out(job, cx, move |this, saved, cx| match saved {
             _ if !this.shows_old(id, version) => {
                 this.reload(workspace, cx);

@@ -41,6 +41,8 @@ struct Kept {
     slow: Option<tokio::sync::watch::Sender<()>>,
     /// What's written, moved or deleted is done, and the answer doesn't come.
     lost: bool,
+    /// More was typed than the newest versions say.
+    typing: bool,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
 }
@@ -70,6 +72,7 @@ fn version(of: &DocDto, version: u32, by: &str, title: String, text: String) -> 
             ..of.summary.clone()
         },
         text,
+        number: None,
     }
 }
 
@@ -119,6 +122,7 @@ impl Kept {
                 changed_at: OffsetDateTime::now_utc(),
             },
             text: text.into(),
+            number: None,
         };
         self.docs.push(vec![doc.clone()]);
         doc
@@ -179,7 +183,13 @@ impl Kept {
             ("GET", []) => json(200, versions.last().unwrap()),
             ("GET", ["versions"]) => {
                 let versions = versions.iter().rev().map(|d| d.summary.clone()).collect();
-                json(200, &DocVersionsResponse { versions })
+                json(
+                    200,
+                    &DocVersionsResponse {
+                        versions,
+                        changed_since: self.typing,
+                    },
+                )
             }
             ("GET", ["versions", n]) => {
                 let n: u32 = n.parse().unwrap();
@@ -416,7 +426,7 @@ fn a_member_only_reads(cx: &mut TestAppContext) {
     assert!(!f.has("Button", "Edit") && !f.has("Button", "Delete the page"));
     assert!(!f.has("Button", "History"), "old versions aren't theirs");
     f.click("docs-copy");
-    assert_eq!(f.copied().as_deref(), Some(RULES));
+    assert_eq!(f.copied().as_deref(), Some("new"));
 }
 
 #[gpui::test]
@@ -438,6 +448,18 @@ fn in_the_narrowest_window_every_button_is_inside_it(cx: &mut TestAppContext) {
     f.click("doc-leave");
     f.click("docs-history");
     f.sees("Heading", "History of House rules");
+}
+
+#[gpui::test]
+fn the_newest_version_can_be_restored_while_more_is_typed(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.kept.lock().unwrap().typing = true;
+    f.at_rules();
+    f.click("docs-history");
+    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.click("doc-version-1");
+    f.sees("Heading", "House rules, version 1");
+    f.sees("Button", "Restore");
 }
 
 #[gpui::test]

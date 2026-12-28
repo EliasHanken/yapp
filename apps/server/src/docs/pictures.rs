@@ -2,7 +2,7 @@
 //! may change it, seen by whoever sees it, by their own address too, whatever a text elsewhere
 //! names. Checked and cleaned of hidden notes as every picture is ([`crate::pictures`]).
 //!
-//! One stays while any kept version of its doc names it, so an old one still shows what it did.
+//! One stays while its doc or any kept version of it names it, so an old one still shows what it did.
 //! One that none names, taken out long ago or never saved, goes when it's a day old
 //! ([`sweep`]).
 
@@ -114,8 +114,8 @@ pub async fn picture(
     .await?;
     let (content_type, size) = row.ok_or(AppError::NotFound)?;
     if view.may_change(Some(doc)).is_err() {
-        let text = live::text_now(&mut conn, doc).await?;
-        if !text.contains(&picture_address(picture)) {
+        let now = live::text_now(&mut conn, doc).await?;
+        if !now.text.contains(&picture_address(picture)) {
             return Err(AppError::NotFound);
         }
     }
@@ -134,7 +134,7 @@ pub(super) async fn unlist_of(tx: &mut PgConnection, docs: &[Uuid]) -> Result<()
     attachments::unlist(tx, &ids).await
 }
 
-/// Delete the pictures that no kept version of their doc names, once they're as old as an
+/// Delete the pictures that neither their doc nor a kept version of it names, once they're as old as an
 /// upload that's never sent may get. Returns how many.
 pub(crate) async fn sweep(state: &AppState) -> Result<usize, AppError> {
     let mut tx = state.pool.begin().await?;
@@ -142,7 +142,9 @@ pub(crate) async fn sweep(state: &AppState) -> Result<usize, AppError> {
         "DELETE FROM workspace_doc_pictures p \
          WHERE p.created_at < now() - make_interval(hours => $1) AND NOT EXISTS ( \
            SELECT 1 FROM workspace_doc_versions v \
-           WHERE v.doc_id = p.doc_id AND position('yapp:' || p.id::text IN v.body) > 0) \
+           WHERE v.doc_id = p.doc_id AND position('yapp:' || p.id::text IN v.body) > 0 \
+           UNION ALL SELECT 1 FROM workspace_doc_texts t \
+           WHERE t.doc_id = p.doc_id AND position('yapp:' || p.id::text IN t.body) > 0) \
          RETURNING p.id",
     )
     .bind(UNSENT_TTL_HOURS)

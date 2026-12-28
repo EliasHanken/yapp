@@ -114,23 +114,23 @@ pub(super) async fn workspace_of(
     place.map(WorkspaceId::from_uuid).ok_or(AppError::NotFound)
 }
 
-/// Whether `doc` has edits that are in no version, and its newest is older than `age`.
-pub(super) async fn is_behind(
+/// What `doc` was called in `version`, if that's kept.
+pub(super) async fn title_of(
     db: &mut PgConnection,
     doc: DocId,
-    age: std::time::Duration,
-) -> Result<bool, AppError> {
-    let behind = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM workspace_doc_texts t JOIN workspace_docs d ON d.id = t.doc_id \
-         JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
-         WHERE t.doc_id = $1 AND t.since IS NOT NULL \
-         AND v.changed_at <= now() - make_interval(secs => $2))",
+    version: u32,
+) -> Result<Option<String>, AppError> {
+    let Ok(version) = i32::try_from(version) else {
+        return Ok(None);
+    };
+    let title = sqlx::query_scalar(
+        "SELECT title FROM workspace_doc_versions WHERE doc_id = $1 AND version = $2",
     )
     .bind(doc.as_uuid())
-    .bind(age.as_secs_f64())
-    .fetch_one(db)
+    .bind(version)
+    .fetch_optional(db)
     .await?;
-    Ok(behind)
+    Ok(title)
 }
 
 /// Keep `edit` as the next one of `doc`. False if one with its id is there already.

@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
-    DocAccessResponse, DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest,
-    NewDocRequest, SaveDocRequest, SetDocAccessRequest,
+    DocAccessResponse, DocDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
+    SaveDocRequest, SetDocAccessRequest,
 };
 use yapp_protocol::http::ErrorCode;
 
@@ -61,11 +61,10 @@ impl ClientHandle {
         Ok(self.shared.api.get_json(&format!("/v1/docs/{doc}")).await?)
     }
 
-    /// The kept versions of `doc`, newest first.
-    pub async fn doc_versions(&self, doc: DocId) -> Result<Vec<DocSummaryDto>, ClientError> {
+    /// The kept versions of `doc`, newest first, and whether more was written since.
+    pub async fn doc_versions(&self, doc: DocId) -> Result<DocVersionsResponse, ClientError> {
         let path = format!("/v1/docs/{doc}/versions");
-        let kept: DocVersionsResponse = self.shared.api.get_json(&path).await?;
-        Ok(kept.versions)
+        Ok(self.shared.api.get_json(&path).await?)
     }
 
     /// `doc` as `version` left it.
@@ -117,20 +116,20 @@ impl ClientHandle {
         Ok(made.json().await.map_err(transport)?)
     }
 
-    /// Save `doc`, written on `version`.
+    /// Save a doc called `title` that says `text`, written on `was`.
     pub async fn save_doc(
         &self,
-        doc: DocId,
-        version: u32,
+        was: &DocDto,
         title: &str,
         text: &str,
     ) -> Result<DocSaved, ClientError> {
         let body = SaveDocRequest {
             title: title.to_owned(),
             text: text.to_owned(),
-            version,
+            version: was.summary.version,
+            number: was.number,
         };
-        let path = format!("/v1/docs/{doc}");
+        let path = format!("/v1/docs/{}", was.summary.id);
         match self.shared.api.send_json(Method::PUT, &path, &body).await {
             Ok(saved) => Ok(DocSaved::Saved(saved.json().await.map_err(transport)?)),
             Err(ApiError::Status {
@@ -138,6 +137,16 @@ impl ClientHandle {
                 ..
             }) => Ok(DocSaved::ChangedMeanwhile),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Have a doc say again what it did in its version `old`, whatever is typed in it now, unless
+    /// somebody made another version than `newest` meanwhile.
+    pub async fn restore_doc(&self, old: &DocDto, newest: u32) -> Result<DocSaved, ClientError> {
+        let now = self.doc(old.summary.id).await?;
+        match now.summary.version == newest {
+            true => self.save_doc(&now, &old.summary.title, &old.text).await,
+            false => Ok(DocSaved::ChangedMeanwhile),
         }
     }
 

@@ -109,7 +109,9 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
     // What it was is still there, for those who may change it.
     assert_eq!(c.doc_versions(&alice, id).await, [2, 1]);
     let was = c.get(&alice, &format!("/v1/docs/{id}/versions/1")).await;
-    assert_eq!(was.json::<DocDto>().await.unwrap(), rules);
+    let was: DocDto = was.json().await.unwrap();
+    assert_eq!((rules.number, was.number), (Some(0), None));
+    assert_eq!((was.summary, was.text), (rules.summary, rules.text));
     for none in ["0", "3", "-1", "4294967295", "x"] {
         let r = c
             .get(&alice, &format!("/v1/docs/{id}/versions/{none}"))

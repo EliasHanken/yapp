@@ -7,9 +7,9 @@
 //! - `POST /v1/workspaces/{id}/docs` ([`NewDocRequest`]): [`DocDto`]. Making, changing, moving
 //!   and deleting are for those who may change the workspace's settings, unless the doc, or
 //!   what it's in, says who may. The first and the last two change what it's in as well.
-//! - `GET /v1/docs/{id}` ([`DocDto`]): whoever sees it.
-//! - `PUT /v1/docs/{id}` ([`SaveDocRequest`]): [`DocDto`]; `conflict` when the version it was
-//!   written on isn't the newest.
+//! - `GET /v1/docs/{id}` ([`DocDto`]): whoever sees it. With what's being typed in it.
+//! - `PUT /v1/docs/{id}` ([`SaveDocRequest`]): [`DocDto`]; `conflict` when somebody saved another
+//!   version since the one it was written on.
 //! - `DELETE /v1/docs/{id}` ([`DeleteDocQuery`]): `204`; its versions go with it, and
 //!   everything inside it. `conflict` if that isn't as many as you say.
 //! - `PUT /v1/docs/{id}/place` ([`MoveDocRequest`], `docs.tree.v1`): `204`.
@@ -72,6 +72,10 @@ pub struct DocDto {
     pub summary: DocSummaryDto,
     /// Markdown, as written. An app shows HTML in it as text.
     pub text: String,
+    /// Of the newest edit in it ([`crate::docs_live`]), for [`SaveDocRequest::number`]: the text may
+    /// say more than its version. Missing for a folder and an old version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
 }
 
 /// Answer to `GET /v1/workspaces/{id}/docs`, by title.
@@ -87,6 +91,10 @@ pub struct DocsResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocVersionsResponse {
     pub versions: Vec<DocSummaryDto>,
+    /// The doc says something else by now than the newest of them: a version of that is made when
+    /// writing pauses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_since: bool,
 }
 
 /// Body of `POST /v1/workspaces/{id}/docs`.
@@ -135,6 +143,10 @@ pub struct SaveDocRequest {
     pub text: String,
     /// The version this was written on.
     pub version: u32,
+    /// The [`DocDto::number`] this was written on. Without it, it's refused if anything was typed
+    /// since that version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
 }
 
 /// Answer of `GET` and `PUT /v1/docs/{id}/access`: what's said on the doc itself. It's seen only

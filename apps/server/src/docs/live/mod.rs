@@ -14,8 +14,9 @@
 //! - **Who may** was asked when the device opened the doc, and holds until something changes it
 //!   ([`recheck`], [`Seen`]): asking at each letter would read the workspace's whole tree.
 //! - **A version** for History is made when nobody writes for [`VERSION_PAUSE`], and after
-//!   [`VERSION_LONGEST`] of writing. Between them an app without `docs.live.v1` gets one when it
-//!   asks for the doc. What it saves is what it changed in that version, moved past the edits
+//!   [`VERSION_LONGEST`] of writing; never by reading.
+//! - **Whoever saves whole pages** is given the text as it is with the number of its newest edit,
+//!   and names both that and the version. What they changed in that text is moved past the edits
 //!   since ([`save`]).
 
 pub mod http;
@@ -39,7 +40,7 @@ use yapp_protocol::docs_live::{
 use yapp_protocol::http::AuditAction;
 
 use super::tree::View;
-use super::{parsed, read_as};
+use super::{parsed, read, read_as};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::{DocListsNow, DocReader, DocRefused, Opening, WriteRefused};
@@ -52,8 +53,6 @@ const PAUSE: Duration = Duration::from_secs(5);
 /// A version is made when nobody wrote for so long, or after so much writing.
 const VERSION_PAUSE: Duration = Duration::from_secs(5 * 60);
 const VERSION_LONGEST: Duration = Duration::from_secs(30 * 60);
-/// An older app that asks for a doc gets a version of its own at most this often.
-const VERSION_FOR_READING: Duration = Duration::from_secs(60);
 /// So many of a doc's edits are held in memory, for devices that are a little behind, and no more
 /// than weigh this.
 const HELD: usize = 200;
@@ -72,6 +71,9 @@ const PART_COUNTS_AS: usize = 20;
 /// How many parts are gone through at the most to move an edit past others: everyone else who
 /// writes in the doc waits for it.
 const MOST_MOVED_PAST: usize = 200_000;
+/// How many edits are done again at the most to find the text that somebody wrote on, for the same
+/// reason.
+const MOST_DONE_AGAIN: usize = 5_000;
 
 /// The docs people write in, or have just written in.
 #[derive(Default)]
@@ -248,11 +250,22 @@ impl Held {
     }
 }
 
+/// What a page says.
+pub(super) struct Says {
+    pub(super) text: String,
+    /// Of its newest edit.
+    pub(super) number: u64,
+}
+
 /// What the page `doc` says now, from what's stored: every edit is before anyone hears of it.
-pub(super) async fn text_now(db: &mut PgConnection, doc: DocId) -> Result<String, AppError> {
+pub(super) async fn text_now(db: &mut PgConnection, doc: DocId) -> Result<Says, AppError> {
     let mut held = Held::default();
     held.live(db, doc).await?;
-    held.0.map(|live| live.text).ok_or(AppError::NotFound)
+    let says = held.0.map(|live| Says {
+        text: live.text,
+        number: live.number,
+    });
+    says.ok_or(AppError::NotFound)
 }
 
 /// What `edit` takes up in memory, about.
@@ -404,7 +417,7 @@ async fn open(
         let mut held = state.docs_live.lock(doc).await;
         let mut conn = state.pool.acquire().await?;
         let live = held.live(&mut conn, doc).await?;
-        let summary = read_as(&mut conn, &view, doc, None).await?.summary;
+        let summary = view.told(read(&mut conn, doc, None).await?.summary);
         let since = have.and_then(|have| live.after(have, ahead));
         let opening = Opening {
             user,
@@ -621,6 +634,22 @@ impl Live {
         self.stored = self.number;
         Ok(())
     }
+
+    /// Make one if there are edits that are in none yet, by whoever made the last.
+    async fn version_of_what_was_typed(
+        &mut self,
+        tx: &mut PgConnection,
+        doc: DocId,
+    ) -> Result<(), AppError> {
+        if self.in_version == self.number {
+            return Ok(());
+        }
+        let by = match self.edited_by {
+            Some(by) => Some(by),
+            None => store::last_by(&mut *tx, doc).await?,
+        };
+        self.make_version(tx, doc, None, by).await
+    }
 }
 
 /// Make a version of `doc` as it is now, if it has edits that are in none yet.
@@ -628,33 +657,15 @@ async fn version_now(state: &AppState, doc: DocId) -> Result<(), AppError> {
     in_turn!(state, doc, live => async {
         let mut tx = state.pool.begin().await?;
         let live = live.live(&mut tx, doc).await?;
-        if live.in_version < live.number {
-            let by = match live.edited_by {
-                Some(by) => Some(by),
-                None => store::last_by(&mut tx, doc).await?,
-            };
-            live.make_version(&mut tx, doc, None, by).await?;
-            tx.commit().await?;
-        }
+        live.version_of_what_was_typed(&mut tx, doc).await?;
+        tx.commit().await?;
         Ok(())
     })
 }
 
-/// Whoever reads `doc` whole is to get what it says now, and a version to save on: make one if
-/// the newest is behind and not just made. True if there is another version now.
-pub(super) async fn catch_up(state: &AppState, doc: DocId) -> Result<bool, AppError> {
-    let mut conn = state.pool.acquire().await?;
-    let behind = store::is_behind(&mut conn, doc, VERSION_FOR_READING).await?;
-    drop(conn);
-    if behind {
-        version_now(state, doc).await?;
-    }
-    Ok(behind)
-}
-
-/// Save the page `doc` as `actor` wrote it on the version `req` names, from an app that saves whole pages:
-/// `Conflict` unless that's the newest. What it changed there is moved past what others typed
-/// since. Saving what's there already changes nothing.
+/// Save the page `doc` as `actor` wrote it on the text `req` names, from an app that saves whole
+/// pages: `Conflict` if somebody saved another version since. What it changed there is moved past
+/// what others typed since. Saving what's there already changes nothing.
 pub(super) async fn save(
     state: &AppState,
     actor: UserId,
@@ -670,7 +681,7 @@ pub(super) async fn save(
     drop(conn);
     let ahead = read_ahead(state, actor, doc, None, MOST_MISSED).await?;
     let (saved, renamed) = in_turn!(state, doc, live => {
-        save_held(state, actor, doc, (req.version, ahead), (&title, &text), &mut live)
+        save_held(state, actor, doc, (req, ahead), (&title, &text), &mut live)
     })?;
     if let Some(renamed) = renamed {
         let place = saved.summary.workspace_id;
@@ -680,13 +691,53 @@ pub(super) async fn save(
     Ok(saved)
 }
 
+impl Live {
+    /// The text that `req` was written on, and the edits since, of those in no version yet (`new`).
+    /// `newest` is the newest version, called `title`, which says `body`.
+    async fn written_on(
+        &self,
+        db: &mut PgConnection,
+        doc: DocId,
+        req: &SaveDocRequest,
+        (newest, title, body): (i32, &DocTitle, &str),
+        mut new: Vec<DocEditedDto>,
+    ) -> Result<(String, Vec<DocEditedDto>), AppError> {
+        // Without a number it can only be the version itself. If there's more by now, whoever wrote
+        // it may have seen that or not, and their text would be put in twice.
+        let on = match req.number {
+            Some(on) => on,
+            None if new.is_empty() => self.in_version,
+            None => return Err(SOMEONE_ELSE),
+        };
+        if !(self.in_version..=self.number).contains(&on) {
+            return Err(SOMEONE_ELSE);
+        }
+        if i64::from(newest) != i64::from(req.version) {
+            // A version made of just what they read isn't somebody else's.
+            let was = store::title_of(db, doc, req.version).await?;
+            if req.number != Some(self.in_version) || was.as_deref() != Some(title.as_str()) {
+                return Err(SOMEONE_ELSE);
+            }
+        }
+        if on == self.number {
+            return Ok((self.text.clone(), Vec::new()));
+        }
+        let since = new.split_off(new.partition_point(|edit| edit.number <= on));
+        if new.len() > MOST_DONE_AGAIN {
+            return Err(SOMEONE_ELSE);
+        }
+        let text = (new.iter()).try_fold(body.to_owned(), |text, edit| edit.edit.apply(&text));
+        Ok((text.map_err(refused_edit)?, since))
+    }
+}
+
 /// [`save`], when it's the doc's turn. Also whether the title is another one now; `None` if
 /// nothing changed.
 async fn save_held(
     state: &AppState,
     actor: UserId,
     doc: DocId,
-    (version, ahead): (u32, Vec<DocEditedDto>),
+    (req, ahead): (&SaveDocRequest, Vec<DocEditedDto>),
     (title, text): (&DocTitle, &DocText),
     held: &mut Held,
 ) -> Result<(DocDto, Option<bool>), AppError> {
@@ -694,24 +745,25 @@ async fn save_held(
     let (newest, was, body) = store::newest_version(&mut tx, doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
     view.may_change(Some(doc))?;
-    if i64::from(newest) != i64::from(version) {
-        return Err(SOMEONE_ELSE);
-    }
-    let own = match store::says_the_same(&body, text) {
+    let live = held.live(&mut tx, doc).await?;
+    let new = live.after(live.in_version, ahead).ok_or(SOMEONE_ELSE)?;
+    let version = (newest, &was, body.as_str());
+    let (on, since) = live.written_on(&mut tx, doc, req, version, new).await?;
+    let own = match store::says_the_same(&on, text) {
         true => DocEdit::default(),
-        false => DocEdit::between(&body, text.as_str()),
+        false => DocEdit::between(&on, text.as_str()),
     };
     if was == *title && own.is_empty() {
         return Ok((read_as(&mut tx, &view, doc, None).await?, None));
     }
-    let live = held.live(&mut tx, doc).await?;
     let mut added = None;
     if !own.is_empty() {
-        let since = live.after(live.in_version, ahead).ok_or(SOMEONE_ELSE)?;
         let (own, _) = moved_past(own, None, &since).ok_or(SOMEONE_ELSE)?;
         if !own.fits() {
             return Err(SOMEONE_ELSE);
         }
+        // What was typed until now stays in History, whatever this does to it.
+        live.version_of_what_was_typed(&mut tx, doc).await?;
         let text = own.apply_to_doc(&live.text).map_err(refused_edit)?;
         let edited = DocEditedDto {
             number: live.number + 1,

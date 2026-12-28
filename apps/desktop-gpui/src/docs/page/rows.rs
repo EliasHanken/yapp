@@ -336,7 +336,7 @@ impl DocsPage {
         let versions = match &inside.versions {
             Remote::Loading => return self.render_loading(),
             Remote::Failed(why) => return self.render_failed(why, cx),
-            Remote::Loaded(versions) => versions,
+            Remote::Loaded(all) => &all.versions,
         };
         let now = OffsetDateTime::now_utc();
         let rows: Vec<AnyElement> = (versions.iter().enumerate())

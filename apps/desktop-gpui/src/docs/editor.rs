@@ -272,22 +272,22 @@ impl DocEditor {
         // The one just written on, or the one that came meanwhile, which has been shown.
         let to = match (&self.subject, &self.theirs) {
             (Subject::New(spot), _) => Err((spot.workspace, spot.parent)),
-            (Subject::Change(doc), None) => Ok((doc.summary.id, doc.summary.version)),
-            (Subject::Change(_), Some(theirs)) => Ok((theirs.summary.id, theirs.summary.version)),
+            (Subject::Change(doc), None) => Ok((**doc).clone()),
+            (Subject::Change(_), Some(theirs)) => Ok((**theirs).clone()),
         };
         let job = self.rt.spawn(async move {
             let (title, text) = (title.as_str(), text.as_str());
-            let (doc, version) = match to {
-                Ok(at) => at,
+            let was = match to {
+                Ok(was) => was,
                 Err((workspace, parent)) => {
                     let made = client.new_doc(workspace, parent, title, text).await?;
                     return Ok((made, true));
                 }
             };
-            match client.save_doc(doc, version, title, text).await? {
+            match client.save_doc(&was, title, text).await? {
                 DocSaved::Saved(saved) => Ok((*saved, true)),
                 DocSaved::ChangedMeanwhile => {
-                    let now = client.doc(doc).await?;
+                    let now = client.doc(was.summary.id).await?;
                     // Sent before, it went in, and only the answer was lost.
                     let is_this = now.summary.title == title && now.text == text;
                     Ok((now, is_this))

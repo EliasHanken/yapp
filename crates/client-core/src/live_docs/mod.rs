@@ -1198,8 +1198,7 @@ impl ClientHandle {
     ) -> std::result::Result<DocSaved, ClientError> {
         for _ in 0..3 {
             let now = self.doc(doc).await?;
-            let version = now.summary.version;
-            let saved = self.save_doc(doc, version, title, &now.text).await?;
+            let saved = self.save_doc(&now, title, &now.text).await?;
             if saved != DocSaved::ChangedMeanwhile {
                 return Ok(saved);
             }
