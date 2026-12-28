@@ -20,6 +20,7 @@ mod blocks;
 mod calls;
 mod company;
 mod direct;
+mod docs;
 mod friends;
 mod game_seats;
 mod game_tables;
@@ -55,6 +56,7 @@ pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
 pub use company::{CompanyRefused, OnlySound};
+pub use docs::{DOC_AWAY, DocCompany, DocReader, DocRefused, DocsDue, Opening, WriteRefused};
 pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
 pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
@@ -347,6 +349,8 @@ struct ConnEntry {
     /// It was told who shares what in voice, or never will be: before that its app may still
     /// receive a share that ended while it was away.
     knows_voice: bool,
+    /// Negotiated `docs.live.v1` ([`Hub::speaks_docs`]).
+    speaks_docs: bool,
     /// Held so the connection's queue stays open even with no channel subscriptions.
     _tx: mpsc::Sender<EncodedFrame>,
 }
@@ -388,6 +392,8 @@ struct Inner {
     rooms: rooms::Rooms,
     /// What was played in each voice room in the last minute.
     sounds_played: sounds::Played,
+    /// Who has a doc open, and who shows a list of docs.
+    docs: docs::Docs,
 }
 
 impl Inner {
@@ -546,6 +552,8 @@ pub struct Hub {
     call_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<CallEnded>>>,
     /// Told of everyone whose channels may have changed, when someone listens.
     access_moves: std::sync::Mutex<Option<mpsc::UnboundedSender<AccessMoved>>>,
+    /// Told what's to be told of docs after a while, when someone listens.
+    docs_due: std::sync::Mutex<Option<mpsc::UnboundedSender<DocsDue>>>,
 }
 
 impl Hub {
@@ -561,6 +569,7 @@ impl Hub {
             seat_changes: Default::default(),
             call_ends: Default::default(),
             access_moves: Default::default(),
+            docs_due: Default::default(),
         }
     }
 
@@ -688,6 +697,7 @@ impl Hub {
                 channels,
                 kill,
                 knows_voice: !wants_voice,
+                speaks_docs: false,
                 _tx: tx,
             },
         );
@@ -715,6 +725,7 @@ impl Hub {
 
     pub fn unregister(&self, conn: ConnId) {
         let mut out = voice::Outbox::default();
+        let mut docs = docs::DocsOut::default();
         let mut inner = self.write();
         if let Some(entry) = inner.conns.remove(&conn) {
             if let Some(conns) = inner.by_user.get_mut(&entry.user) {
@@ -739,12 +750,14 @@ impl Hub {
                     }
                 }
             }
+            inner.docs_disconnected((entry.user, entry.session), &mut docs);
             // A device that can't be told who watches its terminal doesn't share one, and
             // one that can't be told it's over doesn't watch.
             inner.hold_company(&mut out);
         }
         drop(inner);
         self.finish_voice(out);
+        self.finish_docs(docs);
     }
 
     /// Encode `frame` once and offer it to every connection subscribed to `channel`.
@@ -888,6 +901,7 @@ impl Hub {
     /// others hear only of a changed status.
     pub fn announce_presence(&self, user: UserId, watchers: &Watchers) -> PublishStats {
         let at = OffsetDateTime::now_utc();
+        let mut docs = docs::DocsOut::default();
         let (stats, dead) = {
             let mut inner = self.write();
             let now = inner.shown_of(user, at);
@@ -901,6 +915,9 @@ impl Hub {
                 Status::Offline => inner.shown.remove(&user),
                 _ => inner.shown.insert(user, now),
             };
+            if status_changed {
+                inner.docs_shown_changed(&[user], &mut docs);
+            }
             let watchers = inner.friends.correct(user, watchers);
             let conns = || {
                 watchers
@@ -918,6 +935,7 @@ impl Hub {
             };
             merge(with, without)
         };
+        self.finish_docs(docs);
         self.finish(stats, dead)
     }
 
@@ -990,6 +1008,7 @@ impl Hub {
     /// register within the next minute (authenticate→register race).
     pub fn revoke_session(&self, session: SessionId) {
         let now = Instant::now();
+        let mut docs = docs::DocsOut::default();
         {
             let mut inner = self.write();
             inner
@@ -1001,7 +1020,9 @@ impl Hub {
                     entry.kill.kill(KillReason::SessionRevoked);
                 }
             }
+            inner.docs_signed_out(session, &mut docs);
         }
+        self.finish_docs(docs);
         // A signed-out device leaves voice, and a game, now: not after the grace period.
         self.unseat_session(session);
         self.end_games_of(session);
@@ -1028,6 +1049,10 @@ impl Hub {
                 entry.kill.kill(KillReason::AccessChanged);
             }
         }
+        let mut docs = docs::DocsOut::default();
+        inner.docs_lost(users, &mut docs);
+        drop(inner);
+        self.finish_docs(docs);
     }
 
     /// What `users` can read grew by `gained` (or only their role changed, with nothing

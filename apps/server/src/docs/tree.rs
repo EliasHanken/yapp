@@ -14,6 +14,7 @@
 //! functions over it instead of SQL in every route.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
@@ -64,7 +65,7 @@ pub(super) const CHANGE: &str = "change";
 /// What stands in what, and whom the settings name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Tree {
-    items: HashMap<DocId, Item>,
+    items: Arc<HashMap<DocId, Item>>,
 }
 
 impl Tree {
@@ -127,7 +128,9 @@ impl Tree {
                 named.people.extend(row.user_id);
             }
         }
-        Ok(Tree { items })
+        Ok(Tree {
+            items: Arc::new(items),
+        })
     }
 
     fn sees(&self, who: &Who, doc: DocId) -> bool {
@@ -194,6 +197,38 @@ impl View {
         user: UserId,
         workspace: WorkspaceId,
     ) -> Result<View, AppError> {
+        // First, so that nothing is read for someone outside it.
+        let (standing, who) = View::who(&mut *db, user, workspace).await?;
+        let tree = Tree::of(db, workspace).await?;
+        Ok(View::with(workspace, standing, who, tree))
+    }
+
+    /// Each of `users`' view of `workspace`; none for someone who isn't in it.
+    pub(super) async fn of_each(
+        db: &mut PgConnection,
+        users: HashSet<UserId>,
+        workspace: WorkspaceId,
+    ) -> Result<HashMap<UserId, View>, AppError> {
+        let tree = Tree::of(&mut *db, workspace).await?;
+        let mut views = HashMap::new();
+        for user in users {
+            match View::who(&mut *db, user, workspace).await {
+                Ok((standing, who)) => {
+                    let view = View::with(workspace, standing, who, tree.clone());
+                    views.insert(user, view);
+                }
+                Err(AppError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(views)
+    }
+
+    async fn who(
+        db: &mut PgConnection,
+        user: UserId,
+        workspace: WorkspaceId,
+    ) -> Result<(Standing, Who), AppError> {
         let standing = Standing::of(&mut *db, user, workspace).await?;
         let roles: Vec<Uuid> = sqlx::query_scalar(concat!(
             "SELECT wr.id FROM memberships m JOIN workspace_roles wr \
@@ -203,22 +238,25 @@ impl View {
         ))
         .bind(workspace.as_uuid())
         .bind(user.as_uuid())
-        .fetch_all(&mut *db)
+        .fetch_all(db)
         .await?;
         let who = Who {
             id: user.as_uuid(),
             roles: roles.into_iter().collect(),
             runs_it: standing.level().is_at_least(Level::Admin),
         };
-        let tree = Tree::of(db, workspace).await?;
+        Ok((standing, who))
+    }
+
+    fn with(workspace: WorkspaceId, standing: Standing, who: Who, tree: Tree) -> View {
         let seen = tree.items.keys().copied();
-        Ok(View {
+        View {
             workspace,
             standing,
             seen: seen.filter(|doc| tree.sees(&who, *doc)).collect(),
             who,
             tree,
-        })
+        }
     }
 
     /// Of the workspace `doc` is in: `NotFound` unless they see that doc.
@@ -394,7 +432,7 @@ mod tests {
             (doc(*id), item)
         };
         Tree {
-            items: items.iter().map(item).collect(),
+            items: Arc::new(items.iter().map(item).collect()),
         }
     }
 
@@ -420,6 +458,11 @@ mod tests {
         assert!(!t.is_in(doc(1), doc(1)));
     }
 
+    fn set(t: &mut Tree, n: u128) -> &mut Item {
+        let items = Arc::get_mut(&mut t.items).unwrap();
+        items.get_mut(&doc(n)).unwrap()
+    }
+
     fn people(ids: &[u128]) -> Named {
         Named {
             people: ids.iter().map(|n| Uuid::from_u128(*n)).collect(),
@@ -437,9 +480,9 @@ mod tests {
     #[test]
     fn seeing_narrows_on_the_way_in() {
         let mut t = tree(&[(1, None), (2, Some(1)), (3, Some(2)), (4, None)]);
-        t.items.get_mut(&doc(1)).unwrap().seen_by = Some(people(&[70, 71]));
+        set(&mut t, 1).seen_by = Some(people(&[70, 71]));
         // One of them isn't let into what it's in.
-        t.items.get_mut(&doc(2)).unwrap().seen_by = Some(people(&[71, 72]));
+        set(&mut t, 2).seen_by = Some(people(&[71, 72]));
         let sees = |id: u128| [1, 2, 3, 4].map(|n| t.sees(&who(id), doc(n)));
         assert_eq!(sees(70), [true, false, false, true]);
         assert_eq!(sees(71), [true, true, true, true]);
@@ -470,9 +513,9 @@ mod tests {
     fn who_changes_a_doc_is_said_by_the_nearest() {
         let mut t = tree(&[(1, None), (2, Some(1)), (3, Some(2))]);
         assert_eq!(t.changers(doc(3)), None);
-        t.items.get_mut(&doc(1)).unwrap().changers = DocChangers::Everyone;
+        set(&mut t, 1).changers = DocChangers::Everyone;
         assert_eq!(t.changers(doc(3)).unwrap().changers, DocChangers::Everyone);
-        t.items.get_mut(&doc(3)).unwrap().changers = DocChangers::Managers;
+        set(&mut t, 3).changers = DocChangers::Managers;
         assert_eq!(t.changers(doc(3)).unwrap().changers, DocChangers::Managers);
         assert_eq!(t.changers(doc(2)).unwrap().changers, DocChangers::Everyone);
     }

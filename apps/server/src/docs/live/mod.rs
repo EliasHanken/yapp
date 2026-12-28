@@ -1,0 +1,758 @@
+//! Typing together in docs (`docs.live.v1`, docs/plans/2026-12-27-docs.md, slice 12). What's
+//! asked and answered is in [`yapp_protocol::docs_live`], who has a doc open in [`crate::hub`].
+//!
+//! - **One at a time per doc.** A doc people write in is held in memory ([`Live`]) behind a lock
+//!   of its own. An edit is moved past those its device hadn't seen, stored, and passed on
+//!   before the next one's turn, so everyone hears them in the order of their numbers.
+//! - **An answer means that it's stored.** Each edit is one short transaction. The whole text is
+//!   stored after every [`STORE_AFTER`] edits, and once nobody writes for [`PAUSE`]. A server that
+//!   starts again reads that and the edits after it.
+//! - **Who may** was asked when the device opened the doc, and holds until something changes it
+//!   ([`recheck`], [`Seen`]): asking at each letter would read the workspace's whole tree.
+//! - **A version** for History is made when nobody writes for [`VERSION_PAUSE`], and after
+//!   [`VERSION_LONGEST`] of writing. Between them an app without `docs.live.v1` gets one when it
+//!   asks for the doc. What it saves is what it changed in that version, moved past the edits
+//!   since ([`save`]).
+
+pub mod http;
+mod store;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use sqlx::PgConnection;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use yapp_domain::{
+    DocEdit, DocEditId, DocId, DocText, DocTitle, SessionId, Stays, UserId, WorkspaceId,
+};
+use yapp_protocol::docs::{DocDto, SaveDocRequest};
+use yapp_protocol::docs_live::{
+    DOC_EDITS_KEPT_DAYS, DocCursorRequest, DocEditedDto, DocSelection, EditDocRequest,
+    OpenDocResponse,
+};
+use yapp_protocol::http::AuditAction;
+
+use super::tree::View;
+use super::{parsed, read_as};
+use crate::app::AppState;
+use crate::error::AppError;
+use crate::hub::{DocReader, DocRefused, Opening, WriteRefused};
+use crate::moderation::record_doc;
+
+/// The whole text is stored after so many edits.
+const STORE_AFTER: u64 = 20;
+/// Nobody wrote for so long: the text is stored, and lists hear that the doc changed.
+const PAUSE: Duration = Duration::from_secs(5);
+/// A version is made when nobody wrote for so long, or after so much writing.
+const VERSION_PAUSE: Duration = Duration::from_secs(5 * 60);
+const VERSION_LONGEST: Duration = Duration::from_secs(30 * 60);
+/// An older app that asks for a doc gets a version of its own at most this often.
+const VERSION_FOR_READING: Duration = Duration::from_secs(60);
+/// So many of a doc's edits are held in memory, for devices that are a little behind.
+const HELD: usize = 200;
+/// A device that's further behind than this is sent the whole text.
+const MOST_BEHIND: u64 = 1_000;
+
+/// The docs people write in, or have just written in.
+#[derive(Default)]
+pub struct LiveDocs {
+    docs: StdMutex<HashMap<DocId, Arc<Mutex<Held>>>>,
+    /// Whoever finds out who sees what, and has it take hold ([`LiveDocs::deciding`]).
+    deciding: Mutex<()>,
+}
+
+/// A doc in memory, once it was read.
+#[derive(Default)]
+struct Held(Option<Live>);
+
+/// A page's text as it is now.
+struct Live {
+    text: String,
+    /// Of the newest edit.
+    number: u64,
+    /// The newest edits, in order.
+    recent: VecDeque<DocEditedDto>,
+    /// How far the stored text goes, and the newest version.
+    stored: u64,
+    in_version: u64,
+    edited_at: Instant,
+    edited_by: Option<UserId>,
+    /// Lists haven't heard of the last change.
+    untold: bool,
+}
+
+type HeldDoc = OwnedMutexGuard<Held>;
+
+fn signed(number: u64) -> i64 {
+    i64::try_from(number).unwrap_or(i64::MAX)
+}
+
+fn unsigned(number: i64) -> u64 {
+    u64::try_from(number).unwrap_or(0)
+}
+
+const OPEN_AGAIN: AppError = AppError::Conflict("open this doc again first");
+const SOMEONE_ELSE: AppError =
+    AppError::Conflict("someone else changed this doc while you were writing");
+
+fn refused_edit(e: impl std::fmt::Display) -> AppError {
+    AppError::InvalidRequest(e.to_string())
+}
+
+impl LiveDocs {
+    fn all(&self) -> std::sync::MutexGuard<'_, HashMap<DocId, Arc<Mutex<Held>>>> {
+        self.docs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The turn to change who sees docs, from before it's changed until it has taken hold: what
+    /// was read first must not take hold last. Take it before a connection to the database, as
+    /// whoever has it needs one too.
+    pub(super) async fn deciding(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.deciding.lock().await
+    }
+
+    /// `doc`, for whoever's turn it is.
+    async fn lock(&self, doc: DocId) -> HeldDoc {
+        let held = self.all().entry(doc).or_default().clone();
+        held.lock_owned().await
+    }
+
+    /// Let go of what nobody uses.
+    fn forget_idle(&self) {
+        self.all().retain(|_, held| {
+            // Nobody else can get at it while the list is locked.
+            if Arc::strong_count(held) > 1 {
+                return true;
+            }
+            let held = held.try_lock();
+            let live = held.as_ref().ok().and_then(|held| held.0.as_ref());
+            live.is_some_and(|live| {
+                live.stored < live.number || live.untold || live.edited_at.elapsed() < VERSION_PAUSE
+            })
+        });
+    }
+}
+
+impl Held {
+    /// What a change in memory goes along with.
+    fn is_at(&self) -> Option<(u64, u64, u64)> {
+        let live = self.0.as_ref()?;
+        Some((live.number, live.stored, live.in_version))
+    }
+
+    /// The page `doc`, read if it isn't here yet.
+    async fn live(&mut self, db: &mut PgConnection, doc: DocId) -> Result<&mut Live, AppError> {
+        if self.0.is_none() {
+            let was = store::stored(&mut *db, doc).await?;
+            if !was.kind.is_page() {
+                return Err(AppError::InvalidRequest(
+                    "a folder has no text of its own".into(),
+                ));
+            }
+            let mut live = Live {
+                text: was.body,
+                number: unsigned(was.number),
+                recent: VecDeque::new(),
+                stored: unsigned(was.number),
+                in_version: unsigned(was.in_version),
+                edited_at: Instant::now(),
+                edited_by: None,
+                untold: false,
+            };
+            for edit in store::edits_after(db, doc, was.number).await? {
+                let text = edit.edit.apply(&live.text);
+                live.text = text.map_err(|e| {
+                    tracing::error!(%doc, number = edit.number, "a stored edit doesn't fit: {e}");
+                    AppError::Conflict("this doc can't be read right now")
+                })?;
+                live.keep(edit);
+            }
+            self.0 = Some(live);
+        }
+        self.0.as_mut().ok_or(AppError::NotFound)
+    }
+}
+
+impl Live {
+    /// `edit` is its newest.
+    fn keep(&mut self, edit: DocEditedDto) {
+        self.number = edit.number;
+        self.edited_by = edit.user_id.or(self.edited_by);
+        self.recent.push_back(edit);
+        if self.recent.len() > HELD {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The edits after `after`: `None` if some of them aren't kept any more, or it never was.
+    async fn after(
+        &self,
+        db: &mut PgConnection,
+        doc: DocId,
+        after: u64,
+    ) -> Result<Option<Vec<DocEditedDto>>, AppError> {
+        if after > self.number {
+            return Ok(None);
+        }
+        let missing = self.number - after;
+        let edits: Vec<DocEditedDto> = match missing <= self.recent.len() as u64 {
+            true => (self.recent.iter())
+                .filter(|edit| edit.number > after)
+                .cloned()
+                .collect(),
+            false => store::edits_after(db, doc, signed(after)).await?,
+        };
+        Ok((edits.len() as u64 == missing).then_some(edits))
+    }
+
+    fn text_now(&self) -> store::TextNow<'_> {
+        store::TextNow {
+            number: signed(self.number),
+            body: &self.text,
+            in_version: signed(self.in_version),
+            by: self.edited_by,
+        }
+    }
+
+    /// Store `edit`, which leaves `text`, as the next one. If its id was there already nothing
+    /// changes, and it answers false.
+    async fn add(
+        &mut self,
+        db: &mut PgConnection,
+        doc: DocId,
+        edit: DocEditedDto,
+        text: String,
+    ) -> Result<bool, AppError> {
+        if !store::add_edit(&mut *db, doc, &edit).await? {
+            return Ok(false);
+        }
+        self.keep(edit);
+        self.text = text;
+        self.edited_at = Instant::now();
+        self.untold = true;
+        // The first one too, so that it's known that there is something for a version.
+        if self.number - self.stored >= STORE_AFTER || self.stored <= self.in_version {
+            store::keep_text(db, doc, &self.text_now()).await?;
+            self.stored = self.number;
+        }
+        Ok(true)
+    }
+}
+
+/// `user`'s device `session` shows `doc` from now on, and has it up to the edit `have`.
+async fn open(
+    state: &AppState,
+    (user, session): (UserId, SessionId),
+    doc: DocId,
+    have: Option<u64>,
+) -> Result<OpenDocResponse, AppError> {
+    // What they see can change just as it's asked, but not each time.
+    for _ in 0..5 {
+        let asked = Instant::now();
+        let mut conn = state.pool.acquire().await?;
+        let view = View::at(&mut conn, user, doc).await?;
+        if !view.item(doc)?.kind.is_page() {
+            return Err(AppError::InvalidRequest(
+                "a folder has no text of its own".into(),
+            ));
+        }
+        // Not while waiting: whoever's turn it is needs one.
+        drop(conn);
+        let mut held = state.docs_live.lock(doc).await;
+        let mut conn = state.pool.acquire().await?;
+        let live = held.live(&mut conn, doc).await?;
+        let summary = read_as(&mut conn, &view, doc, None).await?.summary;
+        let since = match have {
+            Some(have) if live.number.saturating_sub(have) <= MOST_BEHIND => {
+                live.after(&mut conn, doc, have).await?
+            }
+            _ => None,
+        };
+        let opening = Opening {
+            user,
+            session,
+            workspace: view.workspace,
+            doc,
+            may_change: summary.may_change == Some(true),
+            asked,
+        };
+        // While it's this doc's turn: every edit after `number` reaches the device.
+        let company = match state.hub.open_doc(opening, live.number) {
+            Ok(company) => company,
+            Err(DocRefused::AskAgain) => continue,
+            Err(DocRefused::TooMany) => {
+                return Err(AppError::InvalidRequest(
+                    "too many docs are open on this device: close one first".into(),
+                ));
+            }
+        };
+        let edits = since.map(|edits| for_viewer(state, user, edits));
+        return Ok(OpenDocResponse {
+            doc: summary,
+            number: live.number,
+            text: edits.is_none().then(|| live.text.clone()),
+            edits: edits.unwrap_or_default(),
+            device: company.device,
+            people: company.people,
+            cursors: company.cursors,
+        });
+    }
+    Err(AppError::Conflict(
+        "who sees this doc is being changed: try again",
+    ))
+}
+
+/// `edits` as `viewer` gets them: without the names of those with a block between them.
+fn for_viewer(state: &AppState, viewer: UserId, edits: Vec<DocEditedDto>) -> Vec<DocEditedDto> {
+    let authors: HashSet<UserId> = edits.iter().filter_map(|edit| edit.user_id).collect();
+    let hidden = state.hub.hidden_from(viewer, authors);
+    let edits = edits.into_iter().map(|edit| DocEditedDto {
+        user_id: edit.user_id.filter(|user| !hidden.contains(user)),
+        ..edit
+    });
+    edits.collect()
+}
+
+fn ensure_open(may: Result<(), WriteRefused>) -> Result<(), AppError> {
+    match may {
+        Ok(()) => Ok(()),
+        Err(WriteRefused::NotOpen) => Err(OPEN_AGAIN),
+        Err(WriteRefused::ReadsOnly) => Err(AppError::Forbidden),
+    }
+}
+
+/// Do `work` on the page `doc` when it's its turn. What was stored is read again after anything
+/// went wrong, so what's in memory is never ahead of it or behind.
+macro_rules! in_turn {
+    ($state:expr, $doc:expr, $live:ident => $work:expr) => {{
+        let mut held = $state.docs_live.lock($doc).await;
+        let mut $live = Held(held.0.take());
+        let before = $live.is_at();
+        let done: Result<_, AppError> = $work.await;
+        let gone = matches!(done, Err(AppError::Internal(_) | AppError::NotFound));
+        // A refusal after a change in here would leave what isn't stored.
+        if done.is_ok() || !gone && (before.is_none() || $live.is_at() == before) {
+            held.0 = $live.0;
+        }
+        done
+    }};
+}
+
+/// Put `req`'s edit into `doc`, from `user`'s device `session`. Answers with every edit after the
+/// one it was made on, itself among them.
+async fn edit(
+    state: &AppState,
+    device: (UserId, SessionId),
+    doc: DocId,
+    req: EditDocRequest,
+) -> Result<Vec<DocEditedDto>, AppError> {
+    ensure_open(state.hub.may_write(device.0, device.1, doc))?;
+    let edits = in_turn!(state, doc, live => edit_held(state, device, doc, req, &mut live))?;
+    Ok(for_viewer(state, device.0, edits))
+}
+
+async fn edit_held(
+    state: &AppState,
+    (user, session): (UserId, SessionId),
+    doc: DocId,
+    req: EditDocRequest,
+    held: &mut Held,
+) -> Result<Vec<DocEditedDto>, AppError> {
+    let mut tx = state.pool.begin().await?;
+    let live = held.live(&mut tx, doc).await?;
+    let mut edits = live.after(&mut tx, doc, req.on).await?.ok_or(OPEN_AGAIN)?;
+    if let Some(known) = edits.iter().find(|edit| edit.id == req.id) {
+        // Sent again: the answer got lost.
+        return match known.user_id == Some(user) {
+            true => Ok(edits),
+            false => Err(refused_edit("another edit has this id")),
+        };
+    }
+    let (mut own, mut cursor) = (req.edit, req.cursor);
+    for earlier in &edits {
+        let (theirs, moved) = DocEdit::past_each_other(&earlier.edit, &own);
+        own = moved;
+        cursor = cursor.map(|at| at.moved_past(&theirs, Stays::Before));
+    }
+    if !own.fits() {
+        return Err(refused_edit("too much of this changed meanwhile"));
+    }
+    let text = own.apply_to_doc(&live.text).map_err(refused_edit)?;
+    let edited = DocEditedDto {
+        number: live.number + 1,
+        id: req.id,
+        user_id: Some(user),
+        edit: own,
+    };
+    // Now that it's their turn: they may have lost the doc while they waited.
+    ensure_open(state.hub.may_write(user, session, doc))?;
+    if !live.add(&mut tx, doc, edited.clone(), text).await? {
+        // It's there, but before the one it says it was made on: this device had it already.
+        let by = store::edit_by(&mut tx, doc, req.id).await?;
+        return match by == Some(user) {
+            true => Err(OPEN_AGAIN),
+            false => Err(refused_edit("another edit has this id")),
+        };
+    }
+    tx.commit().await?;
+    let cursor = cursor.map(|at| live.within(at));
+    let from = Some((session, cursor));
+    state.hub.doc_edited(doc, edited.clone(), from);
+    edits.push(edited);
+    Ok(edits)
+}
+
+/// The edits of `doc` after `after`, for a device that missed some.
+async fn missed(
+    state: &AppState,
+    (user, session): (UserId, SessionId),
+    doc: DocId,
+    after: u64,
+) -> Result<Vec<DocEditedDto>, AppError> {
+    let open = || match state.hub.has_doc_open(user, session, doc) {
+        true => Ok(()),
+        false => Err(OPEN_AGAIN),
+    };
+    open()?;
+    let mut held = state.docs_live.lock(doc).await;
+    let mut conn = state.pool.acquire().await?;
+    let live = held.live(&mut conn, doc).await?;
+    let edits = live.after(&mut conn, doc, after).await?;
+    open()?;
+    Ok(for_viewer(state, user, edits.ok_or(OPEN_AGAIN)?))
+}
+
+/// `user`'s cursor on the device `session` is at `req`'s place. Never stored. One in a text that's
+/// too old to say where that is now is left out: the next one comes soon.
+async fn cursor(
+    state: &AppState,
+    (user, session): (UserId, SessionId),
+    doc: DocId,
+    req: DocCursorRequest,
+) -> Result<(), AppError> {
+    ensure_open(state.hub.may_write(user, session, doc))?;
+    let mut held = state.docs_live.lock(doc).await;
+    let Some(live) = &mut held.0 else {
+        return Ok(());
+    };
+    let behind = live.number.checked_sub(req.on);
+    let since = behind.and_then(|n| live.recent.len().checked_sub(usize::try_from(n).ok()?));
+    if let Some(since) = since {
+        let edits = live.recent.iter().skip(since);
+        let at = edits.fold(req.at, |at, edit| at.moved_past(&edit.edit, Stays::Before));
+        state.hub.doc_cursor(user, session, doc, live.within(at));
+    }
+    Ok(())
+}
+
+impl Live {
+    fn within(&self, at: DocSelection) -> DocSelection {
+        let len = self.text.chars().count();
+        DocSelection {
+            from: at.from.min(len),
+            to: at.to.min(len),
+        }
+    }
+
+    /// Make a version of the text as it is, called `title`, or as the one before it.
+    async fn make_version(
+        &mut self,
+        tx: &mut PgConnection,
+        doc: DocId,
+        title: Option<&DocTitle>,
+        by: Option<UserId>,
+    ) -> Result<(), AppError> {
+        let (newest, was, body) = store::newest_version(&mut *tx, doc).await?;
+        let title = title.unwrap_or(&was);
+        if *title != was || body != self.text {
+            store::add_version(&mut *tx, doc, newest, (title, &self.text), by).await?;
+            if let Some(by) = by {
+                let workspace = store::workspace_of(&mut *tx, doc).await?;
+                let detail = match *title == was {
+                    true => title.as_str().to_owned(),
+                    false => format!("{} to {}", was.as_str(), title.as_str()),
+                };
+                let action = AuditAction::DocChanged;
+                record_doc(&mut *tx, workspace, by, action, &detail, doc).await?;
+            }
+        }
+        self.in_version = self.number;
+        if self.number > 0 {
+            store::keep_text(tx, doc, &self.text_now()).await?;
+        }
+        self.stored = self.number;
+        Ok(())
+    }
+}
+
+/// Make a version of `doc` as it is now, if it has edits that are in none yet.
+async fn version_now(state: &AppState, doc: DocId) -> Result<(), AppError> {
+    in_turn!(state, doc, live => async {
+        let mut tx = state.pool.begin().await?;
+        let live = live.live(&mut tx, doc).await?;
+        if live.in_version < live.number {
+            let by = match live.edited_by {
+                Some(by) => Some(by),
+                None => store::last_by(&mut tx, doc).await?,
+            };
+            live.make_version(&mut tx, doc, None, by).await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    })
+}
+
+/// Whoever reads `doc` whole is to get what it says now, and a version to save on: make one if
+/// the newest is behind and not just made. True if there is another version now.
+pub(super) async fn catch_up(state: &AppState, doc: DocId) -> Result<bool, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let behind = store::is_behind(&mut conn, doc, VERSION_FOR_READING).await?;
+    drop(conn);
+    if behind {
+        version_now(state, doc).await?;
+    }
+    Ok(behind)
+}
+
+/// Save the page `doc` as `actor` wrote it on the version `req` names, from an app that saves whole pages:
+/// `Conflict` unless that's the newest. What it changed there is moved past what others typed
+/// since. Saving what's there already changes nothing.
+pub(super) async fn save(
+    state: &AppState,
+    actor: UserId,
+    doc: DocId,
+    req: &SaveDocRequest,
+) -> Result<DocDto, AppError> {
+    let (title, text) = parsed(&req.title, &req.text)?;
+    let mut conn = state.pool.acquire().await?;
+    // First without waiting: only those who may change it hold others up.
+    View::at(&mut conn, actor, doc)
+        .await?
+        .may_change(Some(doc))?;
+    drop(conn);
+    let (saved, renamed) = in_turn!(state, doc, live => {
+        save_held(state, actor, doc, req.version, (&title, &text), &mut live)
+    })?;
+    if let Some(renamed) = renamed {
+        let place = saved.summary.workspace_id;
+        let title = renamed.then(|| saved.summary.title.clone());
+        state.hub.doc_changed(place, doc, title);
+    }
+    Ok(saved)
+}
+
+/// [`save`], when it's the doc's turn. Also whether the title is another one now; `None` if
+/// nothing changed.
+async fn save_held(
+    state: &AppState,
+    actor: UserId,
+    doc: DocId,
+    version: u32,
+    (title, text): (&DocTitle, &DocText),
+    held: &mut Held,
+) -> Result<(DocDto, Option<bool>), AppError> {
+    let mut tx = state.pool.begin().await?;
+    let (newest, was, body) = store::newest_version(&mut tx, doc).await?;
+    let view = View::at(&mut tx, actor, doc).await?;
+    view.may_change(Some(doc))?;
+    if i64::from(newest) != i64::from(version) {
+        return Err(SOMEONE_ELSE);
+    }
+    let own = match store::says_the_same(&body, text) {
+        true => DocEdit::default(),
+        false => DocEdit::between(&body, text.as_str()),
+    };
+    if was == *title && own.is_empty() {
+        return Ok((read_as(&mut tx, &view, doc, None).await?, None));
+    }
+    let live = held.live(&mut tx, doc).await?;
+    let mut added = None;
+    if !own.is_empty() {
+        let since = live.after(&mut tx, doc, live.in_version).await?;
+        let since = since.ok_or(SOMEONE_ELSE)?;
+        let own = (since.iter()).fold(own, |own, earlier| own.moved_past(&earlier.edit));
+        if !own.fits() {
+            return Err(SOMEONE_ELSE);
+        }
+        let text = own.apply_to_doc(&live.text).map_err(refused_edit)?;
+        let edited = DocEditedDto {
+            number: live.number + 1,
+            id: DocEditId::new(),
+            user_id: Some(actor),
+            edit: own,
+        };
+        live.add(&mut tx, doc, edited.clone(), text).await?;
+        added = Some(edited);
+    }
+    live.make_version(&mut tx, doc, Some(title), Some(actor))
+        .await?;
+    let saved = read_as(&mut tx, &view, doc, None).await?;
+    tx.commit().await?;
+    live.untold = false;
+    if let Some(edited) = added {
+        state.hub.doc_edited(doc, edited, None);
+    }
+    Ok((saved, Some(was != *title)))
+}
+
+/// Who still has which doc open once a change to a workspace's tree is committed: read in that
+/// change, and to take hold right after it.
+pub(super) struct Seen {
+    workspace: WorkspaceId,
+    sees: HashMap<DocReader, bool>,
+}
+
+impl Seen {
+    /// As `tx` leaves it.
+    pub(super) async fn after(
+        state: &AppState,
+        tx: &mut PgConnection,
+        workspace: WorkspaceId,
+    ) -> Result<Seen, AppError> {
+        let readers = state.hub.doc_readers(|r| r.workspace == workspace);
+        let sees = who_sees(tx, &readers).await?;
+        Ok(Seen { workspace, sees })
+    }
+
+    /// It's committed: whoever doesn't see a doc any more is out of it now.
+    pub(super) fn take_hold(self, state: &AppState) {
+        let here = |reader: DocReader| reader.workspace == self.workspace;
+        (state.hub).hold_docs(here, &self.sees, Some(self.workspace));
+    }
+}
+
+/// Of `readers`, those who see their doc, and whether they may change it.
+async fn who_sees(
+    db: &mut PgConnection,
+    readers: &[DocReader],
+) -> Result<HashMap<DocReader, bool>, AppError> {
+    let mut sees = HashMap::new();
+    let places: HashSet<WorkspaceId> = readers.iter().map(|r| r.workspace).collect();
+    for place in places {
+        let here = || readers.iter().filter(|r| r.workspace == place);
+        let users = here().map(|r| r.user).collect();
+        let views = View::of_each(&mut *db, users, place).await?;
+        for reader in here() {
+            let view = views.get(&reader.user);
+            if let Some(view) = view.filter(|view| view.item(reader.doc).is_ok()) {
+                sees.insert(*reader, view.may_change(Some(reader.doc)).is_ok());
+            }
+        }
+    }
+    Ok(sees)
+}
+
+/// What those `which` picks may do changed: hold them to it in the docs they have open. A role
+/// that went took them out already ([`crate::hub::Hub::docs_ask_again`]); this is for what a role
+/// has no part in, like a time-out.
+pub async fn recheck(state: &AppState, which: impl Fn(DocReader) -> bool) {
+    if state.hub.doc_readers(&which).is_empty() {
+        return;
+    }
+    // One look at a time, or an older one could have the last word.
+    let _turn = state.docs_live.deciding().await;
+    let readers = state.hub.doc_readers(&which);
+    let sees = async {
+        let mut conn = state.pool.acquire().await?;
+        who_sees(&mut conn, &readers).await
+    };
+    let sees = sees.await.unwrap_or_else(|e: AppError| {
+        // Failing closed: they open it again, which asks anew.
+        tracing::warn!(error = %e, "looking again at who sees the docs that are open failed");
+        HashMap::new()
+    });
+    state.hub.hold_docs(which, &sees, None);
+}
+
+/// Store the texts nobody is writing in any more, and tell lists that they changed.
+async fn store_paused(state: &AppState) {
+    let docs: Vec<DocId> = state.docs_live.all().keys().copied().collect();
+    for doc in docs {
+        let done: Result<(), AppError> = in_turn!(state, doc, live => async {
+            let Some(live) = live.0.as_mut() else {
+                return Ok(());
+            };
+            if live.edited_at.elapsed() < PAUSE {
+                return Ok(());
+            }
+            if live.stored < live.number {
+                let mut conn = state.pool.acquire().await?;
+                store::keep_text(&mut conn, doc, &live.text_now()).await?;
+                live.stored = live.number;
+            }
+            if std::mem::take(&mut live.untold) {
+                let mut conn = state.pool.acquire().await?;
+                let place = store::workspace_of(&mut conn, doc).await?;
+                state.hub.doc_changed(place, doc, None);
+            }
+            Ok(())
+        });
+        if let Err(e) = done
+            && !matches!(e, AppError::NotFound)
+        {
+            tracing::warn!(error = %e, "storing a doc's text failed");
+        }
+    }
+    state.docs_live.forget_idle();
+}
+
+/// Make the versions that are due, and let go of what's older than it's kept.
+async fn make_versions(state: &AppState) -> Result<(), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let due = store::due_for_a_version(&mut conn, VERSION_PAUSE, VERSION_LONGEST).await?;
+    store::forget_old_edits(&mut conn, DOC_EDITS_KEPT_DAYS).await?;
+    drop(conn);
+    for doc in due {
+        match version_now(state, doc).await {
+            Ok(()) | Err(AppError::NotFound) => {}
+            Err(e) => tracing::warn!(error = %e, "making a version of a doc failed"),
+        }
+    }
+    Ok(())
+}
+
+/// Do what's due for docs until the server stops: what the hub has to tell after a while, and
+/// what's stored now and then.
+pub fn spawn(state: AppState) {
+    let (tx, mut due) = tokio::sync::mpsc::unbounded_channel();
+    state.hub.on_docs_due(tx);
+    let hub = state.hub.clone();
+    let stop = state.shutdown.clone();
+    tokio::spawn(async move {
+        loop {
+            let next = tokio::select! {
+                next = due.recv() => next,
+                () = stop.cancelled() => return,
+            };
+            let Some(next) = next else { return };
+            let hub = hub.clone();
+            // Detached on purpose: each waits for some seconds at most, and then says a frame.
+            tokio::spawn(async move {
+                tokio::time::sleep(next.after).await;
+                hub.doc_due(next);
+            });
+        }
+    });
+    tokio::spawn(async move {
+        let mut every =
+            tokio::time::interval(Duration::from_secs(1).min(state.config.doc_upkeep_every));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut looked = Instant::now();
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                () = state.shutdown.cancelled() => return,
+            }
+            store_paused(&state).await;
+            if looked.elapsed() >= state.config.doc_upkeep_every {
+                looked = Instant::now();
+                if let Err(e) = make_versions(&state).await {
+                    tracing::warn!(error = %e, "looking for docs that are due a version failed");
+                }
+                // For what nobody told us of, like a time-out that ran out.
+                recheck(&state, |_| true).await;
+            }
+        }
+    });
+}

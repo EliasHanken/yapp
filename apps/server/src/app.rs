@@ -172,6 +172,11 @@ pub struct Config {
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
     /// (`voice.aside.v1`): everyone who sees the call is told of each.
     pub asides_per_user: (usize, Duration),
+    /// Edits and cursors one person may send, and pages they may open, over a window
+    /// (`docs.live.v1`). An app sends one or two each 150 ms.
+    pub doc_edits_per_user: (usize, Duration),
+    /// How often it's looked for docs that are due a version, and for edits kept for long enough.
+    pub doc_upkeep_every: Duration,
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
@@ -321,6 +326,9 @@ impl Default for Config {
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
+            // Two devices that write without a pause, and half as much again.
+            doc_edits_per_user: (400, Duration::from_secs(10)),
+            doc_upkeep_every: Duration::from_secs(60),
             game_seats_per_user: (20, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
             most_game_tables: crate::games::tables::MOST_TABLES,
@@ -403,6 +411,9 @@ pub struct AppState {
     pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
+    pub doc_edit_limiter: Arc<LoginLimiter>,
+    /// The docs people write in now.
+    pub docs_live: Arc<crate::docs::live::LiveDocs>,
     pub game_seat_limiter: Arc<LoginLimiter>,
     pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
@@ -585,6 +596,11 @@ impl AppState {
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
             )),
+            doc_edit_limiter: Arc::new(LoginLimiter::new(
+                config.doc_edits_per_user.0,
+                config.doc_edits_per_user.1,
+            )),
+            docs_live: Arc::default(),
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
@@ -702,6 +718,7 @@ impl AppState {
         crate::games::seats::recheck(self, users).await;
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
+        crate::docs::live::recheck(self, |reader| users.contains(&reader.user)).await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -751,6 +768,12 @@ impl AppState {
     /// Count one small change by `user` ([`Config::changes`]), or refuse it.
     pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
         limit_unnamed(&self.change_limiter, user)
+    }
+
+    /// Count one edit or cursor of `user`'s in a doc ([`Config::doc_edits_per_user`]), or
+    /// refuse it.
+    pub fn limit_doc_edits(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.doc_edit_limiter, user)
     }
 
     /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.
@@ -1133,6 +1156,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/docs/{id}/versions/{version}",
             get(crate::docs::get_version),
         )
+        .merge(crate::docs::live::http::routes())
         .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
@@ -1856,6 +1880,7 @@ async fn spawn_inner(
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
+    crate::docs::live::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.
