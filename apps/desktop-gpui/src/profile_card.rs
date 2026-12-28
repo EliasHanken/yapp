@@ -52,6 +52,7 @@ use crate::ui::button::{ghost_button, ghost_place, ink_button, secondary_button}
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::UnderButton;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::Steady;
 use crate::ui::waiting::waiting;
 
@@ -303,8 +304,8 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         div()
             .id("card-setting-roles")
             .max_h(px(SETTING_ROLES_HEIGHT))
-            .overflow_y_scroll()
             .child(switches)
+            .scrolls(t)
     });
     Some(
         div()

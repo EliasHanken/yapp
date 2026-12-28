@@ -16,6 +16,7 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
+use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
     APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
     FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX,
@@ -267,9 +268,11 @@ impl Shared {
             }
             if s != ConnectionState::Online {
                 LiveLines::disconnected(self);
-                // Your share goes on as the same one if the server restarted.
-                if let Some(share) = self.voice.my_share_here(self.user.id) {
-                    self.calls.share_seen_since(share.since);
+                // Your shares go on as the same ones if the server restarted.
+                for slot in ShareSlot::BOTH {
+                    if let Some(share) = self.voice.my_share_here(self.user.id, slot) {
+                        self.calls.share_seen_since(slot, share.since);
+                    }
                 }
                 if self.voice.forget() {
                     let _ = self.events.send(ClientEvent::VoiceChanged);
