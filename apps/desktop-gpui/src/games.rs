@@ -94,7 +94,7 @@ fn cant_play(cx: &App) -> Option<String> {
 
 /// Whether this app has games on Windows at all. With this, our server says in which web views
 /// (ADR-0021, "When a system gets games"); without it, nothing it says turns them on.
-const ON_WINDOWS: bool = false;
+const ON_WINDOWS: bool = true;
 
 /// The system, if games are built in for it. On Linux there are no walls.
 fn built_in() -> Result<System, NoGames> {
