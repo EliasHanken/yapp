@@ -74,7 +74,7 @@ class State {
     this.me = null;
     /** Seats were given anew, and the bot didn't say yet who of the game has which. */
     this.seatsAnew = false;
-    /** The table is full because the player's own game goes on there, without them. */
+    /** The table is full, and the game the player had here is no longer theirs. */
     this.wentOn = false;
     /** At a table, as YAPP says. */
     this.there = false;

@@ -88,9 +88,9 @@ const NOT_DONE = {
   offered_already: "You've offered a draw already",
 };
 
+/** Somebody came back to a table where two play, and isn't one of them any more. */
+const WENT_ON = "Your earlier game can't be found again, and two are playing here";
 /** Why a premove is gone. Nothing for whoever took it back. */
-/** A guest came back to a table where two play, after a gap in their own game. */
-const WENT_ON = "Your game went on without you. Guests can't be found again";
 const PREMOVE_GONE = {
   impossible: "Your premove isn't possible any more",
   line: "The line was gone. Your premove is taken back",
