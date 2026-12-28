@@ -46,7 +46,7 @@ const ONLY_SOME: &str = "Only some see it";
 pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
 
 impl DocsPage {
-    fn header(&self) -> Div {
+    pub(super) fn header(&self) -> Div {
         div()
             .flex_none()
             .h(px(self.theme.layout.header_height))
@@ -59,7 +59,7 @@ impl DocsPage {
     }
 
     /// What's shown, by name.
-    fn heading(&self, name: SharedString) -> Stateful<Div> {
+    pub(super) fn heading(&self, name: SharedString) -> Stateful<Div> {
         div()
             .id("docs-title")
             .role(Role::Heading)
@@ -604,7 +604,12 @@ impl Render for DocsPage {
         if std::mem::take(&mut self.refocus) && self.scope.contains_focused(window, cx) {
             window.focus(&self.focus_handle(cx), cx);
         }
+        let seeing = self.seeing.as_ref().filter(|_| self.writing.is_none());
         let shown: Vec<AnyElement> = match (&self.writing, &self.inside) {
+            _ if seeing.is_some() => {
+                let shown = seeing.map(|seeing| self.render_seeing(seeing, cx));
+                shown.into_iter().flatten().collect()
+            }
             (Some((editor, _)), _) => vec![editor.clone().into_any_element()],
             (None, Some(inside)) => {
                 let header = self.render_header_inside(inside, window, cx);
@@ -619,16 +624,17 @@ impl Render for DocsPage {
                         None => self.render_text(inside, cx),
                     },
                 };
-                vec![header, body]
+                let copies = self.render_copies(cx);
+                [header].into_iter().chain(copies).chain([body]).collect()
             }
             (None, None) => {
                 let header = self.header().child(self.heading("Docs".into()));
                 let list = self.render_list(window, cx);
                 let label = format!("Docs of your workspaces. {TREE_KEYS}");
-                vec![
-                    header.into_any_element(),
-                    self.walked(Role::Tree, label, list, cx),
-                ]
+                let list = self.walked(Role::Tree, label, list, cx);
+                let header = header.into_any_element();
+                let copies = self.render_copies(cx);
+                [header].into_iter().chain(copies).chain([list]).collect()
             }
         };
         let live = self.inside.as_ref().and_then(Inside::live);

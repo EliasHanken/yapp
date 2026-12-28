@@ -82,6 +82,8 @@ pub(crate) struct Together {
     /// Why the last letter wasn't taken.
     refused: Rc<Cell<Option<CantWrite>>>,
     went_wrong: Option<String>,
+    /// So many copies of yours it had when that was asked last.
+    copies: u64,
     /// It says "Saving…".
     is_sending: bool,
     saved_soon: Option<Task<()>>,
@@ -131,6 +133,7 @@ impl Together {
             previews: false,
             refused: Rc::default(),
             went_wrong: None,
+            copies: 0,
             is_sending: false,
             saved_soon: None,
             reading: cx.focus_handle().tab_stop(true),
@@ -192,6 +195,11 @@ impl Together {
     /// Something you wrote isn't on the server yet.
     pub(crate) fn has_unsent(&self) -> bool {
         self.now.unsent
+    }
+
+    /// Something you wrote couldn't be joined with the page, since this was asked last.
+    pub(crate) fn has_new_copy(&mut self) -> bool {
+        std::mem::replace(&mut self.copies, self.now.copies) != self.now.copies
     }
 
     pub(crate) fn went_wrong(&self) -> Option<&String> {

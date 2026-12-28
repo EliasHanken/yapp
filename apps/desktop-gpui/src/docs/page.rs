@@ -11,6 +11,7 @@
 //! there's no Edit, and going elsewhere closes it, as others see who's there.
 
 mod branches;
+mod copies;
 mod rows;
 mod view;
 pub(super) use view::WORDS_FROM;
@@ -22,12 +23,13 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, Window, actions,
 };
 use jiff::tz::TimeZone;
-use yapp_client_core::live_docs::DocsOpenNow;
+use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 use yapp_protocol::http::UserDto;
 
+use self::copies::Seeing;
 use super::access::AccessTarget;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
 use super::here::{Known, Watching};
@@ -71,6 +73,8 @@ pub(crate) enum DocsAsk {
     Move(Box<DocSummaryDto>, Vec<Target>),
     /// Ask for a name, then [`DocsPage::named`].
     Name(Naming),
+    /// Ask first, then [`DocsPage::discard_copy`].
+    DiscardCopy(Box<DocCopy>),
     /// Ask first, then [`DocsPage::stop_writing`].
     Discard,
     Say(SharedString),
@@ -162,6 +166,10 @@ pub(crate) struct DocsPage {
     was_in: Option<DocSummaryDto>,
     /// Over what's inside, or over the list.
     writing: Option<(Entity<DocEditor>, Subscription)>,
+    /// What you wrote and couldn't be joined with its page, the newest first.
+    copies: Vec<DocCopy>,
+    /// One of them, over the page or the list.
+    seeing: Option<Seeing>,
     /// A delete or a restore on its way.
     asking: Option<Task<()>>,
     went_wrong: Option<String>,
@@ -184,6 +192,7 @@ impl Focusable for DocsPage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.focus_handle(cx),
+            _ if self.seeing.is_some() => self.reading.clone(),
             (None, Some(inside)) if inside.live().is_some() => inside
                 .live()
                 .map_or(self.reading.clone(), |live| live.focus_handle(cx)),
@@ -215,6 +224,8 @@ impl DocsPage {
             inside: None,
             was_in: None,
             writing: None,
+            copies: Vec::new(),
+            seeing: None,
             asking: None,
             went_wrong: None,
             scope: cx.focus_handle(),
@@ -244,6 +255,7 @@ impl DocsPage {
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
         self.places.iter_mut().for_each(Place::stop_watching);
+        self.seeing = None;
         if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
             self.was_in = Some(inside.about);
             cx.notify();
@@ -256,6 +268,7 @@ impl DocsPage {
         if self.writing.is_none() {
             (self.inside, self.went_wrong) = (None, None);
         }
+        self.look_for_copies(cx);
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
         }
@@ -416,6 +429,9 @@ impl DocsPage {
     fn live_told(&mut self, live: Entity<Together>, event: &TogetherEvent, cx: &mut Context<Self>) {
         match event {
             TogetherEvent::Changed => {
+                if live.update(cx, |live, _| live.has_new_copy()) {
+                    self.look_for_copies(cx);
+                }
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
                     inside.about = about.clone();
                 }
@@ -711,6 +727,11 @@ impl DocsPage {
             }
             return true;
         }
+        if self.seeing.take().is_some() {
+            self.turned(cx);
+            window.focus(&self.focus_handle(cx), cx);
+            return true;
+        }
         let Some(inside) = &mut self.inside else {
             return false;
         };
@@ -743,6 +764,7 @@ impl DocsPage {
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let selected = match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.read(cx).selection(),
+            _ if self.seeing.is_some() => self.seeing.as_ref().and_then(|s| s.reader.selection()),
             (None, Some(inside)) if inside.live().is_some() => {
                 inside.live().and_then(|live| live.read(cx).selection())
             }

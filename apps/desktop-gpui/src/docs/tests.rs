@@ -303,6 +303,14 @@ impl Fx<'_> {
         assert!(came, "no {role} {label:?}: {:#?}", self.named());
     }
 
+    /// Wait until it isn't there any more.
+    fn gone(&mut self, role: &str, label: &str) {
+        let went = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            !a11y_tree::tree(cx).has(role, label)
+        });
+        assert!(went, "still {role} {label:?}");
+    }
+
     fn named(&mut self) -> Vec<String> {
         let nodes = a11y_tree::tree(self.o.cx).nodes.into_iter();
         nodes

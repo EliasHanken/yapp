@@ -239,6 +239,14 @@ impl Shell {
                 .or_stay("Keep writing");
                 self.ask(sure, window, cx);
             }
+            DocsAsk::DiscardCopy(copy) => {
+                let (ask, id) = (asks::discard_doc_copy(&copy.title), copy.id);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.discard_copy(id, cx));
+                })
+                .or_stay("Keep it");
+                self.ask(sure, window, cx);
+            }
             DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),
             DocsAsk::Access(target) => self.open_doc_access(target.clone(), page, window, cx),
             DocsAsk::Move(doc, targets) => {

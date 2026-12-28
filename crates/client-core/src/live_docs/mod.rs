@@ -1064,6 +1064,16 @@ impl ClientHandle {
         unsent.count() + elsewhere
     }
 
+    /// Pretend that what was written in `doc` couldn't be joined with it, as `text`.
+    #[cfg(feature = "testing")]
+    pub async fn pretend_doc_copy(&self, doc: DocId, title: &str, text: &str, why: WhyCopied) {
+        let (title, text) = (title.to_owned(), text.to_owned());
+        let copied = (self.shared.cache).add_doc_copy(doc, title, text, why, now_ms());
+        if copied.await.is_ok() {
+            LiveDocs::tell(&self.shared, doc, |going| going.copies += 1);
+        }
+    }
+
     /// How many docs have something on this device's disk that the server doesn't have.
     #[cfg(feature = "testing")]
     pub fn keeps_unsent_docs(&self) -> usize {

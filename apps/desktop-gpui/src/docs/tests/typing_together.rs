@@ -3,6 +3,7 @@
 
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;
+use yapp_client_core::live_docs::WhyCopied;
 use yapp_domain::{DocEdit, DocEditId, DocId};
 use yapp_protocol::docs::{DocSummaryDto, picture_address};
 use yapp_protocol::docs_live::{
@@ -546,4 +547,64 @@ fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
     );
     open(&mut f, vec![you.id]);
     assert!(f.has("TreeItem", row), "you know where you are");
+}
+
+impl Fx<'_> {
+    /// What was written in House rules couldn't be joined with it.
+    fn copied_beside(&mut self, text: &str, why: WhyCopied) {
+        let (client, id) = (self.client(), self.rules().id);
+        self.o
+            .rt
+            .block_on(client.pretend_doc_copy(id, "House rules", text, why));
+        self.o.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn what_couldnt_be_joined_is_your_copy_to_see_take_and_discard(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.copied_beside("# Mine\n\nwords", WhyCopied::TooLate);
+    let why = "You were away too long for what you wrote to be put in this page. Your copy has it.";
+    assert!(f.has("Status", why), "{:#?}", f.named());
+    f.click("doc-copy-take");
+    assert_eq!(f.copied().as_deref(), Some("# Mine\n\nwords"));
+    f.click("doc-copy-see");
+    assert!(f.has("Heading", "Your copy of House rules") && f.has("Heading", "Mine"));
+    f.keys("escape");
+    assert_eq!(f.written().as_deref(), Some(RULES), "back in the page");
+    f.click("doc-copy-drop");
+    assert!(f.warns("nowhere else"));
+    f.keys("escape");
+    assert!(f.has("Status", why), "it stays");
+    f.click("doc-copy-see");
+    f.click("doc-copy-discard");
+    f.keys("enter");
+    f.gone("Status", why);
+    assert_eq!(f.written().as_deref(), Some(RULES), "{:#?}", f.named());
+    assert!(f.client().doc_copies().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn who_writes_a_page_too_long_is_told_at_once(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.types("Mine");
+    f.copied_beside(&format!("Mine{RULES}"), WhyCopied::Refused);
+    f.sees("Status", "The server didn’t take what you wrote last, perhaps because the page is too long now. Your copy has it.");
+    assert!(
+        f.written().is_some(),
+        "and the page is still there to type in"
+    );
+}
+
+#[gpui::test]
+fn your_copy_of_a_page_thats_gone_is_over_the_list(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.copied_beside("Mine", WhyCopied::Gone);
+    f.keys("escape");
+    let why = "House rules: The page went before what you wrote last was in it. Your copy has it.";
+    assert!(f.has("Status", why), "{:#?}", f.named());
+    f.click("doc-copy-see");
+    assert!(f.has("Paragraph", "Mine"), "{:#?}", f.named());
+    f.keys("escape");
+    assert!(f.has("Heading", "Docs"));
 }
