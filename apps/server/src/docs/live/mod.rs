@@ -684,6 +684,9 @@ async fn edit_held(
 ) -> Result<Vec<DocEditedDto>, AppError> {
     let mut tx = state.pool.begin().await?;
     let live = held.live(state, &mut tx, doc).await?;
+    // Now that it's their turn: they may have lost the doc while they waited. Before anything of it
+    // is answered, also to an edit that's sent again.
+    ensure_open(state.hub.may_write(user, session, doc))?;
     let mut edits = live.after(req.on, ahead).ok_or(OPEN_AGAIN)?;
     if let Some(known) = edits.iter().find(|edit| edit.id == req.id) {
         // Sent again: the answer got lost.
@@ -703,8 +706,6 @@ async fn edit_held(
         user_id: Some(user),
         edit: own,
     };
-    // Now that it's their turn: they may have lost the doc while they waited.
-    ensure_open(state.hub.may_write(user, session, doc))?;
     if !live.add(&mut tx, doc, edited.clone(), text).await? {
         // It's there, but before the one it says it was made on: this device had it already.
         let by = store::edit_by(&mut tx, doc, req.id).await?;

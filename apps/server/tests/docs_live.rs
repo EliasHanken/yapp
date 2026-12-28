@@ -308,6 +308,39 @@ async fn an_edit_sent_twice_is_done_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_edit_sent_again_is_answered_only_to_who_may_still_write(pool: PgPool) {
+    let f = Fx::new(pool, "").await;
+    let c = &f.c;
+    c.open(&f.alice, f.doc, None).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    let body = json!({ "id": DocEditId::new(), "on": 0, "edit": DocEdit::replacing(0, 0, "a") });
+    let first = c.send(&f.mo.1, f.doc, body.clone()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    // Alice's next letter waits for the database, and Mo's own, sent again, for hers.
+    let mut tx = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE workspace_doc_edits IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let hers = json!({ "id": DocEditId::new(), "on": 1, "edit": DocEdit::replacing(1, 0, "b") });
+    let again = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        c.send(&f.mo.1, f.doc, body).await
+    };
+    let loses = async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let path = format!("/v1/workspaces/{}/members/{}/role", f.ws, f.mo.0);
+        let role = json!({ "role": "member" });
+        let r = c.put_json(&f.alice, &path, &role).await;
+        assert!(r.status().is_success(), "{:?}", r.text().await);
+        tx.commit().await.unwrap();
+    };
+    let (hers, again, ()) = tokio::join!(c.send(&f.alice, f.doc, hers), again, loses);
+    assert_eq!(hers.status(), StatusCode::OK);
+    assert_eq!(again.status(), StatusCode::CONFLICT, "asked anew");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_page_that_was_only_looked_at_is_soon_out_of_memory(pool: PgPool) {
     let f = Fx::new(pool, "Notes").await;
     let c = &f.c;
