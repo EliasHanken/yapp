@@ -1,12 +1,12 @@
 //! The right-click menu of a page's text, through the whole app.
 
 use gpui::{Modifiers, MouseButton, TestAppContext};
-use yapp_domain::DocEdit;
+use yapp_domain::{DocEdit, DocId};
 use yapp_protocol::docs::picture_address;
 
 use super::super::{Fx, PICTURE, RULES};
-use super::at_rules_live;
 use super::comments::with_comments;
+use super::{answer, at_rules_live};
 use crate::shell_fixture::person;
 
 impl Fx<'_> {
@@ -162,12 +162,15 @@ fn a_link_is_opened_or_copied(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_name_shows_its_card_only_if_its_someones(cx: &mut TestAppContext) {
     let mut f = with_comments(cx, true, Vec::new());
-    let tom = person("Tom");
-    f.knows(&[&tom]);
-    f.types("@tom and @nobody\n");
-    f.right_in_text(0, 11);
-    assert!(f.offers("Comment on the page") && !f.offers("View profile"));
-    f.keys("escape");
+    // Known here, and in another workspace: that name isn't drawn as one either.
+    f.knows(&[&person("Eve")]);
+    f.types("@tom and @eve and @nobody\n");
+    f.knows_tom();
+    for nobody in [11, 20] {
+        f.right_in_text(0, nobody);
+        assert!(f.offers("Comment on the page") && !f.offers("View profile"));
+        f.keys("escape");
+    }
     f.right_in_text(0, 2);
     f.choose("View profile");
     f.sees("Dialog", "Profile of Tom");
@@ -215,4 +218,89 @@ fn a_picture_is_opened_as_in_a_message(cx: &mut TestAppContext) {
         crate::a11y_tree::tree(cx).has("Dialog", "Image: The way in.png")
     });
     assert!(opened, "{:#?}", f.named());
+}
+
+/// The table that a person has the menu open in, while others write.
+const PEOPLE: &str = "|name|\n|-|\n|ann|\n|bob|\n|cat|";
+
+/// With [`PEOPLE`] as the page and the menu on `bob`, where it's written or where it's `read`.
+fn at_bob(cx: &mut TestAppContext, read: bool) -> Fx<'_> {
+    let mut f = at_rules_live(cx, true);
+    f.elsewhere(1, DocEdit::replacing(0, RULES.chars().count(), PEOPLE));
+    match read {
+        true => {
+            f.click("docs-preview");
+            f.right_on("doc-cell-0-2");
+        }
+        false => f.right_in_text(3, 2),
+    }
+    f
+}
+
+fn at(words: &str) -> usize {
+    PEOPLE.find(words).unwrap()
+}
+
+#[gpui::test]
+fn the_row_that_goes_is_the_one_the_menu_was_opened_on(cx: &mut TestAppContext) {
+    for read in [false, true] {
+        let mut f = at_bob(cx, read);
+        f.elsewhere(2, DocEdit::replacing(at("|ann"), 0, "|new|\n"));
+        f.choose("Table");
+        f.choose("Remove the row");
+        assert_eq!(f.page(), "|name|\n|-|\n|new|\n|ann|\n|cat|", "read: {read}");
+    }
+}
+
+#[gpui::test]
+fn a_new_row_stands_beside_the_one_the_menu_was_opened_on(cx: &mut TestAppContext) {
+    for (label, then) in [
+        ("Add a row above", "|name|\n|-|\n|ann|\n|  |\n|bob|\n|cat|"),
+        ("Add a row below", "|name|\n|-|\n|ann|\n|bob|\n|  |\n|cat|"),
+    ] {
+        let mut f = at_bob(cx, false);
+        f.elsewhere(2, DocEdit::replacing(at("|ann"), 0, "|new|\n"));
+        f.choose("Table");
+        f.choose(label);
+        assert_eq!(f.page(), then.replace("|ann|", "|new|\n|ann|"), "{label}");
+    }
+}
+
+#[gpui::test]
+fn a_row_that_someone_changed_or_took_stays_as_it_is(cx: &mut TestAppContext) {
+    for (at, gone, new) in [(at("bob"), 3, "bobby"), (at("|bob"), 6, "")] {
+        let mut f = at_bob(cx, false);
+        f.elsewhere(2, DocEdit::replacing(at, gone, new));
+        let now = f.page();
+        f.choose("Table");
+        f.choose("Remove the row");
+        assert_eq!(f.page(), now);
+        assert!(f.o.says("Someone changed that meanwhile."));
+    }
+}
+
+#[gpui::test]
+fn without_typing_together_nothing_is_offered_that_cant_be_done(cx: &mut TestAppContext) {
+    let mut f = super::super::gamers(cx, true);
+    f.at_rules();
+    f.right_on("doc-block: Not done: Say hi");
+    assert!(f.offers("Edit here"), "{:#?}", f.offered());
+    assert!(!f.offers("Mark as done"));
+}
+
+#[gpui::test]
+fn a_menu_left_open_writes_into_no_other_page(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let other = DocId::new();
+    let mut there = answer(&f.rules(), true, 0, RULES);
+    there.doc.id = other;
+    f.right_in_text(3, 8);
+    let page = f.shell(|s, _, _| s.docs_page().cloned().unwrap());
+    let workspace = f.rules().workspace_id;
+    page.update(f.o.cx, |p, cx| p.open_at(workspace, other, None, cx));
+    f.client().pretend_doc_opened(other, there);
+    f.o.cx.run_until_parked();
+    f.choose("Mark as done");
+    assert_eq!(f.written().as_deref(), Some(RULES));
+    assert!(f.o.says("That was on another page."));
 }

@@ -189,3 +189,78 @@ fn a_task_is_ticked_and_unticked() {
     assert_eq!(tick(caret.start), "- [ ] a\n  - [ ] b");
     assert_eq!(super::tick("- a", 0, 0..0), None);
 }
+
+#[test]
+fn only_the_marks_of_a_code_block_go_and_no_words() {
+    let off = |text: &str| after(text, Markup::CodeBlock);
+    assert_eq!(
+        off("```see you at eight\nbring |food"),
+        "see you at eight\nbring |food"
+    );
+    assert_eq!(
+        off("```see you at eight\nbring |food\n```"),
+        "see you at eight\nbring |food"
+    );
+    assert_eq!(off("a\n```see y|ou"), "a\nsee y|ou");
+    assert_eq!(off("a\n```se|e"), "a\nse|e", "nothing is under it yet");
+    assert_eq!(off("```` see you\nx|\n````"), " see you\nx|");
+    assert_eq!(off("```see you|\n```"), "see you|\n");
+    // A language says how the code is drawn, and nothing after that.
+    assert_eq!(off("```rust\nlet x|\n```"), "let x|");
+    assert_eq!(off("``` rust \nlet x|\n```"), "let x|");
+    assert_eq!(off("```\n|x"), "|x");
+}
+
+/// What a format does shows, and pressing it again and again only goes there and back.
+#[test]
+fn whatever_is_selected_a_format_goes_on_shows_and_goes_off() {
+    let texts = [
+        "**a**",
+        "a **b** c",
+        "***a***",
+        "*a*",
+        "~~a~~ b",
+        "**a** *b*",
+        "`a` b",
+        "**a `b`**",
+        "_a_ b",
+        "[a](https://b.example)",
+        "**[a](https://b.example)**",
+        "- **a** b",
+    ];
+    let kinds = [Markup::Bold, Markup::Italic, Markup::Strike, Markup::Code];
+    let mut wrong = Vec::new();
+    for text in texts {
+        for from in 0..text.len() {
+            for to in from + 1..=text.len() {
+                for what in kinds {
+                    let (mut now, mut selected) = (text.to_owned(), from..to);
+                    let mut lengths = Vec::new();
+                    for press in 0..6 {
+                        let was_on = is_on(&now, selected.clone(), what);
+                        let Some(done) = switch(&now, selected.clone(), what) else {
+                            break;
+                        };
+                        (now, selected) = (made(&now, &done), done.selected);
+                        lengths.push(now.len());
+                        if is_on(&now, selected.clone(), what) == was_on {
+                            wrong.push(format!(
+                                "{text} {from}..{to} {what:?} {press}: {now} {selected:?}"
+                            ));
+                            break;
+                        }
+                    }
+                    if lengths.len() == 6 && lengths[5] > lengths[1].max(lengths[0]) {
+                        wrong.push(format!("{text} {from}..{to} {what:?} grows: {now}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{}: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(60)]
+    );
+}

@@ -7,12 +7,15 @@
 //!
 //! Places are byte offsets into the whole text.
 
+mod links;
 mod look;
 
 use std::ops::Range;
 
 use yapp_client_core::format::{LINK_PLACEHOLDER, Pair, PairKind, opens, page_pairs};
 use yapp_domain::code_blocks;
+
+pub(crate) use links::link_to;
 
 use super::cells;
 use super::markdown::{self, Mark};
@@ -164,10 +167,19 @@ fn lines_in<'a>(text: &'a str, selected: &Range<usize>) -> Vec<(usize, &'a str)>
 fn block_at(text: &str, selected: &Range<usize>) -> Option<[Range<usize>; 2]> {
     let mut blocks = code_blocks(text).into_iter();
     let block = blocks.find(|b| b.range.start <= selected.start && selected.end <= b.range.end)?;
-    Some([
-        block.range.start..block.body.start,
-        block.body.end..block.range.end,
-    ])
+    let line = text[block.range.start..].split('\n').next()?;
+    let ticks = block.range.start + line.find('`')?;
+    let info = text[ticks..].trim_start_matches('`');
+    let info = text.len() - info.len()..block.range.start + line.len();
+    // A language is a mark too, once there's code. Anything else there is somebody's words.
+    let says = text[info.clone()].trim();
+    let is_language = block.language.clone().is_some_and(|l| &text[l] == says);
+    let has_code = block.closed || !block.body.is_empty();
+    let opening = match says.is_empty() || is_language && has_code {
+        true => block.range.start..block.body.start,
+        false => ticks..info.start,
+    };
+    Some([opening, block.body.end..block.range.end])
 }
 
 fn touches_code(text: &str, range: &Range<usize>) -> bool {
@@ -225,6 +237,10 @@ fn pieces<'a>(text: &'a str, selected: &Range<usize>) -> Vec<Piece<'a>> {
         };
         if selected.is_empty() || !words.is_empty() {
             let pairs = page_pairs(line);
+            let words = match selected.is_empty() {
+                true => words,
+                false => without_markers(line, words, &pairs),
+            };
             pieces.push(Piece {
                 base,
                 line,
@@ -234,6 +250,47 @@ fn pieces<'a>(text: &'a str, selected: &Range<usize>) -> Vec<Piece<'a>> {
         }
     }
     pieces
+}
+
+/// `words` without the markers they start or end with or in: a format is on what's between
+/// those. In a marker alone, it's all that this one is for.
+fn without_markers(line: &str, words: Range<usize>, pairs: &[Pair]) -> Range<usize> {
+    let markers = || pairs.iter().flat_map(|p| [&p.open, &p.close]);
+    let inner = |words: &Range<usize>| {
+        let (mut start, mut end) = (words.start, words.end);
+        loop {
+            let before = (start, end);
+            if let Some(m) = markers().find(|m| m.contains(&start)) {
+                start = m.end;
+            }
+            if let Some(m) = markers().find(|m| m.start < end && end <= m.end) {
+                end = m.start;
+            }
+            if start >= end {
+                return None;
+            }
+            let there = &line[start..end];
+            start += there.len() - there.trim_start().len();
+            end = start + there.trim().len();
+            if start >= end {
+                return None;
+            }
+            if before == (start, end) {
+                return Some(start..end);
+            }
+        }
+    };
+    inner(&words)
+        .or_else(|| {
+            let touched = |p: &&Pair| {
+                [&p.open, &p.close]
+                    .iter()
+                    .any(|m| m.start < words.end && words.start < m.end)
+            };
+            let pair = pairs.iter().find(touched)?;
+            inner(&(pair.open.end..pair.close.start))
+        })
+        .unwrap_or(words)
 }
 
 /// The letters and digits on both sides of `at`; empty between two spaces.
@@ -249,6 +306,15 @@ fn on_words(text: &str, selected: Range<usize>, kind: PairKind) -> Option<Rewrit
     if kind == PairKind::Link && text[selected.clone()].contains('\n') {
         return None;
     }
+    // In a marker alone, which may go: it's the words that are selected then.
+    let selected = match pieces.as_slice() {
+        [p] if !selected.is_empty() => {
+            let words = p.base + p.words.start..p.base + p.words.end;
+            let is_apart = selected.end <= words.start || words.end <= selected.start;
+            if is_apart { words } else { selected }
+        }
+        _ => selected,
+    };
     let mut parts = Vec::new();
     let on: Option<Vec<_>> = pieces
         .iter()
@@ -287,12 +353,16 @@ fn on_words(text: &str, selected: Range<usize>, kind: PairKind) -> Option<Rewrit
         let opened = gone.first().is_some_and(|m| m.start == words.start);
         let closed = gone.last().is_some_and(|m| m.end == words.end);
         let stays = |ix: usize| opened && ix == 0 || closed && ix + 1 == gone.len();
-        if !opened {
-            parts.push((start..start, open.to_owned()));
+        // Italic has two: both ends get the same.
+        let written = |m: &Range<usize>| &piece.line[m.clone()];
+        let place = |m: &Range<usize>| piece.base + m.start..piece.base + m.end;
+        match gone.first().filter(|_| opened) {
+            None => parts.push((start..start, open.to_owned())),
+            Some(m) if written(m) != open => parts.push((place(m), open.to_owned())),
+            Some(_) => {}
         }
         for (_, marker) in gone.iter().enumerate().filter(|(ix, _)| !stays(*ix)) {
-            let marker = piece.base + marker.start..piece.base + marker.end;
-            parts.push((marker, String::new()));
+            parts.push((place(marker), String::new()));
         }
         if !closed {
             let written = &piece.line[words.clone()];
@@ -304,6 +374,8 @@ fn on_words(text: &str, selected: Range<usize>, kind: PairKind) -> Option<Rewrit
                 address = Some(end);
             }
             parts.push((end..end, close));
+        } else if let Some(m) = gone.last().filter(|m| written(m) != close) {
+            parts.push((place(m), close.to_owned()));
         }
     }
     if parts.is_empty() {
@@ -334,6 +406,13 @@ impl Piece<'_> {
     /// there's a marker that would end it too early.
     fn free_for(&self, kind: PairKind) -> Option<(Range<usize>, Vec<Range<usize>>)> {
         let mut words = self.words.clone();
+        // The words of a link can't be code: it would be a link no more.
+        let in_link = |p: &Pair| {
+            p.kind == PairKind::Link && p.open.end <= words.start && words.end <= p.close.start
+        };
+        if kind == PairKind::Code && self.pairs.iter().any(in_link) {
+            return None;
+        }
         loop {
             let before = words.clone();
             for pair in &self.pairs {

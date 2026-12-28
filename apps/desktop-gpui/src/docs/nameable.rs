@@ -50,6 +50,11 @@ impl Nameable {
         }
     }
 
+    /// Whether `name` (`@ada`) is drawn as somebody's.
+    pub(super) fn has(&self, name: &str) -> bool {
+        !self.pills(name).is_empty()
+    }
+
     /// Those named in `text`.
     pub(crate) fn pills(&self, text: &str) -> Vec<Pill> {
         let mut all = pills(text, &self.you);

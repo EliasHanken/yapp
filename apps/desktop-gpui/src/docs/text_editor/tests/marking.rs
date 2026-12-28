@@ -217,3 +217,95 @@ fn the_bar_waits_until_the_mouse_is_up_and_isnt_there_in_code(cx: &mut TestAppCo
     o.select_from((5, 0), (5, 4));
     assert!(o.bar().is_none());
 }
+
+fn pasted_over(cx: &mut TestAppContext, text: &str, words: &str, address: &str) -> String {
+    let mut o = open(cx, text);
+    let from = text.find(words).unwrap();
+    o.select_from((0, from), (0, from + words.len()));
+    o.cx.write_to_clipboard(ClipboardItem::new_string(address.into()));
+    o.press("secondary-v");
+    let now = o.text();
+    o.press("secondary-z");
+    assert_eq!(
+        (o.text().as_str(), o.selected().as_str()),
+        (text, words),
+        "one step"
+    );
+    now
+}
+
+#[gpui::test]
+fn an_address_pasted_over_words_makes_them_a_link(cx: &mut TestAppContext) {
+    let mut over = |text, words, address| pasted_over(cx, text, words, address);
+    let to = "https://a.example/x";
+    assert_eq!(
+        over("see this now", "this", to),
+        format!("see [this]({to}) now")
+    );
+    assert_eq!(
+        over("see this", "this", " mailto:a@b.example\n"),
+        "see [this](mailto:a@b.example)"
+    );
+    assert_eq!(
+        over("see this", "this", "http://a.example"),
+        "see [this](http://a.example)"
+    );
+    // A bracket in it would end it.
+    assert_eq!(
+        over("see this", "this", "https://a.example/x_(y)"),
+        "see [this](https://a.example/x_%28y%29)"
+    );
+    // The words of a link get the new address.
+    assert_eq!(
+        over("[this](https://old.example)", "this", to),
+        format!("[this]({to})")
+    );
+}
+
+#[gpui::test]
+fn what_makes_no_link_is_pasted_as_words(cx: &mut TestAppContext) {
+    let to = "https://a.example";
+    for (text, words, pasted, then) in [
+        (
+            "see this",
+            "this",
+            "javascript:alert(1)",
+            "see javascript:alert(1)",
+        ),
+        ("see this", "this", "file:///etc", "see file:///etc"),
+        ("see this", "this", "a.example", "see a.example"),
+        (
+            "see this",
+            "this",
+            "https://a.example and more",
+            "see https://a.example and more",
+        ),
+        // One address for another, also in a link.
+        (
+            "see https://old.example",
+            "https://old.example",
+            to,
+            "see https://a.example",
+        ),
+        (
+            "[a](https://old.example)",
+            "https://old.example",
+            to,
+            "[a](https://a.example)",
+        ),
+        // Where a link can't be.
+        ("a ] b", "a ] b", to, to),
+        ("`code`", "code", to, "`https://a.example`"),
+    ] {
+        assert_eq!(
+            pasted_over(cx, text, words, pasted),
+            then,
+            "{pasted} over {text}"
+        );
+    }
+    let mut o = open(cx, "one\ntwo");
+    o.press("secondary-a");
+    o.cx.write_to_clipboard(ClipboardItem::new_string(to.into()));
+    o.press("secondary-v");
+    assert_eq!(o.text(), to, "over lines");
+}

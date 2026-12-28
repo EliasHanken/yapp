@@ -151,6 +151,7 @@ is and where you are. One call at the end of what scrolls gives it: `.scrolls(&t
 - The handle is thin and `faint` at half strength as long as there's more than fits. Under the
   pointer it's wider and `faint` in full, and `muted` while it's dragged. When all fits there's none.
 - It lies over the last 10 px (`LANE`) and moves nothing. Words and buttons end before that.
+  Where the icons of a rail come nearly to the edge it's `.slim()`, half as wide.
 - A press beside the handle goes most of a screen that way. The handle is never under 28 px.
 - It's for the pointer: no Tab stop, and nothing for a screen reader. It has no movement of its own.
 - In a list whose rows' heights aren't known yet it counts rows, not pixels. A channel also counts

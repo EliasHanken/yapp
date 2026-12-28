@@ -156,6 +156,11 @@ impl Subject {
 }
 
 impl DocEditor {
+    /// Whose people can be named in it.
+    pub(super) fn workspace(&self) -> WorkspaceId {
+        self.subject.workspace()
+    }
+
     pub(crate) fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,
@@ -257,6 +262,11 @@ impl DocEditor {
     #[cfg(feature = "drawing-bench")]
     pub(crate) fn text_for_bench(&self) -> &Entity<TextEditor> {
         &self.text
+    }
+
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn read_for_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_preview(window, cx);
     }
 
     pub(crate) fn is_saving(&self) -> bool {

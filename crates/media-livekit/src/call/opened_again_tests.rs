@@ -10,7 +10,6 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use yapp_client_core::call::ShareVolume;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
-use yapp_protocol::share::ShareSlot;
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::voices_tests::{controls, someone, tone_from};

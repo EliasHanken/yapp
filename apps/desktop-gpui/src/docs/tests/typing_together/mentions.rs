@@ -141,7 +141,7 @@ impl Fx<'_> {
     }
 
     /// Until the people of the workspace are known.
-    fn knows_tom(&mut self) {
+    pub(super) fn knows_tom(&mut self) {
         let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
             cx.update(|_, cx| crate::docs::nameable::knows("tom", cx))
         });
