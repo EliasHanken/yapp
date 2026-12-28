@@ -732,11 +732,14 @@ impl ClientHandle {
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
         let place = seen_in.map(|channel| GamePlace { game, channel });
+        let afresh = place.filter(|place| self.starts_afresh_at(*place));
+        let opens = afresh.is_some() || !self.game_now(game).is_on();
         let ready = match place {
+            // Before anything closes to begin anew.
+            _ if opens && window.may_open.web_views().is_none() => Err(ClientError::GamesOff),
             Some(_) => self.ready_to_show(game),
             None => Ok(()),
         };
-        let afresh = place.filter(|place| self.starts_afresh_at(*place));
         let mut wish = 0;
         match place {
             Some(_) if ready.is_ok() => {
@@ -746,8 +749,8 @@ impl ClientHandle {
                 }
                 changed(&self.shared);
             }
-            Some(_) => {}
-            None => self.hide_game(game),
+            None if ready.is_ok() => self.hide_game(game),
+            _ => {}
         }
         let client = self.clone();
         async move {
