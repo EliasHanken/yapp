@@ -17,13 +17,15 @@
 //!   `docs.access.v1`): for those who may change the workspace's settings, and that doc.
 //!   `conflict` when someone set it since the version you name. It counts against the limit
 //!   `roles`.
-//! - `GET /v1/docs/{id}/versions` ([`DocVersionsResponse`]): the kept ones, newest first.
+//! - `GET /v1/docs/{id}/versions` ([`DocVersionsResponse`]): the kept ones, newest first. For
+//!   those who may change the doc, as is the next one; `forbidden` to others who see it.
 //! - `GET /v1/docs/{id}/versions/{version}` ([`DocDto`]): the doc as it was then.
 //! - `POST /v1/docs/{id}/pictures` (`docs.pictures.v1`), the file as the body: `201` and a
 //!   [`DocPictureDto`]. For those who may change the doc, which must be a page. PNG, JPEG, GIF
 //!   and WebP, no larger than an attachment may be, and against the same limit, `uploads`. The
 //!   server takes out what a camera hides in it.
-//! - `GET /v1/docs/{id}/pictures/{picture}`: the file, for whoever sees that doc.
+//! - `GET /v1/docs/{id}/pictures/{picture}`: the file, for whoever sees that doc. One that the
+//!   doc doesn't show now, only an old version, is `not_found` to those who can't change it.
 //!
 //! In a text a picture is `![what it shows](yapp:<id>)` ([`picture_address`]). One that no kept
 //! version names is deleted, a day after it was sent at the earliest; the others go with the doc.

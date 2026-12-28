@@ -410,7 +410,9 @@ async fn an_older_app_reads_what_was_typed_and_saves_past_it(pool: PgPool) {
     assert_eq!(same.json::<DocDto>().await.unwrap().summary.version, 3);
     let open = c.open(&f.alice, f.doc, None).await;
     assert_eq!((open.number, open.text.unwrap()), (3, saved.text));
-    let kept = c.get(&f.bob, &format!("/v1/docs/{}/versions", f.doc)).await;
+    let kept = c
+        .get(&f.alice, &format!("/v1/docs/{}/versions", f.doc))
+        .await;
     let kept: DocVersionsResponse = kept.json().await.unwrap();
     assert_eq!(kept.versions.len(), 3);
 }

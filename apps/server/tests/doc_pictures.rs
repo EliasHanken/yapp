@@ -13,7 +13,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
-use yapp_domain::{DocId, DocPictureId};
+use yapp_domain::{DocEdit, DocEditId, DocId, DocPictureId};
 use yapp_picture_notes::samples::{KINDS, PLACE, plain, with_notes};
 use yapp_picture_notes::{Kind, without_notes};
 use yapp_protocol::docs::{DocPictureDto, picture_address};
@@ -172,13 +172,20 @@ async fn a_picture_goes_with_the_last_version_that_names_it(pool: PgPool) {
     );
     let text = format!("![x]({})", picture_address(named));
     c.write(&alice, map, 1, &text).await;
+    assert!(c.sees_picture(&bob, map, named).await);
+    assert!(!c.sees_picture(&bob, map, unsaved).await, "it's in no text");
+    assert!(c.sees_picture(&alice, map, unsaved).await);
     c.write(&alice, map, 2, "Taken out").await;
     assert_eq!(c.a_day_later().await, 1, "the one that was never saved");
     assert!(!c.sees_picture(&alice, map, unsaved).await);
     assert!(!c.file_is_there(unsaved).await);
     assert!(
-        c.sees_picture(&bob, map, named).await,
+        c.sees_picture(&alice, map, named).await,
         "version 2 still shows it"
+    );
+    assert!(
+        !c.sees_picture(&bob, map, named).await,
+        "which isn't for those who only read"
     );
 
     let forget = "DELETE FROM workspace_doc_versions WHERE doc_id = $1 AND version = 2";
@@ -200,4 +207,30 @@ async fn a_doc_takes_its_pictures_along(pool: PgPool) {
     assert!(!c.sees_picture(&alice, map, id).await);
     c.a_day_later().await;
     assert!(!c.file_is_there(id).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_picture_shows_as_soon_as_its_typed_in(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let map = c.page(&alice, ws, "Map", None).await;
+    let id = c.picture_in(&alice, map).await;
+    let _here = c.gateway_with(&alice, &["docs.v1", "docs.live.v1"]).await;
+    let open = format!("/v1/docs/{map}/open");
+    let r = c.put_json(&alice, &open, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let send = async |on: u64, edit: DocEdit| {
+        let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
+        let path = format!("/v1/docs/{map}/edits");
+        let r = c.post_json(&alice, &path, &body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    };
+    // In no version yet.
+    let text = format!("![x]({})", picture_address(id));
+    send(0, DocEdit::replacing(0, 0, text.as_str())).await;
+    assert!(c.sees_picture(&bob, map, id).await);
+    send(1, DocEdit::replacing(0, text.len(), "")).await;
+    assert!(!c.sees_picture(&bob, map, id).await);
+    assert!(c.sees_picture(&alice, map, id).await);
 }

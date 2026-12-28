@@ -163,7 +163,7 @@ impl DocsPage {
                         .debug_selector(|| "docs-preview".to_owned())
                         .on_click(move |_, _, cx| live.update(cx, |l, cx| l.toggle_preview(cx)))
                 }))
-                .children((!in_menu).then(|| {
+                .children((may_write && !in_menu).then(|| {
                     button("docs-history", Icon::Pending, "History")
                         .debug_selector(|| "docs-history".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)))

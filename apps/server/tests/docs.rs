@@ -106,12 +106,14 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
     let read = c.get(&bob, &format!("/v1/docs/{id}")).await;
     assert_eq!(read.json::<DocDto>().await.unwrap(), as_bob(saved));
 
-    // What it was is still there.
-    assert_eq!(c.doc_versions(&bob, id).await, [2, 1]);
-    let was = c.get(&bob, &format!("/v1/docs/{id}/versions/1")).await;
-    assert_eq!(was.json::<DocDto>().await.unwrap(), as_bob(rules));
+    // What it was is still there, for those who may change it.
+    assert_eq!(c.doc_versions(&alice, id).await, [2, 1]);
+    let was = c.get(&alice, &format!("/v1/docs/{id}/versions/1")).await;
+    assert_eq!(was.json::<DocDto>().await.unwrap(), rules);
     for none in ["0", "3", "-1", "4294967295", "x"] {
-        let r = c.get(&bob, &format!("/v1/docs/{id}/versions/{none}")).await;
+        let r = c
+            .get(&alice, &format!("/v1/docs/{id}/versions/{none}"))
+            .await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{none}");
     }
 
@@ -160,8 +162,15 @@ async fn a_member_reads_and_a_stranger_learns_nothing(pool: PgPool) {
     }
     let list = format!("/v1/workspaces/{ws}/docs");
     let (versions, first) = (format!("{one}/versions"), format!("{one}/versions/1"));
-    for path in [&list, &one, &versions, &first] {
-        assert_eq!(c.get(&bob, path).await.status(), StatusCode::OK, "{path}");
+    for (path, reads) in [
+        (&list, StatusCode::OK),
+        (&one, StatusCode::OK),
+        // What was taken out of a page isn't there any more for those who read it.
+        (&versions, StatusCode::FORBIDDEN),
+        (&first, StatusCode::FORBIDDEN),
+        (&format!("{one}/versions/9"), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(c.get(&bob, path).await.status(), reads, "{path}");
         let r = c.get(&carol, path).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
         let r = c.get("yapp_s_nobody", path).await;

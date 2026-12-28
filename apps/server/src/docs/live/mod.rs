@@ -248,6 +248,13 @@ impl Held {
     }
 }
 
+/// What the page `doc` says now, from what's stored: every edit is before anyone hears of it.
+pub(super) async fn text_now(db: &mut PgConnection, doc: DocId) -> Result<String, AppError> {
+    let mut held = Held::default();
+    held.live(db, doc).await?;
+    held.0.map(|live| live.text).ok_or(AppError::NotFound)
+}
+
 /// What `edit` takes up in memory, about.
 fn weight(edit: &DocEditedDto) -> usize {
     let parts = edit.edit.parts().iter();

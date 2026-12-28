@@ -9,6 +9,8 @@
 //!   isn't deleted, nor mentioned: it takes the place of what was.
 //! - What somebody moves or deletes opens nothing in it that they don't see: nobody sees or
 //!   changes that afterwards who couldn't before ([`tree::View::held_when_moved`]).
+//! - Old versions, with the pictures only they show, are for those who may change the doc. Whoever
+//!   reads it gets what it says now.
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
 //! - Only a server whose operator says so has them (`--docs`): without it none of this runs.
@@ -196,30 +198,37 @@ async fn read(db: &mut PgConnection, doc: DocId, version: Option<i32>) -> Result
     row.map(DocDto::from).ok_or(AppError::NotFound)
 }
 
-/// `doc`, for `viewer`: as it is now, or as `version` left it, while that's kept.
-pub async fn doc(
+/// `doc` as it is now, for `viewer`.
+pub async fn doc(pool: &PgPool, viewer: UserId, doc: DocId) -> Result<DocDto, AppError> {
+    let mut conn = pool.acquire().await?;
+    let view = View::at(&mut conn, viewer, doc).await?;
+    read_as(&mut conn, &view, doc, None).await
+}
+
+/// `doc` as `version` left it, while that's kept, for `viewer`, who has to be allowed to change it:
+/// what was taken out of a page is no longer there for those who read it.
+pub async fn old_doc(
     pool: &PgPool,
     viewer: UserId,
     doc: DocId,
-    version: Option<u32>,
+    version: u32,
 ) -> Result<DocDto, AppError> {
-    let version = version
-        .map(i32::try_from)
-        .transpose()
-        .map_err(|_| AppError::NotFound)?;
+    let version = i32::try_from(version).map_err(|_| AppError::NotFound)?;
     let mut conn = pool.acquire().await?;
     let view = View::at(&mut conn, viewer, doc).await?;
-    read_as(&mut conn, &view, doc, version).await
+    view.may_change(Some(doc))?;
+    read_as(&mut conn, &view, doc, Some(version)).await
 }
 
-/// The kept versions of `doc`, newest first, for `viewer`.
+/// The kept versions of `doc`, newest first, for `viewer`, as in [`old_doc`].
 pub async fn versions(
     pool: &PgPool,
     viewer: UserId,
     doc: DocId,
 ) -> Result<DocVersionsResponse, AppError> {
     let mut conn = pool.acquire().await?;
-    View::at(&mut conn, viewer, doc).await?;
+    let view = View::at(&mut conn, viewer, doc).await?;
+    view.may_change(Some(doc))?;
     let rows: Vec<DocRow> = sqlx::query_as(concat!(
         doc_columns!(),
         from_docs!(),
@@ -561,14 +570,14 @@ pub async fn get_doc(
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let me = session.user.id;
-    let told = doc(&state.pool, me, id, None).await?;
+    let told = doc(&state.pool, me, id).await?;
     // To the end: it may make a version, for whoever is typing too.
     let behind = to_the_end({
         let state = state.clone();
         async move { live::catch_up(&state, id).await }
     });
     match behind.await? {
-        true => Ok(Json(doc(&state.pool, me, id, None).await?)),
+        true => Ok(Json(doc(&state.pool, me, id).await?)),
         false => Ok(Json(told)),
     }
 }
@@ -640,6 +649,6 @@ pub async fn get_version(
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let version: u32 = version.parse().map_err(|_| AppError::NotFound)?;
-    let was = doc(&state.pool, session.user.id, id, Some(version)).await?;
+    let was = old_doc(&state.pool, session.user.id, id, version).await?;
     Ok(Json(was))
 }

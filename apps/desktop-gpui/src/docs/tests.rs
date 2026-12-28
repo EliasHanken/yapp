@@ -414,11 +414,7 @@ fn a_member_only_reads(cx: &mut TestAppContext) {
     f.click("doc-House rules");
     f.sees("Paragraph", "new");
     assert!(!f.has("Button", "Edit") && !f.has("Button", "Delete the page"));
-    f.click("docs-history");
-    f.sees("ListItem", "Version 1. Ada, just now");
-    f.click("doc-version-1");
-    f.sees("Heading", "Be kind");
-    assert!(!f.has("Button", "Restore"));
+    assert!(!f.has("Button", "History"), "old versions aren't theirs");
     f.click("docs-copy");
     assert_eq!(f.copied().as_deref(), Some(RULES));
 }

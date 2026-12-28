@@ -13,9 +13,10 @@ use axum::http::{HeaderMap, StatusCode};
 use sqlx::PgConnection;
 use uuid::Uuid;
 use yapp_domain::{DocId, DocPictureId, UserId};
-use yapp_protocol::docs::DocPictureDto;
+use yapp_protocol::docs::{DocPictureDto, picture_address};
 use yapp_protocol::http::{ImageInfo, RateLimitKind};
 
+use super::live;
 use super::tree::View;
 use crate::app::AppState;
 use crate::attachments::{self, Screened, UNSENT_TTL_HOURS};
@@ -95,6 +96,7 @@ async fn record(
 }
 
 /// `picture` of `doc`, for `viewer`: `NotFound` unless they see that doc and it's one of its own.
+/// Those who may not change the doc get what it shows now, and none that only an old version names.
 pub async fn picture(
     state: &AppState,
     viewer: UserId,
@@ -102,7 +104,7 @@ pub async fn picture(
     picture: DocPictureId,
 ) -> Result<(HeaderMap, Body), AppError> {
     let mut conn = state.pool.acquire().await?;
-    View::at(&mut conn, viewer, doc).await?;
+    let view = View::at(&mut conn, viewer, doc).await?;
     let row: Option<(String, i64)> = sqlx::query_as(
         "SELECT content_type, size FROM workspace_doc_pictures WHERE id = $1 AND doc_id = $2",
     )
@@ -110,8 +112,14 @@ pub async fn picture(
     .bind(doc.as_uuid())
     .fetch_optional(&mut *conn)
     .await?;
-    drop(conn);
     let (content_type, size) = row.ok_or(AppError::NotFound)?;
+    if view.may_change(Some(doc)).is_err() {
+        let text = live::text_now(&mut conn, doc).await?;
+        if !text.contains(&picture_address(picture)) {
+            return Err(AppError::NotFound);
+        }
+    }
+    drop(conn);
     pictures::send(state, &picture.to_string(), &content_type, size).await
 }
 
