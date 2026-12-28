@@ -661,6 +661,35 @@ async fn a_role_that_opens_a_doc_is_given_by_someone_who_sees_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn someone_who_may_not_and_another_workspace_wait_for_nobody(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let doc = f.c.page(&f.alice, f.ws, "Rules", None).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
+    let carol = f.c.login("carol").await;
+    let hers = f.c.page(&carol, f.c.s.ws_b, "Hers", None).await;
+    let folder = f.c.folder(&carol, f.c.s.ws_b, "Folder", None).await;
+    let hold = "SELECT 1 FROM workspaces WHERE id = ANY($1) FOR UPDATE";
+    let tx = f.c.hold(hold, &[f.ws.as_uuid()]).await;
+    let waits = f.c.moved(&f.alice, doc, Some(raids));
+    let others = async {
+        f.c.someone_waits().await;
+        let asked = async {
+            assert_eq!(f.c.moved(&f.bob, doc, None).await, StatusCode::FORBIDDEN);
+            assert_eq!(f.c.deleted(&f.bob, doc, 0).await, StatusCode::FORBIDDEN);
+            let set = f.set(&f.bob, doc, json!({})).await;
+            assert_eq!(set.status(), StatusCode::FORBIDDEN);
+            let into = f.c.moved(&carol, hers, Some(folder)).await;
+            assert_eq!(into, StatusCode::NO_CONTENT);
+        };
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(10), asked).await;
+        tx.rollback().await.unwrap();
+        asked.expect("they waited for alice");
+    };
+    let (moved, ()) = tokio::join!(waits, others);
+    assert_eq!(moved, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_doc_closed_meanwhile_isnt_saved_moved_or_deleted(pool: PgPool) {
     let f = Fx::new(pool).await;
     let doc = f.c.page(&f.alice, f.ws, "Rules", None).await;

@@ -396,9 +396,11 @@ pub async fn move_to(
     doc: DocId,
     to: Option<DocId>,
 ) -> Result<(), AppError> {
-    let _turn = state.docs_live.deciding().await;
+    // First without waiting: only those who may move it hold others up.
+    let before = View::now_at(state, actor, doc).await?;
+    before.may_move(doc, to)?;
+    let _turn = state.docs_live.deciding(before.workspace).await;
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_move(doc, to)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     view.may_move(doc, to)?;
     if view.parent(doc) == to {
@@ -429,9 +431,11 @@ pub async fn delete(
     doc: DocId,
     inside: usize,
 ) -> Result<(), AppError> {
-    let _turn = state.docs_live.deciding().await;
+    // First without waiting: only those who may delete it hold others up.
+    let before = View::now_at(state, actor, doc).await?;
+    before.may_delete(doc)?;
+    let _turn = state.docs_live.deciding(before.workspace).await;
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_delete(doc)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     let going = view.may_delete(doc)?;
     if going.len() != inside + 1 {

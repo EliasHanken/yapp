@@ -77,8 +77,9 @@ const MOST_MOVED_PAST: usize = 200_000;
 #[derive(Default)]
 pub struct LiveDocs {
     docs: StdMutex<HashMap<DocId, Arc<Mutex<Held>>>>,
-    /// Whoever finds out who sees what, and has it take hold ([`LiveDocs::deciding`]).
-    deciding: Mutex<()>,
+    /// Whoever finds out who sees what in a workspace, and has it take hold
+    /// ([`LiveDocs::deciding`]).
+    deciding: StdMutex<HashMap<WorkspaceId, Arc<Mutex<()>>>>,
     /// How many characters each person sent since when their count began ([`LiveDocs::limit_sent`]).
     sent: StdMutex<HashMap<UserId, Sent>>,
 }
@@ -134,11 +135,17 @@ impl LiveDocs {
         self.docs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The turn to change who sees docs, from before it's changed until it has taken hold: what
-    /// was read first must not take hold last. Take it before a connection to the database, as
+    fn all_deciding(&self) -> std::sync::MutexGuard<'_, HashMap<WorkspaceId, Arc<Mutex<()>>>> {
+        self.deciding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The turn to change who sees `workspace`'s docs, from before it's changed until it has
+    /// taken hold: what was read first must not take hold last. Only for someone who may, or
+    /// anybody could keep everyone there waiting. Take it before a connection to the database, as
     /// whoever has it needs one too.
-    pub(super) async fn deciding(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.deciding.lock().await
+    pub(super) async fn deciding(&self, workspace: WorkspaceId) -> OwnedMutexGuard<()> {
+        let turn = self.all_deciding().entry(workspace).or_default().clone();
+        turn.lock_owned().await
     }
 
     /// `doc`, for whoever's turn it is.
@@ -182,6 +189,8 @@ impl LiveDocs {
         let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
         sent.retain(|_, sent| sent.until > now);
         drop(sent);
+        // Nobody else can get at one while the list is locked.
+        (self.all_deciding()).retain(|_, turn| Arc::strong_count(turn) > 1);
         self.all().retain(|_, held| {
             // Nobody else can get at it while the list is locked.
             if Arc::strong_count(held) > 1 {
@@ -768,22 +777,24 @@ async fn who_sees(
 /// that went took them out already ([`crate::hub::Hub::docs_ask_again`]); this is for what a role
 /// has no part in, like a time-out.
 pub async fn recheck(state: &AppState, which: impl Fn(DocReader) -> bool) {
-    if state.hub.doc_readers(&which).is_empty() {
-        return;
-    }
-    // One look at a time, or an older one could have the last word.
-    let _turn = state.docs_live.deciding().await;
     let readers = state.hub.doc_readers(&which);
-    let sees = async {
-        let mut conn = state.pool.acquire().await?;
-        who_sees(&mut conn, &readers).await
-    };
-    let sees = sees.await.unwrap_or_else(|e: AppError| {
-        // Failing closed: they open it again, which asks anew.
-        tracing::warn!(error = %e, "looking again at who sees the docs that are open failed");
-        HashMap::new()
-    });
-    state.hub.hold_docs(which, &sees, None);
+    let places: HashSet<WorkspaceId> = readers.iter().map(|r| r.workspace).collect();
+    for place in places {
+        // One look at a time, or an older one could have the last word.
+        let _turn = state.docs_live.deciding(place).await;
+        let here = |reader: DocReader| reader.workspace == place && which(reader);
+        let readers = state.hub.doc_readers(here);
+        let sees = async {
+            let mut conn = state.pool.acquire().await?;
+            who_sees(&mut conn, &readers).await
+        };
+        let sees = sees.await.unwrap_or_else(|e: AppError| {
+            // Failing closed: they open it again, which asks anew.
+            tracing::warn!(error = %e, "looking again at who sees the docs that are open failed");
+            HashMap::new()
+        });
+        state.hub.hold_docs(here, &sees, None);
+    }
 }
 
 /// Store the texts nobody is writing in any more, and tell lists that they changed.

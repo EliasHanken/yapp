@@ -87,9 +87,11 @@ async fn set(
     req: &SetDocAccessRequest,
 ) -> Result<DocAccessResponse, AppError> {
     let (mut seen_by, mut changed_by) = wanted(req)?;
-    let _turn = state.docs_live.deciding().await;
+    // First without waiting: only those who may set it hold others up.
+    let before = View::now_at(state, actor, doc).await?;
+    before.may_set_access(doc)?;
+    let _turn = state.docs_live.deciding(before.workspace).await;
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_set_access(doc)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     view.may_set_access(doc)?;
     if version(&mut tx, doc).await? != req.from {

@@ -20,6 +20,7 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 use yapp_domain::{DocChangers, DocId, DocKind, Level, MAX_DOC_DEPTH, Power, UserId, WorkspaceId};
 
+use crate::app::AppState;
 use crate::error::AppError;
 use crate::moderation::{BanLock, lock_bans};
 use crate::standing::{Standing, holds_role};
@@ -303,6 +304,16 @@ impl View {
         let view = View::of(db, user, workspace).await?;
         view.item(doc)?;
         Ok(view)
+    }
+
+    /// [`Self::at`], before anyone's turn is waited for: the connection it takes is given back.
+    pub(super) async fn now_at(
+        state: &AppState,
+        user: UserId,
+        doc: DocId,
+    ) -> Result<View, AppError> {
+        let mut conn = state.pool.acquire().await?;
+        View::at(&mut conn, user, doc).await
     }
 
     /// [`Self::at`], as the only one changing the tree until `tx` ends. Read again once it's
