@@ -32,10 +32,12 @@ use crate::screen_lock::TellsOfLocks;
 use crate::shell::{CloseTopmost, Shell};
 use crate::stage::TileId;
 use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent};
+use crate::terminal_start;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::problem::alert;
 use crate::ui::steady::Steady;
+use crate::updates;
 
 /// What the question before your terminal is shared says.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,8 +71,8 @@ pub(crate) fn question(place: &str, others: usize, told: bool) -> Question {
     }
 }
 
-/// How wide the strip's words are before its buttons go below them.
-const WORDS_WIDE: f32 = 240.0;
+/// How wide a strip's words are before its buttons go below them.
+pub(crate) const WORDS_WIDE: f32 = 240.0;
 /// What of the window's height is left to the buttons and the chat at least, by words that
 /// scroll if there are more of them.
 const BESIDE_WORDS: f32 = 140.0;
@@ -206,9 +208,13 @@ impl Shell {
         }
         if yours != YourTerminal::Asking {
             let note = self.terminals.note.clone()?;
-            return Some(self.render_note_bar("terminal-note-bar", note, cx, |this| {
-                this.terminals.note = None
-            }));
+            let get_yapp = (note == terminal_start::missing()).then(|| {
+                secondary_button("terminal-get-yapp", updates::GO_TO_DOWNLOAD, &t)
+                    .debug_selector(|| "terminal-get-yapp".to_owned())
+                    .on_click(|_, _, cx| cx.open_url(updates::DOWNLOAD_PAGE))
+            });
+            let close = |this: &mut Self| this.terminals.note = None;
+            return Some(self.render_note_bar_with("terminal-note-bar", note, get_yapp, cx, close));
         }
         let asked = question(place, others, TellsOfLocks::now(cx));
         let words = div()

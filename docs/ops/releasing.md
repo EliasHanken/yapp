@@ -178,7 +178,7 @@ If the app needs nothing of it, the app can go alone.
    stays marked as a pre-release during the beta.
 6. **[Founder] Publish the updates**, once per platform, from the release's assets:
    - The macOS DMG.
-   - The Windows zip (*to verify: whether the swap unpacks the zip as shipped*). 0.0.4 and
+   - The Windows zip (*to verify: whether the swap unpacks the zip as shipped*). 0.0.5 and
      before take only `YAPP.exe` out of it: whoever updates from those inside the app needs
      the installer once to share a terminal.
    - The Linux AppImage.

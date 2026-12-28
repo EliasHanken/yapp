@@ -27,6 +27,7 @@ use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
+use crate::updates;
 
 /// What the button and the action in the palette are called.
 pub(crate) const LABEL: &str = "Share a terminal";
@@ -38,8 +39,13 @@ const HELPER: &str = if cfg!(windows) {
     "yapp-term"
 };
 
-const MISSING: &str = "YAPP can't share a terminal: yapp-term, which belongs beside the app, \
-                       is missing. Download YAPP again to get it back.";
+/// What's said when `yapp-term` isn't beside the app, with a button to the download.
+pub(crate) fn missing() -> String {
+    format!(
+        "YAPP can't share a terminal: yapp-term, which belongs beside the app, is missing. {}",
+        updates::HOW_TO_GET_IT
+    )
+}
 
 const WHERE_TO_RUN: &str = if cfg!(windows) {
     "Run this in Windows Terminal or PowerShell. YAPP then asks you, and nobody sees anything \
@@ -212,7 +218,7 @@ impl Shell {
         let start = cx.global::<TerminalStart>().clone();
         self.terminals.note = None;
         match (start.helper(), &start.how) {
-            (None, _) => self.terminals.note = Some(MISSING.to_owned()),
+            (None, _) => self.terminals.note = Some(missing()),
             (Some(helper), How::Opens(open)) => {
                 if !open(&start, &helper) {
                     let command = start.command(&helper);

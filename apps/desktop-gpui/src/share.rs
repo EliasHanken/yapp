@@ -4,9 +4,9 @@
 //! itself is on the stage (`stage.rs`); the app's own picker is `share_picker.rs`.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
@@ -19,6 +19,7 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
 use crate::shell::{ModalKind, Shell};
+use crate::terminals::WORDS_WIDE;
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
 
@@ -277,6 +278,18 @@ impl Shell {
         cx: &mut Context<Self>,
         close: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
+        self.render_note_bar_with(id, note, None, cx, close)
+    }
+
+    /// The same with `button`, for what can be done about it.
+    pub(crate) fn render_note_bar_with(
+        &self,
+        id: &'static str,
+        note: String,
+        button: Option<Stateful<Div>>,
+        cx: &mut Context<Self>,
+        close: impl Fn(&mut Self) + 'static,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         div()
@@ -293,7 +306,26 @@ impl Shell {
             .role(Role::Status)
             .aria_label(note.clone())
             .child(icon(Icon::Failed, 16.0, c.warning))
-            .child(div().flex_1().min_w_0().text_color(c.text).child(note))
+            .child(
+                // The button goes below the words where there isn't room for both.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(
+                        div()
+                            .flex_basis(px(WORDS_WIDE))
+                            .flex_grow_1()
+                            .flex_shrink_1()
+                            .min_w_0()
+                            .text_color(c.text)
+                            .child(note),
+                    )
+                    .children(button.map(|button| button.flex_none().ml_auto())),
+            )
             .child(
                 icon_button(
                     SharedString::from(format!("{id}-close")),

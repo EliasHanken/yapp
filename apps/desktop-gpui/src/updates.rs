@@ -25,6 +25,23 @@ use crate::theme::Theme;
 /// Where a person downloads YAPP by hand (*to decide: a site of our own*).
 pub(crate) const DOWNLOAD_PAGE: &str = "https://github.com/EliasHanken/yapp/releases";
 
+/// What a button to [`DOWNLOAD_PAGE`] is called beside [`HOW_TO_GET_IT`].
+pub(crate) const GO_TO_DOWNLOAD: &str = "Go to the download";
+
+/// How to get a program that belongs beside the app and isn't there, said with a button to
+/// [`DOWNLOAD_PAGE`].
+pub(crate) const HOW_TO_GET_IT: &str = if cfg!(windows) {
+    ON_WINDOWS
+} else {
+    "Download YAPP again to get it."
+};
+
+/// Names the file: the page has those for every system, and the server's. The installer puts
+/// YAPP in its own folder, so whoever ran it from another finds the whole one in the Start menu.
+const ON_WINDOWS: &str = "To get it, download the newest file that ends in \
+                          windows-x86_64-setup.exe, quit YAPP and run the file. Then open YAPP \
+                          from the Start menu.";
+
 /// The first check, a little after start so it doesn't compete with signing in.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 
@@ -577,6 +594,13 @@ mod tests {
 
     fn v(text: &str) -> Version {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_installer_people_are_told_to_download_is_the_one_we_make() {
+        let installer = include_str!("../../../packaging/windows/yapp.iss");
+        assert!(installer.contains("OutputBaseFilename=YAPP-{#AppVersion}-windows-x86_64-setup"));
+        assert!(ON_WINDOWS.contains(" windows-x86_64-setup.exe"));
     }
 
     /// Every state, refusals included.

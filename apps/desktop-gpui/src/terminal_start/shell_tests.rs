@@ -15,6 +15,7 @@ use super::*;
 use crate::a11y_tree::tree;
 use crate::palette::Command;
 use crate::shell_fixture::{Opened, open, workspace};
+use crate::updates;
 
 /// What was opened, in order.
 type Asked = Rc<RefCell<Vec<PathBuf>>>;
@@ -222,6 +223,35 @@ fn a_missing_helper_is_said_and_nothing_is_opened(cx: &mut TestAppContext) {
         assert!(call.says("is missing"));
     }
     assert!(asked.borrow().is_empty());
+}
+
+/// By keyboard, and in the smallest window. What was said stays, to be read beside the page.
+#[gpui::test]
+fn a_missing_helper_says_how_to_get_it_with_a_button_to_the_download(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, Some(opens(true).1));
+    std::fs::remove_file(call.bundle.path().join(HELPER)).expect("gone");
+    let (narrow, low) = (px(crate::NARROWEST_WINDOW), px(400.0));
+    call.share_from_more();
+    call.app.cx.simulate_resize(size(narrow, low));
+    call.app.cx.run_until_parked();
+    assert!(call.says(updates::HOW_TO_GET_IT));
+    let button = (call.app.cx.debug_bounds("terminal-get-yapp")).expect("a button");
+    assert!(button.left() >= px(0.0) && button.right() <= narrow);
+    assert!(button.bottom() <= low, "{button:?}");
+    call.app.tab_to("Go to the download");
+    call.app.press("enter");
+    let opened = call.app.cx.opened_url();
+    assert_eq!(opened.as_deref(), Some(updates::DOWNLOAD_PAGE));
+    assert!(call.says("is missing"));
+}
+
+/// A new download helps with nothing else that is said there.
+#[gpui::test]
+fn only_a_missing_helper_offers_the_download(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, Some(opens(false).1));
+    (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
+    assert!(call.says("Couldn't open a terminal"));
+    assert!(!tree(call.app.cx).has("Button", "Go to the download"));
 }
 
 #[gpui::test]
