@@ -1,7 +1,6 @@
 # ADR-0022: Agents, and what they may write
 
-- Status: proposed (for the founder, who decided on 2026-12-28 who may bring an agent, that leave for another's
-  agent lasts until it's taken back, and that an agent answers everybody in words only)
+- Status: accepted (founder, 2026-12-28)
 - Date: 2026-12-28
 - Deciders: founder, founding engineer
 - Part of: the AI decision record, part 2. Part 1 is

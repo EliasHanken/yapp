@@ -2,7 +2,7 @@
 
 Asked for by the founder on 2026-12-28: people and their AI agents write plans in the same page,
 talk in a channel, test on each other's computers, and a person can step in at any time.
-**Status: plan.** Nothing here is built. The rules are decided in [ADR-0022](../adr/0022-agents.md) (proposed), and
+**Status: plan.** Nothing here is built. The rules are decided in [ADR-0022](../adr/0022-agents.md), and
 slices 2 to 4 are worked out in [what they're built from](2026-12-28-agents-build.md). It joins four things: Docs ([#904](https://github.com/EliasHanken/yapp/pull/904)),
 the trial of a channel for AI helpers ([#858](https://github.com/EliasHanken/yapp/issues/858)), our MCP server
 ([ADR-0020](../adr/0020-personal-ai-tokens-and-mcp.md)) and [agents as teammates](2026-12-22-ai-agents.md),

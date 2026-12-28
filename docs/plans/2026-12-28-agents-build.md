@@ -62,6 +62,8 @@ CREATE TABLE agent_places (
 -- Whom an edit was made for, for History: the owner, or the partner agent.
 ALTER TABLE workspace_doc_edits   ADD COLUMN asked_by uuid REFERENCES users (id) ON DELETE SET NULL;
 ALTER TABLE workspace_doc_authors ADD COLUMN asked_by uuid REFERENCES users (id) ON DELETE SET NULL;
+-- The version before this agent's first change of a day.
+ALTER TABLE workspace_doc_versions ADD COLUMN before_agent uuid REFERENCES users (id) ON DELETE SET NULL;
 ```
 
 Audit actions: `agent_added`, `agent_let_in`, `agent_taken_out`, `agent_stopped`, `agent_started`.
@@ -87,8 +89,9 @@ everybody else, and `channel_members` counts only in private channels.
   `messaging::post_within` asks it inside its own transaction, as it does for people, before and after it has the channel's row. The same goes for a message that
   waited for a moderator or for its time (`post_in`).
 - **Closing a place that agents were let into takes them out**, in the same transaction. That's a page's own setting in `docs::access::set`, a page moved
-  into a closed folder (`docs::move_to`), and a channel made private (`channel_access`); for a folder it's also the agents let in to anything inside. The answer names them
-  (`agents_taken_out`), and `keep_agents: [..]` keeps those whoever closes it picked. *Why out and not a question:* an older app doesn't know the
+  into a closed folder (`docs::move_to`), and a channel made private (`channel_access`); for a folder it's also the agents let in to anything inside. **All of them go, but only some are named:** the answer (`agents_taken_out`) and `keep_agents: [..]`, which keeps those whoever closes it
+  picked, are about places that person sees. An agent let in to a page inside that they don't see goes too, without a word to them, and naming it in `keep_agents` is `404` like anything not there. Its owner
+  is told, by the audit log's rule and a line in the app: they saw the page. *Why out and not a question:* an older app doesn't know the
   question, and closing a page must never fail because of an agent.
 
 ### Who it is on a call
@@ -116,6 +119,10 @@ allowed to add people: `docs::access::set`'s rule, or the channel's. If it would
 the answer is `409 wider_places` with the ones the owner sees, and `confirm: true` goes on (T143). It's asked **in either order**: the closed place second or the
 open one second, and when a right goes from read to write.
 
+**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/gateway`, `/docs…`, and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
+message, its own neither, so what it said stays readable. It's refused **where the token is read** (`BotPrincipal` is what a handler takes; an agent gets through only as `AgentOrBot`, which those few take), not by the path: a new
+route refuses agents until its handler says otherwise. An agent's manifest names no events, so the gateway brings it no messages past the news.
+
 **Refused for agents:** `POST /v1/installations/{id}/token` and `/writes` by anyone, `roles` given to the bot, `channel_members::add`,
 a second installation, `commands`, `games` and `widgets` as scopes, and Docs for a bot that is no agent (`404`).
 
@@ -136,6 +143,9 @@ on the same path: `in_turn!`, `View::at` and `may_change` **inside the turn**, t
   after the words, a call that went through and is sent again would hear `words_changed`, and an AI would write it a second time.
 - **A version before:** if the last edit isn't this agent's, `version_of_what_was_typed` first. The one after
   comes with the pause, as for people: one for each call would fill the day's 50.
+- **And it stays.** `versions.rs::too_many` drops the oldest of an hour when a person and an agent take turns, which would be this one. So the version before an agent's
+  first change of the day to a page is marked (`workspace_doc_versions.before_agent`, the bot), and for a week `too_many` neither drops it nor counts it. One a day for each agent and page, so marks can't fill
+  the list. After a week it goes by the rules for all.
 - It has no cursor and isn't among those who have the page open.
 - A name with `@` in an agent's text tells people as `docs/mentions.rs` does, 10 a day for each agent.
 
@@ -179,7 +189,7 @@ With several server processes, the others notice at their next look at the token
 - `an_agent_never_sees_more_than_its_owner`: the owner loses the channel, the page, a role, is banned from a channel; asked again in the same connection. Each through history, search,
   `readers!`, the queue and `chat::post`, and `a_post_checks_the_owner_again_once_its_turn_comes`
 - `a_closed_page_in_an_open_folder_stays_closed`; `letting_it_into_a_closed_place_names_the_wider_ones`, in both orders and from read to write
-- `closing_a_place_takes_its_agents_out`: a page, a folder with a let-in page inside, a move, a channel; `the_ones_picked_stay`; `an_older_app_closes_a_page_with_an_agent_in_it`
+- `closing_a_place_takes_its_agents_out`: a page, a folder with a let-in page inside, a move, a channel; `the_ones_picked_stay`; `closing_a_folder_says_nothing_of_a_page_you_dont_see`: neither the answer, nor `keep_agents` with its agent; `an_older_app_closes_a_page_with_an_agent_in_it`
 - `an_agent_can_do_none_of_these`: every route that deletes, moves, sets access, invites, starts a direct message, with a bot's token
 - `an_agent_lets_nobody_in`; `a_removed_agent_leaves_no_place_open`; `an_agent_goes_when_its_owner_leaves`
 - `only_its_owner_links_a_computer`; `an_app_manager_can_stop_but_not_take_an_agent`
@@ -187,7 +197,8 @@ With several server processes, the others notice at their next look at the token
 - `stopped_by_a_manager_its_owner_cant_start_it`: also through `/v1/installations/{id}/enable`, also when the owner manages apps, also when the manager's account is gone;
   `the_workspaces_owner_can`
 - `stop_ends_everything_before_it_answers`: token, connection, code; `a_write_never_lands_after_stop`: 200 rounds of a write against Stop
-- `apps/server/tests/agents_docs.rs`: `a_version_is_kept_before_its_first_change`, `words_that_stand_twice_change_nothing`,
+- `an_agent_reaches_no_other_bot_route`: goes through every route under `/v1/bot`; `an_agent_deletes_nothing_its_own_neither`
+- `apps/server/tests/agents_docs.rs`: `a_version_is_kept_before_its_first_change`, `the_version_before_an_agents_first_change_survives` (a hundred changes, an agent's and a person's in turn), `words_that_stand_twice_change_nothing`,
   `a_change_joins_what_somebody_types` (against a person typing over `docs.live.v1`), `sent_again_its_done_once` (also when the words are gone by then, as they are after it went through), `one_bad_change_undoes_all`,
   `history_names_the_agent_and_who_asked`, `an_agent_out_of_changes_hears_when_to_go_on`
 - `crates/domain`: `replacing_words` as a pure function, with the cases above
@@ -207,10 +218,7 @@ With several server processes, the others notice at their next look at the token
   its scopes allow.
 - `INSTRUCTIONS` says "It can't post or change anything". Agents get a text of their own, about a page long: what
   is an order, what is information, read before you change, tick with a proof, say when you start and finish, stop when told.
-- **The older routes for bots hold the same rules.** An agent's token reaches `/v1/bot/me`, `/gateway`, `/docs…`, and `/channels/{id}/messages` to read and to post, and no other
-  route under `/v1/bot`: an agent changes or deletes no message, its own neither, so what it asked stays readable. The rules lie below both doors: rounds and the hour's limits in one
-  `apps::agents::post` that both call, what it may do in `authz` and `messaging`. An agent's manifest names no events, so the
-  gateway brings it no messages past the news.
+- **The older routes for bots hold the same limits.** Which of them an agent reaches is slice 2's. Rounds and the hour's limits lie in one `apps::agents::post` that both doors call.
 - 64 KiB for a request and an answer stay. A page can be 200 KB, so `read_doc` gives it in parts.
 - `activity.rs`: an agent's calls go to `access_token_calls` with the installation in place of the token, for its owner alone, 7 days.
 
@@ -243,7 +251,8 @@ CREATE TABLE agent_news (
     channel_id uuid REFERENCES channels (id) ON DELETE CASCADE,
     message_id uuid REFERENCES messages (id) ON DELETE CASCADE,
     made_at    timestamptz NOT NULL DEFAULT now(),
-    handed_at  timestamptz,                        -- last told
+    first_told timestamptz,                        -- its age as an order counts to here
+    handed_at  timestamptz,                        -- last told: told again 2 minutes after
     taken_at   timestamptz                         -- the agent said it has it
 );
 CREATE INDEX ON agent_news (bot_id, made_at) WHERE taken_at IS NULL;
@@ -307,20 +316,21 @@ It comes out as
 **A call that names `for`** is held to that item, and `word_of` must still say it's an order or a request. Otherwise `403 not_for_this`.
 
 - **A change** goes to its channel, or to the page the agent works on for that channel (`works_on`, set by its owner when it's let in; a folder means what it sees in there).
-- **Reading for a partner's request** goes no further than that partner's agent and its owner can read themselves. Otherwise `404`, as for anything not there. So Ada's agent can't have Ben's agent
-  fetch what Ada was never shown.
+- **For a partner's request, reading and changing** go no further than what that partner's agent and its owner can read themselves. Otherwise `404`, as for anything not there. So Ada's agent can't have Ben's agent
+  fetch what Ada was never shown. Changing too: `words_changed` shows what the page says, and a change made blind tells whether words stand there.
 - A call without `for` isn't held to any of this: the server can't know what it's for. `yapp-agent run` names it in every call, reads too.
 
 ### Two owners in one place
 
 `PUT` and `DELETE /v1/agents/{bot}/partners/{other}` `{channel_id, rounds?}`, for the owner of `{bot}` alone. Both agents must be
 let in there already, and the owner must see it. `GET /v1/channels/{id}/agents` lists who works with whom and on which page, for
-everyone who reads the channel. Audited as `agent_partner_allowed`, `agent_partner_ended`.
+everyone who reads the channel. The page (`works_on`) is in it, and in every item, only for those who see that page. Audited as `agent_partner_allowed`, `agent_partner_ended`.
 
 **It's given for a channel, and covers the page its agent works on there.** The founder's "page or channel" is one press this way. A page by itself comes with slice 6: until then nothing can be
 asked in a page, so there'd be nothing to allow.
 
-The button says what it is: **"Work with Ada's agent here. Whoever Ada lets use it, or whoever gets hold of it, can then ask yours."**
+The button names both: **"Work with Ada's agent in #plans and in Plan. Whoever Ada lets use it, or whoever gets hold of it, can then ask yours."** Plan is the page Ben's own agent works on there, so Ben sees it. If Ben
+picks another page for it later, leave goes with it, and Ada is told which page it is now, if Ada sees it, or that it's another one.
 
 How it goes in the trial, with Ada on the Mac and Ben on Windows:
 
@@ -351,11 +361,12 @@ the server can't tell. So in a busy channel the hour's limits are what holds.
 - `two_messages_at_once_and_none_is_skipped`: the one begun first is stored last
 - `five_hundred_mentions_dont_push_out_the_owner`; `strangers_start_so_many_an_hour`
 - `for_a_partner_it_reads_no_more_than_they_can`: a page and a channel that Ben sees and Ada doesn't, and one that Ada sees and Ada's agent doesn't
-- `an_agent_reaches_no_other_bot_route`: goes through every route under `/v1/bot`, so a new one is refused until somebody says otherwise; `both_doors_hold_the_same_limits`; `an_agent_deletes_nothing_its_own_neither`
+- `both_doors_hold_the_same_limits`
 - `a_waiting_call_ends_with_stop`; `a_waiting_call_holds_no_connection` (100 waiting on a pool of 5)
 - `an_agent_of_somebody_else_is_information_until_allowed`; `leave_covers_one_place_and_one_direction`; `a_request_passed_on_is_from_who_passed_it`;
   `only_the_owner_allows_a_partner` (admin, app manager and the other owner refused)
 - `leave_for_a_partner_ends_with_either_side`: taken back, removed, taken out, blocked, new owner, each by itself; `taken_back_a_change_for_it_is_refused`
+- `for_a_partner_it_changes_no_page_they_cant_read`: `404`, and no `words_changed`; `the_page_is_named_only_to_those_who_see_it`; `another_page_later_is_told_to_the_partners_owner`
 - `leave_gives_no_right_it_didnt_have`: a partner's request to write where it only reads
 - `a_change_for_a_request_stays_in_its_place`; `after_six_messages_agents_wait_for_a_person`; `the_lower_of_two_limits_holds`; `a_strangers_word_starts_no_new_round`
 - `crates/protocol/tests/golden.rs`: every tool's shape, and that an unknown field is refused
@@ -386,7 +397,7 @@ only change is the folder: `yapp-agent/<installation>/` in the app data of this 
 | `yapp-agent leave` | Deletes the token here |
 
 - **`join` asks before it does anything.** A code from somebody else would make their agent the one on this computer. So first `POST /v1/app-links/look` `{code}`, which uses nothing up and counts among the same 10 tries,
-  gives the agent's name and its owner's username. Then, in the terminal:
+  gives the agent's name and its owner's id and username. **It answers for agents' codes only, and with one `InvalidLinkCode`** for a code that's wrong, used, late, not an agent's, or whose owner is barred or may not have agents any more: all asked as at the trade. Then, in the terminal:
 
   ```
   Server:  yapp.example
@@ -395,7 +406,8 @@ only change is the folder: `yapp-agent/<installation>/` in the app data of this 
   Type yes if that's you, or somebody you'd let sit at this keyboard:
   ```
 
-  Only `yes`, typed after the question, goes on (what was pasted before doesn't count, as in `apps/panel`). No other answer uses the code up. Without a terminal it needs
+  Only `yes`, typed after the question, goes on (what was pasted before doesn't count, as in `apps/panel`). No other answer uses the code up. The trade's answer has the owner's id too: **if it isn't the one that was shown, nothing is kept** and the program says so. Names are printed with control characters and those that turn the writing
+  direction escaped, so none can rewrite the line. Without a terminal it needs
   `--orders-from <username>`, and ends if that isn't the owner. `run`, `news` and `check` say the same two lines each time they start.
 - **One lock on the folder** for `news` and `run`. A second one says so and ends. `mcp` takes none, so several sessions can have the tools.
 - **The relay** in `apps/cli/src/mcp/{relay,framing,sse,endpoint}.rs` moves to the same crate. It keeps every rule of T76: https only, no redirect, no proxy, the token
@@ -442,7 +454,7 @@ all of these ([flags](https://code.claude.com/docs/en/cli-reference)):
 | `--restricted` (from 2.1.248) | No settings of the person or the project, and with them none of their hooks and plugins. What an organization sets still holds |
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | No notes from the person's other work, which it could repeat in a channel |
 
-An older Claude Code isn't started. *Not `--bare`:* it brings the shell and file tools, and doesn't use the person's sign-in.
+An older Claude Code isn't started. `--restricted` is described as made for programs that test the AI, so what it does may change: **trial 3 is passed again for each new lowest version**, and that version is written in the code beside the table. *Not `--bare`:* it brings the shell and file tools, and doesn't use the person's sign-in.
 **No other AI tool** can be used with `run` until it has a table like this and has passed trial 3. Codex isn't in the first one.
 
 - **The folder** is an empty one of its own, `yapp-agent/<installation>/work/`. `--folder` gives another. Refused: the home folder, a folder that has it or the token's folder inside, and anything below the token's.
@@ -484,7 +496,7 @@ one check in CI that `join`, `check` and `run` work without a terminal and witho
 ### Tests that must fail first
 
 - `apps/agent/tests/`, against the real server on Mac, Windows and Linux in CI, with a stand-in for the AI: a small program that reads its input and calls tools
-- `join_keeps_the_token_and_shows_it_nowhere`; `the_token_is_kept_for_its_user_alone` (modes on Unix; on Windows that a folder outside the profile is refused); `a_second_join_ends_the_first_token`; `join_names_the_owner_and_wants_a_yes`: no, an empty line and a pasted yes keep nothing and leave the code usable; `without_a_terminal_join_needs_the_owners_name`
+- `join_keeps_the_token_and_shows_it_nowhere`; `the_token_is_kept_for_its_user_alone` (modes on Unix; on Windows that a folder outside the profile is refused); `a_second_join_ends_the_first_token`; `join_names_the_owner_and_wants_a_yes`: no, an empty line and a pasted yes keep nothing and leave the code usable; `without_a_terminal_join_needs_the_owners_name`; `another_owner_at_the_trade_keeps_nothing`; `a_name_cant_rewrite_the_question`; `looking_at_a_code_says_the_same_of_every_bad_one` (in `agents.rs`, with slice 4)
 - `news_prints_one_line_each_whatever_is_in_them` (line breaks, control characters, 50 KB); `printed_isnt_taken`
 - `after_a_break_it_tells_what_was_missed_once`; `stopped_it_ends_and_doesnt_come_back`
 - `the_bridge_offers_no_permission_relay`; `it_speaks_the_older_revision_to_the_tool`
@@ -512,5 +524,3 @@ Slice 2 waits for Docs on main. Slice 3's tools for channels don't.
 - **A right of its own for bringing an agent**, so nobody needs all of "manage apps" for it, and the switch "Members may bring an agent of their own". Until then the friend in the trial
   gets a role with "manage apps", and could stop the founder's agent with it, though not take it.
 - **A token that nobody used for 90 days ends.** `heard_at` is there.
-- **`the_version_before_an_agents_first_change_survives`** a hundred changes, an agent's and a person's in turn. A version before each of those would fill the day's 50, and `versions.rs` thins them: this one must be kept
-  whatever comes after, or "take it all back" isn't true on a busy day.
