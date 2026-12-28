@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, back_online, cut_off, eventually};
+use yapp_client_core::ClientEvent;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveState, WhyCopied};
 use yapp_client_core::paths::cache_path;
@@ -572,5 +573,99 @@ async fn signing_out_sends_whats_written_first_and_doesnt_wait_forever(pool: PgP
     let took = began.elapsed();
     assert!(took < Duration::from_secs(10), "signing out took {took:?}");
     assert_eq!(t.text().await, "text one two");
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_server_that_takes_too_long_is_asked_again_and_nothing_is_a_copy(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    // Nothing gets into the database about this doc, so the server gives up on the request
+    // (408), and does what it said once it can.
+    let mut held = t.env.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM workspace_docs WHERE id = $1 FOR UPDATE")
+        .bind(t.doc.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    bobs.write(4, 0, " mine");
+    let sent = format!("POST /v1/docs/{}/edits", t.doc);
+    let again = eventually(T, || async { proxy.asked_for(&sent) > 1 }).await;
+    assert_eq!(bob.doc_copies().unwrap(), [], "it isn't refused");
+    assert!(again, "it's sent again");
+    held.rollback().await.unwrap();
+    bobs.all_sent().await;
+    bobs.shows("text mine").await;
+    assert_eq!(t.text().await, "text mine");
+    assert_eq!(bob.doc_copies().unwrap(), []);
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+/// Wait until it's told that there's another copy, or one less.
+async fn copies_change(events: &mut tokio::sync::broadcast::Receiver<ClientEvent>) {
+    let told = async { while !matches!(events.recv().await, Ok(ClientEvent::DocCopiesChanged)) {} };
+    let told = tokio::time::timeout(T, told).await;
+    assert!(told.is_ok(), "it's told");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whats_kept_and_cant_be_read_isnt_lost(pool: PgPool) {
+    let t = Two::new(pool, "text").await;
+    let proxy = FaultProxy::start(t.env.addr).await;
+    let bob = t.env.client_via(&proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let cache = cache_of(&t.env, &proxy, "bob", t.env.s.bob);
+    let bobs = Screen::of(&bob, t.doc).await;
+    cut_off(&proxy, &bob).await;
+    bobs.write(4, 0, " mine");
+    drop(bobs);
+    bob.shutdown().await;
+    assert!(unsent_in(&cache).contains(" mine"));
+
+    // The disk doesn't answer for now: nothing is taken for "nothing unsent".
+    let change = |sql: &str| {
+        let conn = rusqlite::Connection::open(&cache).unwrap();
+        conn.execute_batch(sql).unwrap();
+    };
+    change("ALTER TABLE doc_unsent RENAME TO elsewhere");
+    proxy.set_accepting(true);
+    let bob = again(&t.env, &proxy, "bob").await;
+    back_online(&[&bob]).await;
+    let bobs = Screen::on(&bob, t.doc);
+    assert_eq!(bob.unsent_docs(), 1, "it may have something");
+    let edit = DocEdit::replacing(0, 0, "x");
+    assert_eq!(bobs.doc.write(&edit), Err(CantWrite::NotYet));
+    change("ALTER TABLE elsewhere RENAME TO doc_unsent");
+    bobs.shows("text mine").await;
+    bobs.all_sent().await;
+    assert_eq!(t.text().await, "text mine");
+    assert_eq!(bob.doc_copies().unwrap(), []);
+
+    // What's there can't be read: it becomes a copy, and that's told with no page open.
+    cut_off(&proxy, &bob).await;
+    bobs.write(9, 0, " more");
+    drop(bobs);
+    bob.shutdown().await;
+    assert!(unsent_in(&cache).contains(" more"));
+    change("UPDATE doc_unsent SET unsent = json_remove(unsent, '$.number')");
+    let bob = again(&t.env, &proxy, "bob").await;
+    let mut events = bob.events();
+    proxy.set_accepting(true);
+    copies_change(&mut events).await;
+    let copy = bob.doc_copies().unwrap().remove(0);
+    assert_eq!(
+        (copy.title.as_str(), copy.why),
+        ("Plan", WhyCopied::Unreadable)
+    );
+    assert_eq!(copy.text, "text mine\n more");
+    assert_eq!(bob.keeps_unsent_docs(), 0);
+    bob.forget_doc_copy(copy.id).await.unwrap();
+    copies_change(&mut events).await;
+    assert_eq!(bob.doc_copies().unwrap(), []);
+    bob.shutdown().await;
     t.alice.shutdown().await;
 }

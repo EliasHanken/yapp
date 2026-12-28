@@ -1118,6 +1118,7 @@ impl Shell {
             Some(
                 ClientEvent::LiveDocChanged(_)
                 | ClientEvent::DocsOpenChanged(_)
+                | ClientEvent::DocCopiesChanged
                 | ClientEvent::DocsChanged(_),
             ) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
