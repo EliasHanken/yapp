@@ -505,9 +505,10 @@ impl SettingsPanel {
                             }),
                         ))
                         .child(
-                            button::primary_button("privacy-send", "Send", takes, &t).on_click(
-                                cx.listener(|this, _, _, cx| this.send_crash_reports(cx)),
-                            ),
+                            button::answering_button("privacy-send", "Send", takes, false, &t)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.send_crash_reports(cx)),
+                                ),
                         )
                         .child(
                             button::danger_button("privacy-delete", "Delete", &t).on_click(
@@ -537,6 +538,7 @@ impl SettingsPanel {
                     div()
                         .id("privacy-result")
                         .role(Role::Status)
+                        .aria_label(SharedString::from(result.clone()))
                         .text_size(px(t.size.small))
                         .text_color(c.muted)
                         .child(result),
@@ -579,4 +581,35 @@ fn dev_crash_now(d: gpui::Div, t: &Theme) -> gpui::Div {
 #[cfg(not(debug_assertions))]
 fn dev_crash_now(d: gpui::Div, _t: &Theme) -> gpui::Div {
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::tests::panel;
+    use super::*;
+    use crate::a11y_tree;
+    use crate::crash_offer::testing::a_report;
+    use crate::form::testing::{press, run_jobs_until};
+
+    #[gpui::test]
+    fn send_on_a_server_that_takes_no_reports_isnt_disabled_and_says_they_wait(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Privacy);
+        assert!(!client.server_takes_crash_reports());
+        view.update(cx, |p, cx| {
+            p.privacy.store = Some(Store::at("/nowhere"));
+            p.privacy.waiting = vec![a_report()];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!a11y_tree::tree(cx).labelled("Send").disabled);
+        press(cx, "privacy-send");
+        let why = "Couldn't send them now. They'll wait.";
+        assert!(run_jobs_until(&rt, cx, |cx| {
+            a11y_tree::tree(cx).has("Status", why)
+        }));
+    }
 }

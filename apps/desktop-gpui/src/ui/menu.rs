@@ -710,6 +710,7 @@ mod tests {
             items,
             ["Copy text", "Pin", "Delete"].map(|n| Some(n.to_owned()))
         );
+        assert!(tree.labelled("Pin").disabled && !tree.labelled("Delete").disabled);
     }
 
     #[gpui::test]

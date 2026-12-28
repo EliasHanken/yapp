@@ -17,7 +17,9 @@ use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::settings::helper_text;
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
+use crate::ui::button::{
+    answering_button, danger_button, ghost_button, primary_button, secondary_button,
+};
 use crate::ui::empty_state::empty_state;
 use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
@@ -51,7 +53,7 @@ impl WebhooksPage {
     fn render_new(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let c = t.colors;
-        let can = !self.busy && !self.channels.is_empty();
+        let ready = !self.channels.is_empty();
         div()
             .flex()
             .flex_col()
@@ -73,14 +75,15 @@ impl WebhooksPage {
             }))
             .child(
                 div().flex().child(
-                    primary_button(
+                    answering_button(
                         "webhook-create",
                         if self.busy {
                             "Working…"
                         } else {
                             "Make webhook"
                         },
-                        can,
+                        ready,
+                        self.busy,
                         &t,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.create(cx))),

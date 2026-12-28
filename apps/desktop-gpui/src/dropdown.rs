@@ -27,6 +27,7 @@ use crate::icons::{Icon, icon};
 use crate::paged::find::Findable as _;
 use crate::popover;
 use crate::theme::Theme;
+use crate::ui::focus::says_disabled;
 
 actions!(
     yapp_dropdown,
@@ -156,7 +157,7 @@ impl Dropdown {
                 .px(Theme::space(2))
                 .py(px(6.0))
                 .rounded(px(t.radius.sm))
-                .when(!option.enabled, |d| d.text_color(c.muted))
+                .when(!option.enabled, |d| says_disabled(d).text_color(c.muted))
                 .when(option.enabled, |d| {
                     d.cursor_pointer()
                         .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -382,6 +383,23 @@ mod tests {
             tree.with_role("ListBox").is_empty(),
             "closed: no list drawn"
         );
+    }
+
+    #[gpui::test]
+    fn an_option_that_cant_be_picked_says_so(cx: &mut TestAppContext) {
+        let (dropdown, cx, _) = mics(cx);
+        cx.update(|_, cx| {
+            dropdown.update(cx, |d, cx| {
+                let mut options = MICS.map(DropdownOption::new).to_vec();
+                options[1].enabled = false;
+                d.set_options(options, Some(0), cx);
+            })
+        });
+        cx.simulate_keystrokes("down");
+        let tree = a11y_tree::tree(cx);
+        let options = tree.with_role("ListBoxOption");
+        let disabled: Vec<_> = options.iter().map(|o| o.disabled).collect();
+        assert_eq!(disabled, [false, true, false]);
     }
 
     #[gpui::test]
