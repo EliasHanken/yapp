@@ -13,6 +13,11 @@ pub(super) enum Next {
 /// `None` where `line` isn't of a list, or the caret (`at`, a byte in it) is before the words.
 pub(super) fn next(line: &str, at: usize) -> Option<Next> {
     let words = line.trim_start_matches([' ', '\t']);
+    // A line across the page: three marks or more, and nothing else.
+    let marks = words.replace([' ', '\t'], "");
+    if marks.len() > 2 && (marks.bytes().all(|b| b == b'-') || marks.bytes().all(|b| b == b'*')) {
+        return None;
+    }
     let indent = &line[..line.len() - words.len()];
     let (mark, mut rest) = words.split_once(' ')?;
     let mark = match mark {
@@ -83,6 +88,8 @@ mod tests {
             "milk",
             "-milk",
             "---",
+            "- - -",
+            " * * * *",
             "2026",
             "1.5 litres",
             ". a",
