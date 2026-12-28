@@ -69,6 +69,8 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 | [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699) | **A game's own program joins its table**, and one question before a game knows who you are | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#835](https://github.com/EliasHanken/yapp/issues/835) | **What you've seen before opens at once**, without a flash of the default | In the issue |
 
+What's left of these is in 0.0.11.
+
 ### 0.0.11: the music bot and more games
 
 | | What people get | Plan |
