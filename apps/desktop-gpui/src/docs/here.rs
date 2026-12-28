@@ -10,7 +10,8 @@ use gpui::{
     Styled as _, div, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{ProfileColour, UserId};
+use yapp_client_core::live_docs::{DocsOpenNow, WatchingDocs};
+use yapp_domain::{DocId, ProfileColour, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::avatar::{self, Paint, ProfileImages, avatar, ringed};
@@ -21,8 +22,11 @@ use crate::ui::tooltip::Tooltip;
 
 /// How large a picture is in the page's header.
 pub(super) const IN_HEADER: f32 = 22.0;
+/// And in a row of the list.
+pub(super) const IN_LIST: f32 = 18.0;
 /// So many pictures, and then "+3".
 pub(super) const AT_MOST: usize = 5;
+const AT_MOST_IN_LIST: usize = 3;
 /// Two hues nearer than this (of 1) are one to the eye.
 const ALIKE: f32 = 20.0 / 360.0;
 
@@ -116,6 +120,11 @@ impl Known {
             .detach();
         }
         known
+    }
+
+    /// Who `id` is, if that was asked before.
+    pub(super) fn get(&self, id: UserId) -> Option<&UserDto> {
+        self.0.get(&id)?.as_ref()
     }
 
     pub(super) fn learn(&mut self, user: UserDto) {
@@ -221,6 +230,76 @@ pub(super) fn row(
                 .child(format!("+{more}"))
         }));
     Some(row.into_any_element())
+}
+
+/// "Mira, Jonas".
+pub(super) fn names(users: &[Option<UserDto>]) -> String {
+    let names: Vec<SharedString> = users.iter().map(|u| name_of(u.as_ref())).collect();
+    names.join(", ")
+}
+
+/// Small pictures of `users`, who have a page of the list open. The row says who they are.
+pub(super) fn small_row(
+    page: DocId,
+    users: &[Option<UserDto>],
+    images: &ProfileImages,
+    t: &Theme,
+) -> Option<AnyElement> {
+    if users.is_empty() {
+        return None;
+    }
+    let (faces, more) = shown(users.len(), AT_MOST_IN_LIST);
+    let faces = (users.iter().take(faces)).map(|user| face(user.as_ref(), IN_LIST, images, t));
+    let who = names(users);
+    let selector = format!("doc-open-by: {who}");
+    let row = div()
+        .id(SharedString::from(format!("doc-open-by-{page}")))
+        .debug_selector(move || selector)
+        .tooltip(Tooltip::builder(format!("Open now: {who}"), *t))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .children(faces)
+        .children((more > 0).then(|| {
+            div()
+                .text_size(px(t.size.small))
+                .text_color(t.colors.muted)
+                .child(format!("+{more}"))
+        }));
+    Some(row.into_any_element())
+}
+
+/// Hears who has which docs of a workspace open, for as long as it's held.
+pub(super) struct Watching {
+    rt: Jobs,
+    told: Option<WatchingDocs>,
+}
+
+impl Watching {
+    pub(super) fn begin(rt: &Jobs, client: &ClientHandle, workspace: WorkspaceId) -> Self {
+        let _in = rt.enter();
+        let told = Some(client.watch_docs(workspace));
+        Watching {
+            rt: rt.clone(),
+            told,
+        }
+    }
+
+    pub(super) fn now(&self) -> DocsOpenNow {
+        self.told
+            .as_ref()
+            .map(WatchingDocs::now)
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        // The server is told as this ends, which needs the runtime.
+        let _in = self.rt.enter();
+        self.told = None;
+    }
 }
 
 #[cfg(test)]

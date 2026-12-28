@@ -6,8 +6,8 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{DocEdit, DocEditId, DocId};
 use yapp_protocol::docs::{DocSummaryDto, picture_address};
 use yapp_protocol::docs_live::{
-    DocCursorDto, DocCursors, DocEdited, DocEditedDto, DocPeople, DocPeopleChanged, DocPersonDto,
-    DocSelection, OpenDocResponse,
+    DocCursorDto, DocCursors, DocEdited, DocEditedDto, DocOpenDto, DocPeople, DocPeopleChanged,
+    DocPersonDto, DocSelection, DocsOpen, OpenDocResponse,
 };
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::UserDto;
@@ -513,4 +513,37 @@ fn pressing_someone_goes_to_where_they_write_and_your_caret_stays(cx: &mut TestA
     );
     f.types("x");
     assert!(f.page().starts_with("xParagraph 0"));
+}
+
+#[gpui::test]
+fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let (mira, you) = (person("Mira"), f.client().user());
+    f.knows(&[&mira]);
+    let open = |f: &mut Fx<'_>, people: Vec<yapp_domain::UserId>| {
+        let docs = vec![DocOpenDto {
+            doc_id: f.rules().id,
+            people,
+        }];
+        f.said(ServerFrame::DocsOpen(DocsOpen {
+            workspace_id: f.ws,
+            docs,
+        }));
+    };
+    open(&mut f, vec![mira.id]);
+    f.keys("escape");
+    let row = "House rules. Ada, just now";
+    assert!(
+        f.has("TreeItem", row),
+        "not told while it isn't shown: {:#?}",
+        f.named()
+    );
+    open(&mut f, vec![you.id, mira.id]);
+    assert!(
+        f.has("TreeItem", &format!("{row}. Open now: Mira")),
+        "{:#?}",
+        f.named()
+    );
+    open(&mut f, vec![you.id]);
+    assert!(f.has("TreeItem", row), "you know where you are");
 }

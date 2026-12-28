@@ -22,12 +22,15 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, Window, actions,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::live_docs::DocsOpenNow;
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
+use yapp_protocol::http::UserDto;
 
 use super::access::AccessTarget;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
+use super::here::{Known, Watching};
 use super::moving::Target;
 use super::naming::Naming;
 use super::pictures::DocPictures;
@@ -80,12 +83,20 @@ struct Place {
     id: WorkspaceId,
     name: String,
     docs: Remote<DocsResponse>,
+    /// Who has which open, while the list is shown.
+    watching: Option<Watching>,
+    open: DocsOpenNow,
     _load: Option<Task<()>>,
 }
 
 impl Place {
     fn docs(&self) -> &[DocSummaryDto] {
         self.docs.loaded().map_or(&[], |all| &all.docs)
+    }
+
+    fn stop_watching(&mut self) {
+        self.watching = None;
+        self.open.clear();
     }
 
     fn may_write(&self) -> bool {
@@ -166,6 +177,7 @@ pub(crate) struct DocsPage {
     text_scroll: ScrollHandle,
     /// Of who has a page open.
     images: ProfileImages,
+    known: Known,
 }
 
 impl Focusable for DocsPage {
@@ -213,6 +225,7 @@ impl DocsPage {
             list_scroll: ScrollHandle::new(),
             text_scroll: ScrollHandle::new(),
             images: ProfileImages::default(),
+            known: Known::default(),
         }
     }
 
@@ -230,6 +243,7 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
+        self.places.iter_mut().for_each(Place::stop_watching);
         if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
             self.was_in = Some(inside.about);
             cx.notify();
@@ -272,6 +286,8 @@ impl DocsPage {
                         id,
                         name,
                         docs,
+                        watching: None,
+                        open: DocsOpenNow::default(),
                         _load,
                     };
                     (place, true)
@@ -314,8 +330,63 @@ impl DocsPage {
         }
     }
 
+    /// Hear who has which docs open while the list is what's shown, and only then.
+    fn mind_the_list(&mut self) {
+        let shows_list = self.writing.is_none() && self.inside.is_none();
+        let watches = shows_list && self.client.server_has_live_docs();
+        for place in &mut self.places {
+            if !watches {
+                place.stop_watching();
+            } else if place.watching.is_none() {
+                let watching = Watching::begin(&self.rt, &self.client, place.id);
+                place.watching = Some(watching);
+            }
+        }
+    }
+
+    /// Others opened docs in `workspace`, or left them.
+    pub(crate) fn docs_open_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let place = self.places.iter_mut().find(|p| p.id == workspace);
+        let Some((place, watching)) = place.and_then(|p| {
+            let now = p.watching.as_ref()?.now();
+            Some((p, now))
+        }) else {
+            return;
+        };
+        let me = self.client.user().id;
+        place.open = watching;
+        for people in place.open.values_mut() {
+            people.retain(|id| *id != me);
+        }
+        let people = place.open.values().flatten().copied();
+        for id in people.collect::<Vec<_>>() {
+            self.known
+                .who(id, &self.client, &self.rt, cx, |this, user, cx| {
+                    this.known.learn(user);
+                    cx.notify();
+                });
+        }
+        cx.notify();
+    }
+
+    /// Who else has `doc` open, as far as the list was told.
+    fn who_is_in(&self, doc: &DocSummaryDto) -> Vec<Option<UserDto>> {
+        let place = self.places.iter().find(|p| p.id == doc.workspace_id);
+        let people = place.and_then(|p| p.open.get(&doc.id));
+        let people = people.into_iter().flatten();
+        people.map(|id| self.known.get(*id).cloned()).collect()
+    }
+
     /// Someone's name or picture may be another.
     pub(crate) fn user_changed(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.known.forget(user) {
+            self.known
+                .who(user, &self.client, &self.rt, cx, |this, user, cx| {
+                    this.known.learn(user);
+                    cx.notify();
+                });
+            cx.notify();
+        }
         if let Some((live, _)) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
             live.clone()
                 .update(cx, |live, cx| live.user_changed(user, cx));

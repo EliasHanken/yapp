@@ -509,10 +509,13 @@ impl DocsPage {
         self.images.set_scale(window.scale_factor());
         let live = self.inside.as_ref().and_then(Inside::live);
         let people = live.map_or(&[][..], |live| live.read(cx).people());
-        let faces = people.iter().filter_map(|p| p.user.as_ref()?.avatar);
-        for picture in faces.collect::<Vec<_>>() {
-            let (client, rt) = (self.client.clone(), self.rt.clone());
-            (self.images).picture(picture, here::IN_HEADER, &client, &rt, cx, |page| {
+        let inside = people.iter().filter_map(|p| p.user.as_ref()?.avatar);
+        let listed = self.places.iter().flat_map(|p| p.open.values().flatten());
+        let listed = listed.filter_map(|id| self.known.get(*id)?.avatar);
+        let faces = (inside.map(|picture| (picture, here::IN_HEADER)))
+            .chain(listed.map(|picture| (picture, here::IN_LIST)));
+        for (picture, size) in faces.collect::<Vec<_>>() {
+            (self.images).picture(picture, size, &self.client, &self.rt, cx, |page| {
                 &mut page.images
             });
         }
@@ -595,6 +598,7 @@ impl Render for DocsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
+        self.mind_the_list();
         self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.
         if std::mem::take(&mut self.refocus) && self.scope.contains_focused(window, cx) {

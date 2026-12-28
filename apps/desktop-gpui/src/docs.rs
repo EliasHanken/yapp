@@ -141,6 +141,13 @@ impl Shell {
         }
     }
 
+    /// Others opened docs in `workspace`, or left them.
+    pub(crate) fn docs_open_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.docs_open_changed(workspace, cx));
+        }
+    }
+
     /// Someone's name or picture may be another.
     pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
