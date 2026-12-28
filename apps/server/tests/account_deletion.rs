@@ -622,6 +622,9 @@ const EMPTIED: &[(&str, &str)] = &[
     ("message_reminders", "user_id"),
     // Where others mentioned them in docs.
     ("doc_mentions", "user_id"),
+    // Whom they named in docs that wasn't told yet: with their blocks gone, nobody is.
+    ("doc_names", "user_id"),
+    ("doc_names", "by_id"),
     // Keeping the peace (slice 5b): their unposted held messages, a time-out on them,
     // and slow mode's note of when they last posted.
     ("held_messages", "author_id"),
@@ -726,6 +729,10 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          SELECT gen_random_uuid(), $3 WHERE $2::uuid IS NOT NULL RETURNING id) \
          INSERT INTO doc_mentions (id, doc_id, user_id, line) \
          SELECT gen_random_uuid(), id, $1, '@bob' FROM doc",
+        "WITH doc AS (INSERT INTO workspace_docs (id, workspace_id) \
+         SELECT gen_random_uuid(), $3 WHERE $2::uuid IS NOT NULL RETURNING id) \
+         INSERT INTO doc_names (doc_id, user_id, by_id, at_char, as_of) \
+         SELECT id, $1, $1, 3, 0 FROM doc",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
          SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
         "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \

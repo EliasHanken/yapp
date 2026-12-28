@@ -529,7 +529,7 @@ impl Shell {
         }
         let volume = self.client.share_volume(user.id);
         let quieter = self.client.quieter_shares();
-        let watched = self.client.watched_shares().contains(&user.id);
+        let watched = self.client.watched_shares().contains(&user.id.into());
         let sharer = self.sharers().into_iter().find(|s| s.user == user.id);
         match sharer {
             Some(sharer) => {

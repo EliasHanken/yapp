@@ -987,6 +987,11 @@ impl Hub {
         });
     }
 
+    /// The docs that somebody has open.
+    pub fn open_docs(&self) -> HashSet<DocId> {
+        self.read().docs.open.keys().copied().collect()
+    }
+
     /// Who has a doc open, of those `which` picks.
     pub fn doc_readers(&self, which: impl Fn(DocReader) -> bool) -> Vec<DocReader> {
         let inner = self.read();

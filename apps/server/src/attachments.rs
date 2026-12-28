@@ -326,13 +326,9 @@ pub async fn sweep_unsent(state: &AppState) -> Result<u64, AppError> {
     sweep_staging(state).await;
     let ids = sweep_rows(&state.pool).await?;
     delete_objects(state, &ids).await;
-    let pictures = match state.config.docs {
-        true => {
-            crate::docs::bin::sweep(state).await?;
-            crate::docs::pictures::sweep(state).await?
-        }
-        false => 0,
-    };
+    // Also with docs off.
+    crate::docs::bin::sweep(state).await?;
+    let pictures = crate::docs::pictures::sweep(state).await?;
     Ok((ids.len() + pictures) as u64)
 }
 

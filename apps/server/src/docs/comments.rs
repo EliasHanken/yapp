@@ -141,7 +141,7 @@ pub(super) async fn bring_along(
     db: &mut PgConnection,
     doc: DocId,
     number: u64,
-    edits: Option<&[DocEditedDto]>,
+    edits: Option<Vec<DocEditedDto>>,
 ) -> Result<(), AppError> {
     let rows: Vec<(Uuid, Option<i32>, Option<i32>, i64)> = sqlx::query_as(
         "SELECT id, from_char, to_char, as_of FROM doc_comments \
@@ -150,14 +150,19 @@ pub(super) async fn bring_along(
     .bind(doc.as_uuid())
     .fetch_all(&mut *db)
     .await?;
-    let (mut ids, mut from, mut to) = (Vec::new(), Vec::new(), Vec::new());
-    for (id, was_from, was_to, as_of) in rows {
-        let as_of = u64::try_from(as_of).unwrap_or(0);
-        let at = selection(was_from, was_to).and_then(|at| moved(at, as_of, edits?));
-        ids.push(id);
-        from.push(at.map(|at| stored(at.from)));
-        to.push(at.map(|at| stored(at.to)));
-    }
+    let moves = move || {
+        let (mut ids, mut from, mut to) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, was_from, was_to, as_of) in rows {
+            let as_of = u64::try_from(as_of).unwrap_or(0);
+            let at = selection(was_from, was_to);
+            let at = at.and_then(|at| moved(at, as_of, edits.as_deref()?));
+            ids.push(id);
+            from.push(at.map(|at| stored(at.from)));
+            to.push(at.map(|at| stored(at.to)));
+        }
+        (ids, from, to)
+    };
+    let (ids, from, to) = apart(moves).await?;
     sqlx::query(
         "UPDATE doc_comments c SET from_char = n.from_char, to_char = n.to_char, as_of = $5 \
          FROM unnest($1::uuid[], $2::int[], $3::int[]) AS n(id, from_char, to_char) \
@@ -207,45 +212,87 @@ async fn comments(
         .map(|row| u64::try_from(row.as_of).unwrap_or(0))
         .min();
     let (number, edits, text) = super::live::text_since(state, viewer, doc, oldest).await?;
-    let shown: Vec<char> = match sees_old_words {
-        true => Vec::new(),
-        false => text.chars().collect(),
+    let said = Said {
+        rows,
+        edits,
+        text,
+        viewer,
+        manages,
+        sees_old_words,
     };
-    let words_at = |at: Option<DocSelection>| -> String {
-        let words = at.and_then(|at| shown.get(at.from..at.to));
-        words.into_iter().flatten().take(MOST_WORDS).collect()
-    };
-    let own = |row: &Row| row.author_id == Some(viewer.as_uuid());
-    // As in [`remove`]: with a first comment go its answers.
-    let answered = |row: &Row| rows.iter().any(|r| r.thread == Some(row.id) && !own(r));
-    let comment = |row: &Row| DocCommentDto {
-        id: DocCommentId::from_uuid(row.id),
-        author: row.author(),
-        text: row.text.clone(),
-        at: row.created_at,
-        may_delete: manages || own(row) && !answered(row),
-    };
-    let first = rows.iter().filter(|row| row.thread.is_none());
-    let threads = first.map(|first| {
-        let answers = rows.iter().filter(|row| row.thread == Some(first.id));
-        let as_of = u64::try_from(first.as_of).unwrap_or(0);
-        // If those edits aren't there any more, it's still said.
-        let at = first.at().zip(edits.as_deref());
-        let at = at.and_then(|(at, edits)| moved(at, as_of, edits));
-        DocThreadDto {
-            id: DocCommentId::from_uuid(first.id),
-            at,
-            words: match sees_old_words {
-                true => first.words.clone(),
-                false => words_at(at),
-            },
-            done_at: first.done_at,
-            done_by: first.done_by(),
-            comments: std::iter::once(first).chain(answers).map(comment).collect(),
-        }
-    });
-    let threads = threads.collect();
+    // Every thread is moved past every edit since: with many of both that's a while.
+    let threads = apart(move || said.threads()).await?;
     Ok(DocCommentsResponse { number, threads })
+}
+
+/// Do `work`, which takes the processor for a while, where nobody waits for it.
+async fn apart<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppError> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|e| AppError::Internal(e.into()))
+}
+
+/// What's said about a page, as it's stored, and for whom.
+struct Said {
+    rows: Vec<Row>,
+    /// Those since the oldest of `rows`, if they're all there.
+    edits: Option<Vec<DocEditedDto>>,
+    text: String,
+    viewer: UserId,
+    manages: bool,
+    sees_old_words: bool,
+}
+
+impl Said {
+    fn threads(self) -> Vec<DocThreadDto> {
+        let Said {
+            rows,
+            edits,
+            text,
+            viewer,
+            manages,
+            sees_old_words,
+        } = self;
+        let shown: Vec<char> = match sees_old_words {
+            true => Vec::new(),
+            false => text.chars().collect(),
+        };
+        let words_at = |at: Option<DocSelection>| -> String {
+            let words = at.and_then(|at| shown.get(at.from..at.to));
+            words.into_iter().flatten().take(MOST_WORDS).collect()
+        };
+        let own = |row: &Row| row.author_id == Some(viewer.as_uuid());
+        // As in [`remove`]: with a first comment go its answers.
+        let answered = |row: &Row| rows.iter().any(|r| r.thread == Some(row.id) && !own(r));
+        let comment = |row: &Row| DocCommentDto {
+            id: DocCommentId::from_uuid(row.id),
+            author: row.author(),
+            text: row.text.clone(),
+            at: row.created_at,
+            may_delete: manages || own(row) && !answered(row),
+        };
+        let first = rows.iter().filter(|row| row.thread.is_none());
+        let threads = first.map(|first| {
+            let answers = rows.iter().filter(|row| row.thread == Some(first.id));
+            let as_of = u64::try_from(first.as_of).unwrap_or(0);
+            // If those edits aren't there any more, it's still said.
+            let at = first.at().zip(edits.as_deref());
+            let at = at.and_then(|(at, edits)| moved(at, as_of, edits));
+            DocThreadDto {
+                id: DocCommentId::from_uuid(first.id),
+                at,
+                words: match sees_old_words {
+                    true => first.words.clone(),
+                    false => words_at(at),
+                },
+                done_at: first.done_at,
+                done_by: first.done_by(),
+                comments: std::iter::once(first).chain(answers).map(comment).collect(),
+            }
+        });
+        threads.collect()
+    }
 }
 
 /// Be the only one to change what's said about `doc` until `tx` ends, as `actor`, who sees it.

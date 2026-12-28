@@ -15,6 +15,8 @@
 //!   ones would say what was taken out of it, which is for those who may change it.
 //! - **Who may** was asked when the device opened the doc, and holds until something changes it
 //!   ([`recheck`], [`Seen`]): asking at each letter would read the workspace's whole tree.
+//! - **Memory** is for the docs people write in: one that was only read goes after [`PAUSE`], and
+//!   all of them together have so much ([`crate::app::Config::docs_in_memory`]).
 //! - **A version** for History is made when nobody writes for [`VERSION_PAUSE`], and after
 //!   [`VERSION_LONGEST`] of writing; never by reading.
 //! - **Whoever saves whole pages** is given the text as it is with the number of its newest edit,
@@ -25,6 +27,7 @@ pub mod http;
 mod store;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -60,6 +63,8 @@ const VERSION_LONGEST: Duration = Duration::from_secs(30 * 60);
 /// than weigh this.
 const HELD: usize = 200;
 const HELD_BYTES: usize = 1024 * 1024;
+/// What a page weighs in memory besides its text and its edits, about.
+const PAGE_WEIGHS: usize = 1024;
 /// A device that has a doc open and is further behind than this is told to open it again.
 const MOST_BEHIND: u64 = 1_000;
 /// One that opens a doc, and was away for longer than this, is sent the whole text: what was
@@ -89,6 +94,8 @@ pub struct LiveDocs {
     sent: StdMutex<Counts>,
     /// How many bytes of edits were read for each from the database ([`read_ahead`]).
     read: StdMutex<Counts>,
+    /// What all of `docs` weigh.
+    bytes: Arc<AtomicUsize>,
 }
 
 type Counts = HashMap<UserId, Count>;
@@ -143,6 +150,8 @@ struct Live {
     stored: u64,
     in_version: u64,
     edited_at: Instant,
+    /// Since it's in memory. If not, `edited_at` is when it was read.
+    was_edited: bool,
     edited_by: Option<UserId>,
     /// Those who are noted already as authors of the next version ([`versions::wrote`]).
     authors: HashSet<UserId>,
@@ -150,6 +159,7 @@ struct Live {
     untold: bool,
     /// Whom it mentions was last looked at after this edit.
     looked_at: u64,
+    weighed: Weighed,
 }
 
 type HeldDoc = OwnedMutexGuard<Held>;
@@ -165,6 +175,11 @@ fn unsigned(number: i64) -> u64 {
 pub(super) const OPEN_AGAIN: AppError = AppError::Conflict("open this doc again first");
 const SOMEONE_ELSE: AppError =
     AppError::Conflict("someone else changed this doc while you were writing");
+
+/// An app asks again after this, and keeps what was written.
+const FULL: AppError = AppError::Unavailable(
+    "too many pages are open on this server right now: try again in a minute",
+);
 
 fn refused_edit(e: impl std::fmt::Display) -> AppError {
     AppError::InvalidRequest(e.to_string())
@@ -227,16 +242,28 @@ impl LiveDocs {
         }
     }
 
-    /// Let go of what nobody uses.
-    fn forget_idle(&self) {
-        let now = Instant::now();
-        for counts in [&self.sent, &self.read] {
-            let mut counts = counts.lock().unwrap_or_else(PoisonError::into_inner);
-            counts.retain(|_, count| count.until > now);
+    /// How many docs are held in memory, and how many bytes that is, about.
+    pub fn in_memory(&self) -> (usize, usize) {
+        (self.all().len(), self.bytes.load(Ordering::Relaxed))
+    }
+
+    /// Room for one more doc in memory, of those `most` bytes there are for all: of what nobody
+    /// writes in right now as much goes as it takes. What's in use may still grow past it.
+    fn ensure_room(&self, most: usize) -> Result<(), AppError> {
+        let is_full = || self.bytes.load(Ordering::Relaxed) >= most;
+        if is_full() {
+            self.let_go(|_, _| PAUSE);
         }
-        // Nobody else can get at one while the list is locked.
-        (self.all_deciding()).retain(|_, turn| Arc::strong_count(turn) > 1);
-        self.all().retain(|_, held| {
+        match is_full() {
+            true => Err(FULL),
+            false => Ok(()),
+        }
+    }
+
+    /// Let go of the docs that everything is done for, and that weren't written in or read into
+    /// memory for as long as `stays` says.
+    fn let_go(&self, stays: impl Fn(DocId, &Live) -> Duration) {
+        self.all().retain(|doc, held| {
             // Nobody else can get at it while the list is locked.
             if Arc::strong_count(held) > 1 {
                 return true;
@@ -247,9 +274,47 @@ impl LiveDocs {
                 live.stored < live.number
                     || live.untold
                     || live.looked_at < live.number
-                    || live.edited_at.elapsed() < VERSION_PAUSE
+                    || live.edited_at.elapsed() < stays(*doc, live)
             })
         });
+    }
+
+    /// Let go of what nobody uses. `open` are the docs that somebody has open.
+    fn forget_idle(&self, open: &HashSet<DocId>) {
+        let now = Instant::now();
+        for counts in [&self.sent, &self.read] {
+            let mut counts = counts.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.retain(|_, count| count.until > now);
+        }
+        // Nobody else can get at one while the list is locked.
+        (self.all_deciding()).retain(|_, turn| Arc::strong_count(turn) > 1);
+        // One that somebody wrote in stays for its version. One that was only read, as for its
+        // comments, goes at once.
+        self.let_go(|doc, live| match live.was_edited || open.contains(&doc) {
+            true => VERSION_PAUSE,
+            false => PAUSE,
+        });
+    }
+}
+
+/// The weight of one page in memory, among that of all.
+#[derive(Default)]
+struct Weighed {
+    bytes: usize,
+    of: Arc<AtomicUsize>,
+}
+
+impl Weighed {
+    fn now(&mut self, bytes: usize) {
+        self.of.fetch_add(bytes, Ordering::Relaxed);
+        self.of.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.bytes = bytes;
+    }
+}
+
+impl Drop for Weighed {
+    fn drop(&mut self) {
+        self.now(0);
     }
 }
 
@@ -260,38 +325,18 @@ impl Held {
         Some((live.number, live.stored, live.in_version))
     }
 
-    /// The page `doc`, read if it isn't here yet.
-    async fn live(&mut self, db: &mut PgConnection, doc: DocId) -> Result<&mut Live, AppError> {
+    /// The page `doc`, read if it isn't here yet, and there's room for it.
+    async fn live(
+        &mut self,
+        state: &AppState,
+        db: &mut PgConnection,
+        doc: DocId,
+    ) -> Result<&mut Live, AppError> {
         if self.0.is_none() {
-            let was = store::stored(&mut *db, doc).await?;
-            if !was.kind.is_page() {
-                return Err(AppError::InvalidRequest(
-                    "a folder has no text of its own".into(),
-                ));
-            }
-            let mut live = Live {
-                text: was.body,
-                number: unsigned(was.number),
-                recent: VecDeque::new(),
-                recent_bytes: 0,
-                stored: unsigned(was.number),
-                in_version: unsigned(was.in_version),
-                edited_at: Instant::now(),
-                edited_by: None,
-                authors: HashSet::new(),
-                untold: false,
-                looked_at: unsigned(was.in_version),
-            };
-            // Never many: the text is stored after so few.
-            let all = (i64::MAX, i64::MAX);
-            for edit in store::edits_after(db, doc, was.number, all).await? {
-                let text = edit.edit.apply(&live.text);
-                live.text = text.map_err(|e| {
-                    tracing::error!(%doc, number = edit.number, "a stored edit doesn't fit: {e}");
-                    AppError::Conflict("this doc can't be read right now")
-                })?;
-                live.keep(edit);
-            }
+            state.docs_live.ensure_room(state.config.docs_in_memory)?;
+            let mut live = Live::stored(db, doc).await?;
+            live.weighed.of = state.docs_live.bytes.clone();
+            live.weigh();
             self.0 = Some(live);
         }
         self.0.as_mut().ok_or(AppError::NotFound)
@@ -307,13 +352,11 @@ pub(super) struct Says {
 
 /// What the page `doc` says now, from what's stored: every edit is before anyone hears of it.
 pub(super) async fn text_now(db: &mut PgConnection, doc: DocId) -> Result<Says, AppError> {
-    let mut held = Held::default();
-    held.live(db, doc).await?;
-    let says = held.0.map(|live| Says {
+    let live = Live::stored(db, doc).await?;
+    Ok(Says {
         text: live.text,
         number: live.number,
-    });
-    says.ok_or(AppError::NotFound)
+    })
 }
 
 /// What `edit` takes up in memory, about.
@@ -323,6 +366,49 @@ fn weight(edit: &DocEditedDto) -> usize {
 }
 
 impl Live {
+    /// The page `doc`, as it's stored.
+    async fn stored(db: &mut PgConnection, doc: DocId) -> Result<Live, AppError> {
+        let was = store::stored(&mut *db, doc).await?;
+        if !was.kind.is_page() {
+            return Err(AppError::InvalidRequest(
+                "a folder has no text of its own".into(),
+            ));
+        }
+        let mut live = Live {
+            text: was.body,
+            number: unsigned(was.number),
+            recent: VecDeque::new(),
+            recent_bytes: 0,
+            stored: unsigned(was.number),
+            in_version: unsigned(was.in_version),
+            edited_at: Instant::now(),
+            was_edited: false,
+            edited_by: None,
+            authors: HashSet::new(),
+            untold: false,
+            looked_at: unsigned(was.in_version),
+            weighed: Weighed::default(),
+        };
+        // Never many: the text is stored after so few.
+        let all = (i64::MAX, i64::MAX);
+        for edit in store::edits_after(db, doc, was.number, all).await? {
+            let text = edit.edit.apply(&live.text);
+            live.text = text.map_err(|e| {
+                tracing::error!(%doc, number = edit.number, "a stored edit doesn't fit: {e}");
+                AppError::Conflict("this doc can't be read right now")
+            })?;
+            live.keep(edit);
+        }
+        Ok(live)
+    }
+
+    /// Say what it weighs now. The edits' own parts aren't all of it, and an empty page is
+    /// something too.
+    fn weigh(&mut self) {
+        let edits = self.recent_bytes + self.recent.len() * size_of::<DocEditedDto>();
+        self.weighed.now(PAGE_WEIGHS + self.text.len() + edits);
+    }
+
     /// `edit` is its newest.
     fn keep(&mut self, edit: DocEditedDto) {
         self.number = edit.number;
@@ -400,7 +486,9 @@ impl Live {
         }
         self.keep(edit);
         self.text = text;
+        self.weigh();
         self.edited_at = Instant::now();
+        self.was_edited = true;
         self.untold = true;
         // The first one too, so that it's known that there is something for a version.
         if self.number - self.stored >= STORE_AFTER || self.stored <= self.in_version {
@@ -424,7 +512,7 @@ async fn read_ahead(
     let mut held = state.docs_live.lock(doc).await;
     if held.0.is_none() {
         let mut conn = state.pool.acquire().await?;
-        held.live(&mut conn, doc).await?;
+        held.live(state, &mut conn, doc).await?;
     }
     let Some(live) = &held.0 else {
         return Ok(Vec::new());
@@ -497,7 +585,7 @@ async fn open(
         };
         let mut held = state.docs_live.lock(doc).await;
         let mut conn = state.pool.acquire().await?;
-        let live = held.live(&mut conn, doc).await?;
+        let live = held.live(state, &mut conn, doc).await?;
         let summary = view.told(read(&mut conn, doc, None).await?.summary);
         let since = have.and_then(|have| live.after(have, ahead));
         let opening = Opening {
@@ -595,7 +683,10 @@ async fn edit_held(
     held: &mut Held,
 ) -> Result<Vec<DocEditedDto>, AppError> {
     let mut tx = state.pool.begin().await?;
-    let live = held.live(&mut tx, doc).await?;
+    let live = held.live(state, &mut tx, doc).await?;
+    // Now that it's their turn: they may have lost the doc while they waited. Before anything of it
+    // is answered, also to an edit that's sent again.
+    ensure_open(state.hub.may_write(user, session, doc))?;
     let mut edits = live.after(req.on, ahead).ok_or(OPEN_AGAIN)?;
     if let Some(known) = edits.iter().find(|edit| edit.id == req.id) {
         // Sent again: the answer got lost.
@@ -615,8 +706,6 @@ async fn edit_held(
         user_id: Some(user),
         edit: own,
     };
-    // Now that it's their turn: they may have lost the doc while they waited.
-    ensure_open(state.hub.may_write(user, session, doc))?;
     if !live.add(&mut tx, doc, edited.clone(), text).await? {
         // It's there, but before the one it says it was made on: this device had it already.
         let by = store::edit_by(&mut tx, doc, req.id).await?;
@@ -648,7 +737,7 @@ async fn missed(
     let ahead = read_ahead(state, user, doc, Some(after), MOST_BEHIND).await?;
     let mut held = state.docs_live.lock(doc).await;
     let mut conn = state.pool.acquire().await?;
-    let edits = held.live(&mut conn, doc).await?.after(after, ahead);
+    let edits = held.live(state, &mut conn, doc).await?.after(after, ahead);
     drop(held);
     open()?;
     Ok(for_viewer(state, user, edits.ok_or(OPEN_AGAIN)?))
@@ -720,7 +809,7 @@ impl Live {
         {
             // Edits up to here may go from now on.
             let edits = self.since(&mut *tx, doc, oldest).await?;
-            comments::bring_along(&mut *tx, doc, self.number, edits.as_deref()).await?;
+            comments::bring_along(&mut *tx, doc, self.number, edits).await?;
         }
         self.in_version = self.number;
         if self.number > 0 {
@@ -751,7 +840,7 @@ impl Live {
 async fn version_now(state: &AppState, doc: DocId) -> Result<(), AppError> {
     in_turn!(state, doc, live => async {
         let mut tx = state.pool.begin().await?;
-        let live = live.live(&mut tx, doc).await?;
+        let live = live.live(state, &mut tx, doc).await?;
         live.version_of_what_was_typed(&mut tx, doc).await?;
         tx.commit().await?;
         Ok(())
@@ -840,7 +929,7 @@ async fn save_held(
     let (newest, was, body) = store::newest_version(&mut tx, doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
     view.may_change(Some(doc))?;
-    let live = held.live(&mut tx, doc).await?;
+    let live = held.live(state, &mut tx, doc).await?;
     let new = live.after(live.in_version, ahead).ok_or(SOMEONE_ELSE)?;
     let version = (newest, &was, body.as_str());
     let (on, since) = live.written_on(&mut tx, doc, req, version, new).await?;
@@ -1030,16 +1119,19 @@ async fn store_paused(state: &AppState) {
             tracing::warn!(error = %e, "storing a doc's text failed");
         }
     }
-    state.docs_live.forget_idle();
+    state.docs_live.forget_idle(&state.hub.open_docs());
 }
 
 /// Tell those who are newly mentioned in `live`, the text of `doc`.
 async fn tell_mentioned(state: &AppState, doc: DocId, live: &mut Live) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    let edits = live.since(&mut tx, doc, live.looked_at).await?;
+    let last = mentions::last_look(&mut tx, doc).await?;
+    let last = last.unwrap_or(live.looked_at);
+    let edits = live.since(&mut tx, doc, last).await?;
     let place = (store::workspace_of(&mut tx, doc).await?, doc);
-    let edits = edits.unwrap_or_default();
-    let told = mentions::in_page(&mut tx, place, &live.text, &edits, None).await?;
+    let now = (live.number, live.text.as_str());
+    let wrote = mentions::Wrote::Since(edits.as_deref());
+    let told = mentions::in_page(&mut tx, place, now, wrote).await?;
     tx.commit().await?;
     live.looked_at = live.number;
     mentions::announce(state, &told);
@@ -1060,7 +1152,7 @@ pub(super) async fn text_since(
     };
     let mut held = state.docs_live.lock(doc).await;
     let mut conn = state.pool.acquire().await?;
-    let live = held.live(&mut conn, doc).await?;
+    let live = held.live(state, &mut conn, doc).await?;
     let edits = match after {
         Some(after) => live.after(after, ahead),
         None => Some(Vec::new()),
@@ -1143,10 +1235,12 @@ mod tests {
             stored: 0,
             in_version: 0,
             edited_at: Instant::now(),
+            was_edited: false,
             edited_by: None,
             authors: HashSet::new(),
             untold: false,
             looked_at: 0,
+            weighed: Weighed::default(),
         }
     }
 

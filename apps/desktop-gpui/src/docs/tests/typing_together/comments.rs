@@ -122,6 +122,18 @@ impl Fx<'_> {
         field.value.clone()
     }
 
+    /// The comment was answered, which may take longer than hearing that it's there.
+    fn box_is_free(&mut self) {
+        let is_free = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            let nodes = a11y_tree::tree(cx).nodes;
+            let mut boxes = nodes.iter();
+            boxes.any(|n| {
+                n.label.as_deref() == Some("Write a comment") && n.value.as_deref() == Some("")
+            })
+        });
+        assert!(is_free, "{:#?}", self.named());
+    }
+
     fn sees_text(&mut self, of: &str) {
         let found = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
             let nodes = a11y_tree::tree(cx).nodes;
@@ -172,7 +184,7 @@ fn a_comment_is_about_the_words_that_were_selected(cx: &mut TestAppContext) {
         assert_eq!((at.from, at.to), KIND);
         assert_eq!(kept.threads[0].words, "kind");
     }
-    assert_eq!(f.in_box("Write a comment").as_deref(), Some(""));
+    f.box_is_free();
     assert_eq!(f.page(), RULES, "nothing went into the page");
 }
 

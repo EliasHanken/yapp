@@ -308,6 +308,98 @@ async fn an_edit_sent_twice_is_done_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_edit_sent_again_is_answered_only_to_who_may_still_write(pool: PgPool) {
+    let f = Fx::new(pool, "").await;
+    let c = &f.c;
+    c.open(&f.alice, f.doc, None).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    let body = json!({ "id": DocEditId::new(), "on": 0, "edit": DocEdit::replacing(0, 0, "a") });
+    let first = c.send(&f.mo.1, f.doc, body.clone()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    // Alice's next letter waits for the database, and Mo's own, sent again, for hers.
+    let mut tx = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE workspace_doc_edits IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let hers = json!({ "id": DocEditId::new(), "on": 1, "edit": DocEdit::replacing(1, 0, "b") });
+    let again = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        c.send(&f.mo.1, f.doc, body).await
+    };
+    let loses = async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let path = format!("/v1/workspaces/{}/members/{}/role", f.ws, f.mo.0);
+        let role = json!({ "role": "member" });
+        let r = c.put_json(&f.alice, &path, &role).await;
+        assert!(r.status().is_success(), "{:?}", r.text().await);
+        tx.commit().await.unwrap();
+    };
+    let (hers, again, ()) = tokio::join!(c.send(&f.alice, f.doc, hers), again, loses);
+    assert_eq!(hers.status(), StatusCode::OK);
+    assert_eq!(again.status(), StatusCode::CONFLICT, "asked anew");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_page_that_was_only_looked_at_is_soon_out_of_memory(pool: PgPool) {
+    let f = Fx::new(pool, "Notes").await;
+    let c = &f.c;
+    let held = || c.srv.state().docs_live.in_memory().0;
+    c.open(&f.bob, f.doc, None).await;
+    let path = format!("/v1/docs/{}/open", f.doc);
+    c.delete(&f.bob, &path).await;
+    assert_eq!(held(), 1);
+    assert!(comes_true(async || held() == 0).await);
+
+    // One that somebody wrote in stays for the version that's due.
+    c.open(&f.alice, f.doc, None).await;
+    c.types(&f.alice, f.doc, 0, 0, "a").await;
+    c.delete(&f.alice, &path).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(held(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_so_much_of_docs_is_held_in_memory(pool: PgPool) {
+    let config = Config {
+        docs_in_memory: 100_000,
+        ..with_docs()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "").await;
+    let c = &f.c;
+    let mut pages = Vec::new();
+    for title in ["A", "B", "C", "D"] {
+        let body = json!({ "title": title, "text": "a".repeat(40_000) });
+        let path = format!("/v1/workspaces/{}/docs", f.ws);
+        let made = c.post_json(&f.alice, &path, &body).await;
+        let made: DocDto = made.json().await.unwrap();
+        pages.push(made.summary.id);
+    }
+    for page in &pages[..3] {
+        c.open(&f.alice, *page, None).await;
+    }
+    let (count, bytes) = c.srv.state().docs_live.in_memory();
+    assert!(count == 3 && bytes > 120_000, "{count}, {bytes}");
+    let r = c.try_open(&f.alice, pages[3], None).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(r.text().await.unwrap().contains("too many pages are open"));
+    // Whoever writes already goes on, and room is made of what nobody writes in.
+    c.types(&f.alice, pages[0], 0, 0, "b").await;
+    let opened = async || {
+        let r = c.try_open(&f.alice, pages[3], None).await;
+        r.status() == StatusCode::OK
+    };
+    assert!(comes_true(opened).await);
+    // So the first ones are read again once somebody writes there.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    for page in &pages[..2] {
+        c.open(&f.alice, *page, None).await;
+    }
+    assert_eq!(c.types(&f.alice, pages[1], 0, 0, "b").await[0].number, 1);
+    assert_eq!(c.types(&f.alice, pages[0], 1, 0, "b").await[0].number, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn only_who_has_it_open_and_may_change_it_writes(pool: PgPool) {
     let f = Fx::new(pool, "Rules").await;
     let c = &f.c;

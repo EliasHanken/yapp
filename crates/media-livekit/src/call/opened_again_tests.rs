@@ -10,6 +10,7 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use yapp_client_core::call::ShareVolume;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
+use yapp_protocol::share::ShareSlot;
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::voices_tests::{controls, someone, tone_from};
@@ -164,7 +165,8 @@ async fn all_you_are_to_hear_is_opened_and_nobody_you_silenced() {
         return;
     };
     two.aside_is_for_you(true);
-    two.you.watch(&two.who(), ShareFrames::new(|_| {}));
+    two.you
+        .watch(&two.who(), ShareSlot::First, ShareFrames::new(|_| {}));
     let (voice, aside, share) = (two.voice(), two.aside(), two.share());
     let all = [&voice, &aside, &share];
     let all_open = || all.iter().all(|sound| sound.is_enabled());
@@ -189,9 +191,10 @@ async fn all_you_are_to_hear_is_opened_and_nobody_you_silenced() {
     stays_closed(&[&share], "a share at volume 0").await;
     two.you.set_share_volume(&two.who(), ShareVolume::FULL);
     until("the share is heard again", all_open).await;
-    two.you.unwatch(&two.who());
+    two.you.unwatch(&two.who(), ShareSlot::First);
     stays_closed(&[&share], "a share you closed").await;
-    two.you.watch(&two.who(), ShareFrames::new(|_| {}));
+    two.you
+        .watch(&two.who(), ShareSlot::First, ShareFrames::new(|_| {}));
     until("the share is opened", all_open).await;
 
     two.you.apply(controls(true));

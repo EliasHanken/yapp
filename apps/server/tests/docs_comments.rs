@@ -9,7 +9,7 @@ mod support;
 #[path = "support/tree.rs"]
 mod tree;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::StatusCode;
@@ -99,14 +99,34 @@ impl Fx {
     }
 
     async fn write(&self, on: u64, edit: DocEdit) {
+        self.write_as(&self.alice, on, edit).await;
+    }
+
+    /// Writing paused after the edit `number`, and whom the page mentions was looked at.
+    async fn looked_at(&self, number: i64) {
+        let stored = async || {
+            let sql = "SELECT count(*) FROM workspace_doc_texts WHERE number = $1";
+            let sql = sqlx::query_scalar::<_, i64>(sql).bind(number);
+            sql.fetch_one(&self.c.pool).await.unwrap() == 1
+        };
+        // The first edit after a version is stored at once.
+        tokio::time::sleep(Duration::from_millis(5_200)).await;
+        assert!(comes_true(stored).await);
+        // It's looked at in the same turn: this waits for it.
+        let open = format!("/v1/docs/{}/open", self.doc);
+        let r = self.c.put_json(&self.alice, &open, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    async fn write_as(&self, token: &str, on: u64, edit: DocEdit) {
         let path = format!("/v1/docs/{}", self.doc);
         let (open, nothing) = (format!("{path}/open"), json!({}));
-        let r = self.c.put_json(&self.alice, &open, &nothing).await;
+        let r = self.c.put_json(token, &open, &nothing).await;
         assert_eq!(r.status(), StatusCode::OK);
         let body = json!({ "id": DocEditId::new(), "on": on, "edit": edit });
         let r = self
             .c
-            .post_json(&self.alice, &format!("{path}/edits"), &body)
+            .post_json(token, &format!("{path}/edits"), &body)
             .await;
         assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
     }
@@ -339,6 +359,125 @@ async fn someone_mentioned_in_a_page_is_told_once_and_only_if_they_see_it(pool: 
     f.close_to(&[c.s.alice, c.s.bob]).await;
     let bobs = f.mentions(&f.bob).await;
     assert_eq!((bobs.len(), bobs[0].done), (1, true), "once a page");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_holds_however_often_a_page_is_looked_at(pool: PgPool) {
+    let mut f = Fx::new(pool, "Plan").await;
+    let block = format!("/v1/account/blocks/{}", f.c.s.alice);
+    f.c.put_json(&f.bob, &block, &json!({})).await;
+    let none = async |f: &Fx, when: &str| {
+        assert!(f.mentions(&f.bob).await.is_empty(), "{when}: blocked");
+        assert!(f.mentions(&f.alice).await.is_empty(), "{when}: their own");
+    };
+    f.write(0, DocEdit::replacing(4, 0, "\n@bob @alice")).await;
+    f.looked_at(1).await;
+    none(&f, "written").await;
+    // Whoever wrote the names isn't in what was written since.
+    f.write(1, DocEdit::replacing(0, 0, "x")).await;
+    f.looked_at(2).await;
+    none(&f, "looked at again").await;
+    f.c.restart().await;
+    f.write(2, DocEdit::replacing(0, 0, "x")).await;
+    f.looked_at(3).await;
+    none(&f, "read again").await;
+
+    // It's still known who wrote them, and where they stand by now.
+    f.c.delete(&f.bob, &block).await;
+    f.write(3, DocEdit::replacing(0, 0, "x")).await;
+    f.looked_at(4).await;
+    let bobs = f.mentions(&f.bob).await;
+    assert_eq!((bobs.len(), bobs[0].line.as_str()), (1, "@bob @alice"));
+    assert_eq!(bobs[0].by.as_ref().unwrap().id, f.c.s.alice);
+    assert!(f.mentions(&f.alice).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_is_told_of_a_name_when_it_isnt_known_who_wrote_it(pool: PgPool) {
+    let mut f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let mo = c.joined("mo", f.ws, "admin").await;
+    let block = format!("/v1/account/blocks/{}", c.s.alice);
+    c.put_json(&f.bob, &block, &json!({})).await;
+    // Mo's stands first. Then only Alice's is left, which was never looked at by itself.
+    f.close_to(&[c.s.alice, mo.0]).await;
+    f.write_as(&mo.1, 0, DocEdit::replacing(0, 0, "@bob mo\n"))
+        .await;
+    f.write(1, DocEdit::replacing(12, 0, "\n@bob alice")).await;
+    f.looked_at(2).await;
+    f.close_to(&[c.s.alice, mo.0, c.s.bob]).await;
+    f.write(2, DocEdit::replacing(0, 8, "")).await;
+    f.looked_at(3).await;
+    assert!(f.mentions(&f.bob).await.is_empty(), "not as Mo's");
+
+    // The edits that would say it are gone.
+    f.write(3, DocEdit::replacing(0, 0, "@cy ")).await;
+    let stored = "SELECT count(*) FROM workspace_doc_texts WHERE number = 4";
+    // The server before would look as well, and knows.
+    f.c.srv.state().shutdown.cancel();
+    f.c.restart().await;
+    for gone in [
+        "DELETE FROM doc_names",
+        "DELETE FROM workspace_doc_edits WHERE number = 4",
+    ] {
+        sqlx::query(gone).execute(&f.c.pool).await.unwrap();
+    }
+    let kept = "UPDATE workspace_doc_texts SET number = 4, body = '@cy ' || body WHERE number = 3";
+    sqlx::query(kept).execute(&f.c.pool).await.unwrap();
+    let there: i64 = sqlx::query_scalar(stored)
+        .fetch_one(&f.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(there, 1);
+    f.close_to(&[f.c.s.alice, mo.0, f.cy.0, f.c.s.bob]).await;
+    f.write(4, DocEdit::replacing(0, 0, "x ")).await;
+    f.looked_at(5).await;
+    for who in [&f.cy.1, &f.bob] {
+        assert!(f.mentions(who).await.is_empty());
+    }
+    // One of those that were written down before that was so.
+    let old = "INSERT INTO doc_mentions (id, doc_id, user_id, line) \
+               VALUES (gen_random_uuid(), $1, $2, '@cy')";
+    let old = sqlx::query(old).bind(f.doc.as_uuid());
+    let old = old.bind(f.cy.0.as_uuid()).execute(&f.c.pool).await;
+    assert_eq!(old.unwrap().rows_affected(), 1);
+    assert!(f.mentions(&f.cy.1).await.is_empty());
+}
+
+/// Reading what's said of a page with much written since takes a while, and nobody waits for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn finding_where_many_comments_stand_holds_nobody_up(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    for sql in [
+        "INSERT INTO workspace_doc_edits (doc_id, number, user_id, edit_id, edit) \
+         SELECT $1, n, $2, gen_random_uuid(), '[{\"at\": 0, \"removed\": 1, \"text\": \"h\"}]' \
+         FROM generate_series(1, 40000) n",
+        "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since) \
+         SELECT $1, 40000, 'hello', 0, now() WHERE $2::uuid IS NOT NULL",
+        "INSERT INTO doc_comments (id, doc_id, author_id, text, words, from_char, to_char, as_of) \
+         SELECT gen_random_uuid(), $1, $2, 'Which?', 'llo', 2, 5, 0 FROM generate_series(1, 499)",
+    ] {
+        let sql = sqlx::query(sql).bind(f.doc.as_uuid());
+        let sql = sql.bind(f.c.s.alice.as_uuid());
+        sql.execute(&f.c.pool).await.unwrap();
+    }
+    // The server is on this thread as well: what it does there lets no tick through.
+    let (mut longest, mut last) = (Duration::ZERO, Instant::now());
+    let began = last;
+    let threads = f.threads(&f.bob);
+    tokio::pin!(threads);
+    let threads = loop {
+        tokio::select! {
+            threads = &mut threads => break threads,
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+        longest = longest.max(last.elapsed());
+        last = Instant::now();
+    };
+    longest = longest.max(last.elapsed());
+    println!("read in {:?}, held up for {longest:?}", began.elapsed());
+    assert_eq!((threads.len(), threads[0].at), (499, at(2, 5)));
+    assert!(longest < began.elapsed() / 2, "{longest:?}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

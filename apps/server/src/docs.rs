@@ -346,7 +346,8 @@ pub async fn add(
     let view = View::at(&mut tx, actor, doc).await?;
     let made = read_as(&mut tx, &view, doc, None).await?;
     let place = (workspace, doc);
-    let told = mentions::in_page(&mut tx, place, text.as_str(), &[], Some(actor)).await?;
+    let wrote = mentions::Wrote::One(actor);
+    let told = mentions::in_page(&mut tx, place, (0, text.as_str()), wrote).await?;
     let lists = live::lists_now(state, &mut tx, workspace, vec![doc]).await?;
     tx.commit().await?;
     mentions::announce(state, &told);

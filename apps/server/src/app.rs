@@ -182,6 +182,9 @@ pub struct Config {
     pub doc_catch_ups_per_user: (usize, Duration),
     /// How often it's looked for docs that are due a version, and for edits kept for long enough.
     pub doc_upkeep_every: Duration,
+    /// How many bytes of docs are held in memory for those who read and write them, about. No
+    /// more are opened then.
+    pub docs_in_memory: usize,
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
@@ -342,6 +345,8 @@ impl Default for Config {
             // All a device may have open, and half as many again.
             doc_catch_ups_per_user: (30, Duration::from_secs(60)),
             doc_upkeep_every: Duration::from_secs(60),
+            // Over a hundred pages of the longest kind that are written in without a pause.
+            docs_in_memory: 128 * 1024 * 1024,
             game_seats_per_user: (20, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
             most_game_tables: crate::games::tables::MOST_TABLES,
@@ -1895,9 +1900,8 @@ async fn spawn_inner(
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
-    if state.config.docs {
-        crate::docs::live::spawn(state.clone());
-    }
+    // Also with docs off: what people wrote isn't kept for longer than was said because of it.
+    crate::docs::live::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.
