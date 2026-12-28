@@ -1241,6 +1241,7 @@ async fn only_the_page_that_comes_with_the_server_hears_names(pool: PgPool) {
     plays.await.unwrap();
     becomes(&alice, game, GameNow::Open).await;
     hers.says(r#""listens""#);
+    hers.says(r#""afresh""#);
     let heard = hers.hears(NOBODY).await;
     assert!(
         !heard.iter().any(|line| line.contains("Alice")),
