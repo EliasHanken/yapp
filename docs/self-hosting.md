@@ -311,8 +311,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
-(`/daily`) in a channel. **Chess** needs a game approved beside it (section
-6). Without this, the server runs as before, and a workspace's Apps page
+(`/daily`) in a channel. **Chess** comes with its game (section 6). Without this, the server runs as before, and a workspace's Apps page
 says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
