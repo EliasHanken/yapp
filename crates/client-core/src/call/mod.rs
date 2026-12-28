@@ -71,7 +71,7 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
-use yapp_protocol::share::ShareDto;
+use yapp_protocol::share::{ShareDto, ShareSlot};
 
 pub use arranged::{ArrangedRooms, ArrangedTile, TileKind};
 pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
@@ -118,7 +118,7 @@ pub use quiet::{CallQuiet, QuietCall};
 use share::ShareAsk;
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
-    SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
+    ShareId, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 pub use share_volume::ShareVolume;
 pub use sound::{SoundRoute, SoundToPlay, StopSound};
@@ -370,17 +370,17 @@ pub trait Call: Send {
         let _ = held;
     }
 
-    /// Receive the screen share of `identity` (the media server's name for them), now
-    /// or whenever they share during this call, and hand its frames to `frames` until
-    /// [`Call::unwatch`]. Its sound, if it has any, plays meanwhile, unless you're
+    /// Receive the screen share of `identity` (the media server's name for them) in `slot`,
+    /// now or whenever they share there during this call, and hand its frames to `frames` until
+    /// [`Call::unwatch`]. The first's sound, if it has any, plays meanwhile, unless you're
     /// deafened. Others' shares are not received unless watched, nor heard.
-    fn watch(&self, identity: &str, frames: ShareFrames) {
-        let _ = (identity, frames);
+    fn watch(&self, identity: &str, slot: ShareSlot, frames: ShareFrames) {
+        let _ = (identity, slot, frames);
     }
 
-    /// Stop receiving the screen share of `identity`.
-    fn unwatch(&self, identity: &str) {
-        let _ = identity;
+    /// Stop receiving the screen share of `identity` in `slot`.
+    fn unwatch(&self, identity: &str, slot: ShareSlot) {
+        let _ = (identity, slot);
     }
 
     /// Play the voice of `identity` (the media server's name for them) at `volume`, now
@@ -698,9 +698,9 @@ pub(crate) struct Calls {
     /// Asks the driver to start or stop sharing; set with the engine.
     commands: OnceLock<mpsc::UnboundedSender<CallCommand>>,
     /// The newest frame of each share watched.
-    pub(crate) frames: Arc<share::FrameSlots>,
+    pub(crate) frames: Arc<share::FrameSlots<ShareId>>,
     /// The newest frame of each camera received, yours included while shown.
-    pub(crate) camera_frames: Arc<share::FrameSlots>,
+    pub(crate) camera_frames: Arc<share::FrameSlots<UserId>>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
     /// Who watches whose share in it.
@@ -1137,7 +1137,7 @@ impl Calls {
     }
 
     /// The shares you watch in this `stay`.
-    fn watching(&self, stay: u64) -> HashSet<UserId> {
+    fn watching(&self, stay: u64) -> HashSet<ShareId> {
         let state = self.lock();
         let watching = (state.watching_in == stay).then(|| state.watching.keys().copied());
         watching.into_iter().flatten().collect()
@@ -1303,41 +1303,43 @@ impl ClientHandle {
         self.shared.calls.share()
     }
 
-    /// Receive the share `user` has on now in your call. Watched shares send their frames
+    /// Receive the share `of` as it's on now in your call. Watched shares send their frames
     /// ([`Self::share_frame`]) and are heard ([`Self::share_volume`]); others aren't
     /// received at all. Forgotten when the share ends or they leave your call: their next
     /// one is another share, to open anew. Where the server can say it
     /// ([`Self::says_who_watches`]), everyone in the call reads that you watch, from before
     /// the first frame until you stop. Someone you've blocked isn't watched: blocking
     /// them closes it, and unblocking them doesn't open it again.
-    pub fn watch_share(&self, user: UserId) {
-        let sh = &self.shared;
-        if sh.blocks.contains(user) {
+    pub fn watch_share(&self, of: impl Into<ShareId>) {
+        let (sh, of) = (&self.shared, of.into());
+        if sh.blocks.contains(of.user) {
             return;
         }
         let (here, stay) = sh.voice.here_now();
         let shown = here.and_then(|room| {
             let people = sh.voice.in_channel(room);
-            people.into_iter().find(|seat| seat.user_id == user)
+            people.into_iter().find(|seat| seat.user_id == of.user)
         });
-        let since = shown.and_then(|seat| seat.sharing).map(|share| share.since);
-        let opened = |watching: &mut share::Watching| watching.insert(user, since) != Some(since);
+        let since = shown
+            .and_then(|seat| seat.share(of.slot))
+            .map(|share| share.since);
+        let opened = |watching: &mut share::Watching| watching.insert(of, since) != Some(since);
         if sh.calls.update_watching(stay, opened) {
             sh.calls.command(CallCommand::Follow);
         }
     }
 
-    /// Stop receiving `user`'s screen share.
-    pub fn unwatch_share(&self, user: UserId) {
-        let sh = &self.shared;
-        let closed = |watching: &mut share::Watching| watching.remove(&user).is_some();
+    /// Stop receiving the share `of`.
+    pub fn unwatch_share(&self, of: impl Into<ShareId>) {
+        let (sh, of) = (&self.shared, of.into());
+        let closed = |watching: &mut share::Watching| watching.remove(&of).is_some();
         if sh.calls.update_watching(sh.voice.stay(), closed) {
             sh.calls.command(CallCommand::Follow);
         }
     }
 
     /// The shares you watch now.
-    pub fn watched_shares(&self) -> HashSet<UserId> {
+    pub fn watched_shares(&self) -> HashSet<ShareId> {
         self.shared.calls.watching(self.shared.voice.stay())
     }
 
@@ -1460,10 +1462,10 @@ impl ClientHandle {
         started.shows_this_app || started.may_show_new_windows
     }
 
-    /// The newest frame of `user`'s share, if one came since the last you took.
+    /// The newest frame of the share `of`, if one came since the last you took.
     /// [`crate::ClientEvent::ShareFrame`] says when one is waiting.
-    pub fn share_frame(&self, user: UserId) -> Option<ShareFrame> {
-        self.shared.calls.frames.take(user)
+    pub fn share_frame(&self, of: impl Into<ShareId>) -> Option<ShareFrame> {
+        self.shared.calls.frames.take(of.into())
     }
 
     /// Whether this app and this server can carry a camera (the server names
@@ -1681,7 +1683,7 @@ mod tests {
             })
         };
         for user in &users {
-            calls.update_watching(0, |watching| watching.insert(*user, None));
+            calls.update_watching(0, |watching| watching.insert((*user).into(), None));
         }
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         pruning.join().unwrap();

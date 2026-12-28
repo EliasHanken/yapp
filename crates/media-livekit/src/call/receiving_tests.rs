@@ -7,6 +7,7 @@ use std::time::Duration;
 use livekit::webrtc::stats::RtcStats;
 use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
+use yapp_protocol::share::ShareSlot;
 
 use super::reconnect_tests::{Placed, T, Turn, placed_in, turn};
 use super::*;
@@ -106,7 +107,7 @@ impl Together {
 
     fn watch_both(&self) {
         let call = &self.you.call;
-        call.watch(&self.ada(), self.share.frames());
+        call.watch(&self.ada(), ShareSlot::First, self.share.frames());
         call.watch_camera(&self.ada(), TILE, self.camera.frames());
     }
 
@@ -189,7 +190,7 @@ async fn what_you_turn_off_during_a_full_reconnect_stays_off() {
     };
     call.you.wait(|_| asked(&call)).await;
     let ada = call.ada();
-    call.you.call.unwatch(&ada);
+    call.you.call.unwatch(&ada, ShareSlot::First);
     call.you.call.unwatch_camera(&ada);
     call.you.call.apply(CallControls {
         send: true,

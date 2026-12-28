@@ -448,8 +448,8 @@ impl Shell {
             Some(ClientEvent::CameraFrame { user_id }) => {
                 self.pop_out_frame(Target::Person(*user_id), cx)
             }
-            Some(ClientEvent::ShareFrame { user_id }) => {
-                self.pop_out_frame(Target::Share(*user_id), cx)
+            Some(ClientEvent::ShareFrame { share }) => {
+                self.pop_out_frame(Target::Share(share.user), cx)
             }
             Some(ClientEvent::SpeakingChanged) => {
                 for out in &self.pop_outs.out {

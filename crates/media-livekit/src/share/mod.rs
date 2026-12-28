@@ -22,6 +22,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
+use yapp_protocol::share::ShareSlot;
 
 use crate::awake::DisplayAwake;
 use crate::capture::{
@@ -33,6 +34,25 @@ use encoding::{ScreenEncoding, screen_encoding};
 pub(crate) use own_sound::OwnSound;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
+
+/// The source LiveKit knows a share in `slot` by.
+///
+/// A second has none: an app from before it receives every `screen_share` of someone it
+/// watches, so two would both be fetched and drawn over each other, and what has no source
+/// nobody asks for. Our server lets only those who may share send one.
+pub(crate) fn source_of(slot: ShareSlot) -> TrackSource {
+    match slot {
+        ShareSlot::First => TrackSource::Screenshare,
+        ShareSlot::Second => TrackSource::Unknown,
+    }
+}
+
+/// Which of someone's shares a track from `source` is, if any: the other way round.
+pub(crate) fn slot_of(source: TrackSource) -> Option<ShareSlot> {
+    ShareSlot::BOTH
+        .into_iter()
+        .find(|slot| source_of(*slot) == source)
+}
 
 /// Your share in one call: at most one at a time.
 pub(crate) struct Sharer {

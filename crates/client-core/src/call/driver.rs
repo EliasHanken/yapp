@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
-use yapp_protocol::share::{MediaSource, StartShareRequest};
+use yapp_protocol::share::{MediaSource, ShareSlot, StartShareRequest};
 
 mod aside;
 mod camera;
@@ -36,10 +36,10 @@ use super::{
     BoxFuture, Call, CallCommand, CallContact, CallControls, CallEngine, CallError, CallEvent,
     CallEvents, CallPath, CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection,
     HeardSpeaker, MediaPass, MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize,
-    ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareSoundState, ShareStarted,
-    ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker, company, delay, devices,
-    effects, even_voices, microphone, noise, person_volume, quieter_shares, share, share_volume,
-    stats, terminals,
+    ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareId, ShareSoundState,
+    ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker, company,
+    delay, devices, effects, even_voices, microphone, noise, person_volume, quieter_shares, share,
+    share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -109,8 +109,8 @@ struct Live {
     speaking: Speaking,
     /// Your share in it.
     share: LiveShare,
-    /// Whose shares it receives, and how loud each one's sound was last to play.
-    watching: HashMap<UserId, ShareVolume>,
+    /// Which shares it receives, and how loud each one's sound was last to play.
+    watching: HashMap<ShareId, ShareVolume>,
     /// The sound it plays that someone shares without a picture, and how loud.
     listening: Option<(Listening, ShareVolume)>,
     /// How it draws your own share for you, if it does.
@@ -424,9 +424,9 @@ impl Driver {
                 },
                 () = sleep_until(self.camera_announcer.wake_at()) => return Next::Continue,
                 refused = self.telling.answered() => {
-                    if let Some(user) = refused {
+                    if let Some(of) = refused {
                         let stay = self.telling.stay();
-                        self.sh.calls.update_watching(stay, |watching| watching.remove(&user));
+                        self.sh.calls.update_watching(stay, |watching| watching.remove(&of));
                     }
                     return Next::Continue;
                 },
@@ -862,50 +862,45 @@ impl Driver {
         let Some(live) = self.live.as_mut().filter(|live| live.stay == stay) else {
             return;
         };
-        let gone: Vec<UserId> = live
+        let gone: Vec<ShareId> = live
             .watching
             .keys()
-            .filter(|user| !watchable.contains_key(user))
+            .filter(|of| !watchable.contains_key(of))
             .copied()
             .collect();
-        for user in gone {
-            live.watching.remove(&user);
-            live.call.unwatch(&user.to_string());
-            sh.calls.frames.close(user);
+        for of in gone {
+            live.watching.remove(&of);
+            live.call.unwatch(&of.user.to_string(), of.slot);
+            sh.calls.frames.close(of);
         }
         if !known {
-            for (user, volume) in &mut live.watching {
+            for (of, volume) in &mut live.watching {
                 if std::mem::replace(volume, ShareVolume::SILENT) != ShareVolume::SILENT {
                     let silent = ShareVolume::SILENT;
-                    live.call.set_share_volume(&user.to_string(), silent);
+                    live.call.set_share_volume(&of.user.to_string(), silent);
                 }
             }
             return;
         }
-        for (user, since) in watchable {
-            if !live.watching.contains_key(&user) && !self.telling.may_receive(sh, user, since) {
+        for (of, since) in watchable {
+            if !live.watching.contains_key(&of) && !self.telling.may_receive(sh, of, since) {
                 continue;
             }
-            let back = room.iter().any(|seat| seat.user_id == user);
-            let volume = match back {
-                true => share_volume::chosen(sh, user),
+            let back = room.iter().any(|seat| seat.user_id == of.user);
+            let volume = match back && of.slot == ShareSlot::First {
+                true => share_volume::chosen(sh, of.user),
                 false => ShareVolume::SILENT,
             };
-            let before = live.watching.insert(user, volume);
-            if before != Some(volume) {
-                live.call.set_share_volume(&user.to_string(), volume);
+            let before = live.watching.insert(of, volume);
+            // The sound is the first's: opening the second leaves it as it is.
+            if before != Some(volume) && of.slot == ShareSlot::First {
+                live.call.set_share_volume(&of.user.to_string(), volume);
             }
             if before.is_some() {
                 continue;
             }
-            let watch = sh.calls.frames.open(user);
-            let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
-            let frames = ShareFrames::new(move |frame| {
-                if slots.put(user, watch, frame) {
-                    let _ = events.send(ClientEvent::ShareFrame { user_id: user });
-                }
-            });
-            live.call.watch(&user.to_string(), frames);
+            let frames = frames_of(sh, of);
+            live.call.watch(&of.user.to_string(), of.slot, frames);
         }
     }
 
@@ -958,20 +953,14 @@ impl Driver {
         let Some(live) = self.live.as_mut().filter(|live| live.previewing != want) else {
             return;
         };
-        let me = sh.user.id;
+        let me = ShareId::from(sh.user.id);
         live.previewing = want;
         let Some(size) = want else {
             live.call.preview(None);
             sh.calls.frames.close(me);
             return;
         };
-        let watch = sh.calls.frames.open(me);
-        let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
-        let frames = ShareFrames::new(move |frame| {
-            if slots.put(me, watch, frame) {
-                let _ = events.send(ClientEvent::ShareFrame { user_id: me });
-            }
-        });
+        let frames = frames_of(sh, me);
         live.call.preview(Some((size, frames)));
     }
 
@@ -1039,6 +1028,17 @@ async fn sleep_until(at: Option<Instant>) {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+/// Where the engine hands the frames of the share `of`, from now on: the app is told of them.
+fn frames_of(sh: &Shared, of: ShareId) -> ShareFrames {
+    let watch = sh.calls.frames.open(of);
+    let (slots, events) = (sh.calls.frames.clone(), sh.events.clone());
+    ShareFrames::new(move |frame| {
+        if slots.put(of, watch, frame) {
+            let _ = events.send(ClientEvent::ShareFrame { share: of });
+        }
+    })
 }
 
 /// Your share is `share`, which isn't on.
@@ -1244,11 +1244,11 @@ async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
             }
             LiveShare::On(_) => true,
         };
-        for user in live.watching.keys() {
-            sh.calls.frames.close(*user);
+        for of in live.watching.keys() {
+            sh.calls.frames.close(*of);
         }
         if live.previewing.is_some() {
-            sh.calls.frames.close(sh.user.id);
+            sh.calls.frames.close(sh.user.id.into());
         }
         if tokio::time::timeout(HANG_UP_TIMEOUT, live.call.hang_up())
             .await
