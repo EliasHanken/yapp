@@ -175,7 +175,29 @@ it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_C
 
 Docs, pages that a workspace's members write together, are still being tried out: a server has them
 only if it's started with `--docs` (or `YAPP_DOCS=1`). Without it the app shows no Docs. Turning
-it off again deletes nothing: the pages are there when it's back on.
+it off again deletes nothing that people keep: the pages are there when it's back on. Only what was
+due to go anyway still goes, such as pages 30 days after they were deleted.
+
+Before you turn it on:
+
+- **Going back to an older server** takes more than the older program, also if Docs was never on.
+  This release adds tables to the database as it starts, and an older server refuses a database
+  that's newer than it is. On the setup in `deployment/hetzner` that's `rollback.sh --restore`,
+  which brings back the backup from just before the update: what was written since is only in the
+  copy it keeps aside. Elsewhere, back up the database and the data folder before you update.
+- **A workspace's owner and admins see and change every page**, also one that's only for some
+  people. The app says so where that's set. Tell people who come from private channels, which work
+  differently.
+- **Pages have no word filter, and nobody can report a page or a comment yet.** The word filter does
+  read comments. Until then, whoever may change a page takes bad words out by hand.
+- **Someone's own data:** the export of an account has no pages or comments in it, and "delete my
+  messages" with an account leaves both. They stay under "Deleted account", as messages do that
+  somebody leaves behind.
+- **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
+  the bin, each with up to 250 old versions, and pictures in pages are files as those in messages
+  are. The edits of a week are kept too, 4 MB a page at most. Pages that are open take up to about
+  128 MB of memory: when that's full, the server says that too many are open, and people try again.
+  Look at both in the first days.
 
 ### Behind a reverse proxy instead
 
