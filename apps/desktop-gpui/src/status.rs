@@ -4,7 +4,10 @@
 //! ring. A status a newer server knows has no badge at all: it is neither online nor
 //! offline, and drawing either would claim what we don't know.
 
-use gpui::{AnyElement, Hsla, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    AnyElement, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,
+    px,
+};
 use yapp_domain::{Presence, Status};
 
 use crate::theme::Theme;
@@ -111,6 +114,7 @@ pub fn with_status(
         .child(avatar)
         .child(
             div()
+                .debug_selector(|| "status".into())
                 .absolute()
                 .right(px(-border - 1.0))
                 .bottom(px(-border - 1.0))

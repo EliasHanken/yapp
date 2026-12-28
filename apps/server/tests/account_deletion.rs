@@ -591,6 +591,11 @@ const KEPT: &[(&str, &str)] = &[
     ("webhooks", "created_by"),
     ("webhooks", "secrets_holder"),
     ("webhooks", "bot_id"),
+    // Docs belong to the server: who changed one last, and whose an edit was, as with
+    // `messages.author_id`. The edits go after a week.
+    ("workspace_doc_versions", "changed_by"),
+    ("workspace_doc_texts", "changed_by"),
+    ("workspace_doc_edits", "user_id"),
 ];
 
 const EMPTIED: &[(&str, &str)] = &[

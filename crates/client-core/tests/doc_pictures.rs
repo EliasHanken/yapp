@@ -19,7 +19,7 @@ async fn a_picture_goes_into_a_doc_without_its_notes_and_comes_back(pool: PgPool
     });
     assert!(has.await);
     let ws = env.s.ws_a;
-    let map = alice.new_doc(ws, "Map", "").await.unwrap().summary.id;
+    let map = alice.new_doc(ws, None, "Map", "").await.unwrap().summary.id;
     let dir = tempfile::tempdir().unwrap();
     let photo = dir.path().join("cave.png");
     std::fs::write(&photo, with_notes(Kind::Png)).unwrap();
@@ -32,7 +32,12 @@ async fn a_picture_goes_into_a_doc_without_its_notes_and_comes_back(pool: PgPool
         assert_eq!(Some(kept), without_notes(&with_notes(Kind::Png)).unwrap());
     }
     // Also once it's on this device.
-    let other = alice.new_doc(ws, "Other", "").await.unwrap().summary.id;
+    let other = alice
+        .new_doc(ws, None, "Other", "")
+        .await
+        .unwrap()
+        .summary
+        .id;
     let elsewhere = alice.doc_picture(other, sent.id).await;
     assert!(
         matches!(elsewhere, Err(ClientError::NotFound)),
@@ -44,7 +49,7 @@ async fn a_picture_goes_into_a_doc_without_its_notes_and_comes_back(pool: PgPool
 async fn what_isnt_a_picture_goes_into_no_doc(pool: PgPool) {
     let env = Env::new(pool).await;
     let alice = env.client("alice").await;
-    let map = alice.new_doc(env.s.ws_a, "Map", "").await.unwrap();
+    let map = alice.new_doc(env.s.ws_a, None, "Map", "").await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let words = dir.path().join("cave.png");
     std::fs::write(&words, "not a picture").unwrap();

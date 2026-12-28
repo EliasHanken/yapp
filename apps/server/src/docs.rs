@@ -13,6 +13,7 @@
 //!   doesn't exist.
 
 pub(crate) mod access;
+pub mod live;
 pub(crate) mod pictures;
 mod tree;
 
@@ -267,14 +268,14 @@ fn ensure_fits(kind: DocKind, text: &DocText) -> Result<(), AppError> {
 
 /// Make a doc in `workspace`, or in one of its docs, as `actor`.
 pub async fn add(
-    pool: &PgPool,
+    state: &AppState,
     actor: UserId,
     workspace: WorkspaceId,
     req: &NewDocRequest,
 ) -> Result<DocDto, AppError> {
     let (title, text) = parsed(&req.title, &req.text)?;
     ensure_fits(req.kind, &text)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = state.pool.begin().await?;
     // First without waiting: only those who may make one hold others up.
     let before = View::of(&mut tx, actor, workspace).await?;
     before.may_change(req.parent)?;
@@ -310,21 +311,28 @@ pub async fn add(
     let view = View::at(&mut tx, actor, doc).await?;
     let made = read_as(&mut tx, &view, doc, None).await?;
     tx.commit().await?;
+    state.hub.doc_added(workspace);
     Ok(made)
 }
 
 /// Save `doc` as `actor` wrote it on the version `req` names: `Conflict` unless that's the
-/// newest. Saving what's there already changes nothing.
+/// newest. Saving what's there already changes nothing. A page's text is [`live`]'s; a folder
+/// has its title only.
 pub async fn save(
-    pool: &PgPool,
+    state: &AppState,
     actor: UserId,
     doc: DocId,
     req: &SaveDocRequest,
 ) -> Result<DocDto, AppError> {
     let (title, text) = parsed(&req.title, &req.text)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = state.pool.begin().await?;
     // First without waiting: only those who may change it hold others up.
-    View::at(&mut tx, actor, doc).await?.may_change(Some(doc))?;
+    let view = View::at(&mut tx, actor, doc).await?;
+    view.may_change(Some(doc))?;
+    if view.item(doc)?.kind.is_page() {
+        drop(tx);
+        return live::save(state, actor, doc, req).await;
+    }
     // One save at a time, so versions go up by one. It may have been deleted since.
     let newest: Option<i32> =
         sqlx::query_scalar("SELECT version FROM workspace_docs WHERE id = $1 FOR NO KEY UPDATE")
@@ -365,6 +373,8 @@ pub async fn save(
     record_doc(&mut tx, view.workspace, actor, action, &detail, doc).await?;
     let saved = read_as(&mut tx, &view, doc, None).await?;
     tx.commit().await?;
+    let title = Some(saved.summary.title.clone());
+    state.hub.doc_changed(view.workspace, doc, title);
     Ok(saved)
 }
 
@@ -379,12 +389,13 @@ async fn put_into(db: &mut PgConnection, doc: DocId, to: Option<DocId>) -> Resul
 
 /// Put `doc`, with everything in it, into `to` (`None`: the top), as `actor`.
 pub async fn move_to(
-    pool: &PgPool,
+    state: &AppState,
     actor: UserId,
     doc: DocId,
     to: Option<DocId>,
 ) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let _turn = state.docs_live.deciding().await;
+    let mut tx = state.pool.begin().await?;
     View::at(&mut tx, actor, doc).await?.may_move(doc, to)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     view.may_move(doc, to)?;
@@ -396,19 +407,22 @@ pub async fn move_to(
     let title = read(&mut tx, doc, None).await?.summary.title;
     let action = AuditAction::DocMoved;
     record_doc(&mut tx, view.workspace, actor, action, &title, doc).await?;
+    let seen = live::Seen::after(state, &mut tx, view.workspace).await?;
     tx.commit().await?;
+    seen.take_hold(state);
     Ok(())
 }
 
 /// Delete `doc` with its versions and everything in it, as `actor`, who was told that this is
 /// `inside` others.
 pub async fn delete(
-    pool: &PgPool,
+    state: &AppState,
     actor: UserId,
     doc: DocId,
     inside: usize,
 ) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let _turn = state.docs_live.deciding().await;
+    let mut tx = state.pool.begin().await?;
     View::at(&mut tx, actor, doc).await?.may_delete(doc)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     let going = view.may_delete(doc)?;
@@ -449,7 +463,9 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
+    let seen = live::Seen::after(state, &mut tx, view.workspace).await?;
     tx.commit().await?;
+    seen.take_hold(state);
     Ok(())
 }
 
@@ -477,7 +493,7 @@ pub async fn post_doc(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
-        let made = add(&state.pool, session.user.id, workspace, &req).await?;
+        let made = add(&state, session.user.id, workspace, &req).await?;
         Ok((StatusCode::CREATED, Json(made)))
     })
     .await
@@ -490,7 +506,17 @@ pub async fn get_doc(
     Path(id): Path<String>,
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
-    Ok(Json(doc(&state.pool, session.user.id, id, None).await?))
+    let me = session.user.id;
+    let told = doc(&state.pool, me, id, None).await?;
+    // To the end: it may make a version, for whoever is typing too.
+    let behind = to_the_end({
+        let state = state.clone();
+        async move { live::catch_up(&state, id).await }
+    });
+    match behind.await? {
+        true => Ok(Json(doc(&state.pool, me, id, None).await?)),
+        false => Ok(Json(told)),
+    }
 }
 
 /// `PUT /v1/docs/{id}`.
@@ -502,7 +528,7 @@ pub async fn put_doc(
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
-    to_the_end(async move { Ok(Json(save(&state.pool, session.user.id, id, &req).await?)) }).await
+    to_the_end(async move { Ok(Json(save(&state, session.user.id, id, &req).await?)) }).await
 }
 
 /// `PUT /v1/docs/{id}/place`.
@@ -515,7 +541,7 @@ pub async fn put_place(
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
-        move_to(&state.pool, session.user.id, id, req.parent).await?;
+        move_to(&state, session.user.id, id, req.parent).await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -532,7 +558,7 @@ pub async fn delete_doc(
     let Query(DeleteDocQuery { inside }) =
         query.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     to_the_end(async move {
-        delete(&state.pool, session.user.id, id, inside).await?;
+        delete(&state, session.user.id, id, inside).await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

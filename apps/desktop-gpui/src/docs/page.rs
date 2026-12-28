@@ -1,12 +1,18 @@
-//! The Docs page: the docs of every workspace you're in, under its name. ↑ ↓ Home End move,
-//! Enter opens one, inside this page ("‹ Docs › House rules"), and from there its history
-//! and the versions in it. Escape and the back key lead back a step at a time.
+//! The Docs page: the docs of every workspace you're in, under its name, as a tree. ↑ ↓ Home
+//! End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
+//! House rules"), and from there its history and the versions in it. Escape and the back key
+//! lead back a step at a time.
 //!
-//! Those who may write also get New doc, Edit, Delete and Restore. Whether you may is what
-//! the server said with the list. How it's drawn is in [`view`].
+//! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
+//! Whether you may is what the server said with the list. What's about the tree is in
+//! [`branches`], how it's all drawn in [`view`].
 
+mod branches;
+mod rows;
 mod view;
 pub(super) use view::WORDS_FROM;
+
+use std::collections::HashSet;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -17,12 +23,16 @@ use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
+use super::access::AccessTarget;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
+use super::moving::Target;
+use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
 use crate::job::Answer;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::menu::ContextMenu;
 
 pub(crate) const LIST_CONTEXT: &str = "Docs";
 pub(crate) const PAGE_CONTEXT: &str = "DocsPage";
@@ -35,6 +45,8 @@ actions!(
         FirstDoc,
         LastDoc,
         OpenDoc,
+        OpenBranch,
+        CloseBranch,
         CopyFromDoc,
         BackInDocs
     ]
@@ -43,11 +55,17 @@ actions!(
 /// What the page asks of the shell.
 pub(crate) enum DocsAsk {
     OpenLink(SharedString, SharedString),
-    /// Ask first, then [`DocsPage::delete`].
-    Delete(Box<DocSummaryDto>),
+    /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
+    Delete(Box<DocSummaryDto>, usize),
+    /// Show who sees and changes it, then [`DocsPage::access_changed`].
+    Access(AccessTarget),
+    /// Ask which of these it goes to, then [`DocsPage::move_to`].
+    Move(Box<DocSummaryDto>, Vec<Target>),
+    /// Ask for a name, then [`DocsPage::named`].
+    Name(Naming),
     /// Ask first, then [`DocsPage::stop_writing`].
     Discard,
-    Say(&'static str),
+    Say(SharedString),
 }
 
 impl EventEmitter<DocsAsk> for DocsPage {}
@@ -109,6 +127,10 @@ pub(crate) struct DocsPage {
     pictures: Entity<DocPictures>,
     /// The doc the keys are on in the list.
     cursor: Option<DocId>,
+    /// Those whose insides are shown in the list, until YAPP quits.
+    opened: HashSet<DocId>,
+    /// What can be done with one, from its row.
+    menu: ContextMenu<DocId>,
     inside: Option<Inside>,
     /// Over what's inside, or over the list.
     writing: Option<(Entity<DocEditor>, Subscription)>,
@@ -154,6 +176,8 @@ impl DocsPage {
             tz: TimeZone::system(),
             places: Vec::new(),
             cursor: None,
+            opened: HashSet::new(),
+            menu: ContextMenu::new(cx),
             inside: None,
             writing: None,
             asking: None,
@@ -250,19 +274,6 @@ impl DocsPage {
         }
     }
 
-    /// Every doc listed, in the order it is.
-    fn listed(&self) -> impl Iterator<Item = &DocSummaryDto> {
-        self.places.iter().flat_map(Place::docs)
-    }
-
-    /// The keys are on a doc that's listed.
-    fn keep_cursor(&mut self) {
-        if !self.listed().any(|d| Some(d.id) == self.cursor) {
-            let first = self.listed().next().map(|d| d.id);
-            self.cursor = first;
-        }
-    }
-
     fn may_write_in(&self, workspace: WorkspaceId) -> bool {
         let mut places = self.places.iter();
         places.any(|p| p.id == workspace && p.may_write())
@@ -275,7 +286,7 @@ impl DocsPage {
                 inside.at = to(inside.at, last).min(last);
             }
         } else {
-            let all: Vec<DocId> = self.listed().map(|d| d.id).collect();
+            let all: Vec<DocId> = self.lines().map(|line| line.doc.id).collect();
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
                 self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
@@ -293,16 +304,15 @@ impl DocsPage {
                 }
             }
             None => {
-                let at_keys = self.listed().find(|d| Some(d.id) == self.cursor);
-                if let Some(doc) = at_keys.cloned() {
-                    self.open(doc, cx);
+                if let Some(doc) = self.cursor.and_then(|at| self.find(at)).cloned() {
+                    self.press(doc, cx);
                 }
             }
         }
     }
 
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
-        self.cursor = Some(doc.id);
+        self.reveal(doc.id);
         self.inside = Some(Inside {
             about: doc,
             part: Part::Newest,
@@ -450,7 +460,9 @@ impl DocsPage {
     /// `doc` is what the server has now: show it.
     fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
         self.writing = None;
+        // Until the list says so too, a new one isn't in it.
         self.cursor = Some(doc.summary.id);
+        self.opened.extend(doc.summary.parent);
         let reader = (self.pictures).update(cx, |pictures, cx| {
             read_with(pictures, doc.summary.id, &doc.text, cx)
         });
@@ -504,7 +516,7 @@ impl DocsPage {
     fn copy_as_markdown(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.inside.as_ref().and_then(|i| i.text.loaded()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.doc.text.clone()));
-            cx.emit(DocsAsk::Say("Copied as Markdown."));
+            cx.emit(DocsAsk::Say("Copied as Markdown.".into()));
         }
     }
 
@@ -522,20 +534,23 @@ impl DocsPage {
         true
     }
 
-    /// Delete `doc`: whoever calls this asked first.
-    pub(crate) fn delete(&mut self, doc: DocId, cx: &mut Context<Self>) {
+    /// Delete `doc`: whoever calls this asked first, and said that `inside` others go too.
+    pub(crate) fn delete(&mut self, doc: &DocSummaryDto, inside: usize, cx: &mut Context<Self>) {
         if self.asking.is_some() {
             return;
         }
-        let client = self.client.clone();
-        let job = self.rt.spawn(async move { client.delete_doc(doc).await });
+        let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
+        let job = (self.rt).spawn(async move { client.delete_doc(id, inside).await });
         self.carry_out(job, cx, move |this, (), cx| {
-            let gone = this.inside.take_if(|i| i.about.id == doc);
-            if let Some(gone) = gone {
+            let gone = this.inside.take_if(|i| i.about.id == id);
+            if gone.is_some() {
                 this.turned(cx);
-                this.reload(gone.about.workspace_id, cx);
             }
-            cx.emit(DocsAsk::Say("The doc is deleted."));
+            this.reload(workspace, cx);
+            cx.emit(DocsAsk::Say(match inside {
+                0 => "It’s deleted.".into(),
+                _ => "It’s deleted, with what was in it.".into(),
+            }));
         });
     }
 
@@ -557,7 +572,9 @@ impl DocsPage {
         self.carry_out(job, cx, |this, saved, cx| match saved {
             DocSaved::Saved(doc) => {
                 this.saved(&doc, cx);
-                cx.emit(DocsAsk::Say("Restored. What it replaced is in History."));
+                cx.emit(DocsAsk::Say(
+                    "Restored. What it replaced is in History.".into(),
+                ));
             }
             DocSaved::ChangedMeanwhile => {
                 this.open_history(cx);
@@ -584,7 +601,13 @@ impl DocsPage {
                 this.asking = None;
                 match result {
                     Remote::Loaded(done) => then(this, done, cx),
-                    Remote::Failed(why) => this.went_wrong = Some(why),
+                    Remote::Failed(why) => {
+                        this.went_wrong = Some(why);
+                        // It was asked from a list that may be old by now.
+                        for ix in 0..this.places.len() {
+                            this.load_place(ix, cx);
+                        }
+                    }
                     Remote::Loading => {}
                 }
                 cx.notify();

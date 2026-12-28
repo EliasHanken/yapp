@@ -20,6 +20,7 @@ use yapp_domain::{
 use yapp_protocol::docs::{DocAccessResponse, SetDocAccessRequest};
 use yapp_protocol::http::{AuditAction, RateLimitKind, UserDto};
 
+use super::live::Seen;
 use super::tree::{CHANGE, Named, SEE, View};
 use super::{read, record_doc};
 use crate::app::AppState;
@@ -80,13 +81,14 @@ async fn people(db: &mut PgConnection, ids: &HashSet<Uuid>) -> Result<Vec<UserDt
 
 /// Have `doc` seen and changed as `req` says, as `actor`. Answers what holds then.
 async fn set(
-    pool: &PgPool,
+    state: &AppState,
     actor: UserId,
     doc: DocId,
     req: &SetDocAccessRequest,
 ) -> Result<DocAccessResponse, AppError> {
     let (mut seen_by, mut changed_by) = wanted(req)?;
-    let mut tx = pool.begin().await?;
+    let _turn = state.docs_live.deciding().await;
+    let mut tx = state.pool.begin().await?;
     View::at(&mut tx, actor, doc).await?.may_set_access(doc)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     view.may_set_access(doc)?;
@@ -120,7 +122,9 @@ async fn set(
     let said = in_words(&mut tx, &title, &now).await?;
     let action = AuditAction::DocAccessChanged;
     record_doc(&mut tx, view.workspace, actor, action, &said, doc).await?;
+    let seen = Seen::after(state, &mut tx, view.workspace).await?;
     tx.commit().await?;
+    seen.take_hold(state);
     Ok(now)
 }
 
@@ -336,5 +340,5 @@ pub async fn put(
     let Json(req) = body.map_err(json_error)?;
     let me = session.user.id;
     state.limit(RateLimitKind::Roles, me)?;
-    to_the_end(async move { Ok(Json(set(&state.pool, me, id, &req).await?)) }).await
+    to_the_end(async move { Ok(Json(set(&state, me, id, &req).await?)) }).await
 }

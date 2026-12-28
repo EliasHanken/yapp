@@ -108,7 +108,7 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     o.app.rt.block_on(inbox).expect("an empty list kept");
     client.pretend_events(Some(Vec::new()), &[]);
     type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-    client.pretend_docs();
+    client.pretend_docs(true);
     let pages: [(&str, Page); 5] = [
         ("Activity", |s, window, cx| s.open_activity(window, cx)),
         ("Requests", |s, window, cx| s.open_requests(window, cx)),

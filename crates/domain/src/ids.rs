@@ -131,6 +131,10 @@ id_type!(
     DocPictureId
 );
 id_type!(
+    /// One edit of a doc, made up by whoever makes it: sent twice, it's done once.
+    DocEditId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );

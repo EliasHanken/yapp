@@ -16,18 +16,18 @@ use gpui::{
     actions, div, px,
 };
 use yapp_client_core::{ClientHandle, DocSaved};
-use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS, WorkspaceId};
+use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS};
 use yapp_protocol::docs::DocDto;
 
 use super::page::WORDS_FROM;
 use super::pictures::DocPictures;
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
-use super::who_changed;
+use super::text_editor::TextEditor;
+use super::{Spot, who_changed};
 use crate::errors;
 use crate::form;
 use crate::icons::Icon;
 use crate::remote::Remote;
-use crate::rich_text::RichColors;
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
@@ -39,8 +39,6 @@ use crate::ui::scroll_keys::{self, scrolls};
 
 pub(crate) const EDITOR_CONTEXT: &str = "DocEditor";
 
-/// More rows than a doc may have lines: the page scrolls, not the text in it.
-const ROWS: usize = 100_000;
 /// The count shows once the text is this close to its limit.
 const NEARLY_FULL: usize = MAX_DOC_CHARS / 10 * 9;
 
@@ -48,8 +46,8 @@ actions!(yapp_docs, [SaveDoc]);
 
 /// What's being written.
 pub(crate) enum Subject {
-    /// A new doc in the workspace of this name.
-    New(WorkspaceId, String),
+    /// A new page there.
+    New(Spot),
     Change(Box<DocDto>),
 }
 
@@ -74,7 +72,7 @@ pub(crate) struct DocEditor {
     client: ClientHandle,
     subject: Subject,
     title: Entity<TextInput>,
-    text: Entity<TextInput>,
+    text: Entity<TextEditor>,
     reading: Option<Reading>,
     /// What someone else saved since the version this was written on.
     theirs: Option<Box<DocDto>>,
@@ -94,7 +92,7 @@ impl Focusable for DocEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match (&self.reading, &self.subject) {
             (Some(_), _) => self.preview.clone(),
-            (None, Subject::New(..)) => self.title.focus_handle(cx),
+            (None, Subject::New(_)) => self.title.focus_handle(cx),
             (None, Subject::Change(_)) => self.text.focus_handle(cx),
         }
     }
@@ -110,31 +108,28 @@ impl DocEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (title, text) = match &subject {
-            Subject::New(..) => Default::default(),
+            Subject::New(_) => Default::default(),
             Subject::Change(doc) => (doc.summary.title.clone(), doc.text.clone()),
         };
         let colors = input_colors(&theme);
         let title = cx.new(|cx| TextInput::new("House rules", colors, cx).with_text(title));
-        let rich = RichColors::of(&theme, theme.colors.text);
+        let scroll = ScrollHandle::new();
         let text = cx.new(|cx| {
-            let mut input = TextInput::new("Write it here", colors, cx)
-                .multiline(ROWS)
-                .enter_writes()
-                .accepts_files()
-                .formatted(rich)
-                .with_text(text);
-            input.set_label("Text, in Markdown", cx);
-            input
+            let hint = "Write it here";
+            TextEditor::new(&text, "Text, in Markdown", hint, scroll.clone(), theme, cx)
         });
-        for input in [&title, &text] {
-            cx.subscribe(input, |this: &mut Self, _, _: &Changed, cx| {
-                this.went_wrong = None;
-                cx.notify();
-            })
+        cx.subscribe(&title, |this: &mut Self, _, _: &Changed, cx| {
+            this.changed(cx)
+        })
+        .detach();
+        cx.subscribe(&text, |this: &mut Self, _, _: &Changed, cx| {
+            this.changed(cx)
+        })
+        .detach();
+        cx.subscribe(&title, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
             .detach();
-            cx.subscribe(input, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
-                .detach();
-        }
+        cx.subscribe(&text, |_, _, _: &Cancel, cx| cx.emit(EditorEvent::Leave))
+            .detach();
         // Enter in the title goes on to the text.
         cx.subscribe_in(
             &title,
@@ -164,7 +159,7 @@ impl DocEditor {
             busy: false,
             went_wrong: None,
             preview: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+            scroll,
             save: None,
             adding: None,
             pictures,
@@ -173,21 +168,26 @@ impl DocEditor {
 
     pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        let rich = RichColors::of(&theme, theme.colors.text);
-        for input in [&self.title, &self.text] {
-            input.update(cx, |i, cx| {
-                i.set_colors(input_colors(&theme), cx);
-                i.set_formatting(rich, cx);
-            });
-        }
+        (self.title).update(cx, |i, cx| i.set_colors(input_colors(&theme), cx));
+        self.text.update(cx, |text, cx| text.set_theme(theme, cx));
         cx.notify();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.went_wrong = None;
+        cx.notify();
+    }
+
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn text_for_bench(&self) -> &Entity<TextEditor> {
+        &self.text
     }
 
     /// Whether leaving would lose something you wrote.
     pub(crate) fn has_unsaved(&self, cx: &App) -> bool {
         let (title, text) = (self.title.read(cx).text(), self.text.read(cx).text());
         match &self.subject {
-            Subject::New(..) => !(title.trim().is_empty() && text.trim().is_empty()),
+            Subject::New(_) => !(title.trim().is_empty() && text.trim().is_empty()),
             Subject::Change(doc) => title != doc.summary.title || text != doc.text,
         }
     }
@@ -198,7 +198,7 @@ impl DocEditor {
             return;
         }
         let title = DocTitle::parse(self.title.read(cx).text()).map_err(|e| e.to_string());
-        let text = DocText::parse(self.text.read(cx).text()).map_err(|e| e.to_string());
+        let text = DocText::parse(&self.text.read(cx).text()).map_err(|e| e.to_string());
         let (title, text) = match title.and_then(|title| Ok((title, text?))) {
             Ok(both) => both,
             Err(why) => {
@@ -209,7 +209,7 @@ impl DocEditor {
         let client = self.client.clone();
         // The one just written on, or the one that came meanwhile, which has been shown.
         let to = match (&self.subject, &self.theirs) {
-            (Subject::New(workspace, _), _) => Err(*workspace),
+            (Subject::New(spot), _) => Err((spot.workspace, spot.parent)),
             (Subject::Change(doc), None) => Ok((doc.summary.id, doc.summary.version)),
             (Subject::Change(_), Some(theirs)) => Ok((theirs.summary.id, theirs.summary.version)),
         };
@@ -217,8 +217,8 @@ impl DocEditor {
             let (title, text) = (title.as_str(), text.as_str());
             let (doc, version) = match to {
                 Ok(at) => at,
-                Err(workspace) => {
-                    let made = client.new_doc(workspace, title, text).await?;
+                Err((workspace, parent)) => {
+                    let made = client.new_doc(workspace, parent, title, text).await?;
                     return Ok((made, true));
                 }
             };
@@ -265,7 +265,7 @@ impl DocEditor {
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reading = match self.reading {
             None => {
-                let text = self.text.read(cx).text().to_owned();
+                let text = self.text.read(cx).text();
                 Some(Reading::Mine(self.reader_of(&text, cx)))
             }
             Some(_) => None,
@@ -297,7 +297,7 @@ impl DocEditor {
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let name: SharedString = match &self.subject {
-            Subject::New(_, workspace) => format!("New doc in {workspace}").into(),
+            Subject::New(spot) => format!("New page in {}", spot.name).into(),
             Subject::Change(doc) => format!("Edit {}", doc.summary.title).into(),
         };
         let (preview, eye) = match self.reading {
@@ -444,7 +444,7 @@ impl DocEditor {
     fn render_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let focused = self.text.focus_handle(cx).is_focused(window);
-        let long = self.text.read(cx).text().chars().count();
+        let long = self.text.read(cx).chars();
         let left = MAX_DOC_CHARS.checked_sub(long);
         let count = (long > NEARLY_FULL).then(|| match left {
             Some(left) => div()
@@ -498,11 +498,11 @@ impl DocEditor {
                             .gap(Theme::space(3))
                             .text_size(px(t.size.caption))
                             .text_color(c.muted)
-                            .child(
+                            .child(div().min_w_0().child(
                                 "Markdown: # Heading, - point, - [ ] to do, > quote, **bold**, \
                                  [link](https://…). A table: | Boss | Tries |, and \
                                  |---|---| on the line below.",
-                            )
+                            ))
                             .children(count),
                     ),
             )

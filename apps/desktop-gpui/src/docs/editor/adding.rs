@@ -126,7 +126,7 @@ impl DocEditor {
     /// composed there.
     fn name_in_text(&mut self, pictures: &[Sent], cx: &mut Context<Self>) -> bool {
         self.text.update(cx, |input, cx| {
-            let Some((at, open, close)) = lines_for(input.text(), input.selection(), pictures)
+            let Some((at, open, close)) = lines_for(&input.text(), input.selection(), pictures)
             else {
                 return true;
             };

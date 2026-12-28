@@ -129,6 +129,7 @@ pub(super) async fn announce(
     }
     if lifted {
         crate::voice::give_back(state, &members).await;
+        crate::docs::live::recheck(state, |reader| reader.workspace == workspace).await;
     } else {
         state.recheck_seats(&members).await;
     }

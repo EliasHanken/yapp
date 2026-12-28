@@ -1,0 +1,976 @@
+//! Typing together in a doc (`docs.live.v1`, docs/plans/2026-12-27-docs.md, slice 13): a page is
+//! open for as long as what [`ClientHandle::open_doc`] gives is held.
+//!
+//! - **Writing never waits.** [`LiveDoc::write`] changes the text here at once; one edit at a time
+//!   goes to the server, and what's written meanwhile goes with the next. What others wrote comes
+//!   out of [`LiveDoc::take`], moved past what's written here ([`page`]).
+//! - **Nothing written is lost.** Without a connection it waits, on disk too, and goes to the
+//!   server once there is one, whether or not the page is open here by then. What can't be
+//!   joined any more is kept as "Your copy" ([`ClientHandle::doc_copies`]).
+//! - **An answer that got lost** is asked for again with the edit's own id, so it's done once.
+//! - Others' cursors, and who has the page open, are in memory only.
+//! - Texts are never logged.
+
+mod lists;
+mod page;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use reqwest::Method;
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use yapp_domain::{DocEdit, DocEditError, DocId};
+use yapp_protocol::docs::DocSummaryDto;
+use yapp_protocol::docs_live::{
+    DocCursorDto, DocCursorRequest, DocCursors, DocEdited, DocEditsResponse, DocPeopleChanged,
+    DocPersonDto, DocSelection, EditDocRequest, OpenDocRequest, OpenDocResponse,
+};
+use yapp_protocol::http::ErrorCode;
+
+pub use self::lists::{DocsOpenNow, WatchingDocs};
+pub(crate) use self::page::Unsent;
+use self::page::{Page, Sent};
+use crate::api::{ApiError, transport};
+use crate::client::{ClientEvent, ClientHandle};
+use crate::docs::DocSaved;
+use crate::engine::{Shared, now_ms};
+use crate::error::{ClientError, Result};
+use crate::panels::a_moment;
+
+/// Between two edits, until the server says otherwise.
+const BEAT: Duration = Duration::from_millis(150);
+/// What isn't sent for so long is kept on disk.
+const KEEP_AFTER: Duration = Duration::from_millis(500);
+/// Between two times a doc is opened, at least.
+const APART: Duration = Duration::from_secs(1);
+/// Waits after no answer came, doubling up to the longest.
+const AGAIN_FIRST: Duration = Duration::from_millis(500);
+const AGAIN_LONGEST: Duration = Duration::from_secs(15);
+
+/// How it goes with a page that's open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveState {
+    /// Asked for. What's here already may be behind.
+    Opening,
+    /// Everyone sees what's written as it's written.
+    Live,
+    /// Not connected, or the server doesn't answer: what you write is kept here.
+    Offline,
+    /// It isn't there any more, or you don't see it.
+    Gone,
+}
+
+/// A page as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveDocNow {
+    /// Goes up with every change.
+    pub changes: u64,
+    pub state: LiveState,
+    /// Its title, and whether you may change it. `None` until it was opened once.
+    pub doc: Option<DocSummaryDto>,
+    /// Who has it open, you too, those there first in front.
+    pub people: Vec<DocPersonDto>,
+    /// Everyone else's cursors, and yours on your other devices. They stand in the text as it is
+    /// once you put in what [`LiveDoc::take`] gives.
+    pub cursors: Vec<DocCursorDto>,
+    /// Something you wrote isn't on the server yet.
+    pub unsent: bool,
+    /// Goes up when a copy of yours is made ([`ClientHandle::doc_copies`]).
+    pub copies: u64,
+}
+
+/// Why a letter isn't taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CantWrite {
+    #[error("this page isn't there yet")]
+    NotYet,
+    #[error("you can read this page, not change it")]
+    ReadsOnly,
+    #[error("this page isn't there any more")]
+    Gone,
+    #[error("{0}")]
+    Refused(#[from] DocEditError),
+}
+
+/// Why what you wrote is kept as a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyCopied {
+    /// The server doesn't have the edits any more that others made meanwhile.
+    TooLate,
+    /// You may only read the page now.
+    ReadsOnly,
+    /// The page is gone, or you don't see it any more.
+    Gone,
+    /// The server didn't take it: with what others wrote it's too long, for one.
+    Refused,
+}
+
+impl WhyCopied {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            WhyCopied::TooLate => "too_late",
+            WhyCopied::ReadsOnly => "reads_only",
+            WhyCopied::Gone => "gone",
+            WhyCopied::Refused => "refused",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> WhyCopied {
+        match text {
+            "too_late" => WhyCopied::TooLate,
+            "reads_only" => WhyCopied::ReadsOnly,
+            "gone" => WhyCopied::Gone,
+            _ => WhyCopied::Refused,
+        }
+    }
+}
+
+/// "Your copy": a page's whole text as you had it, with what couldn't be joined in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocCopy {
+    pub id: i64,
+    pub doc: DocId,
+    pub title: String,
+    pub text: String,
+    pub why: WhyCopied,
+    pub at_ms: i64,
+}
+
+/// A page that's open for as long as this is held.
+pub struct LiveDoc {
+    open: Arc<OpenDoc>,
+    view: u64,
+}
+
+impl std::fmt::Debug for LiveDoc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("LiveDoc").field(&self.open.id).finish()
+    }
+}
+
+impl LiveDoc {
+    pub fn id(&self) -> DocId {
+        self.open.id
+    }
+
+    pub fn now(&self) -> LiveDocNow {
+        self.open.lock().now()
+    }
+
+    /// [`LiveDocNow::changes`], to see whether there's anything new.
+    pub fn changes(&self) -> u64 {
+        self.open.lock().changes
+    }
+
+    /// The whole text, to show it from the start. [`Self::take`] goes on from here.
+    pub fn text(&self) -> String {
+        self.open.lock().page.show(self.view)
+    }
+
+    /// What others wrote since you last took it, to put into the text you show. Move your cursor
+    /// ([`DocSelection::moved_past`]) and what can be undone ([`yapp_domain::move_undo_past`])
+    /// along. Take it on every [`ClientEvent::LiveDocChanged`].
+    pub fn take(&self) -> DocEdit {
+        self.open.lock().page.take(self.view)
+    }
+
+    /// You wrote `edit` in the text you show. If it isn't taken nothing changed: take it out of
+    /// what you show, or show [`Self::text`] anew.
+    pub fn write(&self, edit: &DocEdit) -> std::result::Result<(), CantWrite> {
+        if edit.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut going = self.open.lock();
+            going.may_write()?;
+            going.page.write(self.view, edit)?;
+            going.wrote();
+        }
+        self.open.wake.notify_one();
+        self.open.changed();
+        Ok(())
+    }
+
+    /// Your cursor, or what you selected, is at `at` in the text you show.
+    pub fn point(&self, at: DocSelection) {
+        {
+            let mut going = self.open.lock();
+            if going.may_write().is_err() {
+                return;
+            }
+            going.page.point(self.view, at);
+        }
+        self.open.wake.notify_one();
+    }
+}
+
+impl Drop for LiveDoc {
+    fn drop(&mut self) {
+        self.open.lock().page.drop_view(self.view);
+        self.open.wake.notify_one();
+    }
+}
+
+struct OpenDoc {
+    id: DocId,
+    going: Mutex<Going>,
+    /// There's something to do, sooner than there was.
+    wake: Notify,
+    events: tokio::sync::broadcast::Sender<ClientEvent>,
+}
+
+impl OpenDoc {
+    fn lock(&self) -> MutexGuard<'_, Going> {
+        self.going.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn changed(&self) {
+        let _ = self.events.send(ClientEvent::LiveDocChanged(self.id));
+    }
+}
+
+/// A copy that's to be written to disk.
+#[derive(Clone)]
+struct NewCopy {
+    title: String,
+    text: String,
+    why: WhyCopied,
+}
+
+struct Going {
+    page: Page,
+    doc: Option<DocSummaryDto>,
+    people: Vec<DocPersonDto>,
+    beat: Duration,
+    connected: bool,
+    /// The server has this device among those who have it open.
+    opened: bool,
+    gone: bool,
+    /// The server didn't answer the last time.
+    trouble: bool,
+    /// Goes up when an answer to a question asked before isn't about now any more.
+    turn: u64,
+    /// Who is here was told while it was being opened, so after what the answer says.
+    people_heard: bool,
+    /// Not before then.
+    next: Option<Instant>,
+    /// When the next edit or cursor may go.
+    beat_at: Option<Instant>,
+    unanswered: u32,
+    /// When it was last asked to be opened.
+    asked_at: Option<Instant>,
+    changes: u64,
+    copies: u64,
+    new_copies: Vec<NewCopy>,
+    /// Since when what's on disk isn't what it should be.
+    unkept: Option<Instant>,
+    /// Something of it is on disk.
+    on_disk: bool,
+}
+
+/// What's next for a page.
+enum Step {
+    /// Nothing until then, or until something happens.
+    Wait(Option<Instant>),
+    Copy(NewCopy),
+    Keep(Option<Box<(DocSummaryDto, Unsent)>>),
+    Open(OpenDocRequest),
+    Missed(u64),
+    Send(EditDocRequest),
+    Point(DocCursorRequest),
+    /// Nobody shows it here, and the server has everything.
+    Close,
+    Done,
+}
+
+impl Going {
+    fn new(connected: bool) -> Going {
+        Going {
+            page: Page::default(),
+            doc: None,
+            people: Vec::new(),
+            beat: BEAT,
+            connected,
+            opened: false,
+            gone: false,
+            trouble: false,
+            turn: 0,
+            people_heard: false,
+            next: None,
+            beat_at: None,
+            unanswered: 0,
+            asked_at: None,
+            changes: 0,
+            copies: 0,
+            new_copies: Vec::new(),
+            unkept: None,
+            on_disk: false,
+        }
+    }
+
+    fn kept(doc: DocSummaryDto, page: Page, connected: bool) -> Going {
+        Going {
+            page,
+            doc: Some(doc),
+            on_disk: true,
+            ..Going::new(connected)
+        }
+    }
+
+    fn now(&self) -> LiveDocNow {
+        let state = match () {
+            () if self.gone => LiveState::Gone,
+            () if self.opened => LiveState::Live,
+            () if !self.connected || self.trouble => LiveState::Offline,
+            () => LiveState::Opening,
+        };
+        LiveDocNow {
+            changes: self.changes,
+            state,
+            doc: self.doc.clone(),
+            people: self.people.clone(),
+            cursors: self.page.cursors(),
+            unsent: self.page.has_unsent(),
+            copies: self.copies,
+        }
+    }
+
+    fn may_write(&self) -> std::result::Result<(), CantWrite> {
+        match &self.doc {
+            _ if self.gone => Err(CantWrite::Gone),
+            None => Err(CantWrite::NotYet),
+            Some(doc) if doc.may_change != Some(true) => Err(CantWrite::ReadsOnly),
+            Some(_) => Ok(()),
+        }
+    }
+
+    fn wrote(&mut self) {
+        self.changes += 1;
+        self.unkept.get_or_insert_with(Instant::now);
+    }
+
+    fn step(&mut self, now: Instant) -> Step {
+        if let Some(copy) = self.new_copies.first() {
+            return Step::Copy(copy.clone());
+        }
+        let mut wait = None;
+        let mut not_before = |at: Instant| {
+            wait = Some(wait.map_or(at, |other: Instant| other.min(at)));
+        };
+        if !self.page.has_unsent() {
+            self.unkept = None;
+            if self.on_disk {
+                return Step::Keep(None);
+            }
+        } else if let Some(since) = self.unkept {
+            match since + KEEP_AFTER {
+                due if due <= now => return self.keep_all(),
+                due => not_before(due),
+            }
+        }
+        let is_used = self.page.has_views() || self.page.has_unsent();
+        if !is_used && (!self.opened || !self.connected) {
+            return Step::Done;
+        }
+        if !self.connected || self.gone {
+            return Step::Wait(wait);
+        }
+        if let Some(next) = self.next.filter(|next| *next > now) {
+            not_before(next);
+            return Step::Wait(wait);
+        }
+        if !self.opened {
+            self.people_heard = false;
+            self.asked_at = Some(now);
+            let have = self.doc.is_some().then(|| self.page.number());
+            return Step::Open(OpenDocRequest { have });
+        }
+        if self.page.is_behind() {
+            return Step::Missed(self.page.number());
+        }
+        if !is_used {
+            return Step::Close;
+        }
+        let beat_at = self.beat_at.filter(|at| *at > now);
+        let on = self.page.number();
+        if self.page.has_unsent() {
+            if let Some(at) = beat_at {
+                not_before(at);
+            } else if let Some((Sent { id, edit }, cursor)) = self.page.next_to_send() {
+                self.beat_at = Some(now + self.beat);
+                return Step::Send(EditDocRequest {
+                    id,
+                    on,
+                    edit,
+                    cursor,
+                });
+            }
+        } else if let Some(at) = self.page.cursor_to_tell() {
+            if let Some(at) = beat_at {
+                not_before(at);
+            } else {
+                self.beat_at = Some(now + self.beat);
+                self.page.told_cursor();
+                return Step::Point(DocCursorRequest { on, at });
+            }
+        }
+        Step::Wait(wait)
+    }
+
+    /// Everything that's to be on disk, now.
+    fn keep_all(&mut self) -> Step {
+        self.unkept = None;
+        self.on_disk = true;
+        Step::Keep(self.doc.clone().zip(self.page.unsent()).map(Box::new))
+    }
+
+    /// It's asked anew who this device is to the server.
+    fn cut_off(&mut self) {
+        self.turn += 1;
+        self.opened = false;
+        self.next = None;
+        self.unanswered = 0;
+        self.trouble = false;
+        self.people.clear();
+        self.page.forget_cursors();
+        self.page.cursor_is_forgotten();
+        self.changes += 1;
+    }
+
+    fn copy(&mut self, text: Option<String>, why: WhyCopied) {
+        let Some(text) = text else { return };
+        let title = self.doc.as_ref().map(|doc| doc.title.clone());
+        self.new_copies.push(NewCopy {
+            title: title.unwrap_or_default(),
+            text,
+            why,
+        });
+    }
+
+    /// No answer, or one that says to come again: a while later.
+    fn later(&mut self, error: &ApiError) {
+        let after = match error {
+            ApiError::Status {
+                code: ErrorCode::RateLimited,
+                retry_after_s,
+                ..
+            } => Duration::from_secs(retry_after_s.unwrap_or(5).clamp(1, 600)),
+            _ => {
+                self.trouble = true;
+                let longer = AGAIN_FIRST.saturating_mul(1 << self.unanswered.min(8));
+                self.unanswered += 1;
+                longer.min(AGAIN_LONGEST)
+            }
+        };
+        self.next = Some(Instant::now() + after);
+    }
+
+    fn answered(&mut self) {
+        self.unanswered = 0;
+        self.trouble = false;
+        self.next = None;
+    }
+
+    /// It isn't open there any more. Asked at once, but not over and over.
+    fn open_again(&mut self) {
+        self.cut_off();
+        self.next = self.asked_at.map(|at| at + APART);
+    }
+
+    fn is_gone(&mut self) {
+        // Nothing of it stays here but your own copy.
+        let had = self.page.forget();
+        self.copy(had, WhyCopied::Gone);
+        self.cut_off();
+        self.gone = true;
+        self.doc = None;
+    }
+
+    fn was_opened(&mut self, turn: u64, answer: std::result::Result<OpenDocResponse, ApiError>) {
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(ApiError::Status {
+                code: ErrorCode::NotFound,
+                ..
+            }) => return self.is_gone(),
+            Err(e) => return self.later(&e),
+        };
+        self.answered();
+        self.gone = false;
+        if let Some(text) = answer.text {
+            let had = self.page.start_anew(answer.number, text);
+            self.copy(had, WhyCopied::TooLate);
+        }
+        if self.page.hear(answer.edits).is_err() {
+            return self.doesnt_fit();
+        }
+        self.page.goes_to(answer.number);
+        self.beat = Duration::from_millis(answer.people.beat_ms).clamp(BEAT, BEAT * 20);
+        if answer.doc.may_change != Some(true) {
+            let had = self.page.give_up();
+            self.copy(had, WhyCopied::ReadsOnly);
+        }
+        self.doc = Some(answer.doc);
+        if turn != self.turn {
+            // Cut off meanwhile: the text is right, and it isn't open.
+            return;
+        }
+        self.opened = true;
+        self.page.set_cursors(answer.cursors);
+        if !self.people_heard {
+            self.people = answer.people.people;
+        }
+    }
+
+    /// What's here isn't what the server has: read all of it anew.
+    fn doesnt_fit(&mut self) {
+        tracing::error!("an edit from the server doesn't fit the doc: reading it anew");
+        let had = self.page.forget();
+        self.copy(had, WhyCopied::TooLate);
+        self.doc = None;
+        self.open_again();
+    }
+
+    /// The answer to an edit, or to which ones were missed.
+    fn heard_back(&mut self, answer: std::result::Result<DocEditsResponse, ApiError>) {
+        let error = match answer {
+            Ok(answer) => {
+                self.answered();
+                if self.page.hear(answer.edits).is_err() {
+                    self.doesnt_fit();
+                }
+                return;
+            }
+            Err(e) => e,
+        };
+        match &error {
+            // It isn't open there any more, or not for writing: that's asked anew.
+            ApiError::Status {
+                code: ErrorCode::Conflict | ErrorCode::Forbidden,
+                ..
+            } => self.open_again(),
+            ApiError::Status {
+                code: ErrorCode::NotFound,
+                ..
+            } => self.is_gone(),
+            ApiError::Status {
+                code: ErrorCode::RateLimited | ErrorCode::Unauthorized,
+                ..
+            } => self.later(&error),
+            e if e.is_refusal() => {
+                tracing::warn!("the server didn't take an edit: {e}");
+                let had = self.page.give_up();
+                self.copy(had, WhyCopied::Refused);
+            }
+            _ => self.later(&error),
+        }
+    }
+}
+
+/// The docs that are open here, and those with something still to be sent.
+#[derive(Default)]
+pub(crate) struct LiveDocs {
+    docs: Mutex<Docs>,
+    views: AtomicU64,
+    lists: lists::Lists,
+}
+
+#[derive(Default)]
+struct Docs {
+    connected: bool,
+    open: HashMap<DocId, Arc<OpenDoc>>,
+}
+
+impl LiveDocs {
+    fn lock(&self) -> MutexGuard<'_, Docs> {
+        self.docs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `id`, which begins if it isn't open here: then with a job of its own. With a view if
+    /// somebody looks at it.
+    fn begin(sh: &Arc<Shared>, id: DocId, view: Option<u64>) -> Arc<OpenDoc> {
+        let mut docs = sh.live_docs.lock();
+        let connected = docs.connected;
+        let (open, is_new) = match docs.open.get(&id) {
+            Some(open) => (open.clone(), false),
+            None => {
+                let kept = sh.cache.unsent_docs(Some(id)).unwrap_or_else(|e| {
+                    tracing::warn!("reading what's unsent of a doc failed: {e}");
+                    Vec::new()
+                });
+                let kept = kept.into_iter().next();
+                let kept = kept.and_then(|kept| Some((kept.doc, Page::kept(kept.unsent)?)));
+                let going = match kept {
+                    Some((doc, page)) => Going::kept(doc, page, connected),
+                    None => Going::new(connected),
+                };
+                let open = Arc::new(OpenDoc {
+                    id,
+                    going: Mutex::new(going),
+                    wake: Notify::new(),
+                    events: sh.events.clone(),
+                });
+                docs.open.insert(id, open.clone());
+                (open, true)
+            }
+        };
+        if let Some(view) = view {
+            open.lock().page.add_view(view);
+        }
+        drop(docs);
+        if is_new && !sh.offline {
+            sh.live_docs_jobs.spawn(run(sh.clone(), open.clone()));
+        }
+        open.wake.notify_one();
+        open
+    }
+
+    fn get(&self, id: DocId) -> Option<Arc<OpenDoc>> {
+        self.lock().open.get(&id).cloned()
+    }
+
+    fn all(&self) -> Vec<Arc<OpenDoc>> {
+        self.lock().open.values().cloned().collect()
+    }
+
+    /// `open` is done with, unless somebody opened it just now.
+    fn let_go(&self, open: &OpenDoc) -> bool {
+        let mut docs = self.lock();
+        let going = open.lock();
+        let used = going.page.has_views() || going.page.has_unsent();
+        if !used {
+            docs.open.remove(&open.id);
+        }
+        !used
+    }
+
+    /// Off the gateway, nothing is told.
+    pub(crate) fn disconnected(sh: &Shared) {
+        sh.live_docs.lock().connected = false;
+        for open in sh.live_docs.all() {
+            {
+                let mut going = open.lock();
+                going.connected = false;
+                going.cut_off();
+            }
+            open.wake.notify_one();
+            open.changed();
+        }
+        sh.live_docs.lists.disconnected(sh);
+    }
+
+    /// There's a new connection, to a server that has docs live or not: every page is opened
+    /// again, and what's unsent of others is sent.
+    pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
+        sh.server_live_docs.store(has, Ordering::Relaxed);
+        sh.live_docs.lock().connected = has;
+        for open in sh.live_docs.all() {
+            {
+                let mut going = open.lock();
+                going.connected = has;
+                going.cut_off();
+                going.gone = false;
+                // Everyone connects again at once after the server restarted.
+                going.next = Some(Instant::now() + a_moment());
+            }
+            open.wake.notify_one();
+            open.changed();
+        }
+        sh.live_docs.lists.connected(sh, has);
+        if !has {
+            return;
+        }
+        match sh.cache.unsent_docs(None) {
+            Ok(unsent) => {
+                let here: HashSet<DocId> = sh.live_docs.lock().open.keys().copied().collect();
+                for doc in unsent.into_iter().filter(|doc| !here.contains(&doc.id)) {
+                    LiveDocs::begin(sh, doc.id, None);
+                }
+            }
+            Err(e) => tracing::warn!("reading what's unsent of docs failed: {e}"),
+        }
+    }
+
+    fn tell(sh: &Shared, id: DocId, change: impl FnOnce(&mut Going)) {
+        let Some(open) = sh.live_docs.get(id) else {
+            return;
+        };
+        {
+            let mut going = open.lock();
+            change(&mut going);
+            going.changes += 1;
+        }
+        open.wake.notify_one();
+        open.changed();
+    }
+
+    pub(crate) fn edited(sh: &Shared, edited: DocEdited) {
+        LiveDocs::tell(sh, edited.doc_id, |going| {
+            going.page.goes_to(edited.number);
+            if going.doc.is_none() {
+                return going.page.hold(edited.edits);
+            }
+            if going.page.hear(edited.edits).is_err() {
+                going.doesnt_fit();
+            }
+        });
+    }
+
+    pub(crate) fn cursors(sh: &Shared, told: DocCursors) {
+        LiveDocs::tell(sh, told.doc_id, |going| match going.opened {
+            true => going.page.hear_cursors(told),
+            false => going.page.hold_cursors(told),
+        });
+    }
+
+    pub(crate) fn people(sh: &Shared, told: DocPeopleChanged) {
+        LiveDocs::tell(sh, told.doc_id, |going| {
+            going.people_heard = true;
+            going.beat = Duration::from_millis(told.people.beat_ms).clamp(BEAT, BEAT * 20);
+            going.people = told.people.people;
+        });
+    }
+
+    /// This device isn't among those who have `doc` open any more: maybe they may open it again.
+    pub(crate) fn over(sh: &Shared, doc: DocId) {
+        LiveDocs::tell(sh, doc, |going| {
+            going.open_again();
+            going.gone = false;
+        });
+    }
+
+    pub(crate) fn has_title(sh: &Shared, doc: DocId, title: String) {
+        LiveDocs::tell(sh, doc, |going| {
+            if let Some(doc) = &mut going.doc {
+                doc.title = title;
+            }
+        });
+    }
+}
+
+/// The jobs that see to docs, so that closing the app waits until each has kept what it has to.
+#[derive(Clone, Default)]
+pub(crate) struct Jobs(Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>);
+
+impl Jobs {
+    fn lock(&self) -> MutexGuard<'_, Vec<tokio::task::JoinHandle<()>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spawn(&self, job: impl Future<Output = ()> + Send + 'static) {
+        let mut jobs = self.lock();
+        jobs.retain(|job| !job.is_finished());
+        jobs.push(crate::spawning::spawn(job));
+    }
+
+    /// Wait for all of them. They end once the client's `cancel` is cancelled.
+    pub(crate) async fn end(&self) {
+        let jobs = std::mem::take(&mut *self.lock());
+        for job in jobs {
+            let _ = job.await;
+        }
+    }
+}
+
+/// See to `open` until nobody shows it and the server has everything.
+async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
+    let path = format!("/v1/docs/{}", open.id);
+    loop {
+        let (step, turn) = {
+            let mut going = open.lock();
+            let step = going.step(Instant::now());
+            (step, going.turn)
+        };
+        let done = tokio::select! {
+            // First, so that what's to be written to disk is, whatever else happens.
+            biased;
+            done = take_step(&sh, &open, &path, step, turn) => done,
+            () = sh.cancel.cancelled() => break,
+        };
+        if done {
+            return;
+        }
+    }
+    let mut tries = 0;
+    // The app closes: what isn't sent, or not answered, is sent at the next start.
+    loop {
+        let step = {
+            let mut going = open.lock();
+            match going.new_copies.first() {
+                Some(copy) => Step::Copy(copy.clone()),
+                None if going.page.has_unsent() || going.on_disk => going.keep_all(),
+                None => return,
+            }
+        };
+        let last = matches!(step, Step::Keep(_));
+        // One that can't be written isn't tried forever.
+        if take_step(&sh, &open, &path, step, 0).await || last {
+            return;
+        }
+        tries += 1;
+        if tries > 20 {
+            return;
+        }
+    }
+}
+
+/// Do `step`. True once the doc is done with.
+async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u64) -> bool {
+    let api = &sh.api;
+    match step {
+        Step::Wait(until) => {
+            let until = async {
+                match until {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = until => {}
+                () = open.wake.notified() => {}
+            }
+            return false;
+        }
+        Step::Copy(NewCopy { title, text, why }) => {
+            let copied = sh.cache.add_doc_copy(open.id, title, text, why, now_ms());
+            if let Err(e) = copied.await {
+                tracing::error!("keeping a copy of a doc failed: {e}");
+                tokio::time::sleep(AGAIN_FIRST).await;
+                return false;
+            }
+            let mut going = open.lock();
+            going.new_copies.remove(0);
+            going.copies += 1;
+            // What wasn't sent went with it, and what was written since is kept anew.
+            going.on_disk = false;
+        }
+        Step::Keep(unsent) => {
+            let keeps = unsent.is_some();
+            if let Err(e) = sh
+                .cache
+                .keep_unsent_doc(open.id, unsent.map(|kept| *kept))
+                .await
+            {
+                tracing::error!("keeping what's unsent of a doc failed: {e}");
+                let mut going = open.lock();
+                going.unkept = keeps.then(Instant::now);
+                going.on_disk = keeps;
+                return false;
+            }
+            open.lock().on_disk = keeps;
+            return false;
+        }
+        Step::Open(request) => {
+            let answer = async {
+                let path = format!("{path}/open");
+                let answer = api.send_json(Method::PUT, &path, &request).await?;
+                answer.json().await.map_err(transport)
+            };
+            let answer = answer.await;
+            open.lock().was_opened(turn, answer);
+        }
+        Step::Missed(after) => {
+            let answer = api.get_json(&format!("{path}/edits?after={after}")).await;
+            open.lock().heard_back(answer);
+        }
+        Step::Send(request) => {
+            let answer = async {
+                let path = format!("{path}/edits");
+                let answer = api.send_json(Method::POST, &path, &request).await?;
+                answer.json().await.map_err(transport)
+            };
+            let answer = answer.await;
+            open.lock().heard_back(answer);
+        }
+        Step::Point(request) => {
+            // The next one says where it is then.
+            let path = format!("{path}/cursor");
+            if let Err(e) = api.send_json(Method::PUT, &path, &request).await {
+                tracing::debug!("telling where the cursor is failed: {e}");
+            }
+            return false;
+        }
+        Step::Close => {
+            let none = serde_json::json!({});
+            let path = format!("{path}/open");
+            if let Err(e) = api.send_json(Method::DELETE, &path, &none).await {
+                // The server lets go of whoever has no connection.
+                tracing::debug!("closing a doc failed: {e}");
+            }
+            open.lock().cut_off();
+            return false;
+        }
+        Step::Done => return sh.live_docs.let_go(open),
+    }
+    open.lock().changes += 1;
+    open.changed();
+    false
+}
+
+impl ClientHandle {
+    /// Whether pages can be written in together (`docs.live.v1`): without it, save them whole
+    /// with [`Self::save_doc`].
+    pub fn server_has_live_docs(&self) -> bool {
+        self.shared.server_live_docs.load(Ordering::Relaxed)
+    }
+
+    /// Open the page `doc` for as long as the answer is held. Others see that you're there. What
+    /// you wrote in it and the server doesn't have is in it already. Needs a tokio runtime.
+    pub fn open_doc(&self, doc: DocId) -> LiveDoc {
+        let view = self.shared.live_docs.views.fetch_add(1, Ordering::Relaxed);
+        LiveDoc {
+            open: LiveDocs::begin(&self.shared, doc, Some(view)),
+            view,
+        }
+    }
+
+    /// Pretend that the server answered `answer` when `doc` was opened, for an app's tests with an
+    /// offline client. What's told of it after that is said with [`Self::pretend_said`].
+    #[cfg(feature = "testing")]
+    pub fn pretend_doc_opened(&self, doc: DocId, answer: OpenDocResponse) {
+        self.shared.server_live_docs.store(true, Ordering::Relaxed);
+        LiveDocs::tell(&self.shared, doc, |going| {
+            going.connected = true;
+            let turn = going.turn;
+            going.was_opened(turn, Ok(answer));
+        });
+    }
+
+    /// How many docs have something on this device's disk that the server doesn't have.
+    #[cfg(feature = "testing")]
+    pub fn keeps_unsent_docs(&self) -> usize {
+        (self.shared.cache.unsent_docs(None)).map_or(0, |docs| docs.len())
+    }
+
+    /// Texts of yours that couldn't be joined with their page, the newest first. They stay until
+    /// [`Self::forget_doc_copy`].
+    pub fn doc_copies(&self) -> Result<Vec<DocCopy>> {
+        self.shared.cache.doc_copies()
+    }
+
+    pub async fn forget_doc_copy(&self, id: i64) -> Result<()> {
+        self.shared.cache.forget_doc_copy(id).await
+    }
+
+    /// Call `doc` `title`, whatever is written in it meanwhile.
+    pub async fn rename_doc(
+        &self,
+        doc: DocId,
+        title: &str,
+    ) -> std::result::Result<DocSaved, ClientError> {
+        for _ in 0..3 {
+            let now = self.doc(doc).await?;
+            let version = now.summary.version;
+            let saved = self.save_doc(doc, version, title, &now.text).await?;
+            if saved != DocSaved::ChangedMeanwhile {
+                return Ok(saved);
+            }
+        }
+        Ok(DocSaved::ChangedMeanwhile)
+    }
+}

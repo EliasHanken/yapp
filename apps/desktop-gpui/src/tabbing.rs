@@ -27,6 +27,13 @@ impl Shell {
             return;
         }
         self.let_boxes_rest();
+        if self
+            .open_beside_the_box(cx)
+            .iter()
+            .all(|l| !l.is_over_the_page())
+        {
+            self.game_inside.you_went_on();
+        }
         match forward {
             true => window.focus_next(cx),
             false => window.focus_prev(cx),
@@ -80,7 +87,7 @@ impl Shell {
     }
 
     /// Whether the caret is in an edit or a thread's reply box.
-    fn writing_beside(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn writing_beside(&self, window: &Window, cx: &App) -> bool {
         let edit = self.editing.as_ref().map(|edit| &edit.input);
         let reply = self.composer(ComposeTarget::Thread).map(|c| &c.input);
         (edit.into_iter().chain(reply)).any(|input| input.focus_handle(cx).is_focused(window))
@@ -191,7 +198,7 @@ mod tests {
         o.cx.simulate_input("half a thought");
         type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
         client.pretend_events(Some(Vec::new()), &[]);
-        client.pretend_docs();
+        client.pretend_docs(true);
         let pages: [(&str, Page); 5] = [
             ("Activity", |s, window, cx| s.open_activity(window, cx)),
             ("Requests", |s, window, cx| s.open_requests(window, cx)),

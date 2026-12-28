@@ -87,12 +87,16 @@ pub fn cancel_event(name: &str) -> Ask {
     }
 }
 
-pub fn delete_doc(title: &str, workspace: &str) -> Ask {
+/// `kind`: "page" or "folder"; `inside`: how many others go with it.
+pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> Ask {
+    let what = match inside {
+        0 => "it, with its history. It".to_owned(),
+        1 => format!("this {kind} and the doc in it, with their history. They"),
+        n => format!("this {kind} and the {n} docs in it, with their history. They"),
+    };
     Ask {
         title: format!("Delete {title}?"),
-        detail: format!(
-            "Everyone in {workspace} loses it, with its history. It can’t be brought back."
-        ),
+        detail: format!("Everyone in {workspace} loses {what} can’t be brought back."),
         action: "Delete",
     }
 }

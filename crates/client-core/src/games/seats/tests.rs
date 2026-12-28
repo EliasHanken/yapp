@@ -567,7 +567,9 @@ impl Here {
             busy: false,
             no_room: false,
             asks,
-            task: None,
+            ended: tokio::sync::watch::channel(()).1,
+            #[cfg(feature = "testing")]
+            asked: None,
         };
         self.client.shared.games.lock().plays.insert(game, playing);
         super::super::now(&self.client.shared, game, now);
