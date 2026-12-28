@@ -431,10 +431,8 @@ fn the_list_of_games_asks_too(cx: &mut TestAppContext) {
     assert!(e.is_asked());
     e.app.cx.simulate_keystrokes("escape");
     assert!(e.has("Dialog", crate::games::LABEL), "back at the list");
-    // By yourself there's nobody to know you.
-    e.app.tab_to("Just me: Lantern");
-    e.app.press("enter");
-    assert!(e.started());
+    let list = tree(e.app.cx);
+    assert!(!list.has("Button", "Just me: Lantern"), "no table there");
     e.app.tab_to("Play in #games: Lantern");
     e.app.press("enter");
     assert!(e.is_asked());

@@ -18,7 +18,7 @@ use yapp_protocol::games::GameKind;
 use super::showing::Showing;
 pub(super) use super::words::Act;
 use super::words::{Button, Joining, Line, Player, Says, Yours, says};
-use super::{Games, cant_play};
+use super::{Games, cant_play, needs_table};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -488,7 +488,14 @@ impl Shell {
         let game = place.game;
         let yours = self.is_your_game(game);
         match act {
-            Act::PlayAgain if self.played_alone_in(place.channel) == Some(game) => {
+            Act::PlayAgain
+                if self.played_alone_in(place.channel) == Some(game)
+                    && self
+                        .client
+                        .games()
+                        .iter()
+                        .any(|g| g.id == game && !needs_table(g)) =>
+            {
                 self.play_unseen(place, cx)
             }
             Act::PlayToo | Act::PlayHere | Act::PlayAgain => {

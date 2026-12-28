@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../games/chess/${name}`, import.meta.url), "utf8");
-const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
-const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
+const names = "{ PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture }";
+const { PREMOVE_IS, PREMOVE_GONE, WENT_ON, LEFT_ALONE, FOR_TWO, FIRST, ROWS, State, Board, aloud, clock, ending, moveInWords, onSquare, squares, place, nameOf, reach, premoveTyped, Places, grainPicture } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("settings.js")}\n${read("premoves.js")}\n${read("state.js").replace('"use strict";', "")}\n${read("grain.js")}\n${read("places.js")}\n${read("board.js")}\nreturn ${names};})()`,
 );
 
@@ -384,6 +384,37 @@ const tests = {
     state.here(null);
     assert.equal(state.beside("w").text, "Trying to reach YAPP…");
     assert.deepEqual([state.put("e2", "e4"), ids(state.actions())], [false, []]);
+  },
+  "a page that never was at a table says that it needs one, not that YAPP is out of reach"() {
+    const it = { now: 1_000_000, said: [] };
+    const state = new State((m) => it.said.push(m), () => it.now);
+    // As yapp.js says it, then again as the page listens: YAPP has no table for it.
+    state.here(null);
+    state.here(null);
+    assert.equal(state.noTable, "Coming in…");
+    it.now += 5_000;
+    assert.equal(state.noTable, FOR_TWO);
+    assert.match(FOR_TWO, /for two\. Play it in a channel/);
+    assert.deepEqual([it.said, state.beside("w"), ids(state.actions())], [[], null, []]);
+    state.here(null, [], true);
+    assert.equal(state.noTable, LEFT_ALONE);
+    // It may only have been slow.
+    state.here(at(1), PEOPLE, true);
+    assert.deepEqual([state.there, it.said], [true, ["hi"]]);
+  },
+  "at no table any more it says so after a while, unless there's a game to go on with"() {
+    const it = { now: 1_000_000 };
+    it.state = new State(() => {}, () => it.now);
+    it.state.here(at(1), PEOPLE, true);
+    it.state.hear("waiting");
+    it.state.here(null);
+    assert.equal(it.state.noTable, "Trying to reach YAPP…");
+    it.now += 30_000;
+    assert.equal(it.state.noTable, FOR_TWO);
+    const going = page();
+    going.state.here(null);
+    going.now += 60 * 60_000;
+    assert.equal(going.state.noTable, "Trying to reach YAPP…");
   },
   "giving up is asked first, and Go on is the one that Enter presses"() {
     const { state, said } = page();
