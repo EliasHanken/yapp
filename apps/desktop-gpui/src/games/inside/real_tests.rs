@@ -590,6 +590,27 @@ fn one_that_begins_anew_elsewhere_is_yours_there(cx: &mut TestAppContext) {
     }
 }
 
+/// You leave while the old one closes: what still opens isn't what you wait for.
+#[gpui::test]
+fn left_while_it_begins_anew_it_takes_no_place(cx: &mut TestAppContext) {
+    let mut t = real(cx);
+    t.plays();
+    let place = GamePlace {
+        channel: t.general,
+        ..t.place()
+    };
+    t.goes_to(t.general);
+    t.o.shell(move |s, window, cx| {
+        s.client.pretend_game_has_a_program(place.game);
+        s.client.pretend_shown_game(None);
+        s.game_begins(place, cx);
+        s.leave_your_game(window, cx);
+    });
+    t.goes(GameNow::Closed);
+    t.goes(GameNow::Opening);
+    assert!(!t.large());
+}
+
 /// Each has its own two seconds, and only the one you pressed Play for comes to the front.
 #[gpui::test]
 fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {
