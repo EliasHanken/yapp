@@ -11,6 +11,7 @@ use super::notes::{Block, blocks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::{button, over_buttons};
 
 /// "Got it" was pressed.
@@ -112,8 +113,8 @@ impl Render for WhatsNewSheet {
                     .flex_col()
                     .gap(Theme::space(2))
                     .max_h(px(360.0))
-                    .overflow_y_scroll()
-                    .children(body),
+                    .children(body)
+                    .scrolls(&t),
             )
             .child(
                 div().flex_none().flex().justify_end().child(

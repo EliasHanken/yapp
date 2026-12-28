@@ -26,6 +26,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::follow;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// How large the picture of who wrote something is.
 const FACE: f32 = 20.0;
@@ -561,12 +562,14 @@ impl Render for Comments {
                     .aria_label("Comments on this page")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    // The scrollbar is beside the comments.
+                    .mr(-Theme::space(3))
+                    .pr(Theme::space(3))
                     .flex()
                     .flex_col()
                     .gap(Theme::space(2))
-                    .children(rows),
+                    .children(rows)
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }
