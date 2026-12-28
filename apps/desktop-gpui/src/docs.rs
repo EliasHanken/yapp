@@ -18,6 +18,7 @@ mod here;
 mod in_place;
 mod markdown;
 mod moving;
+mod nameable;
 mod names;
 mod naming;
 mod page;
@@ -307,6 +308,7 @@ impl Shell {
         let page = page.downgrade();
         match ask {
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
+            DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
             DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
             DocsAsk::Deleted(words, doc, workspace) => {
                 let (doc, workspace) = (*doc, *workspace);

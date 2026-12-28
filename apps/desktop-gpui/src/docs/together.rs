@@ -18,8 +18,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
@@ -35,9 +36,10 @@ use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
 use super::here::{Known, Paints, Person, name_of};
+use super::nameable::{self, Everyone, Nameable};
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
-use super::text_editor::{Edited, NotTaken, Other, PressedOn, TextEditor};
+use super::text_editor::{Edited, NotTaken, Other, PressedName, PressedOn, TextEditor};
 use crate::icons::Icon;
 use crate::job::Jobs;
 use crate::text_input::{Cancel, Navigate, PastedFiles};
@@ -57,6 +59,8 @@ pub(crate) enum TogetherEvent {
     /// The keys belong elsewhere in it now: it's there, or you may only read it.
     Turned,
     Link(SharedString, SharedString),
+    /// Somebody's name was pressed, for their card under there.
+    Name(SharedString, Point<Pixels>),
     /// Why a picture couldn't be sent.
     NotAdded(String),
     /// Why a comment couldn't be sent.
@@ -133,6 +137,7 @@ impl Together {
         };
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
         let mut this = Together {
             theme,
             rt: rt.clone(),
@@ -185,6 +190,11 @@ impl Together {
     /// Its name and whether you may change it, once it was opened.
     pub(crate) fn about(&self) -> Option<&DocSummaryDto> {
         self.now.doc.as_ref()
+    }
+
+    fn nameable(&self, cx: &App) -> Nameable {
+        let workspace = self.about().map(|about| about.workspace_id);
+        Nameable::of(&self.client, workspace, cx)
     }
 
     pub(crate) fn scroll(&self) -> &ScrollHandle {
@@ -282,6 +292,9 @@ impl Together {
             // Those that couldn't be had without a connection are asked for again.
             self.named.clear();
             self.get_pictures(cx);
+            if let Some(workspace) = self.about().map(|about| about.workspace_id) {
+                nameable::ask(workspace, &self.client, &self.rt, cx);
+            }
         }
         self.mind_sending(cx);
         self.show_who_is_here(cx);
@@ -333,6 +346,7 @@ impl Together {
             CommentsEvent::Link(text, address) => {
                 cx.emit(TogetherEvent::Link(text.clone(), address.clone()))
             }
+            CommentsEvent::Name(who, at) => cx.emit(TogetherEvent::Name(who.clone(), *at)),
             CommentsEvent::Delete(id, answers) => {
                 cx.emit(TogetherEvent::DeleteComment(*id, *answers))
             }
@@ -453,6 +467,9 @@ impl Together {
                     let comments = comments.clone();
                     comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
                 }
+            }),
+            cx.subscribe(&editor, |_, _, pressed: &PressedName, cx| {
+                cx.emit(TogetherEvent::Name(pressed.0.clone(), pressed.1))
             }),
             cx.subscribe(&editor, |this, editor, _: &Cancel, cx| {
                 if !this.stop_offering(&editor, cx) {
@@ -657,6 +674,7 @@ impl Together {
             let _ = this.update(cx, |this, cx| {
                 match heard {
                     Heard::Link(text, address) => cx.emit(TogetherEvent::Link(text, address)),
+                    Heard::Name(who, at) => cx.emit(TogetherEvent::Name(who, at)),
                     Heard::Select(place, event) => {
                         window.focus(&this.reading, cx);
                         if let Some(reader) = &mut this.reader {
@@ -667,7 +685,8 @@ impl Together {
                 cx.notify();
             });
         });
-        reader.render(self.pictures.read(cx), &t, &on)
+        let people = self.nameable(cx);
+        reader.render(self.pictures.read(cx), &people, &t, &on)
     }
 
     fn render_editor(
@@ -784,6 +803,8 @@ impl Render for Together {
         let Some(editor) = self.editor.clone() else {
             return div().into_any_element();
         };
+        let people = self.nameable(cx);
+        editor.update(cx, |e, cx| e.set_nameable(people, cx));
         // Others see where you are once you're in the text.
         if editor.focus_handle(cx).is_focused(window) {
             let (from, to) = editor.read(cx).selected_chars();

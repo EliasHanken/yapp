@@ -11,10 +11,10 @@ use yapp_domain::DocCommentId;
 use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 
 use super::super::here::{face, name_of};
+use super::super::nameable::Nameable;
 use super::{Comments, CommentsEvent, Place};
 use crate::form::link;
 use crate::icons::{Icon, icon};
-use crate::mention_pills::pills;
 use crate::rich_text::RichColors;
 use crate::selectable_text::SelectableText;
 use crate::text_input::TextInput;
@@ -274,10 +274,16 @@ impl Comments {
                 .into_any_element(),
             false => {
                 let this = cx.entity().downgrade();
-                let named = pills(&shown.text, &self.client.user().username);
+                let on = this.clone();
+                let workspace = self.live.now().doc.map(|doc| doc.workspace_id);
+                let people = Nameable::of(&self.client, workspace, cx);
+                let named = people.pills_in(&shown.text, &shown.segments);
                 SelectableText::read_only(shown.text, c.text)
                     .formatted(shown.segments, RichColors::of(&t, c.text))
                     .mentions(named, &t)
+                    .on_mention(move |who, at, _, cx| {
+                        let _ = on.update(cx, |_, cx| cx.emit(CommentsEvent::Name(who, at)));
+                    })
                     .on_link(move |text, address, _, cx| {
                         let _ = this.update(cx, |_, cx| {
                             cx.emit(CommentsEvent::Link(text, address));
@@ -336,7 +342,12 @@ impl Comments {
                         )
                     }),
             )
-            .child(div().text_size(px(t.size.small)).child(words))
+            .child(
+                div()
+                    .debug_selector(|| "doc-comment-text".to_owned())
+                    .text_size(px(t.size.small))
+                    .child(words),
+            )
     }
 
     /// The words a thread is about: pressed, they come into view in the page.

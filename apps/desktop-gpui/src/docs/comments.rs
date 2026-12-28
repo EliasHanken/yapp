@@ -16,8 +16,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Pixels,
+    Point, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::live_docs::{LiveDoc, LiveState};
@@ -27,6 +27,7 @@ use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
+use super::nameable::Everyone;
 use super::names::{Names, not_told};
 use super::text_editor::{Noted, TextEditor};
 use super::together::Together;
@@ -54,6 +55,8 @@ pub(super) enum CommentsEvent {
     /// Bring these words of the page into view.
     GoTo(usize),
     Link(SharedString, SharedString),
+    /// Somebody's name was pressed, for their card under there.
+    Name(SharedString, Point<Pixels>),
     /// Ask first, then [`Comments::delete`]. So many answers go with it.
     Delete(DocCommentId, usize),
     /// What came of it, for who left the page meanwhile.
@@ -176,6 +179,7 @@ impl Comments {
             input.multiline(BOX_ROWS)
         });
         let mut subs = Vec::from(listen(Place::New, &new, cx));
+        subs.push(cx.observe_global::<Everyone>(|_, cx| cx.notify()));
         subs.push(cx.on_release(move |this: &mut Self, cx| {
             let written = this.written(cx);
             let all = &mut cx.default_global::<Unsaid>().0;

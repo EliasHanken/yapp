@@ -27,7 +27,7 @@ fn comment(by: &UserDto, text: &str) -> DocCommentDto {
 }
 
 /// `by` said `text` about "kind".
-fn about_kind(by: &UserDto, text: &str) -> DocThreadDto {
+pub(super) fn about_kind(by: &UserDto, text: &str) -> DocThreadDto {
     let first = comment(by, text);
     DocThreadDto {
         id: first.id,

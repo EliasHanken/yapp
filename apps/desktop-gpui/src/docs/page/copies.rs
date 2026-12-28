@@ -12,6 +12,7 @@ use yapp_client_core::live_docs::{DocCopy, WhyCopied};
 use yapp_domain::DocId;
 
 use super::super::editor::read_with;
+use super::super::nameable::Nameable;
 use super::super::reader::{COLUMN, Heard, OnHeard, Reader};
 use super::{DocsAsk, DocsPage, Part};
 use crate::icons::{Icon, icon};
@@ -236,10 +237,16 @@ impl DocsPage {
                         move |_, _, _, cx| cx.emit(DocsAsk::DiscardCopy(Box::new(copy.clone())))
                     })),
             );
+        let open = self.inside.as_ref().map(|inside| &inside.about);
+        let about = open
+            .filter(|about| about.id == copy.doc)
+            .or(self.find(copy.doc));
+        let people = Nameable::of(&self.client, about.map(|about| about.workspace_id), cx);
         let page = cx.entity().downgrade();
         let on: OnHeard = Rc::new(move |heard, window, cx| {
             let _ = page.update(cx, |this, cx| match heard {
                 Heard::Link(text, address) => cx.emit(DocsAsk::OpenLink(text, address)),
+                Heard::Name(who, at) => cx.emit(DocsAsk::Person(who, at)),
                 Heard::Select(place, event) => {
                     window.focus(&this.reading, cx);
                     if let Some(seeing) = &mut this.seeing {
@@ -280,7 +287,11 @@ impl DocsPage {
                             .text_color(c.muted)
                             .child(format!("The whole page as you had it, {when}.")),
                     )
-                    .child(seeing.reader.render(self.pictures.read(cx), &t, &on)),
+                    .child(
+                        seeing
+                            .reader
+                            .render(self.pictures.read(cx), &people, &t, &on),
+                    ),
             );
         [header.into_any_element(), body.into_any_element()]
     }

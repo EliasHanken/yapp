@@ -9,19 +9,20 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    actions, div, px,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, actions, div, px,
 };
 use yapp_client_core::{ClientHandle, DocSaved};
-use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS};
+use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS, WorkspaceId};
 use yapp_protocol::docs::DocDto;
 
 use super::adding::{AddsTo, TakesPictures};
+use super::nameable::{self, Everyone, Nameable};
 use super::page::WORDS_FROM;
 use super::pictures::DocPictures;
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
-use super::text_editor::TextEditor;
+use super::text_editor::{PressedName, TextEditor};
 use super::{Spot, who_changed};
 use crate::errors;
 use crate::form;
@@ -57,6 +58,8 @@ pub(crate) enum EditorEvent {
     /// Leave it: whoever shows it asks first if something would be lost.
     Leave,
     Link(SharedString, SharedString),
+    /// Somebody's name was pressed, for their card under there.
+    Name(SharedString, Point<Pixels>),
 }
 
 impl EventEmitter<EditorEvent> for DocEditor {}
@@ -143,6 +146,15 @@ impl TakesPictures for DocEditor {
     }
 }
 
+impl Subject {
+    fn workspace(&self) -> WorkspaceId {
+        match self {
+            Subject::New(spot) => spot.workspace,
+            Subject::Change(doc) => doc.summary.workspace_id,
+        }
+    }
+}
+
 impl DocEditor {
     pub(crate) fn new(
         rt: crate::job::Jobs,
@@ -192,12 +204,17 @@ impl DocEditor {
         .detach();
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
-        pictures.update(cx, |pictures, _| {
-            pictures.are_in(match &subject {
-                Subject::New(spot) => spot.workspace,
-                Subject::Change(doc) => doc.summary.workspace_id,
-            })
-        });
+        let workspace = subject.workspace();
+        pictures.update(cx, |pictures, _| pictures.are_in(workspace));
+        nameable::ask(workspace, &client, &rt, cx);
+        cx.observe_global::<Everyone>(|this, cx| this.show_names(cx))
+            .detach();
+        cx.subscribe(&text, |_, _, pressed: &PressedName, cx| {
+            cx.emit(EditorEvent::Name(pressed.0.clone(), pressed.1))
+        })
+        .detach();
+        let people = Nameable::of(&client, Some(workspace), cx);
+        text.update(cx, |text, cx| text.set_nameable(people, cx));
         DocEditor {
             theme,
             rt,
@@ -221,6 +238,14 @@ impl DocEditor {
         self.theme = theme;
         (self.title).update(cx, |i, cx| i.set_colors(input_colors(&theme), cx));
         self.text.update(cx, |text, cx| text.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    /// The people of its workspace are known, or others than before.
+    fn show_names(&mut self, cx: &mut Context<Self>) {
+        let people = Nameable::of(&self.client, Some(self.subject.workspace()), cx);
+        self.text
+            .update(cx, |text, cx| text.set_nameable(people, cx));
         cx.notify();
     }
 
@@ -489,6 +514,7 @@ impl DocEditor {
         let on: OnHeard = Rc::new(move |heard, _, cx| {
             let _ = editor.update(cx, |this, cx| {
                 match (heard, &mut this.reading) {
+                    (Heard::Name(who, at), _) => cx.emit(EditorEvent::Name(who, at)),
                     (Heard::Link(text, address), _) => cx.emit(EditorEvent::Link(text, address)),
                     (
                         Heard::Select(block, event),
@@ -499,7 +525,8 @@ impl DocEditor {
                 cx.notify();
             });
         });
-        self.read_with_keys(reader.render(self.pictures.read(cx), &t, &on))
+        let people = Nameable::of(&self.client, Some(self.subject.workspace()), cx);
+        self.read_with_keys(reader.render(self.pictures.read(cx), &people, &t, &on))
     }
 
     fn read_with_keys(&self, words: Div) -> AnyElement {

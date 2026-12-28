@@ -321,6 +321,13 @@ impl TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.modifiers.secondary(cx)
+            && let Some(pressed) = self.name_under(event.position)
+        {
+            // The keys go to what that opens.
+            window.prevent_default();
+            return cx.emit(pressed);
+        }
         window.request_virtual_keyboard();
         let (place, ends_row) = self.place_at(event.position, window);
         let shift = event.modifiers.shift;

@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::here;
+use super::super::nameable::Nameable;
 use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::who_and_when;
 use super::branches::DocAction;
@@ -475,6 +476,7 @@ impl DocsPage {
         let on: OnHeard = Rc::new(move |heard, window, cx| {
             let _ = page.update(cx, |this, cx| match heard {
                 Heard::Link(text, address) => cx.emit(DocsAsk::OpenLink(text, address)),
+                Heard::Name(who, at) => cx.emit(DocsAsk::Person(who, at)),
                 Heard::Select(block, event) => {
                     window.focus(&this.reading, cx);
                     if let Some(Remote::Loaded(text)) = this.inside.as_mut().map(|i| &mut i.text) {
@@ -485,6 +487,7 @@ impl DocsPage {
             });
         });
         let about = &text.doc.summary;
+        let people = Nameable::of(&self.client, Some(about.workspace_id), cx);
         let saved = who_and_when(about, OffsetDateTime::now_utc(), &self.tz);
         let under = match about.closed {
             true => format!("Saved by {saved} · {ONLY_SOME}"),
@@ -497,7 +500,7 @@ impl DocsPage {
                 .into_any_element(),
             false => text
                 .reader
-                .render(self.pictures.read(cx), &t, &on)
+                .render(self.pictures.read(cx), &people, &t, &on)
                 .into_any_element(),
         };
         let region = div()
