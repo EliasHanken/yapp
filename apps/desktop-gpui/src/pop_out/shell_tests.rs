@@ -414,7 +414,7 @@ fn a_share_goes_back_when_you_stop_watching_or_it_ends(cx: &mut TestAppContext) 
     // Its own Stop watching.
     call.does(Target::Share(a), TileEvent::StopWatching);
     assert_eq!(call.out(), [Target::Share(b)]);
-    assert!(!call.shell(|s, _| s.client.watched_shares().contains(&a)));
+    assert!(!call.shell(|s, _| s.client.watched_shares().contains(&a.into())));
 
     // They stop sharing.
     call.shell(|s, _| s.client.pretend_voice_joined(seat(b, room)));
@@ -939,7 +939,7 @@ fn h_on_the_place_of_a_popped_out_share_stops_watching_it(cx: &mut TestAppContex
     assert_eq!(call.out(), [Target::Share(user)]);
     let watched = |call: &mut Call<'_>| {
         call.news();
-        call.shell(|s, _| s.client.watched_shares().contains(&user))
+        call.shell(|s, _| s.client.watched_shares().contains(&user.into()))
     };
     call.keys_to_tile(TileId::Share(user));
     call.cx.simulate_keystrokes("h");

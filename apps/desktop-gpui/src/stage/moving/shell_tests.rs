@@ -678,7 +678,8 @@ fn a_temporary_room_is_arranged_for_the_call_only(cx: &mut TestAppContext) {
 #[gpui::test]
 fn h_hides_yours_and_shows_it_again(cx: &mut TestAppContext) {
     let (mut o, bo) = two_shares(cx);
-    let watched = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo));
+    let watched =
+        |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo.into()));
     keys_to(&mut o, TileId::Share(bo));
     assert!(watched(&mut o));
     o.press("h");

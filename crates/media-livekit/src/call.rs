@@ -27,6 +27,7 @@ use yapp_client_core::call::{
     PreviewSize, SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, SoundRoute,
     SoundToPlay, TileSize,
 };
+use yapp_protocol::share::ShareSlot;
 
 use crate::arriving::{keep_claimed, silenced, silent_once_gone, silent_until_ours, wanted};
 use crate::asides::{self, ForYou};
@@ -45,7 +46,7 @@ use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, hear_everyone};
-use crate::share::{OwnSound, Sharer};
+use crate::share::{OwnSound, Sharer, source_of};
 use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
@@ -590,16 +591,19 @@ impl Call for LiveKitCall {
         self.sharer.sent.sound.hold_back(self.room.clone(), held);
     }
 
-    fn watch(&self, identity: &str, frames: ShareFrames) {
-        self.watchers
-            .watch(&self.room, identity, TrackSource::Screenshare, None, frames);
-        self.share_sounds.open(&self.room, identity, true);
+    fn watch(&self, identity: &str, slot: ShareSlot, frames: ShareFrames) {
+        (self.watchers).watch(&self.room, identity, source_of(slot), None, frames);
+        // The sound is the first's.
+        if slot == ShareSlot::First {
+            self.share_sounds.open(&self.room, identity, true);
+        }
     }
 
-    fn unwatch(&self, identity: &str) {
-        self.share_sounds.open(&self.room, identity, false);
-        self.watchers
-            .unwatch(&self.room, identity, TrackSource::Screenshare);
+    fn unwatch(&self, identity: &str, slot: ShareSlot) {
+        if slot == ShareSlot::First {
+            self.share_sounds.open(&self.room, identity, false);
+        }
+        self.watchers.unwatch(&self.room, identity, source_of(slot));
     }
 
     fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
@@ -692,15 +696,15 @@ impl Drop for LiveKitCall {
 
 /// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
 /// stats call its `trackIdentifier`). Shares only while watched: an unwatched one stays
-/// subscribed, paused (`crate::share::watch`), and isn't one you receive. Cameras not
-/// at all: the stats measure shares, and don't tell a camera from one yet. Nor a share's
+/// subscribed, paused (`crate::share::watch`), and isn't one you receive. Cameras and
+/// second shares not at all: the stats measure first shares, and don't tell those apart yet. Nor a share's
 /// sound: how well you hear someone is about their voice.
 fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
             let source = publication.source();
-            if source == TrackSource::Camera
+            if matches!(source, TrackSource::Camera | TrackSource::Unknown)
                 || is_share_sound(source)
                 || source == TrackSource::Screenshare
                     && !watchers.watches(person.identity().as_str(), source)

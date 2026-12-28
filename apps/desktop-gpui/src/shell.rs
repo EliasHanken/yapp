@@ -1380,8 +1380,8 @@ impl Shell {
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
-            Some(ClientEvent::ShareFrame { user_id }) => {
-                return self.share_frame_came(user_id, cx);
+            Some(ClientEvent::ShareFrame { share }) => {
+                return self.share_frame_came(share.user, cx);
             }
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {

@@ -3,6 +3,7 @@
 //! share neither lets it in nor ends it.
 
 use yapp_client_core::call::{OnlySoundNews, Unheard};
+use yapp_protocol::share::ShareSlot;
 
 use super::*;
 
@@ -280,9 +281,11 @@ async fn a_reconnect_of_the_sharers_brings_it_back_to_who_listens_alone() {
         comes_to_send(&bo, &[ONLY_SOUND]).await;
         // Whoever opens a share of his doesn't get it.
         heard.you.set_share_volume(&who, ShareVolume::FULL);
-        heard.you.watch(&who, ShareFrames::new(|_| {}));
+        heard
+            .you
+            .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
         heard.nothing_comes("unasked, after his reconnect").await;
-        heard.you.unwatch(&who);
+        heard.you.unwatch(&who, ShareSlot::First);
         heard.listens_to(Some(&who));
         heard.shares.comes_to_hear(PLAYS, DRAWN_AT).await;
         heard.listens_to(None);
@@ -354,7 +357,9 @@ async fn a_screens_sound_and_a_programs_take_each_others_place() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = name_of(&bo);
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     for _ in 0..2 {
         said_of_sound(&mut said, ShareSoundState::On).await;
         comes_to_send(&bo, &["screen_audio"]).await;
