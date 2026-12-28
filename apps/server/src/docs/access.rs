@@ -21,7 +21,7 @@ use yapp_protocol::docs::{DocAccessResponse, SetDocAccessRequest};
 use yapp_protocol::http::{AuditAction, RateLimitKind, UserDto};
 
 use super::live::Seen;
-use super::tree::{CHANGE, Named, SEE, View};
+use super::tree::{CHANGE, Item, Named, SEE, View};
 use super::{read, record_doc};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
@@ -228,6 +228,31 @@ async fn store(
         .bind(named.people.iter().copied().collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
+    }
+    Ok(())
+}
+
+/// Give `doc` the setting `held`, because of something `actor` did to what it's in, who doesn't
+/// see it. Those who do can read in the log that it's closed now.
+pub(super) async fn hold(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    doc: DocId,
+    held: &Item,
+) -> Result<(), AppError> {
+    let named = [
+        (SEE, held.seen_by.as_ref()),
+        (CHANGE, Some(&held.changed_by)),
+    ];
+    store(&mut *tx, workspace, doc, held.changers, named).await?;
+    if *held == held.closed() {
+        let title = read(&mut *tx, doc, None).await?.summary.title;
+        let said = format!(
+            "{title}: seen by the owner and admins; changed by those who manage the workspace"
+        );
+        let action = AuditAction::DocAccessChanged;
+        record_doc(tx, workspace, actor, action, &said, doc).await?;
     }
     Ok(())
 }

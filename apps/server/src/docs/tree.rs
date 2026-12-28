@@ -43,6 +43,19 @@ pub(super) struct Item {
     pub(super) changed_by: Named,
 }
 
+impl Item {
+    /// The same doc for the owner and admins only, until one of them lets others in. Those who
+    /// manage the workspace change it then.
+    pub(super) fn closed(&self) -> Item {
+        Item {
+            seen_by: Some(Named::default()),
+            changers: DocChangers::Managers,
+            changed_by: Named::default(),
+            ..self.clone()
+        }
+    }
+}
+
 /// Who someone is to a setting.
 #[derive(Debug, Clone, Default)]
 struct Who {
@@ -150,6 +163,22 @@ impl Tree {
     fn changers(&self, doc: DocId) -> Option<&Item> {
         let mut up = self.up_from(doc).filter_map(|at| self.items.get(&at));
         up.find(|item| item.changers != DocChangers::AsAbove)
+    }
+
+    /// Who changes what's in `place` (`None`: the top) and says nothing itself.
+    fn changers_in(&self, place: Option<DocId>) -> (DocChangers, Named) {
+        let nearest = place.and_then(|place| self.changers(place));
+        nearest.map_or((DocChangers::Managers, Named::default()), |item| {
+            (item.changers, item.changed_by.clone())
+        })
+    }
+
+    /// Whom `place` and what it's in are for, each that is for some only.
+    fn seen_by_around(&self, place: Option<DocId>) -> Vec<&Named> {
+        let around = place.into_iter().flat_map(|place| self.up_from(place));
+        around
+            .filter_map(|at| self.items.get(&at)?.seen_by.as_ref())
+            .collect()
     }
 
     fn parent(&self, doc: DocId) -> Option<DocId> {
@@ -405,13 +434,52 @@ impl View {
 
     /// Of the docs they don't see, those that stand right in one of `going`. They have a
     /// setting of their own: without one they'd be seen.
-    pub(super) fn unseen_in(&self, going: &[DocId]) -> Vec<DocId> {
+    pub(super) fn unseen_in(&self, going: &[DocId]) -> Vec<(DocId, &Item)> {
         let docs = self.tree.items.iter();
         docs.filter(|(doc, item)| {
             !self.seen.contains(doc) && item.parent.is_some_and(|p| going.contains(&p))
         })
-        .map(|(doc, _)| *doc)
+        .map(|(doc, item)| (*doc, item))
         .collect()
+    }
+
+    /// The docs in `doc` they don't see that need another setting before it goes into `to`, and
+    /// which: nobody sees or changes one there who couldn't where it is. They can't be asked
+    /// about it, or refused, as that would say that something is there.
+    ///
+    /// - If a place it's in is for some only, and nothing around `to` is for just the same, others
+    ///   could see it: it's [`Item::closed`].
+    /// - If others change what's in `to`, it keeps those who change it now.
+    pub(super) fn held_when_moved(&self, doc: DocId, to: Option<DocId>) -> Vec<(DocId, Item)> {
+        let from = self.parent(doc);
+        let around = self.tree.seen_by_around(to);
+        let mut lost = self.tree.seen_by_around(from).into_iter();
+        let opens = lost.any(|named| !around.contains(&named));
+        let changers = self.tree.changers_in(from);
+        let others_change = changers != self.tree.changers_in(to);
+        let moving: Vec<DocId> = std::iter::once(doc).chain(self.inside(doc)).collect();
+        let held = self
+            .unseen_in(&moving)
+            .into_iter()
+            .filter_map(|(unseen, item)| {
+                if opens {
+                    return Some((unseen, item.closed()));
+                }
+                let mut moved = (self.tree.up_from(unseen))
+                    .take_while(|at| Some(*at) != from)
+                    .filter_map(|at| self.tree.items.get(&at));
+                let goes_by_place = moved.all(|item| item.changers == DocChangers::AsAbove);
+                (others_change && goes_by_place).then(|| {
+                    let (changers, changed_by) = changers.clone();
+                    let kept = Item {
+                        changers,
+                        changed_by,
+                        ..item.clone()
+                    };
+                    (unseen, kept)
+                })
+            });
+        held.collect()
     }
 }
 
