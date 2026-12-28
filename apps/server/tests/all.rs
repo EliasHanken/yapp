@@ -92,6 +92,7 @@ mod saved;
 mod scheduled;
 mod search;
 mod sections;
+mod shipped_games;
 mod slow_mode;
 mod soundboard;
 mod stickers;

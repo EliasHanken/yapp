@@ -9,6 +9,7 @@
 #![allow(unsafe_code)] // Calls into macOS; each block says why it is sound.
 
 use std::cell::{Cell, OnceCell};
+use std::ffi::CStr;
 use std::mem::transmute;
 use std::ptr::NonNull;
 
@@ -27,8 +28,17 @@ fn shows() -> Sel {
     sel!(_reallyDoOrderWindowAboveOrBelow:)
 }
 
+/// Whether it's there, and takes and answers what [`stand`] says it does: put in the place of
+/// one with other arguments, ours would read whatever lies there.
 pub fn can_be() -> bool {
-    NSWindow::class().instance_method(shows()).is_some()
+    let method = NSWindow::class().instance_method(shows());
+    method.is_some_and(|method| {
+        let how = method.argument_type(2);
+        let how = how.as_deref().map(CStr::to_bytes).unwrap_or_default();
+        method.arguments_count() == 3
+            && method.return_type().to_bytes() == b"v"
+            && matches!(how.first(), Some(b'@' | b'^'))
+    })
 }
 
 thread_local! {

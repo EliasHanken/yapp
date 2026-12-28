@@ -9,7 +9,7 @@
 //! of its own that has no internet and no session (ADR-0021).
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{AppId, GameDigest, GameId, GameLabel};
+use yapp_domain::{AppId, GameDigest, GameId, GameLabel, WorkspaceId};
 
 /// How a game is played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +45,26 @@ pub struct GameDto {
     /// `games.program.v1` isn't told of such a game.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<AppId>,
+    /// Your communities that have the game, for one that comes with the server and is played
+    /// only where its bot was added. Left out for a game that's everywhere. Older apps don't
+    /// know it, and offer the game everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_in: Option<Vec<WorkspaceId>>,
+    /// The page is the one built into this server's program, byte for byte, and its program is
+    /// YAPP's own bot: the server compares the package's digest, and nothing a game says of
+    /// itself counts. Left out if not, and by servers from before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comes_with_server: bool,
+}
+
+impl GameDto {
+    /// Whether it can be played in `community`; `None` is a conversation, or nowhere yet.
+    pub fn is_in(&self, community: Option<WorkspaceId>) -> bool {
+        match &self.only_in {
+            None => true,
+            Some(those) => community.is_some_and(|here| those.contains(&here)),
+        }
+    }
 }
 
 /// `GET /v1/games`.

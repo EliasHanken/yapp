@@ -1298,6 +1298,26 @@ fn players_are_called_as_they_are_now() {
     assert_eq!(room.game(black)["names"], json!(["Guest 7", "Guest 3"]));
 }
 
+/// By its seat a page finds the name YAPP told it. At another table that number is somebody else.
+#[test]
+fn a_page_is_told_where_the_players_sit_while_they_do() {
+    let mut room = Room::two();
+    let [white, black] = room.sides();
+    let seats = [white.0, black.0];
+    assert_eq!(room.game(white)["seats"], json!(seats));
+    let someone = |who: (u8, &str)| Someone {
+        seat: who.0,
+        player: id(who.1),
+        name: format!("Guest {}", who.0),
+    };
+    room.happens(Event::Here {
+        table: room.table,
+        channel: room.channel,
+        people: vec![someone(white)],
+    });
+    assert_eq!(room.game(white)["seats"], json!([white.0, null]));
+}
+
 #[test]
 fn what_a_guest_chose_lasts_as_long_as_they_sit_there() {
     let mut room = Room::new();

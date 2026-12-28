@@ -12,6 +12,7 @@ use yapp_client_core::cache::Timeline;
 use yapp_client_core::composer::{Answer, Chip};
 use yapp_domain::ClientMessageId;
 
+use crate::edit_lost::NOT_SENT;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 
@@ -64,9 +65,11 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(TakeBack::Taken(text))) => {
-                        this.put_back_draft(timeline, &text, cx);
+                        let back = this.put_back_unsent(timeline, &text, NOT_SENT, cx);
                         this.put_back_answer(timeline, answered);
-                        this.show_toast("Not sent: back in the composer", None, cx);
+                        if back {
+                            this.show_toast("Not sent: back in the composer", None, cx);
+                        }
                     }
                     Ok(Ok(TakeBack::TooLate)) => this.show_toast("Already sent", None, cx),
                     Ok(Ok(TakeBack::ChannelGone)) => {

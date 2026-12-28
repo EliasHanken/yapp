@@ -8,7 +8,7 @@
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{UserId, WorkspaceId};
+use yapp_domain::{AppId, UserId, WorkspaceId};
 use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto, WorkspaceAppsResponse};
 
 use crate::apps::live::installation_live;
@@ -19,6 +19,7 @@ use crate::workspaces;
 
 #[derive(FromRow)]
 struct Row {
+    app_id: Uuid,
     manifest: String,
     scopes: Vec<String>,
     added_at: OffsetDateTime,
@@ -36,7 +37,7 @@ struct Row {
 }
 
 const WORKING_APPS: &str = concat!(
-    "SELECT v.manifest, v.scopes, i.created_at AS added_at, a.official, \
+    "SELECT a.id AS app_id, v.manifest, v.scopes, i.created_at AS added_at, a.official, \
            coalesce(a.made AND a.developer_id = $2, false) AS made_by_you, \
            b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_display_name, \
            b.avatar_id AS bot_avatar, \
@@ -120,6 +121,7 @@ impl Row {
             _ => None,
         };
         Ok(WorkspaceAppDto {
+            app_id: Some(AppId::from_uuid(self.app_id)),
             bot: user_dto(
                 self.bot_id,
                 self.bot_username,

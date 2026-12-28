@@ -15,7 +15,13 @@ The board of YAPP's own chess (`docs/plans/2026-12-26-chess.md`). It only draws 
 - `style.css`: YAPP's colours and measures. It fills whatever room it's given, so it can stand in a window of
   its own or beside the chat.
 
+**Names:** the bot knows seats and numbers, and calls everybody "Guest 3". YAPP tells this page who sits where, as it
+comes with the server. Nothing the page says may have a name in it (`State.named`, and the check in `chess_page.mjs`).
+
 The pieces are our own drawings.
+
+The page comes with the server: `crates/official-bots/src/chess/page.rs` names each file here, and a test says so when one
+is missing there.
 
 Try it without a server, in two windows: `node scripts/chess-trial.mjs`. To see a premove played alone, make it and let
 the terminal move for the other: a premove is taken back as soon as its page loses the keys.
