@@ -235,6 +235,16 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **It doesn't answer:** the line under the game asks, with Wait and Close. Nothing of ours is in the game's place.
 - **In a call, put away,** its tile shows the game's sign: the picture is in one place at a time, and as large as that.
 
+**On for people** (2026-12-28; where it differs from the above, it wins):
+
+- **On macOS 27 games open inside YAPP by themselves,** in releases too. On macOS 15 and 26 they keep their own window until
+  somebody has looked there: then that version is added to `SEEN_ON`, and nothing else changes.
+- **The switch turns it off,** as first planned: Settings › Developer › **Play games inside YAPP**, only where they can be.
+- **More** in the bar opens the game's menu, which also has **Let it know me…** and **Forget me here** for a game with a
+  program. The row that has them otherwise isn't there while the game is large.
+- **The board has room with its settings open.** The page's rule for low places was one that WebKit drops, so the other
+  player's name and clock were pushed out at the top, also in any low window on a Mac.
+
 **Measured in the app** (2026-12-27, macOS 27, a development build on a busy Mac): from a key to its change in the picture
 18.6 ms, 95 % under 33 ms, with the time it takes to look at the screen. A game that stands still costs under 1 % of a core,
 and so does any game put away. 200 moving squares cost as much for each frame as in a window of their own, but inside they
@@ -258,7 +268,7 @@ number, over the pipe alone.
 
 | Still open | Until then |
 |---|---|
-| Looked at on macOS 15 and 26 | Its own window there. Before it reaches people |
+| Looked at on macOS 15 and 26 | Its own window there |
 | Accents by dead keys, Japanese and Chinese typing; finished letters (å, é) do arrive | **Pop out** for games where you write |
 | Two displays, sharp and ordinary | Not offered as sharp until somebody has seen it |
 | A screen reader finds nothing in the game | **Pop out**, and the place says so when it's read out |

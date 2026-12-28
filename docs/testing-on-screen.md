@@ -281,7 +281,7 @@ key escape
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `no-games` | As on a system that can't play games |
-| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen: **Settings › Developer › Play games inside YAPP**, on a Mac, in a development build |
+| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen, on a Mac with macOS 27; **Settings › Developer › Play games inside YAPP** turns it off |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |

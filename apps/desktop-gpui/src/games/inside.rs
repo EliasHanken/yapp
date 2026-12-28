@@ -420,6 +420,21 @@ impl Shell {
         its
     }
 
+    /// Whether its program knows you again next time: what the row's list has for it, and it
+    /// asks as there.
+    pub(crate) fn be_known_to_your_game(
+        &mut self,
+        known: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (self.game_here(), known) {
+            (Some(it), true) => self.let_know(it.place, window, cx),
+            (Some(it), false) => self.ask_to_be_forgotten(it.place, window, cx),
+            (None, _) => {}
+        }
+    }
+
     /// Whether others see that you play `game`, or will once it's open.
     fn is_seen(&self, game: GameId) -> bool {
         self.client.shown_game().is_some_and(|p| p.game == game)
@@ -545,7 +560,9 @@ impl Shell {
             Some(crate::watch_and_talk::Chat::Beside(_)) => ChatPlace::Beside,
             _ => ChatPlace::Below,
         };
-        let on = self.client.game_now(it.place.game).is_on();
+        let how = self.client.game_now(it.place.game);
+        let on = how.is_on();
+        let program = (self.client.program_at(it.place)).filter(|_| how == GameNow::Open);
         Some(Brings {
             kind: Kind::Game,
             name: self.game_name(it.place.game)?,
@@ -558,6 +575,7 @@ impl Shell {
                 ended: !on,
                 // In a call its button and the empty stage have that.
                 chat: (!in_the_call).then(|| self.chat_chosen().unwrap_or(now)),
+                knows_you: program.map(|there| self.client.is_known_to(there)),
             }),
             ..bare
         })

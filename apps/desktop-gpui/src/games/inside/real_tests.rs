@@ -9,7 +9,7 @@ use yapp_client_core::VoiceInput;
 use yapp_client_core::game_inside::PictureId;
 
 use super::*;
-use crate::games::inside::real::picture::{repeats, strikes};
+use crate::games::inside::real::picture::{CanBe, repeats, strikes};
 use crate::lifecycle::PutAway;
 
 /// The key E, as the system numbers it.
@@ -724,15 +724,20 @@ fn the_microphone_closes_as_yapp_leaves_the_front(cx: &mut TestAppContext) {
     assert!(!client.mic_open());
 }
 
-/// In a release there's no switch, and nothing else brings a game in.
+/// Nobody has to turn anything on, and in trouble there's a switch that turns it off.
 #[gpui::test]
-fn without_the_switch_nothing_is_asked_in(cx: &mut TestAppContext) {
+fn games_come_inside_by_themselves_where_they_can_be(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.o.cx.update(|_, cx| {
         cx.remove_global::<crate::games::inside::Offered>();
     });
-    let place = t.o.shell(|s, _, cx| s.place_for_a_game(cx));
-    assert_eq!(place, None);
-    let on = t.o.shell(|s, _, _| s.client.tries_games_inside());
-    assert!(!on, "off until you say so");
+    let asked_in = |t: &mut Table| t.o.shell(|s, _, cx| s.place_for_a_game(cx).is_some());
+    assert!(!asked_in(&mut t), "no other program's picture can be here");
+    t.o.cx.update(|_, cx| cx.set_global(CanBe));
+    assert!(asked_in(&mut t));
+    for inside in [false, true] {
+        t.o.shell(move |s, _, _| s.client.let_games_inside(inside));
+        assert!(t.o.until(move |s| s.client.games_inside() == inside));
+        assert_eq!(asked_in(&mut t), inside);
+    }
 }

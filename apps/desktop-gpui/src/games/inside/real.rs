@@ -6,8 +6,8 @@
 //! it. So push-to-talk hears its key come up like any other, and nothing you type for YAPP
 //! goes there.
 //!
-//! Only a Mac shows another program's picture. Until it was looked at on every macOS we have
-//! games on, it's a switch for developers and no release has it.
+//! Only a Mac shows another program's picture, and only on a macOS where somebody looked are
+//! games here. Everywhere else, and when the picture doesn't come, a game has its own window.
 
 use std::time::Duration;
 
@@ -73,12 +73,12 @@ pub(super) fn offered(client: &ClientHandle, cx: &App) -> Option<Shows> {
     if let Some(Offered(kind)) = cx.try_global::<Offered>() {
         return Some(*kind);
     }
-    (can_be_tried() && client.tries_games_inside()).then_some(Shows::Real)
+    (can_be(cx) && client.games_inside()).then_some(Shows::Real)
 }
 
-/// Whether there's a switch for it. Never in a release: ADR-0021 has why.
-pub(crate) fn can_be_tried() -> bool {
-    cfg!(debug_assertions) && picture::can_be()
+/// Whether another program's picture can be here at all: on which systems, ADR-0021 has why.
+pub(crate) fn can_be(cx: &App) -> bool {
+    picture::can_be(cx)
 }
 
 pub(super) fn is_stand_in(cx: &App) -> bool {

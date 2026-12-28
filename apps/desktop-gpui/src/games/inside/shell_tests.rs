@@ -185,7 +185,10 @@ fn it_stands_in_the_channel_with_the_chat_beside_it(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.you_sit();
     t.begins();
-    assert_eq!(t.bar(), ["Pop out", "Only the picture", "Leave Chess"]);
+    assert_eq!(
+        t.bar(),
+        ["Pop out", "Only the picture", "More", "Leave Chess"]
+    );
     let (game, chat, bar) = (t.at("large-game"), t.at("chat-beside"), t.at("game-bar"));
     let title = t.at("channel-title");
     assert_eq!(game.right(), chat.left(), "side by side");
@@ -310,7 +313,10 @@ fn only_the_picture_keeps_our_bar_over_it(cx: &mut TestAppContext) {
     t.o.press("enter");
     let all = Bounds::new(Default::default(), size(px(1200.0), px(800.0)));
     assert_eq!(t.at("large-game"), all);
-    assert_eq!(t.bar(), ["Pop out", "Show everything", "Leave Chess"]);
+    assert_eq!(
+        t.bar(),
+        ["Pop out", "Show everything", "More", "Leave Chess"]
+    );
     assert!(
         !shows(&mut t.o, "full-screen-bar"),
         "it would lie on the game"
@@ -454,7 +460,7 @@ fn that_it_stopped_is_said_in_its_place_with_a_way_on(cx: &mut TestAppContext) {
     t.goes(GameNow::Stopped(GameStop::Stuck));
     assert!(t.has("Status", "Stopped, as it didn't answer any more"));
     assert!(!shows(&mut t.o, "game-stand-in"));
-    assert_eq!(t.bar(), ["Only the picture", "Close Chess"]);
+    assert_eq!(t.bar(), ["Only the picture", "More", "Close Chess"]);
     assert!(t.o.shell(|s, _, _| s.toasts.showing().is_none()));
     t.o.tab_to("Play Chess again");
     t.o.press("enter");
@@ -598,9 +604,32 @@ fn another_game_takes_the_place(cx: &mut TestAppContext) {
     assert!(t.has("Region", "Lantern, the game") && !t.has("Region", "Chess, the game"));
 }
 
-/// As it is for everyone now.
+/// Escape closes the menu of its bar, and the game has your keys again; the next one takes them.
 #[gpui::test]
-fn without_the_switch_a_game_has_its_own_window(cx: &mut TestAppContext) {
+fn the_menu_of_its_bar_gives_the_keys_back(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.clicks_it();
+    let more = t.at("game-more").center();
+    press(&mut t.o, more, 1);
+    assert!(t.has("MenuItem", "Put away"));
+    assert!(!t.has("MenuItem", "Let it know me…"), "it has no program");
+    t.o.press("escape");
+    assert!(!t.has("MenuItem", "Put away"));
+    assert!(t.large() && t.o.shell(|s, _, _| s.game_inside.hears()));
+    t.o.press("escape");
+    assert!(t.large() && !t.o.shell(|s, _, _| s.game_inside.hears()));
+    // At the bottom of the smallest window all of it is seen.
+    t.o.press("cmd-shift-f");
+    t.o.cx.simulate_resize(size(px(560.0), px(400.0)));
+    t.o.cx.run_until_parked();
+    let (more, leave) = (t.at("game-more"), t.at("game-leave"));
+    assert!(more.right() <= leave.left() && leave.right() <= px(560.0));
+}
+
+/// As on Windows, and on a macOS where nobody has seen one inside.
+#[gpui::test]
+fn where_none_can_be_inside_a_game_has_its_own_window(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.you_sit();
     t.o.shell(|_, _, cx| crate::games::pretend_not_inside(cx));

@@ -78,8 +78,8 @@ impl Whose {
         }
         let runs = match &self.added_by {
             _ if self.official => "Its program is YAPP's own, but the game isn't.".to_owned(),
-            Some(who) => format!("{who} added its program here, and it runs outside YAPP."),
-            None => "Its program runs outside YAPP.".to_owned(),
+            Some(who) => format!("{who} added its program here, and YAPP doesn't run it."),
+            None => "YAPP doesn't run its program.".to_owned(),
         };
         format!(
             "{game} is made by {maker}. {runs} It can keep what it's told, and whoever runs it \
