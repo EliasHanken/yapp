@@ -367,6 +367,13 @@ async fn a_server_has_docs_only_if_its_operator_says_so(pool: PgPool) {
         ("GET", format!("{one}/edits?after=0")),
         ("POST", format!("{one}/edits")),
         ("PUT", format!("{one}/cursor")),
+        ("GET", format!("{one}/comments")),
+        ("POST", format!("{one}/comments")),
+        ("DELETE", format!("{one}/comments/{picture}")),
+        ("PUT", format!("{one}/comments/{picture}/done")),
+        ("GET", format!("{one}/cant-see?names=bob")),
+        ("GET", "/v1/account/doc-mentions".into()),
+        ("PUT", format!("/v1/account/doc-mentions/{picture}")),
     ] {
         let answer = ask(method, &path).await;
         let never = ask(method, "/v1/never/was").await;
