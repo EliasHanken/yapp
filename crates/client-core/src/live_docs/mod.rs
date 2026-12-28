@@ -7,7 +7,9 @@
 //! - **Nothing written is lost.** Without a connection it waits, on disk too, and goes to the
 //!   server once there is one, whether or not the page is open here by then. What can't be
 //!   joined any more is kept as "Your copy" ([`ClientHandle::doc_copies`]).
-//! - **An answer that got lost** is asked for again with the edit's own id, so it's done once.
+//! - **Nothing is written twice.** An edit is on disk with its id before it's sent, so after an
+//!   answer that got lost, or an app that ended before it came, it's sent again with that id, and
+//!   the server does it once.
 //! - Others' cursors, and who has the page open, are in memory only.
 //! - Texts are never logged.
 
@@ -23,8 +25,9 @@ use std::time::Duration;
 
 use reqwest::Method;
 use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
-use yapp_domain::{DocEdit, DocEditError, DocId};
+use yapp_domain::{DocEdit, DocEditError, DocEditId, DocId};
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::{
     DocCursorDto, DocCursorRequest, DocCursors, DocEdited, DocEditsResponse, DocPeopleChanged,
@@ -36,6 +39,7 @@ pub use self::lists::{DocsOpenNow, WatchingDocs};
 pub(crate) use self::page::Unsent;
 use self::page::{Page, Sent};
 use crate::api::{ApiError, transport};
+use crate::cache::docs::UnsentDoc;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::docs::DocSaved;
 use crate::engine::{Shared, now_ms};
@@ -271,6 +275,13 @@ struct Going {
     unkept: Option<Instant>,
     /// Something of it is on disk.
     on_disk: bool,
+    /// The edit that's on disk as sent.
+    sent_on_disk: Option<DocEditId>,
+    /// Since when the server has everything and something is still on disk.
+    all_sent: Option<Instant>,
+    /// The last write to disk failed: then nothing waits for the disk before it's sent. Text that
+    /// reaches the server is worth more than the promise that it's there only once.
+    disk_fails: bool,
 }
 
 /// What's next for a page.
@@ -310,11 +321,15 @@ impl Going {
             new_copies: Vec::new(),
             unkept: None,
             on_disk: false,
+            sent_on_disk: None,
+            all_sent: None,
+            disk_fails: false,
         }
     }
 
     fn kept(doc: DocSummaryDto, page: Page, connected: bool) -> Going {
         Going {
+            sent_on_disk: page.unsent().and_then(|unsent| unsent.sent_id()),
             page,
             doc: Some(doc),
             on_disk: true,
@@ -362,15 +377,22 @@ impl Going {
         let mut not_before = |at: Instant| {
             wait = Some(wait.map_or(at, |other: Instant| other.min(at)));
         };
-        if !self.page.has_unsent() {
+        if self.page.has_unsent() {
+            self.all_sent = None;
+            match self.unkept.map(|since| since + KEEP_AFTER) {
+                Some(due) if due <= now => return self.keep_all(),
+                Some(due) => not_before(due),
+                None => {}
+            }
+        } else {
             self.unkept = None;
             if self.on_disk {
-                return Step::Keep(None);
-            }
-        } else if let Some(since) = self.unkept {
-            match since + KEEP_AFTER {
-                due if due <= now => return self.keep_all(),
-                due => not_before(due),
+                // Not at once: the next letter comes soon, and what's there does no harm.
+                let due = *self.all_sent.get_or_insert(now) + KEEP_AFTER;
+                if due <= now || !self.page.has_views() {
+                    return self.keep_all();
+                }
+                not_before(due);
             }
         }
         let is_used = self.page.has_views() || self.page.has_unsent();
@@ -402,6 +424,9 @@ impl Going {
             if let Some(at) = beat_at {
                 not_before(at);
             } else if let Some((Sent { id, edit }, cursor)) = self.page.next_to_send() {
+                if self.sent_on_disk != Some(id) && !self.disk_fails {
+                    return self.keep_all();
+                }
                 self.beat_at = Some(now + self.beat);
                 return Step::Send(EditDocRequest {
                     id,
@@ -424,7 +449,7 @@ impl Going {
 
     /// Everything that's to be on disk, now.
     fn keep_all(&mut self) -> Step {
-        self.unkept = None;
+        (self.unkept, self.all_sent) = (None, None);
         self.on_disk = true;
         Step::Keep(self.doc.clone().zip(self.page.unsent()).map(Box::new))
     }
@@ -777,6 +802,27 @@ impl Jobs {
     }
 }
 
+/// Wait until the server has everything that's written in docs here: `patience` at the most, and
+/// not without a connection.
+pub(crate) async fn all_sent(sh: &Shared, patience: Duration) {
+    let mut events = sh.events.subscribe();
+    let sent = async {
+        loop {
+            let connected = sh.live_docs.lock().connected;
+            let mut docs = sh.live_docs.all().into_iter();
+            if !connected || !docs.any(|open| open.lock().page.has_unsent()) {
+                return;
+            }
+            if let Err(RecvError::Closed) = events.recv().await {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(patience, sent).await.is_err() {
+        tracing::warn!("signing out with something in a doc that isn't sent");
+    }
+}
+
 /// See to `open` until nobody shows it and the server has everything.
 async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
     let path = format!("/v1/docs/{}", open.id);
@@ -786,10 +832,18 @@ async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
             let step = going.step(Instant::now());
             (step, going.turn)
         };
+        let on_disk = matches!(step, Step::Wait(_) | Step::Copy(_) | Step::Keep(_));
+        let step = take_step(&sh, &open, &path, step, turn);
+        let step = async {
+            match on_disk {
+                true => step.await,
+                false => keeping(&sh, &open, step).await,
+            }
+        };
         let done = tokio::select! {
             // First, so that what's to be written to disk is, whatever else happens.
             biased;
-            done = take_step(&sh, &open, &path, step, turn) => done,
+            done = step => done,
             () = sh.cancel.cancelled() => break,
         };
         if done {
@@ -813,8 +867,62 @@ async fn run(sh: Arc<Shared>, open: Arc<OpenDoc>) {
             return;
         }
         tries += 1;
-        if tries > 20 {
+        if tries >= 3 {
             return;
+        }
+    }
+}
+
+/// Keep `unsent` on disk, and nothing else of the doc.
+async fn keep(sh: &Shared, open: &OpenDoc, unsent: Option<(DocSummaryDto, Unsent)>) {
+    let sent = unsent.as_ref().and_then(|(_, unsent)| unsent.sent_id());
+    let keeps = unsent.is_some();
+    let kept = sh.cache.keep_unsent_doc(open.id, unsent).await;
+    let mut going = open.lock();
+    going.disk_fails = kept.is_err();
+    match kept {
+        Ok(()) => (going.on_disk, going.sent_on_disk) = (keeps, sent),
+        Err(e) => {
+            tracing::error!("keeping what's unsent of a doc failed: {e}");
+            // Later. What was there may still be.
+            going.on_disk = true;
+            let now = Instant::now();
+            (going.unkept, going.all_sent) = (keeps.then_some(now), Some(now));
+        }
+    }
+}
+
+/// Wait for `request`, and keep what's written meanwhile on disk: an answer can take long, and
+/// the app can end before it comes.
+async fn keeping(sh: &Shared, open: &OpenDoc, request: impl Future<Output = bool>) -> bool {
+    let mut request = std::pin::pin!(request);
+    loop {
+        let due = async {
+            loop {
+                let since = open.lock().unkept;
+                let Some(since) = since else {
+                    open.wake.notified().await;
+                    continue;
+                };
+                return tokio::time::sleep_until(since + KEEP_AFTER).await;
+            }
+        };
+        tokio::select! {
+            done = &mut request => return done,
+            () = due => {}
+        }
+        let step = {
+            let mut going = open.lock();
+            match going.page.has_unsent() {
+                true => going.keep_all(),
+                false => {
+                    going.unkept = None;
+                    continue;
+                }
+            }
+        };
+        if let Step::Keep(unsent) = step {
+            keep(sh, open, unsent.map(|kept| *kept)).await;
         }
     }
 }
@@ -847,22 +955,13 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             going.new_copies.remove(0);
             going.copies += 1;
             // What wasn't sent went with it, and what was written since is kept anew.
-            going.on_disk = false;
+            (going.on_disk, going.sent_on_disk) = (false, None);
+            if going.page.has_unsent() {
+                going.unkept.get_or_insert_with(Instant::now);
+            }
         }
         Step::Keep(unsent) => {
-            let keeps = unsent.is_some();
-            if let Err(e) = sh
-                .cache
-                .keep_unsent_doc(open.id, unsent.map(|kept| *kept))
-                .await
-            {
-                tracing::error!("keeping what's unsent of a doc failed: {e}");
-                let mut going = open.lock();
-                going.unkept = keeps.then(Instant::now);
-                going.on_disk = keeps;
-                return false;
-            }
-            open.lock().on_disk = keeps;
+            keep(sh, open, unsent.map(|kept| *kept)).await;
             return false;
         }
         Step::Open(request) => {
@@ -945,6 +1044,20 @@ impl ClientHandle {
     #[cfg(feature = "testing")]
     pub fn pretend_docs_disconnected(&self) {
         LiveDocs::disconnected(&self.shared);
+    }
+
+    /// How many docs have something written on this device that the server doesn't have: signing
+    /// out deletes it. Not your copies ([`Self::doc_copies`]), which it deletes as well.
+    pub fn unsent_docs(&self) -> usize {
+        let here = self.shared.live_docs.all();
+        let kept = self.shared.cache.unsent_docs(None).unwrap_or_else(|e| {
+            tracing::warn!("reading what's unsent of docs failed: {e}");
+            Vec::new()
+        });
+        let elsewhere = |kept: &&UnsentDoc| !here.iter().any(|open| open.id == kept.id);
+        let elsewhere = kept.iter().filter(elsewhere).count();
+        let unsent = here.iter().filter(|open| open.lock().page.has_unsent());
+        unsent.count() + elsewhere
     }
 
     /// How many docs have something on this device's disk that the server doesn't have.
