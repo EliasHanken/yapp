@@ -206,6 +206,9 @@ pub enum ShareError {
     /// It was meant for another call than the one you're in by now: nothing was captured.
     #[error("you're in another call now, so nothing was shared")]
     OtherCall,
+    /// The server is too old for a second share: nothing was captured.
+    #[error("this server takes one shared screen from each person")]
+    OneOnly,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
@@ -390,26 +393,46 @@ impl<K: Copy + Eq + Hash> FrameSlots<K> {
 /// may have taken that back: then nothing is captured, not even for a moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ShareAsk {
+    pub(crate) slot: ShareSlot,
     pub(crate) target: ShareTarget,
     /// What was taken back by then.
     taken_back: u64,
 }
 
 impl Calls {
-    pub(super) fn share_ask(&self, target: ShareTarget) -> ShareAsk {
-        let taken_back = self.lock().shares_taken_back;
-        ShareAsk { target, taken_back }
+    pub(super) fn share_ask(&self, slot: ShareSlot, target: ShareTarget) -> ShareAsk {
+        let taken_back = self.lock().yours(slot).taken_back;
+        ShareAsk {
+            slot,
+            target,
+            taken_back,
+        }
     }
 
-    /// Take back whatever was asked until now. The driver, told next, stops what came of it.
-    pub(super) fn take_back_share(&self) {
-        self.lock().shares_taken_back += 1;
+    /// Take back whatever was asked of `slot` until now. The driver, told next, stops what
+    /// came of it.
+    pub(super) fn take_back_share(&self, slot: ShareSlot) {
+        self.lock().yours_mut(slot).taken_back += 1;
     }
 
     /// Whether you still want what `ask` asked for.
     pub(super) fn wants_share(&self, ask: &ShareAsk) -> bool {
-        self.lock().shares_taken_back == ask.taken_back
+        self.lock().yours(ask.slot).taken_back == ask.taken_back
     }
+}
+
+/// One of your shares, as the call and the app have it.
+#[derive(Debug, Default)]
+pub(super) struct YourShare {
+    pub(super) share: ScreenShare,
+    /// Since when others last saw it on, as of the last lost connection.
+    pub(super) since: Option<OffsetDateTime>,
+    /// Counts taking back what was asked of it ([`ShareAsk`]).
+    pub(super) taken_back: u64,
+    /// How the app shows it now; `None` while it doesn't.
+    pub(super) preview: Option<PreviewSize>,
+    /// What it captures of this app, while it's on.
+    pub(super) started: ShareStarted,
 }
 
 /// The shares you asked to watch: which, and since when it has been on (`None`: that
@@ -541,8 +564,8 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
-            second_share: None,
             aside: None,
+            second_share: None,
         };
         let nobody = |_| false;
         let on = Some(OffsetDateTime::UNIX_EPOCH);

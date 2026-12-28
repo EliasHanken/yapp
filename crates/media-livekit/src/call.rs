@@ -46,7 +46,7 @@ use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
 use crate::share::watch::{Watchers, always_heard, hear_everyone};
-use crate::share::{OwnSound, Sharer, source_of};
+use crate::share::{OwnSound, Sharer, slot_of, source_of};
 use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
@@ -103,8 +103,10 @@ pub(crate) struct LiveKitCall {
     hook: Option<Hook>,
     /// The totals the last stats were read at, for the next one's rates.
     totals: Arc<Mutex<Totals>>,
-    /// Your screen share.
-    sharer: Sharer,
+    /// Your screen shares, by [`ShareSlot::index`].
+    sharers: [Sharer; 2],
+    /// The sound of the first, or of a program without a picture.
+    own_sound: OwnSound,
     /// Others' shares and cameras you watch.
     watchers: Arc<Watchers>,
     /// The sound of the shares you watch.
@@ -317,11 +319,15 @@ impl LiveKitCall {
         );
         let for_you = Arc::new(ForYou::default());
         let events_for_share = events.clone();
-        let sharer = Sharer::new(screens, events_for_share.clone());
+        let own_sound = OwnSound::new(events_for_share.clone());
+        let sharers = ShareSlot::BOTH.map(|slot| {
+            let sound = (slot == ShareSlot::First).then(|| own_sound.clone());
+            Sharer::new(slot, screens.clone(), sound, events_for_share.clone())
+        });
         let aside = Aside::new(
             room.clone(),
             microphone.0.clone(),
-            sharer.sent.sound.clone(),
+            own_sound.clone(),
             direct.clone(),
             events.clone(),
         );
@@ -348,8 +354,9 @@ impl LiveKitCall {
             direct.joined(&person.identity);
         }
         let sent = [
-            Some(&sharer.sent.picture),
-            Some(sharer.sent.sound.sent()),
+            Some(&sharers[0].sent.picture),
+            Some(&sharers[1].sent.picture),
+            Some(own_sound.sent()),
             camera.as_ref().map(|c| &c.sent),
         ];
         let follower = yapp_client_core::spawning::spawn(follow(
@@ -370,7 +377,7 @@ impl LiveKitCall {
             watchers.clone(),
             Sending {
                 microphone: microphone.0.clone(),
-                share_sound: sharer.sent.sound.clone(),
+                share_sound: own_sound.clone(),
                 sent: sent.into_iter().flatten().cloned().collect(),
             },
         ));
@@ -380,7 +387,8 @@ impl LiveKitCall {
         };
         let call = LiveKitCall {
             camera,
-            sharer,
+            sharers,
+            own_sound,
             watchers,
             share_sounds,
             voices,
@@ -421,7 +429,9 @@ impl LiveKitCall {
         self.unheard.look(false);
         self.direct.stop();
         self.sounds.end();
-        self.sharer.drop_share();
+        for sharer in &self.sharers {
+            sharer.drop_share();
+        }
         if let Some(camera) = &self.camera {
             camera.drop_camera();
         }
@@ -529,8 +539,9 @@ impl Call for LiveKitCall {
                 .get_stats()
                 .await
                 .map_err(|e| CallError::Stats(e.to_string()))?;
-            // Your camera's video isn't your share's: left out, as others' are (`owners`).
-            let sent = without_camera(&room, session.publisher_stats);
+            // Your camera's video isn't your share's: left out, as others' are (`owners`), and
+            // so is a second share's.
+            let sent = only_first_share(&room, session.publisher_stats);
             // How good the call is goes by voices: a game's sound is no part of that.
             let sounds = share_sound_tracks(&room);
             let mut lists = [sent, session.subscriber_stats]
@@ -560,19 +571,27 @@ impl Call for LiveKitCall {
         Some(Arc::new(Packets(self.room.local_participant())))
     }
 
-    fn share(&self, target: ShareTarget) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
+    fn share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+    ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let room = self.room.clone();
-        let sharing = self.sharer.share(room, target);
+        let sharing = self.sharers[slot.index()].share(room, target);
         Box::pin(sharing)
     }
 
-    fn stop_sharing(&self) -> BoxFuture<'static, ()> {
-        let stopping = self.sharer.stop(self.room.clone());
+    fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
+        let stopping = self.sharers[slot.index()].stop(self.room.clone());
         Box::pin(stopping)
     }
 
     fn share_sound(&self, on: bool) {
-        self.sharer.share_sound(self.room.clone(), on);
+        let room = self.room.clone();
+        match on {
+            true => self.own_sound.turn_on(room),
+            false => self.own_sound.turn_off(room),
+        }
     }
 
     fn listen(&self, to: Option<(&str, ShareVolume)>) {
@@ -580,15 +599,16 @@ impl Call for LiveKitCall {
     }
 
     fn share_only_sound(&self, id: u64) -> BoxFuture<'static, Result<(), CallError>> {
-        Box::pin(self.sharer.share_program(self.room.clone(), id))
+        let first = &self.sharers[ShareSlot::First.index()];
+        Box::pin(first.share_program(self.room.clone(), id))
     }
 
     fn stop_only_sound(&self) {
-        self.sharer.sent.sound.stop_program(self.room.clone());
+        self.own_sound.stop_program(self.room.clone());
     }
 
     fn hold_back(&self, held: bool) {
-        self.sharer.sent.sound.hold_back(self.room.clone(), held);
+        self.own_sound.hold_back(self.room.clone(), held);
     }
 
     fn watch(&self, identity: &str, slot: ShareSlot, frames: ShareFrames) {
@@ -610,13 +630,13 @@ impl Call for LiveKitCall {
         self.share_sounds.set_volume(&self.room, identity, volume);
     }
 
-    fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
+    fn preview(&self, slot: ShareSlot, preview: Option<(PreviewSize, ShareFrames)>) {
         let as_captured = |size| SelfView {
             size,
             mirrored: false,
         };
         let preview = preview.map(|(size, frames)| (as_captured(size), frames));
-        self.sharer.preview.set(preview);
+        self.sharers[slot.index()].preview.set(preview);
     }
 
     fn start_camera(&self, setup: CameraSetup) -> BoxFuture<'static, Result<(), CallError>> {
@@ -738,19 +758,20 @@ fn camera_owners(room: &Room) -> HashMap<String, String> {
     owners
 }
 
-/// `stats` less your camera's source, so what it sends isn't measured as your share.
-fn without_camera(room: &Room, stats: Vec<RtcStats>) -> Vec<RtcStats> {
-    let cameras: Vec<String> = room
+/// `stats` less the sources of your camera and your second share, so what those send isn't
+/// measured as your share.
+fn only_first_share(room: &Room, stats: Vec<RtcStats>) -> Vec<RtcStats> {
+    let others: Vec<String> = room
         .local_participant()
         .track_publications()
         .values()
-        .filter(|p| p.source() == TrackSource::Camera)
+        .filter(|p| matches!(p.source(), TrackSource::Camera | TrackSource::Unknown))
         .filter_map(|p| p.track().map(|t| t.rtc_track().id()))
         .collect();
     stats
         .into_iter()
         .filter(|s| match s {
-            RtcStats::MediaSource(source) => !cameras.contains(&source.source.track_identifier),
+            RtcStats::MediaSource(source) => !others.contains(&source.source.track_identifier),
             _ => true,
         })
         .collect()
@@ -1061,9 +1082,8 @@ fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
     let why = "it couldn't be sent again after the connection dropped";
     let end = CaptureEnd::Failed(why.into());
     match source {
-        TrackSource::Screenshare => Some(CallEvent::ShareEnded(end)),
         TrackSource::Camera => Some(CallEvent::CameraEnded(end)),
-        _ => None,
+        source => slot_of(source).map(|slot| CallEvent::ShareEnded(slot, end)),
     }
 }
 
@@ -1259,6 +1279,8 @@ mod reused_place_tests;
 mod share_sound_tests;
 #[cfg(test)]
 mod sounds_tests;
+#[cfg(test)]
+mod two_shares_tests;
 #[cfg(test)]
 mod voices_tests;
 

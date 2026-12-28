@@ -21,7 +21,7 @@ use gpui::{
 use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
-use yapp_protocol::share::ShareKind;
+use yapp_protocol::share::{ShareKind, ShareSlot};
 
 use crate::share_video::Fit;
 use crate::shell::Shell;
@@ -231,7 +231,7 @@ impl Shell {
         };
         let preview = your_preview(
             drawn,
-            self.client.your_share_shows_this_app(),
+            self.client.your_share_shows_this_app(ShareSlot::First),
             window.scale_factor(),
         );
         self.client.show_your_share(preview);
@@ -370,7 +370,7 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let shows_this_app = yours && self.client.your_share_shows_this_app();
+        let shows_this_app = yours && self.client.your_share_shows_this_app(ShareSlot::First);
         let video = self.share_videos.draw(user, Fit::Whole, cx);
         let waiting = match (video, yours) {
             (Some(video), _) if !shows_this_app => return video.into_any_element(),
