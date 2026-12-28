@@ -1005,6 +1005,23 @@ async fn edits_are_kept_up_to_a_size_and_whoever_needs_older_ones_starts_anew(po
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn letting_go_of_many_small_edits_looks_at_each_once(pool: PgPool) {
+    let config = Config {
+        doc_upkeep_every: Duration::from_millis(50),
+        ..Config::default()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
+    // Looked at anew for each edit, these take minutes.
+    let edit = json!([{ "at": 0, "removed": 1, "text": "h".repeat(500) }]);
+    f.mo_made(10_000, &edit, "hello").await;
+    let first = async || -> i64 {
+        let sql = "SELECT min(number) FROM workspace_doc_edits";
+        sqlx::query_scalar(sql).fetch_one(&f.c.pool).await.unwrap()
+    };
+    assert!(comes_true(async || first().await > 1).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn many_who_type_at_once_all_end_with_the_same_text(pool: PgPool) {
     let f = Fx::new(pool, "start").await;
     let c = &f.c;

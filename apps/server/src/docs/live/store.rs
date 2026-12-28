@@ -280,9 +280,12 @@ pub(super) async fn due_for_a_version(
 /// lately: nothing else makes them more. Those that aren't in the stored text yet stay. They may be
 /// in no version yet: what an older app saves on the one before them is refused then, as when
 /// someone else saved first.
+///
+/// How far to go is worked out before anything is deleted. In one query with the rest, Postgres may
+/// do it again for each edit, which takes minutes for a page with many.
 pub(super) async fn forget_most_edits(db: &mut PgConnection, bytes: i64) -> Result<u64, AppError> {
     let gone = sqlx::query(
-        "DELETE FROM workspace_doc_edits e USING ( \
+        "WITH d AS MATERIALIZED ( \
              SELECT t.doc_id, t.number AS stored, ( \
                  SELECT max(number) FROM ( \
                      SELECT number, sum(octet_length(edit::text)) \
@@ -291,7 +294,8 @@ pub(super) async fn forget_most_edits(db: &mut PgConnection, bytes: i64) -> Resu
                  ) newest WHERE so_far > $1 \
              ) AS last \
              FROM workspace_doc_texts t WHERE t.changed_at > now() - interval '10 minutes' \
-         ) d WHERE e.doc_id = d.doc_id AND e.number <= d.last AND e.number <= d.stored",
+         ) DELETE FROM workspace_doc_edits e USING d \
+         WHERE e.doc_id = d.doc_id AND e.number <= d.last AND e.number <= d.stored",
     )
     .bind(bytes)
     .execute(db)
