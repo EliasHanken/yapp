@@ -36,6 +36,7 @@ use crate::thread_also::AlsoSend;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
@@ -632,13 +633,14 @@ impl Shell {
                     .flex_col()
                     .child(
                         list(
-                            state,
+                            state.clone(),
                             cx.processor(|this, ix, window, cx| {
                                 this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2)),
+                        .pb(Theme::space(2))
+                        .scrollbar("replies-bar", &state, &t),
                     ),
                 )
                 .child(composer)
@@ -720,7 +722,6 @@ impl Shell {
             .aria_label(label)
             .flex_none()
             .max_h(px(240.0))
-            .overflow_y_scroll()
             .flex()
             .gap(Theme::space(3))
             .px(Theme::space(4))
@@ -796,6 +797,7 @@ impl Shell {
                     .children(files)
                     .children(gif),
             )
+            .scrolls(&t)
             .into_any_element()
     }
 

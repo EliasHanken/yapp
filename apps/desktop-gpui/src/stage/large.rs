@@ -15,6 +15,7 @@ use super::arrange::LaidOut;
 use super::{OnStage, TileId, TileSize};
 use crate::shell::Shell;
 use crate::ui::in_view::{follow, follow_sideways, in_view};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// Wider for its height than this, the strip stands beside the picture.
 const WIDE: f32 = 1.45;
@@ -248,7 +249,6 @@ impl Shell {
             .aria_label("In the call")
             .flex_none()
             .flex()
-            .track_scroll(&scroll)
             .bg(self.theme.colors.sidebar);
         match strip {
             Strip::Beside(_) => list
@@ -256,16 +256,18 @@ impl Shell {
                 .py(px(AROUND))
                 .pr(px(AROUND))
                 .flex_col()
-                .overflow_y_scroll()
-                .child(tiles.flex_col().children(drawn)),
+                .child(tiles.flex_col().children(drawn))
+                .scrolls_with(&scroll, &self.theme)
+                .into_any_element(),
             Strip::Under(_) => list
                 .w_full()
                 .px(px(AROUND))
                 .pb(px(AROUND))
                 .overflow_x_scroll()
-                .child(tiles.children(drawn)),
+                .track_scroll(&scroll)
+                .child(tiles.children(drawn))
+                .into_any_element(),
         }
-        .into_any_element()
     }
 }
 

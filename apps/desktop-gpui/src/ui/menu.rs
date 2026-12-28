@@ -35,9 +35,9 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, Div, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, canvas,
+    deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
 pub(crate) use aim::{Side, heads_for};
@@ -47,6 +47,7 @@ pub use state::MenuState;
 
 use crate::icons::Icon;
 use crate::theme::Theme;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::way_back::GoBack;
 use aim::MARGIN;
 use beside::{Beside, highest};
@@ -279,7 +280,7 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         on: impl Fn(&mut V, MenuEvent<A>, &mut Window, &mut Context<V>) + 'static,
         t: &Theme,
         cx: &mut Context<V>,
-    ) -> Stateful<Div> {
+    ) -> Floats {
         let reach = reach(slot, on, cx);
         self.plain().fitted(t, cx).drawn(state, reach, t)
     }
@@ -287,7 +288,7 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
 
 /// The same for every owner and all actions, so it's in the app once.
 impl Menu<Action> {
-    fn drawn(self, state: &MenuState, reach: Reach, t: &Theme) -> Stateful<Div> {
+    fn drawn(self, state: &MenuState, reach: Reach, t: &Theme) -> Floats {
         let (mut menus, levels) = self.open_ones(state);
         let in_place = |i: usize| state.levels.get(i).is_some_and(|l| l.in_place.get());
         let last = menus.len() - 1;
@@ -313,13 +314,17 @@ impl Menu<Action> {
             let menu = menu.when(i == keyed, |menu| menu.track_focus(state.focus()));
             menus.truncate(i);
             let Some(before) = nth.checked_sub(1).map(|n| drawn[n]) else {
-                return with_keys(menu, &hands);
+                return Floats {
+                    what: with_keys(menu, &hands),
+                    scroll: Some(state.levels[i].scroll.clone()),
+                };
             };
             // It's where the submenu of the menu before is, if not that one itself.
             let place = &state.levels[before + 1];
             let of = &state.levels[before];
             beside = Some(Beside::new(
                 menu,
+                place.scroll.clone(),
                 of.scroll.clone(),
                 of.side.get(),
                 place.side.clone(),
@@ -445,7 +450,6 @@ impl Menu<Action> {
                 move || id.to_string()
             })
             .id(self.id)
-            .track_scroll(&level.scroll)
             .role(Role::Menu)
             .aria_label(self.name)
             // A press on the menu stays in it: a click on an item would otherwise also reach
@@ -560,37 +564,68 @@ impl UnderButton {
 /// from), or with that corner at the point `at` in the window (a context menu, at the
 /// pointer). `offset` moves it from there. In a window too low for it, it scrolls.
 pub fn floating(
-    menu: Stateful<Div>,
+    menu: impl Into<Floats>,
     anchor: Anchor,
     offset: Point<Pixels>,
     at: Option<Point<Pixels>>,
 ) -> impl IntoElement {
     Floating {
-        menu,
+        menu: menu.into(),
         anchor,
         offset,
         at,
     }
 }
 
+/// What floats over the window: a menu, which knows where it's scrolled to, or something else.
+pub struct Floats {
+    what: Stateful<Div>,
+    scroll: Option<ScrollHandle>,
+}
+
+impl From<Stateful<Div>> for Floats {
+    fn from(what: Stateful<Div>) -> Floats {
+        Floats { what, scroll: None }
+    }
+}
+
+/// Tests draw a menu by itself, where there's room for all of it.
+#[cfg(test)]
+impl IntoElement for Floats {
+    type Element = Stateful<Div>;
+
+    fn into_element(self) -> Stateful<Div> {
+        match &self.scroll {
+            Some(scroll) => self.what.track_scroll(scroll),
+            None => self.what,
+        }
+    }
+}
+
 /// [`floating`]: how high it may be is known only once there's a window to draw it in.
 #[derive(IntoElement)]
 struct Floating {
-    menu: Stateful<Div>,
+    menu: Floats,
     anchor: Anchor,
     offset: Point<Pixels>,
     at: Option<Point<Pixels>>,
 }
 
 impl RenderOnce for Floating {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = crate::appearance::theme(window, cx);
+        let menu = self.menu.what.max_h(highest(window));
+        let menu = match &self.menu.scroll {
+            Some(scroll) => menu.scrolls_with(scroll, &t),
+            None => menu.scrolls(&t),
+        };
         deferred(
             anchored()
                 .anchor(self.anchor)
                 .when_some(self.at, |a, at| a.position(at))
                 .offset(self.offset)
                 .snap_to_window_with_margin(MARGIN)
-                .child(self.menu.max_h(highest(window)).overflow_y_scroll()),
+                .child(menu),
         )
         .with_priority(1)
     }
