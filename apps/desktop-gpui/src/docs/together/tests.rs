@@ -314,3 +314,29 @@ fn a_page_thats_full_says_so_and_stays_as_it_is(cx: &mut TestAppContext) {
     assert_eq!(why, None, "it's over once something goes in");
     s.agree("after");
 }
+
+#[gpui::test]
+fn what_other_programs_copy_goes_in_the_same_here_and_there(cx: &mut TestAppContext) {
+    let pasted = [
+        // A spreadsheet's cells.
+        ("Boss\tTries\r\nZul\t12\r\n", "Boss    Tries\nZul    12\n"),
+        // A file's first bytes, a web page's soft hyphen, and which way it reads.
+        ("\u{feff}Raid\u{ad}ers\u{200f}\u{200b}!", "Raiders!"),
+        // Word's own line break.
+        ("one\u{b}two", "one\ntwo"),
+        // The joiners in these are theirs.
+        (
+            "👩\u{200d}💻 🏴󠁧󠁢󠁳󠁣󠁴󠁿 می\u{200c}خواهم",
+            "👩\u{200d}💻 🏴󠁧󠁢󠁳󠁣󠁴󠁿 می\u{200c}خواهم",
+        ),
+    ];
+    for (copied, there) in pasted {
+        let mut s = open(cx, "ab");
+        s.keys(0, "home right");
+        s.cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.into()));
+        s.keys(0, "secondary-v");
+        s.types(0, ".");
+        s.agree("after pasting");
+        assert_eq!(s.text(1), format!("a{there}.b"));
+    }
+}

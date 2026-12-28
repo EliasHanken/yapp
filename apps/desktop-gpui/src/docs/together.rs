@@ -227,7 +227,12 @@ impl Together {
         }
         // After what's new was taken: the cursors stand in that text.
         let was_live = self.now.state == LiveState::Live;
+        let was_read = self.now.anew;
         self.now = self.live.now();
+        if let Some(editor) = self.editor.as_ref().filter(|_| self.now.anew != was_read) {
+            // What you deleted may be there again, and undo would put it in twice.
+            editor.update(cx, |e, _| e.forget_undo());
+        }
         if !was_live && self.now.state == LiveState::Live {
             // Those that couldn't be had without a connection are asked for again.
             self.named.clear();
@@ -343,6 +348,11 @@ impl Together {
                 false => Some(("Saved", None)),
             },
         }
+    }
+
+    /// Something is on its way to the server.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.is_sending || self.adding.is_some()
     }
 
     /// Why there's no text to show, if there's none.

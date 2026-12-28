@@ -561,7 +561,7 @@ fn the_text_is_always_what_the_edits_make_of_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_picture_goes_in_with_the_caret_in_its_brackets(cx: &mut TestAppContext) {
     let mut page = open(cx, "år one\ntwo");
-    page.put_caret(0, 3);
+    page.put_caret(0, "år ".len());
     let before = page.text();
     let put = ["\n![the way in", "](yapp:1)"];
     page.editor.update(page.cx, |e, cx| {

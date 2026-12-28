@@ -332,18 +332,34 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
 
 #[gpui::test]
 fn in_the_narrowest_window_a_live_pages_buttons_are_inside_it(cx: &mut TestAppContext) {
-    let f = at_rules_live(cx, true);
+    let mut f = at_rules_live(cx, true);
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     f.o.cx.simulate_resize(gpui::size(wide, gpui::px(400.0)));
-    for button in [
-        "docs-copy",
-        "docs-add-picture",
-        "docs-preview",
-        "docs-history",
-        "docs-rename",
-        "docs-delete",
-    ] {
+    for button in ["docs-add-picture", "docs-preview", "docs-more"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
         assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
     }
+    f.click("docs-more");
+    for what in ["Rename", "Delete", "Copy as Markdown"] {
+        assert!(f.has("MenuItem", what), "no {what}: {:#?}", f.named());
+    }
+    f.keys("end enter");
+    f.sees("Heading", "History of House rules");
+}
+
+#[gpui::test]
+fn what_undo_would_put_in_twice_is_forgotten_when_the_page_is_read_anew(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    for _ in 0..9 {
+        f.keys("delete");
+    }
+    assert_eq!(f.page(), RULES.replace("# Be kind", ""));
+    // It couldn't be joined: the page is there as the server has it.
+    f.opened(true, 2_000, RULES);
+    assert_eq!(f.written().as_deref(), Some(RULES));
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES);
+    f.types("x");
+    f.keys("secondary-z");
+    assert_eq!(f.page(), RULES, "and undo goes on from here");
 }

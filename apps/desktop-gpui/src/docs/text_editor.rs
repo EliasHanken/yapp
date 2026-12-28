@@ -59,6 +59,9 @@ pub(crate) struct Edited(
     pub  DocEdit,
 );
 
+/// What breaks a line in Word and elsewhere, and is hidden to YAPP.
+const OTHER_BREAKS: [char; 5] = ['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
 /// Whoever keeps the text didn't take what was written here: nothing changed.
 pub(crate) struct NotTaken;
 
@@ -271,6 +274,11 @@ impl TextEditor {
         cx.emit(Changed);
         cx.notify();
         true
+    }
+
+    /// The text is another one than what was written in: nothing in it can be taken back.
+    pub(crate) fn forget_undo(&mut self) {
+        self.history.forget();
     }
 
     /// What's selected, as byte offsets into [`Self::text`]; empty at the caret.
@@ -591,7 +599,8 @@ impl TextEditor {
         // A program that copies words with a picture of them means the words.
         match item.text() {
             Some(text) if files.is_empty() || !text.trim().is_empty() => {
-                let text = normalize_pasted(&text, true);
+                // Some programs have line breaks of their own, which would glue words together.
+                let text = normalize_pasted(&text, true).replace(OTHER_BREAKS, "\n");
                 self.type_over(self.replaced(), &text, How::AtOnce, window, cx);
             }
             _ if !files.is_empty() => cx.emit(PastedFiles(files)),

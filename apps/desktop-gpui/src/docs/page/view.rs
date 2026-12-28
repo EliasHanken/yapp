@@ -11,9 +11,9 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
-use super::super::naming::Naming;
 use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::who_and_when;
+use super::branches::DocAction;
 use super::{
     BackInDocs, CloseBranch, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside, LIST_CONTEXT,
     LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc, Together,
@@ -25,10 +25,10 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::{IconButton, danger_icon_button};
+use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::in_view::follow;
 use crate::ui::load_failed::{load_failed, retry_button};
-use crate::ui::menu::ShowMenu;
+use crate::ui::menu::{MenuItem, ShowMenu};
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::tooltip::Tooltip;
@@ -92,6 +92,10 @@ impl DocsPage {
             Part::History => ("Doc", format!("History of {title}")),
             Part::Old(version) => ("History", format!("{}, version {}", title, version.version)),
         };
+        // Who's here has its place in the header too: the rest is behind ⋯.
+        let more = live.filter(|_| read);
+        let more = more.and_then(|_| self.render_more(&inside.about, narrow, cx));
+        let in_menu = narrow && more.is_some();
         let header = self
             .header()
             .child(
@@ -120,7 +124,7 @@ impl DocsPage {
         match &inside.part {
             Part::Newest => header
                 .children(live.and_then(|live| self.render_status(live, narrow, cx)))
-                .when(read, |d| d.child(copy()))
+                .when(read && !in_menu, |d| d.child(copy()))
                 .children(
                     live.filter(|live| adds_pictures && !live.read(cx).reads())
                         .map(|live| {
@@ -142,12 +146,12 @@ impl DocsPage {
                         .debug_selector(|| "docs-preview".to_owned())
                         .on_click(move |_, _, cx| live.update(cx, |l, cx| l.toggle_preview(cx)))
                 }))
-                .child(
+                .children((!in_menu).then(|| {
                     button("docs-history", Icon::Pending, "History")
                         .debug_selector(|| "docs-history".to_owned())
-                        .on_click(cx.listener(|this, _, _, cx| this.open_history(cx))),
-                )
-                .when(self.may_set_access(&inside.about), |d| {
+                        .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)))
+                }))
+                .when(live.is_none() && self.may_set_access(&inside.about), |d| {
                     let about = inside.about.clone();
                     d.child(
                         IconButton::new("docs-access", Icon::PrivateChannel, "Who can see it")
@@ -158,18 +162,6 @@ impl DocsPage {
                             })),
                     )
                 })
-                .when(may_write && read && live.is_some(), |d| {
-                    let about = inside.about.clone();
-                    d.child(
-                        IconButton::new("docs-rename", Icon::Edit, "Rename the page")
-                            .build(&t)
-                            .debug_selector(|| "docs-rename".to_owned())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                let page = Box::new(about.clone());
-                                cx.emit(DocsAsk::Name(Naming::Rename(page)))
-                            })),
-                    )
-                })
                 .when(may_write && read && live.is_none(), |d| {
                     d.child(
                         button("docs-edit", Icon::Edit, "Edit")
@@ -177,7 +169,8 @@ impl DocsPage {
                             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                     )
                 })
-                .when(self.may_take_out(&inside.about), |d| {
+                .children(more)
+                .when(live.is_none() && self.may_take_out(&inside.about), |d| {
                     let about = inside.about.clone();
                     d.child(
                         danger_icon_button("docs-delete", Icon::Delete, "Delete the page", &t)
@@ -202,6 +195,38 @@ impl DocsPage {
                 })
                 .into_any_element(),
         }
+    }
+
+    /// ⋯ over a page people type in, with what can be done with it. In a `narrow` window, also
+    /// what has buttons of its own in a wider one.
+    fn render_more(
+        &self,
+        about: &DocSummaryDto,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (t, id) = (self.theme, about.id);
+        let menu = self.menu_for(about)?;
+        let menu = match narrow {
+            true => menu
+                .separator()
+                .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
+                .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending)),
+            false => menu,
+        };
+        let more = icon_button("docs-more", Icon::More, "More", &t)
+            .aria_label(SharedString::from(format!("Menu for {}", about.title)))
+            .debug_selector(|| "docs-more".to_owned())
+            .on_click(cx.listener(move |this, click, window, cx| {
+                this.menu.button_clicked(id, click, window, cx);
+                cx.notify();
+            }));
+        let shown = (self.menu.target() == Some(&id)).then_some(menu);
+        let shown = shown.and_then(|menu| {
+            (self.menu).render(menu, |this| &mut this.menu, Self::choose_from_menu, &t, cx)
+        });
+        let more = div().relative().flex_none().child(more).children(shown);
+        Some(more.into_any_element())
     }
 
     /// What there is to read, or why there's nothing.
@@ -463,6 +488,14 @@ impl DocsPage {
         };
         let shown = match (narrow, more) {
             (true, Some(_)) => icon(Icon::Offline, 14.0, c.warning).into_any_element(),
+            (true, None) => {
+                let glyph = if live.read(cx).is_busy() {
+                    Icon::Pending
+                } else {
+                    Icon::Check
+                };
+                icon(glyph, 14.0, c.muted).into_any_element()
+            }
             _ => says.clone().into_any_element(),
         };
         let status = div()

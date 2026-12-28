@@ -86,6 +86,9 @@ pub struct LiveDocNow {
     pub unsent: bool,
     /// Goes up when a copy of yours is made ([`ClientHandle::doc_copies`]).
     pub copies: u64,
+    /// Goes up when the text was read anew, and not as others wrote it: undoing in it what you
+    /// wrote before could put in twice what's there again.
+    pub anew: u64,
 }
 
 /// Why a letter isn't taken.
@@ -352,6 +355,7 @@ impl Going {
             cursors: self.page.cursors(),
             unsent: self.page.has_unsent(),
             copies: self.copies,
+            anew: self.page.anew(),
         }
     }
 
