@@ -837,7 +837,10 @@ pub async fn recheck(state: &AppState, whose: Whose<'_>) {
             tracing::warn!(error = %e, "looking again at who sees the docs that are open failed");
             HashMap::new()
         });
-        state.hub.hold_docs(here, &sees, None);
+        // Not whoever opened one meanwhile: nothing was read about them here, and they were asked
+        // about on their own.
+        let looked_at: HashSet<DocReader> = readers.into_iter().collect();
+        (state.hub).hold_docs(|reader| looked_at.contains(&reader), &sees, None);
     }
 }
 

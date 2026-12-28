@@ -1138,3 +1138,24 @@ async fn how_much_typing_together_costs(pool: PgPool) {
         load(&f, writers, readers, Duration::from_secs(15)).await;
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_opens_a_doc_while_others_are_looked_at_again_stays_in_it(pool: PgPool) {
+    let config = Config {
+        doc_upkeep_every: Duration::from_millis(1),
+        ..Config::default()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "").await;
+    let c = &f.c;
+    let other = c.page(&f.alice, f.ws, "Other", None).await;
+    // Somebody has to have one open, to be looked at.
+    let _alices = c.live(&f.alice).await;
+    c.open(&f.alice, other, None).await;
+    for on in 0..60 {
+        c.open(&f.alice, f.doc, None).await;
+        c.types(&f.alice, f.doc, on, 0, "x").await;
+        let open = format!("/v1/docs/{}/open", f.doc);
+        let r = c.delete(&f.alice, &open).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+}
