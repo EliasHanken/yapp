@@ -155,10 +155,7 @@ impl EntityInputHandler for TextEditor {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(marked) = self.marked.take() {
-            let left = self.text.slice(marked);
-            self.history.compose_ends(&left);
-        }
+        self.composed();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }

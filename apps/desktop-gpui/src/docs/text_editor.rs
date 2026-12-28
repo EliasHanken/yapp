@@ -33,7 +33,7 @@ use std::time::Duration;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, Styled as _, Task, Window, div, px,
+    ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use yapp_client_core::format::{self, Format};
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
@@ -153,6 +153,8 @@ pub(crate) struct TextEditor {
     pressed: Option<Range<Place>>,
     drags_on: Option<Task<()>>,
     a11y_runs: a11y::RunIds,
+    /// Hears that the keys went elsewhere, from when it's first drawn.
+    left: Option<Subscription>,
 }
 
 impl EventEmitter<Edited> for TextEditor {}
@@ -211,6 +213,7 @@ impl TextEditor {
             pressed: None,
             drags_on: None,
             a11y_runs: Default::default(),
+            left: None,
         }
     }
 
@@ -359,6 +362,24 @@ impl TextEditor {
     /// An input method is composing: nothing else goes in meanwhile.
     pub(crate) fn is_composing(&self) -> bool {
         self.marked.is_some()
+    }
+
+    /// The text isn't shown any more, or the keys are elsewhere. An input method ends what it
+    /// was composing without telling, so what's there stays, and nothing waits for the rest.
+    pub(crate) fn end_composing(&mut self, cx: &mut Context<Self>) {
+        self.joiner = None;
+        if self.marked.is_some() {
+            self.composed();
+            cx.notify();
+        }
+    }
+
+    /// What was being composed is done, with what's there.
+    fn composed(&mut self) {
+        if let Some(marked) = self.marked.take() {
+            let left = self.text.slice(marked);
+            self.history.compose_ends(&left);
+        }
     }
 
     /// Remember where the caret is, for something that takes a while to come. The place moves
@@ -571,10 +592,10 @@ impl TextEditor {
         cx: &mut Context<Self>,
     ) {
         let taken = self.write(range, text, None, how, cx);
-        if let Some(marked) = self.marked.take().filter(|_| !taken) {
+        match taken {
+            true => self.marked = None,
             // What it showed last stays, as if it had ended with that.
-            let left = self.text.slice(marked);
-            self.history.compose_ends(&left);
+            false => self.composed(),
         }
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -715,6 +736,15 @@ impl TextEditor {
 
 impl Render for TextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.left.is_none() {
+            let keys = self.focus_handle.clone();
+            self.left = Some(cx.on_focus_out(&keys, window, |this, _, window, cx| {
+                // Behind another window an input method goes on where it was.
+                if window.is_window_active() {
+                    this.end_composing(cx);
+                }
+            }));
+        }
         let element = div()
             .id("page-text")
             .flex()

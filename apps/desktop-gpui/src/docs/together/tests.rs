@@ -340,3 +340,25 @@ fn what_other_programs_copy_goes_in_the_same_here_and_there(cx: &mut TestAppCont
         assert_eq!(s.text(1), format!("a{there}.b"));
     }
 }
+
+#[gpui::test]
+fn a_phrase_being_composed_stays_when_the_text_gives_way_to_how_it_reads(cx: &mut TestAppContext) {
+    let mut s = open(cx, "one ");
+    s.keys(0, "end");
+    s.composes(0, "にほ");
+    s.a.update(s.cx, |p, cx| p.toggle_preview(cx));
+    s.a.update(s.cx, |p, cx| p.toggle_preview(cx));
+    s.types(0, "x");
+    assert_eq!(s.text(0), "one にほx");
+    // You may only read it, and then write again.
+    s.composes(0, "んご");
+    for may_change in [false, true] {
+        let answer = answer(s.doc, may_change, "one にほxんご");
+        s.client.pretend_doc_opened(s.doc, answer);
+        s.follow(0);
+    }
+    s.types(0, "y");
+    s.agree("in the end");
+    assert_eq!(s.text(0).matches("んご").count(), 1, "{}", s.text(0));
+    assert!(s.text(0).contains('y'));
+}

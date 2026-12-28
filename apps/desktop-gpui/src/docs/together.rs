@@ -53,6 +53,8 @@ pub(crate) enum TogetherEvent {
     /// The keys belong elsewhere in it now: it's there, or you may only read it.
     Turned,
     Link(SharedString, SharedString),
+    /// Why a picture couldn't be sent.
+    NotAdded(String),
     Leave,
 }
 
@@ -305,6 +307,13 @@ impl Together {
         editor
     }
 
+    /// Something else is shown in place of the text.
+    pub(crate) fn covered(&self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| e.end_composing(cx));
+        }
+    }
+
     /// The text as it reads, if that's what is shown.
     fn show_reader(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.as_ref().filter(|_| self.reads());
@@ -312,6 +321,7 @@ impl Together {
             self.reader = None;
             return;
         };
+        self.covered(cx);
         match &mut self.reader {
             Some(reader) => reader.rewrite(&text),
             None => self.reader = Some(Reader::new(&text).scrolls_with(self.scroll.clone())),
@@ -564,6 +574,9 @@ impl TakesPictures for Together {
     }
 
     fn went(&mut self, wrong: Option<String>, cx: &mut Context<Self>) {
+        if let Some(why) = &wrong {
+            cx.emit(TogetherEvent::NotAdded(why.clone()));
+        }
         self.went_wrong = wrong;
         cx.emit(TogetherEvent::Changed);
         cx.notify();

@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Pixels, Render, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
@@ -44,6 +44,11 @@ const ONLY_SOME: &str = "Only some see it";
 /// A window this wide shows a doc's name in the header and its buttons in words. In a
 /// narrower one the buttons are icons, and the name is only over the text, right below.
 pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
+/// The same for a page people type in, whose header also has who's here and how it goes: with
+/// five pictures and "+3" beside the words.
+const LIVE_WORDS_FROM: f32 = 1100.0;
+/// In a narrower window than this there's no room for pictures beside "+3".
+const FACES_FROM: f32 = 620.0;
 
 impl DocsPage {
     pub(super) fn header(&self) -> Div {
@@ -87,7 +92,9 @@ impl DocsPage {
         };
         let adds_pictures = may_write && read && self.client.server_has_doc_pictures();
         let title = inside.about.title.clone();
-        let narrow = window.viewport_size().width < px(WORDS_FROM);
+        let wide = window.viewport_size().width;
+        let small = wide < px(WORDS_FROM);
+        let narrow = small || live.is_some() && wide < px(LIVE_WORDS_FROM);
         let (to, name): (&'static str, String) = match &inside.part {
             Part::Newest => ("Docs", title),
             Part::History => ("Doc", format!("History of {title}")),
@@ -106,7 +113,7 @@ impl DocsPage {
                         this.go_back(window, cx);
                     })),
             )
-            .map(|d| match (narrow, &inside.part) {
+            .map(|d| match (small, &inside.part) {
                 (true, Part::Newest) => d.child(div().flex_1()),
                 _ => d
                     .child(way_back::inside(&t))
@@ -120,12 +127,12 @@ impl DocsPage {
         };
         let button = |id: &'static str, glyph, words: &'static str| match narrow {
             true => IconButton::new(id, glyph, words).build(&t),
-            false => button::ghost_button(id, words, &t),
+            false => button::ghost_button(id, words, &t).flex_none(),
         };
         match &inside.part {
             Part::Newest => header
                 .children(live.and_then(|live| self.render_status(live, narrow, cx)))
-                .children(live.and_then(|live| self.render_people(live, narrow, cx)))
+                .children(live.and_then(|live| self.render_people(live, wide, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
                 .children(
                     live.filter(|live| adds_pictures && !live.read(cx).reads())
@@ -488,11 +495,15 @@ impl DocsPage {
     }
 
     /// Who else has the page open, in the header. Pressing one goes to where they are in it.
-    fn render_people(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
+    fn render_people(&self, live: &Entity<Together>, wide: Pixels, cx: &App) -> Option<AnyElement> {
         let c = self.theme.colors;
         let now = live.read(cx);
         let writes_too = !now.reads();
-        let most = if narrow { 2 } else { here::AT_MOST };
+        let most = match wide {
+            _ if wide >= px(WORDS_FROM) => here::AT_MOST,
+            _ if wide >= px(FACES_FROM) || now.people().len() <= 2 => 2,
+            _ => 0,
+        };
         here::row(
             now.people(),
             most,

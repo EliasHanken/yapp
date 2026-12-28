@@ -1047,7 +1047,7 @@ async fn take_step(sh: &Shared, open: &OpenDoc, path: &str, step: Step, turn: u6
             let mut going = open.lock();
             going.new_copies.remove(0);
             going.copies += 1;
-            let _ = sh.events.send(ClientEvent::DocCopiesChanged);
+            let _ = (sh.events).send(ClientEvent::DocCopiesChanged(Some(open.id)));
             // What wasn't sent went with it, and what was written since is kept anew.
             (going.on_disk, going.sent_on_disk) = (false, None);
             if going.page.has_unsent() {
@@ -1165,7 +1165,10 @@ impl ClientHandle {
         let copied = (self.shared.cache).add_doc_copy(doc, title, text, why, now_ms());
         if copied.await.is_ok() {
             LiveDocs::tell(&self.shared, doc, |going| going.copies += 1);
-            let _ = self.shared.events.send(ClientEvent::DocCopiesChanged);
+            let _ = self
+                .shared
+                .events
+                .send(ClientEvent::DocCopiesChanged(Some(doc)));
         }
     }
 
@@ -1183,7 +1186,7 @@ impl ClientHandle {
 
     pub async fn forget_doc_copy(&self, id: i64) -> Result<()> {
         self.shared.cache.forget_doc_copy(id).await?;
-        let _ = self.shared.events.send(ClientEvent::DocCopiesChanged);
+        let _ = self.shared.events.send(ClientEvent::DocCopiesChanged(None));
         Ok(())
     }
 

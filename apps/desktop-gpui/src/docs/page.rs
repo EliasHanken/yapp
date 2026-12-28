@@ -137,7 +137,7 @@ struct Inside {
     /// Where the keys are in the history.
     at: usize,
     /// Its newest text, on a server where people type together.
-    live: Option<(Entity<Together>, Subscription)>,
+    live: Option<Entity<Together>>,
     _load: Option<Task<()>>,
 }
 
@@ -156,7 +156,7 @@ impl Inside {
     /// The page people type in, while it's what is shown.
     fn live(&self) -> Option<&Entity<Together>> {
         let live = self.live.as_ref()?;
-        matches!(self.part, Part::Newest).then_some(&live.0)
+        matches!(self.part, Part::Newest).then_some(live)
     }
 }
 
@@ -258,7 +258,7 @@ impl DocsPage {
         if let Some((editor, _)) = &self.writing {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
-        if let Some((live, _)) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
+        if let Some(live) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
             live.update(cx, |live, cx| live.set_theme(theme, cx));
         }
         cx.notify();
@@ -269,6 +269,7 @@ impl DocsPage {
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
         self.places.iter_mut().for_each(Place::stop_watching);
         self.seeing = None;
+        self.cover_live(cx);
         if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
             self.was_in = Some(inside.about);
             cx.notify();
@@ -343,7 +344,7 @@ impl DocsPage {
             return;
         };
         let changes = match &inside.live {
-            Some((live, _)) => !has && !live.read(cx).has_unsent(),
+            Some(live) => !has && !live.read(cx).has_unsent(),
             None => has,
         };
         if changes && matches!(inside.part, Part::Newest) {
@@ -355,7 +356,7 @@ impl DocsPage {
     /// `doc`, or `None` for any, may have something new in it.
     pub(crate) fn live_doc_changed(&mut self, doc: Option<DocId>, cx: &mut Context<Self>) {
         let live = self.inside.as_ref().and_then(|i| i.live.as_ref());
-        if let Some((live, _)) = live
+        if let Some(live) = live
             && doc.is_none_or(|doc| doc == live.read(cx).id())
         {
             live.clone().update(cx, |live, cx| live.follow(cx));
@@ -419,7 +420,7 @@ impl DocsPage {
                 });
             cx.notify();
         }
-        if let Some((live, _)) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
+        if let Some(live) = self.inside.as_ref().and_then(|i| i.live.as_ref()) {
             live.clone()
                 .update(cx, |live, cx| live.user_changed(user, cx));
         }
@@ -432,21 +433,32 @@ impl DocsPage {
     }
 
     /// Open `doc` for typing together, if this server has that.
-    fn open_live(
-        &self,
-        doc: DocId,
-        cx: &mut Context<Self>,
-    ) -> Option<(Entity<Together>, Subscription)> {
+    fn open_live(&self, doc: DocId, cx: &mut Context<Self>) -> Option<Entity<Together>> {
         if !self.client.server_has_live_docs() {
             return None;
         }
         let live = cx.new(|cx| Together::open(&self.rt, &self.client, doc, self.theme, cx));
-        let sub = cx.subscribe(&live, Self::live_told);
-        Some((live, sub))
+        // Also once it's left: a picture may still be on its way into it.
+        cx.subscribe(&live, Self::live_told).detach();
+        Some(live)
     }
 
     fn live_told(&mut self, live: Entity<Together>, event: &TogetherEvent, cx: &mut Context<Self>) {
+        let open = self.inside.as_ref().and_then(|i| i.live.as_ref());
+        if open != Some(&live) {
+            if let TogetherEvent::NotAdded(why) = event {
+                let title = live
+                    .read(cx)
+                    .about()
+                    .map_or("the page", |doc| doc.title.as_str());
+                let says = format!("A picture wasn’t added to {title}. {why}");
+                cx.emit(DocsAsk::Say(says.into()));
+            }
+            return;
+        }
         match event {
+            // It says so itself.
+            TogetherEvent::NotAdded(_) => {}
             TogetherEvent::Changed => {
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
                     // Who sees it and where it is, the list knows better.
@@ -588,6 +600,13 @@ impl DocsPage {
         self.turned(cx);
     }
 
+    /// Something is shown in place of the page people type in.
+    fn cover_live(&self, cx: &mut Context<Self>) {
+        if let Some(live) = self.inside.as_ref().and_then(Inside::live) {
+            live.update(cx, |live, cx| live.covered(cx));
+        }
+    }
+
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
@@ -644,6 +663,7 @@ impl DocsPage {
     }
 
     fn open_history(&mut self, cx: &mut Context<Self>) {
+        self.cover_live(cx);
         let Some(inside) = &mut self.inside else {
             return;
         };

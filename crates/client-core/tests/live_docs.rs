@@ -703,7 +703,8 @@ async fn a_server_that_takes_too_long_is_asked_again_and_nothing_is_a_copy(pool:
 
 /// Wait until it's told that there's another copy, or one less.
 async fn copies_change(events: &mut tokio::sync::broadcast::Receiver<ClientEvent>) {
-    let told = async { while !matches!(events.recv().await, Ok(ClientEvent::DocCopiesChanged)) {} };
+    let told =
+        async { while !matches!(events.recv().await, Ok(ClientEvent::DocCopiesChanged(_))) {} };
     let told = tokio::time::timeout(T, told).await;
     assert!(told.is_ok(), "it's told");
 }

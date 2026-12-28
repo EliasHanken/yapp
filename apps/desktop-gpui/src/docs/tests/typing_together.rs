@@ -617,7 +617,9 @@ fn a_copy_is_said_where_docs_isnt_shown(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.click("row-plans");
     f.copied_beside("Mine", WhyCopied::Unreadable);
-    f.is_told("What you wrote in House rules isn’t all in it. Your copy is in Docs.");
+    f.is_told(
+        "What you wrote in House rules isn’t all in it. Your copy is above the list in Docs.",
+    );
 }
 
 #[gpui::test]
@@ -654,4 +656,149 @@ fn no_picture_is_added_without_a_connection(cx: &mut TestAppContext) {
     assert!(is_off(&mut f));
     f.opened(true, 1, RULES);
     assert!(!is_off(&mut f));
+}
+
+impl Fx<'_> {
+    /// What was written in `title`, another page than House rules, couldn't be joined with it.
+    fn copied_beside_another(&mut self, title: &str) {
+        let client = self.client();
+        let copy = client.pretend_doc_copy(DocId::new(), title, "Mine", WhyCopied::TooLate);
+        self.o.rt.block_on(copy);
+        self.o.cx.run_until_parked();
+    }
+
+    fn toast(&mut self) -> Option<String> {
+        self.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()))
+    }
+
+    /// Until the page has `text` in it.
+    fn page_gets(&mut self, text: &str) {
+        let (client, id) = (self.client(), self.rules().id);
+        let (rt, cx) = (&self.o.rt, &mut *self.o.cx);
+        let came = crate::form::testing::run_jobs_until(rt, cx, |_| {
+            let _in = rt.enter();
+            client.open_doc(id).text().contains(text)
+        });
+        assert!(came, "no {text:?} in {:?}", self.page());
+    }
+}
+
+#[gpui::test]
+fn a_copy_is_said_wherever_in_docs_it_cant_be_seen(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.copied_beside("Mine", WhyCopied::TooLate);
+    assert_eq!(f.toast(), None, "it's on the page");
+    let says = |title: &str| {
+        Some(format!(
+            "What you wrote in {title} isn’t all in it. Your copy is above the list in Docs."
+        ))
+    };
+    f.copied_beside_another("Join");
+    assert_eq!(f.toast(), says("Join"), "another page is open");
+    f.click("docs-history");
+    f.copied_beside("More", WhyCopied::Refused);
+    assert_eq!(f.toast(), says("House rules"), "its history is open");
+    f.keys("escape escape");
+    f.copied_beside_another("Plans");
+    assert_eq!(f.toast(), says("House rules"), "over the list all are seen");
+}
+
+#[gpui::test]
+fn discarding_a_copy_says_nothing_about_the_others(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.copied_beside("Mine", WhyCopied::TooLate);
+    f.copied_beside("Mine too", WhyCopied::TooLate);
+    f.click("row-plans");
+    let client = f.client();
+    let oldest = client.doc_copies().unwrap().pop().unwrap().id;
+    f.o.rt.block_on(client.forget_doc_copy(oldest)).unwrap();
+    f.o.cx.run_until_parked();
+    assert_eq!(f.toast(), None);
+}
+
+#[gpui::test]
+fn your_copy_can_be_reached_once_youre_in_no_workspace(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.click("row-plans");
+    f.shell(|s, _, cx| {
+        s.workspaces.clear();
+        s.docs_changed(cx);
+        cx.notify();
+    });
+    assert!(!f.has("Button", "Docs"), "nothing is there");
+    f.copied_beside("Mine", WhyCopied::Gone);
+    f.click("open-docs");
+    f.click("doc-copy-see");
+    assert!(f.has("Paragraph", "Mine"), "{:#?}", f.named());
+    f.click("doc-copy-discard");
+    f.keys("tab enter");
+    f.gone("Button", "Docs");
+}
+
+#[gpui::test]
+fn a_picture_on_its_way_is_put_in_after_you_left_the_page(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.keys("end");
+    f.kept.lock().unwrap().slow = Some(Default::default());
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.sees("Label", "Adding a picture…");
+    f.keys("escape");
+    assert!(f.has("Heading", "Docs"), "{:#?}", f.named());
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Theirs\n"));
+    f.kept.lock().unwrap().slow = None;
+    f.page_gets(&format!(
+        "Theirs\n# Be kind\n![]({})\n",
+        picture_address(PICTURE)
+    ));
+    assert_eq!(f.toast(), None);
+}
+
+#[gpui::test]
+fn a_picture_that_couldnt_be_sent_is_said_after_you_left_the_page(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        (kept.slow, kept.lost) = (Some(Default::default()), true);
+    }
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.sees("Label", "Adding a picture…");
+    f.click("row-plans");
+    f.kept.lock().unwrap().slow = None;
+    f.is_told("A picture wasn’t added to House rules.");
+}
+
+#[gpui::test]
+fn a_live_pages_header_fits_in_every_window(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let people: Vec<UserDto> = (0..8).map(|n| person(&format!("P{n}"))).collect();
+    f.knows(&people.iter().collect::<Vec<_>>());
+    f.are_there(people.iter().map(|p| is_there(p, false)).collect());
+    // The longest that's said with others there, and then without a connection.
+    f.kept.lock().unwrap().slow = Some(Default::default());
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
+    f.sees("Label", "Adding a picture…");
+    for is_offline in [false, true] {
+        if is_offline {
+            f.client().pretend_docs_disconnected();
+        }
+        for wide in (560..=1400).step_by(20) {
+            let wide = gpui::px(wide as f32);
+            f.o.cx.simulate_resize(gpui::size(wide, gpui::px(600.)));
+            f.o.cx.run_until_parked();
+            let mut high = Vec::new();
+            for button in ["docs-add-picture", "docs-preview", "docs-more"] {
+                let at = f.o.cx.debug_bounds(button).expect(button);
+                assert!(
+                    at.right() <= wide,
+                    "{button} ends at {:?} of {wide}",
+                    at.right()
+                );
+                high.push(at.size.height);
+            }
+            assert_eq!(high[0], high[1], "in one line, {wide} wide");
+        }
+    }
 }

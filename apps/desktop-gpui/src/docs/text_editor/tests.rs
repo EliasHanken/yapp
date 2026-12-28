@@ -824,3 +824,28 @@ fn an_input_method_that_isnt_taken_leaves_the_text_whole(cx: &mut TestAppContext
         ("1234".into(), "1234".into())
     );
 }
+
+#[gpui::test]
+fn whats_being_composed_is_done_once_the_keys_go_elsewhere(cx: &mut TestAppContext) {
+    let mut o = open(cx, "one ");
+    o.put_caret(0, 4);
+    o.editor.update_in(o.cx, |e, window, cx| {
+        e.replace_and_mark_text_in_range(None, "かん", None, window, cx)
+    });
+    o.settle();
+    // With another window in front the input method goes on where it was.
+    o.cx.deactivate_window();
+    o.settle();
+    assert!(o.editor.read_with(o.cx, |e, _| e.is_composing()));
+    o.cx.update(|window, _| window.activate_window());
+    o.settle();
+    o.cx.update(|window, cx| window.blur(cx));
+    o.settle();
+    assert!(!o.editor.read_with(o.cx, |e, _| e.is_composing()));
+    let editor = o.editor.clone();
+    o.cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    o.types("x");
+    assert_eq!(o.text(), "one かんx");
+    o.press("secondary-z secondary-z");
+    assert_eq!(o.text(), "one ", "and undo works again");
+}

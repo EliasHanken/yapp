@@ -9,6 +9,7 @@ use gpui::{
 };
 use time::OffsetDateTime;
 use yapp_client_core::live_docs::{DocCopy, WhyCopied};
+use yapp_domain::DocId;
 
 use super::super::editor::read_with;
 use super::super::reader::{COLUMN, Heard, OnHeard, Reader};
@@ -57,17 +58,38 @@ impl DocsPage {
     /// Read which copies there are.
     pub(crate) fn look_for_copies(&mut self, cx: &mut Context<Self>) {
         match self.client.doc_copies() {
-            Ok(copies) if copies != self.copies => {
-                self.copies = copies;
-                cx.notify();
-            }
-            Ok(_) => {}
+            Ok(copies) => self.copies_are(copies, cx),
             Err(e) => log::warn!("reading your copies of docs: {e}"),
         }
     }
 
+    pub(crate) fn copies_are(&mut self, copies: Vec<DocCopy>, cx: &mut Context<Self>) {
+        if copies != self.copies {
+            self.copies = copies;
+            cx.notify();
+        }
+    }
+
+    /// Whose copies are shown, if any are: those of the open page, or over the list all.
+    fn copies_of(&self) -> Option<Option<DocId>> {
+        if self.writing.is_some() || self.seeing.is_some() {
+            return None;
+        }
+        match &self.inside {
+            Some(inside) if !matches!(inside.part, Part::Newest) => None,
+            Some(inside) => Some(Some(inside.about.id)),
+            None => Some(None),
+        }
+    }
+
+    pub(crate) fn shows_copies_of(&self, doc: DocId) -> bool {
+        self.copies_of()
+            .is_some_and(|of| of.is_none_or(|page| page == doc))
+    }
+
     pub(super) fn see_copy(&mut self, id: i64, cx: &mut Context<Self>) {
         if let Some(copy) = self.copies.iter().find(|copy| copy.id == id).cloned() {
+            self.cover_live(cx);
             // First: over the list it lets go of all pictures.
             self.turned(cx);
             let reader = (self.pictures).update(cx, |pictures, cx| {
@@ -103,14 +125,7 @@ impl DocsPage {
 
     /// The copies that belong to what's shown: those of the open page, or over the list all.
     pub(super) fn render_copies(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.writing.is_some() || self.seeing.is_some() {
-            return None;
-        }
-        let page = match &self.inside {
-            Some(inside) if !matches!(inside.part, Part::Newest) => return None,
-            Some(inside) => Some(inside.about.id),
-            None => None,
-        };
+        let page = self.copies_of()?;
         let copies = self.copies.iter();
         let copies = copies.filter(|copy| page.is_none_or(|page| page == copy.doc));
         let copies: Vec<AnyElement> = copies
