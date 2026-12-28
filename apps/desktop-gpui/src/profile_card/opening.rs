@@ -383,7 +383,7 @@ impl Shell {
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
     /// anyone's (`None`). Ask for it again if it's theirs, showing what's there meanwhile.
     pub(crate) fn card_may_have_changed(&mut self, whose: Option<UserId>, cx: &mut Context<Self>) {
-        self.press_may_be_old(whose);
+        self.asked_may_be_old(whose);
         let Some(card) = self.profile_card.open.as_ref() else {
             return;
         };

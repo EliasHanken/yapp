@@ -94,6 +94,7 @@ docs/benchmarks/
   access.md          the rule for who can read a channel, before and after channel bans
   threads.md         fixture v2 against v1: the threads benchmark guard
   share.md           screen sharing: delay, drops, bitrate, CPU, memory, the voice (M2b)
+  opening.md         what the first frame of something seen before must have, and its requests
   voice.md           mouth-to-ear delay per noise preset, the join timeline, the by-hand protocol
   raw/<machine>/<date>-<bench>.json   raw outputs, committed
 ```

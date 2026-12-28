@@ -271,6 +271,9 @@ mockup's colour keeps its other jobs:
     acts, goes by what the server just said.
   - A form filled from what was remembered takes the newest where nothing was typed, and
     saves only what was typed.
+  - Channels and people are asked for as the pointer or the keys rest on them, before the
+    click (#837). Only what the click would ask for, and nothing is marked as read or seen.
+    The limits are in `docs/benchmarks/opening.md`.
   - Never remembered: passkeys, recovery codes, tokens, two-factor and sessions.
 
 ## Sound

@@ -414,6 +414,7 @@ pub struct Shell {
     /// What's under the open workspace's name.
     pub(crate) look_banners: LookBanners,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    pub(crate) ahead: crate::ahead::Ahead,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
     /// How long each Join has shown there.
@@ -849,6 +850,7 @@ impl Shell {
             profile_images: ProfileImages::default(),
             look_banners: LookBanners::default(),
             channel_members: Default::default(),
+            ahead: Default::default(),
             going_on: Default::default(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
@@ -1036,6 +1038,7 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        self.going_on.keep_only(|_| false);
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         // Nor does anyone's face or screen stay over other apps meanwhile.
@@ -1185,6 +1188,7 @@ impl Shell {
                     self.you_changed(cx);
                 }
                 self.channel_members.may_be_old();
+                self.ahead.changed(None);
                 self.workspace_apps.forget();
                 self.refresh_list();
             }
@@ -1349,6 +1353,7 @@ impl Shell {
                 self.press_goes_on(channel_id, cx);
             }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
+                self.ahead.changed(Some(channel_id));
                 self.widgets_changed(channel_id, cx)
             }
             Some(ClientEvent::TakeThere {
@@ -1357,6 +1362,7 @@ impl Shell {
                 message,
             }) => return self.take_there(channel_id, &panel, message, cx),
             Some(ClientEvent::PanelsChanged { channel_id, went }) => {
+                self.ahead.changed(Some(channel_id));
                 self.panels_changed(channel_id, &went, cx)
             }
             Some(ClientEvent::PanelChanged {
@@ -1418,6 +1424,7 @@ impl Shell {
             }
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
+                self.ahead.changed(None);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(cx);
@@ -1490,6 +1497,7 @@ impl Shell {
         // Drop kept views of channels that are gone (their cache rows are purged).
         let known: HashSet<ChannelId> = self.known_channels().collect();
         self.views.retain(|id, _| known.contains(id));
+        self.going_on.keep_only(|ch| known.contains(&ch));
         self.notice_gone(&before, |ch| known.contains(&ch), cx);
         self.reopen_if_back(|ch| known.contains(&ch), cx);
         self.tell_if_shut_out(cx);
@@ -1577,13 +1585,11 @@ impl Shell {
             self.ensure_custom_emoji(ws, cx);
         }
         self.ensure_stickers_for(channel, cx);
-        self.load_channel_people(channel, cx);
+        self.load_what_isnt_ready(channel, cx);
         self.load_member_roles(channel, cx);
         self.load_channel_commands(channel, cx);
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);
-        self.load_channel_widgets(channel, cx);
-        self.load_panels(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -3308,6 +3314,13 @@ impl Shell {
             .on_click(cx.listener(move |this, press, window, cx| {
                 this.row_clicked(channel, press, window, cx)
             }))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.points_at(crate::ahead::Place::Channel(channel), *over, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.channel_ahead(channel, cx)),
+            )
             .when_some(person, |row, person| {
                 // The other person's menu: a right-click, or the Menu key or ⇧F10.
                 let for_keys = person.clone();
