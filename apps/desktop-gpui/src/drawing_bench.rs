@@ -6,6 +6,7 @@
 //! This tells what they can't: `docs/benchmarks/README.md`, "Drawing without a window".
 
 pub mod lines;
+mod wheel;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -72,6 +73,7 @@ pub fn run(fixture: &Path) -> Result<(), String> {
     };
     chat.frames(channels.len(), &mut switch)?;
     print("switch", &chat.frames(SWITCHES, &mut switch)?);
+    wheel::run(&mut chat)?;
     print("picture", &pictures_made_small()?);
     lines::run()
 }

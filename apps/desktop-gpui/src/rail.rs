@@ -18,6 +18,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
@@ -113,8 +114,6 @@ impl Shell {
             .flex_col()
             .items_center()
             .py(Theme::space(1))
-            .overflow_y_scroll()
-            .track_scroll(&self.rail.scroll)
             .children(icons)
             .when(!self.fixture, |d| {
                 d.child(
@@ -131,6 +130,8 @@ impl Shell {
                         })),
                 )
             })
+            .scrolls_with(&self.rail.scroll, &t)
+            .slim()
     }
 
     /// Start fetching the pictures on icons, so they show.
