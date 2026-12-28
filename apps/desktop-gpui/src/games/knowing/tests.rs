@@ -83,9 +83,10 @@ fn only_a_page_that_comes_with_the_server_is_called_yapps() {
 #[test]
 fn the_list_promises_no_more_than_a_game_keeps_to() {
     let says = crate::games::dialog::opens_how;
-    assert!(says(false).ends_with("What it saves stays on this computer."));
-    assert!(!says(true).contains("stays on this computer"));
-    assert!(says(true).contains("knows you"));
+    assert!(says(false, false).ends_with("What it saves stays on this computer."));
+    for low in [false, true] {
+        assert!(says(true, low).contains("If it knows you, its program also keeps things for you"));
+    }
 }
 
 #[test]

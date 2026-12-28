@@ -29,6 +29,8 @@ use crate::ui::problem::problem;
 /// The highest the list gets, and what's around it in the dialog.
 const LIST_HIGH: f32 = 320.0;
 const AROUND: f32 = 244.0;
+/// How much more is said of a game with a program, where there's room for that.
+const LONGER: f32 = 60.0;
 /// One game, at least.
 const LIST_LOW: f32 = 56.0;
 
@@ -80,11 +82,16 @@ fn acts(now: GameNow, showing: &Showing, seen: bool) -> Vec<Act> {
 }
 
 /// How the chosen game opens, and where what it saves is.
-pub(super) fn opens_how(has_program: bool) -> &'static str {
+pub(super) fn opens_how(has_program: bool, low: bool) -> &'static str {
     match has_program {
+        true if low => {
+            "It opens in its own window. What it saves stays here. If it knows you, its program also \
+             keeps things for you."
+        }
         true => {
-            "It opens in its own window, without internet. What it saves stays here, but if it \
-             knows you, it can keep more."
+            "It opens in its own window, without internet. What it saves stays on this computer. \
+             If it knows you, its program also keeps things for you, and they're there on your \
+             other computers."
         }
         false => {
             "It opens in its own window, without internet. What it saves stays on this computer."
@@ -472,6 +479,12 @@ impl Render for GamesDialog {
         let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game.id));
         // In a low window the list scrolls: who sees it and the buttons stay in view.
         let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
+        let has_program = chosen.as_ref().is_some_and(|game| game.program.is_some());
+        let low = room < px(LIST_LOW + LONGER);
+        let room = match has_program && !low {
+            true => room - px(LONGER),
+            false => room,
+        };
         form::trap_focus(div().id("games"), &self.focus)
             .role(Role::Dialog)
             .aria_label(LABEL)
@@ -489,7 +502,7 @@ impl Render for GamesDialog {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 LABEL,
-                Some(opens_how(chosen.as_ref().is_some_and(|game| game.program.is_some())).into()),
+                Some(opens_how(has_program, low).into()),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,
