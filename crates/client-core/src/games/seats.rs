@@ -161,7 +161,8 @@ struct State {
     /// The game that closes to begin anew, while that's what you wished for last.
     anew: Option<GameId>,
     seat: Seat,
-    /// Nobody has touched this computer for a while, or somebody has and the seat isn't back.
+    /// Nobody has touched this computer for a while, or somebody has and the seat is being asked
+    /// for: not any more once that failed.
     left_alone: bool,
     idle: bool,
     /// When this device last took a seat: what the frames say of an earlier one of yours is old.
@@ -340,6 +341,8 @@ impl State {
                 self.overtaken += u32::from(overtaken(&e));
                 self.no_answer();
                 self.seat = Seat::Unclear;
+                // Somebody's back, and that alone doesn't bring the seat back.
+                self.left_alone &= self.idle;
                 // Another device of yours that sat down meanwhile keeps its seat.
                 let newer = self.all.get(&me).filter(|_| heard_meanwhile).cloned();
                 if let Some(seat) = newer {
@@ -488,6 +491,11 @@ impl Seats {
     /// The game this device got up from only because nobody is at this computer.
     pub(super) fn left_alone(&self) -> watch::Receiver<Option<GameId>> {
         self.left_alone.subscribe()
+    }
+
+    /// Whether this device has a seat at `game`, as the server's last answer says.
+    pub(super) fn sits_at(&self, game: GameId) -> bool {
+        matches!(self.lock().seat, Seat::Here(place) if place.game == game)
     }
 
     /// Whether somebody is at this computer changed. Whoever is away isn't seen playing.
@@ -741,6 +749,12 @@ impl ClientHandle {
     /// Still there once it stopped by itself, until [`Self::keep_game_to_yourself`].
     pub fn shown_game(&self) -> Option<GamePlace> {
         self.shared.game_seats.lock().shown
+    }
+
+    /// Whether a game is open here that's shown in a channel: its seat is given up while nobody
+    /// is at this computer, and taken again once somebody is.
+    pub fn seat_goes_while_away(&self) -> bool {
+        shown_now(&self.shared) == GameNow::Open
     }
 
     /// Play `place`'s game as [`Self::play_game`] does, and have those who read its channel see

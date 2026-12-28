@@ -637,6 +637,45 @@ async fn an_idle_computer_gives_the_seat_up_until_somebodys_back() {
     assert_eq!(here.asked(3).await, ["PUT", "DELETE", "PUT"]);
 }
 
+/// Only then does the app look more often whether somebody's back.
+#[tokio::test]
+async fn a_seat_goes_while_away_only_with_a_game_open_in_a_channel() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let place = place();
+    here.connected().await;
+    let goes = || here.client.seat_goes_while_away();
+    assert!(!goes(), "no game");
+    here.game_is(place.game, GameNow::Open);
+    assert!(!goes(), "one that's only yours has no seat");
+    here.show(Some(place));
+    assert!(goes());
+    here.game_is(place.game, GameNow::Stopped(GameStop::Crashed));
+    assert!(!goes(), "one that stopped takes no seat");
+}
+
+/// Then a key or the mouse doesn't bring it back, whatever the page says.
+#[tokio::test]
+async fn a_seat_that_cant_be_taken_again_isnt_left_alone_any_more() {
+    let answer = Arc::new(AtomicU16::new(200));
+    let here = here(answer.clone()).await;
+    let place = place();
+    let left = here.client.shared.game_seats.left_alone();
+    let left = || *left.borrow();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    here.client.set_idle(true).await.unwrap();
+    here.asked(2).await;
+    assert_eq!(left(), Some(place.game));
+    here.in_trouble(&answer);
+    here.client.set_idle(false).await.unwrap();
+    here.asked(3).await;
+    assert_eq!(left(), None, "it was asked for, in vain");
+    here.client.set_idle(true).await.unwrap();
+    assert_eq!(left(), Some(place.game), "away again");
+}
+
 #[tokio::test]
 async fn one_request_goes_at_a_time_and_only_the_last_wish_counts() {
     let here = here(Arc::new(AtomicU16::new(200))).await;

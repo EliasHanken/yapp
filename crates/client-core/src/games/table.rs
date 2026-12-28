@@ -186,13 +186,12 @@ impl Line {
         left == Some(self.game) && super::has_program(&self.sh, self.game)
     }
 
-    /// Say it anew when only the reason changes why the page is at no table. Back at the computer
-    /// nothing is said: the seat is on its way.
+    /// Say it anew when only the reason changes why the page is at no table. With the seat back
+    /// nothing is said: the table is on its way.
     async fn tells_why(&self) {
         let mut left = self.sh.game_seats.left_alone();
         while left.changed().await.is_ok() {
-            let seated = *self.sh.game_seats.seated().borrow();
-            let comes = seated.is_some_and(|seat| seat.game == self.game);
+            let comes = self.sh.game_seats.sits_at(self.game);
             let mut now = self.lock();
             let is = self.is_left_alone();
             if now.here.is_none() && is != now.left_alone && (is || !comes) {

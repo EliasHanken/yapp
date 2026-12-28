@@ -120,8 +120,9 @@ class State {
   goesOn(told) {
     const { you, moves } = told;
     if (!this.seatsAnew || !moves || told === this.game) return true;
-    // Before the first move any game would do, but the one that isn't over is still played.
-    const same = this.moves.length > 0 || !this.game.over;
+    // Before the first move any game would do. The bot waits for somebody who was in the one that
+    // was here, unless it's over; one that began since has them at the table, or gone.
+    const same = this.moves.length > 0 || (told.awaited && !this.game.over);
     const more = same && this.moves.every((move, i) => move === moves[i]);
     return more && you === this.game.you;
   }

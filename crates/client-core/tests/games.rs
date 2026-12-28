@@ -1156,6 +1156,21 @@ async fn a_page_hears_whether_only_its_player_is_away(pool: PgPool) {
     assert!(!page.hears(NOBODY).await.contains(&AWAY.to_owned()));
     page.sits().await;
 
+    // Nor does a key bring her back while the server doesn't answer, neither about the seat nor
+    // at the table.
+    alice.set_idle(true).await.unwrap();
+    page.hears(AWAY).await;
+    let take = "PUT /v1/games/seat";
+    proxy.hold_answers(Some("/v1/games/"));
+    alice.set_idle(false).await.unwrap();
+    let asked = eventually(T, || async { proxy.holds_answer(take).await });
+    assert!(asked.await);
+    assert!(proxy.cut_unanswered(take).await);
+    page.hears(NOBODY).await;
+    proxy.hold_answers(None);
+    proxy.cut_unanswered(take).await;
+    page.sits().await;
+
     // And while she's away, too.
     alice.set_idle(true).await.unwrap();
     page.hears(AWAY).await;

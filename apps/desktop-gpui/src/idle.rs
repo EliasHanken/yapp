@@ -15,8 +15,8 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// How often to look.
 pub const CHECK_EVERY: Duration = Duration::from_secs(20);
 
-/// How often to look while idle. Whoever comes back to a game waits for this: a seat given up
-/// as nobody was here is taken again then.
+/// How often to look while idle with a game's seat given up: whoever comes back to the game waits
+/// for this, as the seat is taken again then.
 const CHECK_IDLE_EVERY: Duration = Duration::from_secs(2);
 
 /// Watches for input and decides when this device goes idle or comes back.
@@ -33,9 +33,9 @@ impl IdleWatch {
         }
     }
 
-    /// How long until the next look.
-    fn next_look(&self) -> Duration {
-        match self.idle {
+    /// How long until the next look. `seat_waits`: a game's seat is taken again on coming back.
+    fn next_look(&self, seat_waits: bool) -> Duration {
+        match self.idle && seat_waits {
             true => CHECK_IDLE_EVERY,
             false => CHECK_EVERY,
         }
@@ -71,7 +71,7 @@ impl Shell {
                     // Without a window nobody at this computer is looking at the app.
                     let anywhere = crate::HAS_DEVICES.then(system_idle).flatten();
                     let changed = shell.idle.check(Instant::now(), anywhere);
-                    let next = shell.idle.next_look();
+                    let next = shell.idle.next_look(shell.client.seat_goes_while_away());
                     let Some(idle) = changed else {
                         return next;
                     };
@@ -162,10 +162,11 @@ mod tests {
         let start = Instant::now();
         let mut w = IdleWatch::new(start);
         assert_eq!(w.check(start + 9 * MIN, None), None, "not yet");
-        assert_eq!(w.next_look(), CHECK_EVERY);
+        assert_eq!(w.next_look(true), CHECK_EVERY);
         assert_eq!(w.check(start + 10 * MIN, None), Some(true));
         assert_eq!(w.check(start + 11 * MIN, None), None, "already idle");
-        assert_eq!(w.next_look(), CHECK_IDLE_EVERY, "somebody may be waiting");
+        assert_eq!(w.next_look(true), CHECK_IDLE_EVERY, "a game waits");
+        assert_eq!(w.next_look(false), CHECK_EVERY, "nothing does");
         w.touch(start + 12 * MIN);
         assert_eq!(w.check(start + 12 * MIN, None), Some(false));
     }

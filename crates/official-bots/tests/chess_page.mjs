@@ -158,6 +158,13 @@ const tests = {
     const over = restarts(page({ ...begins, over: true, end: { why: "called_off" } }));
     over.hear(game(now));
     assert.deepEqual(over.game.names, ["Guest 2", "Ada"]);
+    // As is one that began since, which the bot wasn't away from: only the colour is the same.
+    const later = restarts(page(begins));
+    later.hear(game({ ...now, awaited: false, gone: true }));
+    assert.deepEqual(later.game.names, ["Guest 2", "Ada"]);
+    // What's known of this one stays, once the bot doesn't wait for him any more.
+    state.hear(game({ ...now, awaited: false, gone: true }));
+    assert.deepEqual(state.game.names, ["Bo", "Ada"]);
   },
   "whoever was away from the computer reads that, and not that the line is gone"() {
     const { state, said } = page();
