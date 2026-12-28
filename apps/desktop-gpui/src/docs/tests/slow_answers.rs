@@ -328,6 +328,30 @@ fn a_list_that_was_there_stays_when_it_cant_be_loaded_again(cx: &mut TestAppCont
     assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
 }
 
+/// What was asked before the connection came back may fail after it.
+#[gpui::test]
+fn a_list_that_fails_once_the_connection_is_back_is_asked_for_again(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    let before = f.kept.lock().unwrap().lists_asked;
+    {
+        let mut kept = f.kept.lock().unwrap();
+        (kept.broken, kept.slow_lists) = (true, Some(Default::default()));
+    }
+    f.click("open-docs");
+    // Of both workspaces.
+    f.did(|kept| kept.lists_asked == before + 2);
+    f.kept.lock().unwrap().broken = false;
+    f.meanwhile("new");
+    f.shell(|s, _, cx| s.docs_changed(cx));
+    f.kept.lock().unwrap().slow_lists = None;
+    f.sees("TreeItem", "House rules. Tom, just now");
+    f.did(|kept| kept.lists_asked == before + 4);
+    crate::form::testing::run_jobs(&f.o.rt, f.o.cx);
+    assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
+    assert_eq!(f.kept.lock().unwrap().lists_asked, before + 4, "once each");
+}
+
 #[gpui::test]
 fn whats_being_saved_cant_be_discarded(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);

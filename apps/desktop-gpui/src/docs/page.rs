@@ -107,7 +107,17 @@ struct Place {
     open: DocsOpenNow,
     /// What's said while they may be old: they couldn't be loaded again.
     old: Option<String>,
+    asked: Asked,
     _load: Option<Task<()>>,
+}
+
+/// Where the question for a workspace's list is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Answered,
+    Waiting,
+    /// The connection may have come back since it was asked. If it fails, that's from before.
+    Overtaken,
 }
 
 impl Place {
@@ -403,7 +413,17 @@ impl DocsPage {
             let (place, load) = match known.map(|at| before.swap_remove(at)) {
                 Some(place) => {
                     let failed = matches!(place.docs, Remote::Failed(_)) || place.old.is_some();
-                    (Place { name, ..place }, failed)
+                    let (asked, load) = match place.asked {
+                        Asked::Answered => (Asked::Answered, failed),
+                        // What it comes to isn't known yet.
+                        Asked::Waiting | Asked::Overtaken => (Asked::Overtaken, false),
+                    };
+                    let place = Place {
+                        name,
+                        asked,
+                        ..place
+                    };
+                    (place, load)
                 }
                 None => {
                     let docs = Remote::Loading;
@@ -414,6 +434,7 @@ impl DocsPage {
                         watching: None,
                         open: DocsOpenNow::default(),
                         old: None,
+                        asked: Asked::Answered,
                         _load: None,
                     };
                     (place, true)
@@ -626,10 +647,17 @@ impl DocsPage {
         if !matches!(place.docs, Remote::Loaded(_)) {
             place.docs = Remote::Loading;
         }
+        place.asked = Asked::Waiting;
         place._load = Some(cx.spawn(async move |this, cx| {
             let docs = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
-                if let Some(place) = this.places.iter_mut().find(|p| p.id == id) {
+                let ix = this.places.iter().position(|p| p.id == id);
+                if let Some(ix) = ix {
+                    let place = &mut this.places[ix];
+                    let asked = std::mem::replace(&mut place.asked, Asked::Answered);
+                    if asked == Asked::Overtaken && matches!(docs, Remote::Failed(_)) {
+                        return this.load_place(ix, cx);
+                    }
                     let said = place.old.take();
                     match docs {
                         // What was there stays.

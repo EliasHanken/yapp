@@ -47,6 +47,9 @@ struct Kept {
     pictures_broken: bool,
     /// While it's there, what's written, moved or deleted is done and not answered yet.
     slow: Option<tokio::sync::watch::Sender<()>>,
+    /// The same for the lists of pages, and how many were asked for.
+    slow_lists: Option<tokio::sync::watch::Sender<()>>,
+    lists_asked: usize,
     /// What's written, moved or deleted is done, and the answer doesn't come.
     lost: bool,
     /// More was typed than the newest versions say.
@@ -365,7 +368,12 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
         if kept.lost && asked.method != "GET" {
             answer = refused(500, ErrorCode::Internal);
         }
-        let slow = (kept.slow.as_ref()).filter(|_| asked.method != "GET");
+        let is_list = asked.method == "GET" && asked.path.ends_with("/docs");
+        kept.lists_asked += usize::from(is_list);
+        let slow = match is_list {
+            true => kept.slow_lists.as_ref(),
+            false => kept.slow.as_ref().filter(|_| asked.method != "GET"),
+        };
         let slow = slow.map(|slow| slow.subscribe());
         async move {
             if let Some(mut slow) = slow {
