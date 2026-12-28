@@ -124,7 +124,9 @@ function draw() {
       ? "Trying to reach YAPP…"
       : silent
         ? "Chess isn't answering"
-        : EMPTY[state.where];
+        : state.wentOn
+          ? WENT_ON
+          : EMPTY[state.where];
     fill(byId("them"), "");
     fill(byId("you"), `<span class="beside alone">${says}</span>`);
     fill(byId("moves"), "");
