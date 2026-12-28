@@ -207,6 +207,28 @@ fn writing_deleting_and_undoing_with_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn enter_in_a_point_takes_the_rest_of_its_line_along(cx: &mut TestAppContext) {
+    let mut o = open(cx, "- Grüße 日本 Räume\n- eggs");
+    o.put_caret(0, "- Grüße 日本 ".len());
+    o.press("enter");
+    assert_eq!(o.text(), "- Grüße 日本 \n- Räume\n- eggs");
+    assert_eq!(o.caret(), (1, 2));
+    o.press("shift-end enter");
+    assert_eq!(o.text(), "- Grüße 日本 \n- \n- \n- eggs");
+}
+
+/// The next line has a mark of its own.
+#[gpui::test]
+fn enter_over_more_than_one_line_is_a_line_break(cx: &mut TestAppContext) {
+    let mut o = open(cx, "- milk\n- eggs");
+    o.put_caret(0, 6);
+    o.press("shift-right");
+    assert_eq!(o.selected(), "\n");
+    o.press("enter");
+    assert_eq!(o.text(), "- milk\n- eggs");
+}
+
+#[gpui::test]
 fn enter_goes_on_with_a_list_until_a_point_stays_empty(cx: &mut TestAppContext) {
     let mut o = open(cx, "");
     o.types("- [x] milk");

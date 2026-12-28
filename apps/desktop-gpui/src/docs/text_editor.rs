@@ -641,8 +641,11 @@ impl TextEditor {
         let range = self.selection.range();
         let line = &self.text.paragraphs()[range.start.paragraph];
         let next = match line.part {
-            Part::Words => lists::next(&line.text, range.start.byte),
-            Part::Fence | Part::Code => None,
+            // Into another line: that one may have a mark of its own.
+            Part::Words if range.start.paragraph == range.end.paragraph => {
+                lists::next(&line.text, range.start.byte)
+            }
+            Part::Words | Part::Fence | Part::Code => None,
         };
         match next.filter(|_| self.marked.is_none()) {
             Some(lists::Next::Point(start)) => {
