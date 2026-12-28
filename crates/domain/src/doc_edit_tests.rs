@@ -466,6 +466,77 @@ fn a_docs_text_stays_within_its_limits_and_hides_nothing() {
     assert_eq!(half.apply_to_doc("a👨‍👩"), Err(DocEditError::Hidden));
 }
 
+/// [`DocEdit::apply_to_doc`] as plainly as it can be written: each part's lines by themselves.
+fn applied_to_doc_plainly(edit: &DocEdit, text: &str) -> Result<String, DocEditError> {
+    let new = edit.apply(text)?;
+    let chars: Vec<char> = new.chars().collect();
+    let (mut old, mut start) = (0, 0);
+    for part in edit.parts() {
+        start += part.at - old;
+        old = part.end();
+        let end = start + part.added();
+        let before = chars[..start].iter().rposition(|c| *c == '\n');
+        let after = chars[end..].iter().position(|c| *c == '\n');
+        let lines = before.map_or(0, |i| i + 1)..after.map_or(chars.len(), |i| end + i);
+        let lines: String = chars[lines].iter().collect();
+        if lines.split('\n').any(has_hidden_characters) {
+            return Err(DocEditError::Hidden);
+        }
+        start = end;
+    }
+    Ok(new)
+}
+
+#[test]
+fn the_lines_an_edit_is_on_are_looked_at_and_no_others() {
+    // Joiners are hidden or not by what's around them, and some text had hidden ones before.
+    const PLAIN: [&str; 7] = ["a", "b", "é", "漢", "\n", "\n", "\n"];
+    const OTHER: [&str; 5] = ["👨", "👩", "\u{200d}", "\t", "👨‍👩‍👧"];
+    fn words(dice: &mut Dice, most: usize, often: usize) -> String {
+        let many = dice.roll(most + 1);
+        let one = |_| match dice.roll(often) {
+            0 => OTHER[dice.roll(OTHER.len())],
+            _ => PLAIN[dice.roll(PLAIN.len())],
+        };
+        (0..many).map(one).collect()
+    }
+    let mut dice = Dice(11);
+    let (mut taken, mut hidden) = (0, 0);
+    for _ in 0..50_000 {
+        let text = words(&mut dice, 40, 12);
+        let mut parts = dice.parts(len(&text));
+        for part in &mut parts {
+            part.text = words(&mut dice, 4, 12);
+        }
+        let edit = DocEdit::try_from(parts).unwrap();
+        let now = edit.apply_to_doc(&text);
+        let plainly = applied_to_doc_plainly(&edit, &text);
+        assert_eq!(now, plainly, "{text:?} {edit:?}");
+        match now {
+            Ok(_) => taken += 1,
+            Err(_) => hidden += 1,
+        }
+    }
+    assert!(taken > 5_000 && hidden > 5_000, "{taken} and {hidden}");
+}
+
+#[test]
+fn an_edit_with_many_parts_on_one_long_line_is_quick() {
+    let text = "a".repeat(MAX_DOC_CHARS);
+    let part = |i| DocEditPart {
+        at: i * (MAX_DOC_CHARS / MAX_DOC_EDIT_PARTS),
+        removed: 1,
+        text: "b".into(),
+    };
+    let parts: Vec<_> = (0..MAX_DOC_EDIT_PARTS).map(part).collect();
+    let edit = DocEdit::try_from(parts).unwrap();
+    let began = std::time::Instant::now();
+    assert!(edit.apply_to_doc(&text).is_ok());
+    // It's some milliseconds. Looking at the line again for each part took seconds.
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+}
+
 #[test]
 fn edits_of_other_texts_are_refused_or_moved_without_a_panic() {
     let mut dice = Dice(10);

@@ -107,7 +107,7 @@ async fn tell_them(
         Some(_) => state.recheck_seats(&[user]).await,
         None => {
             crate::voice::give_back(state, &[user]).await;
-            crate::docs::live::recheck(state, |reader| reader.user == user).await;
+            crate::docs::live::recheck(state, crate::docs::live::Whose::People(&[user])).await;
         }
     }
 }

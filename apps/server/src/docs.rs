@@ -7,6 +7,8 @@
 //! - Making, moving and deleting something changes what it's in, too. Deleting takes along
 //!   what's inside, if whoever does it was told how much that is. What they don't see in it
 //!   isn't deleted, nor mentioned: it takes the place of what was.
+//! - What somebody moves or deletes opens nothing in it that they don't see: nobody sees or
+//!   changes that afterwards who couldn't before ([`tree::View::held_when_moved`]).
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
 //! - A doc you don't see, as one of a workspace you aren't in, is `NotFound`, as one that
@@ -310,8 +312,9 @@ pub async fn add(
     record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
     let made = read_as(&mut tx, &view, doc, None).await?;
+    let lists = live::lists_now(state, &mut tx, workspace, vec![doc]).await?;
     tx.commit().await?;
-    state.hub.doc_added(workspace);
+    state.hub.doc_added(&lists);
     Ok(made)
 }
 
@@ -394,20 +397,30 @@ pub async fn move_to(
     doc: DocId,
     to: Option<DocId>,
 ) -> Result<(), AppError> {
-    let _turn = state.docs_live.deciding().await;
+    // First without waiting: only those who may move it hold others up.
+    let before = View::now_at(state, actor, doc).await?;
+    before.may_move(doc, to)?;
+    let _turn = state.docs_live.deciding(before.workspace).await;
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_move(doc, to)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     view.may_move(doc, to)?;
     if view.parent(doc) == to {
         return Ok(());
+    }
+    let moving: Vec<DocId> = std::iter::once(doc).chain(view.inside(doc)).collect();
+    let mut changed = vec![doc];
+    for unseen in view.unseen_in(&moving) {
+        if let Some(held) = view.held_when_moved(unseen, doc, to) {
+            access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
+            changed.push(unseen);
+        }
     }
     put_into(&mut tx, doc, to).await?;
     // Not from where to where: those are other docs, which may be closed to whoever reads it.
     let title = read(&mut tx, doc, None).await?.summary.title;
     let action = AuditAction::DocMoved;
     record_doc(&mut tx, view.workspace, actor, action, &title, doc).await?;
-    let seen = live::Seen::after(state, &mut tx, view.workspace).await?;
+    let seen = live::Seen::after(state, &mut tx, view.workspace, changed).await?;
     tx.commit().await?;
     seen.take_hold(state);
     Ok(())
@@ -421,9 +434,11 @@ pub async fn delete(
     doc: DocId,
     inside: usize,
 ) -> Result<(), AppError> {
-    let _turn = state.docs_live.deciding().await;
+    // First without waiting: only those who may delete it hold others up.
+    let before = View::now_at(state, actor, doc).await?;
+    before.may_delete(doc)?;
+    let _turn = state.docs_live.deciding(before.workspace).await;
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_delete(doc)?;
     let view = View::in_turn_at(&mut tx, actor, doc).await?;
     let going = view.may_delete(doc)?;
     if going.len() != inside + 1 {
@@ -437,8 +452,14 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    for unseen in view.unseen_in(&going) {
-        put_into(&mut tx, unseen, view.parent(doc)).await?;
+    let moved_up = view.unseen_in(&going);
+    for unseen in moved_up.iter().copied() {
+        let to = view.parent(doc);
+        put_into(&mut tx, unseen, to).await?;
+        // What goes may be all that keeps some from it.
+        if let Some(held) = view.held_when_moved(unseen, unseen, to) {
+            access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
+        }
         let title = read(&mut tx, unseen, None).await?.summary.title;
         let action = AuditAction::DocMoved;
         record_doc(&mut tx, view.workspace, actor, action, &title, unseen).await?;
@@ -463,7 +484,7 @@ pub async fn delete(
         .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    let seen = live::Seen::after(state, &mut tx, view.workspace).await?;
+    let seen = live::Seen::after(state, &mut tx, view.workspace, moved_up).await?;
     tx.commit().await?;
     seen.take_hold(state);
     Ok(())
@@ -492,6 +513,8 @@ pub async fn post_doc(
 ) -> Result<(StatusCode, Json<DocDto>), AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    state.limit_doc_chars(session.user.id, req.text.chars().count())?;
     to_the_end(async move {
         let made = add(&state, session.user.id, workspace, &req).await?;
         Ok((StatusCode::CREATED, Json(made)))
@@ -528,6 +551,8 @@ pub async fn put_doc(
 ) -> Result<Json<DocDto>, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
+    state.limit_doc_chars(session.user.id, req.text.chars().count())?;
     to_the_end(async move { Ok(Json(save(&state, session.user.id, id, &req).await?)) }).await
 }
 
@@ -540,6 +565,7 @@ pub async fn put_place(
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<DocId>(&id)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
     to_the_end(async move {
         move_to(&state, session.user.id, id, req.parent).await?;
         Ok(StatusCode::NO_CONTENT)
@@ -557,6 +583,7 @@ pub async fn delete_doc(
     let id = parse_id::<DocId>(&id)?;
     let Query(DeleteDocQuery { inside }) =
         query.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    state.limit_change(session.user.id)?;
     to_the_end(async move {
         delete(&state, session.user.id, id, inside).await?;
         Ok(StatusCode::NO_CONTENT)

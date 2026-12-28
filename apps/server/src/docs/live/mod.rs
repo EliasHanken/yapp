@@ -4,6 +4,10 @@
 //! - **One at a time per doc.** A doc people write in is held in memory ([`Live`]) behind a lock
 //!   of its own. An edit is moved past those its device hadn't seen, stored, and passed on
 //!   before the next one's turn, so everyone hears them in the order of their numbers.
+//! - **Whoever was away** gets the edits they missed, to join what they wrote meanwhile. Those that
+//!   aren't in memory are read before it's their turn ([`read_ahead`]), and only so many: nobody
+//!   who types waits for that. Edits that aren't kept, or are too many, are answered alike: open
+//!   the doc again, and at last with the whole text.
 //! - **An answer means that it's stored.** Each edit is one short transaction. The whole text is
 //!   stored after every [`STORE_AFTER`] edits, and once nobody writes for [`PAUSE`]. A server that
 //!   starts again reads that and the edits after it.
@@ -24,7 +28,8 @@ use std::time::{Duration, Instant};
 use sqlx::PgConnection;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use yapp_domain::{
-    DocEdit, DocEditId, DocId, DocText, DocTitle, SessionId, Stays, UserId, WorkspaceId,
+    DocEdit, DocEditId, DocEditPart, DocId, DocText, DocTitle, SessionId, Stays, UserId,
+    WorkspaceId,
 };
 use yapp_protocol::docs::{DocDto, SaveDocRequest};
 use yapp_protocol::docs_live::{
@@ -37,7 +42,7 @@ use super::tree::View;
 use super::{parsed, read_as};
 use crate::app::AppState;
 use crate::error::AppError;
-use crate::hub::{DocReader, DocRefused, Opening, WriteRefused};
+use crate::hub::{DocListsNow, DocReader, DocRefused, Opening, WriteRefused};
 use crate::moderation::record_doc;
 
 /// The whole text is stored after so many edits.
@@ -49,17 +54,40 @@ const VERSION_PAUSE: Duration = Duration::from_secs(5 * 60);
 const VERSION_LONGEST: Duration = Duration::from_secs(30 * 60);
 /// An older app that asks for a doc gets a version of its own at most this often.
 const VERSION_FOR_READING: Duration = Duration::from_secs(60);
-/// So many of a doc's edits are held in memory, for devices that are a little behind.
+/// So many of a doc's edits are held in memory, for devices that are a little behind, and no more
+/// than weigh this.
 const HELD: usize = 200;
-/// A device that's further behind than this is sent the whole text.
+const HELD_BYTES: usize = 1024 * 1024;
+/// A device that has a doc open and is further behind than this is told to open it again.
 const MOST_BEHIND: u64 = 1_000;
+/// One that opens a doc, and was away for longer than this, is sent the whole text: what was
+/// written there meanwhile can't be joined then. It's two hours of one person who types without a
+/// pause.
+const MOST_MISSED: u64 = 50_000;
+/// The same if what it missed weighs more, as it's stored. No more of a doc's edits is kept.
+const MOST_MISSED_BYTES: i64 = 4 * 1024 * 1024;
+/// A part of an edit counts as so many characters, besides those it puts there
+/// ([`LiveDocs::limit_sent`]).
+const PART_COUNTS_AS: usize = 20;
+/// How many parts are gone through at the most to move an edit past others: everyone else who
+/// writes in the doc waits for it.
+const MOST_MOVED_PAST: usize = 200_000;
 
 /// The docs people write in, or have just written in.
 #[derive(Default)]
 pub struct LiveDocs {
     docs: StdMutex<HashMap<DocId, Arc<Mutex<Held>>>>,
-    /// Whoever finds out who sees what, and has it take hold ([`LiveDocs::deciding`]).
-    deciding: Mutex<()>,
+    /// Whoever finds out who sees what in a workspace, and has it take hold
+    /// ([`LiveDocs::deciding`]).
+    deciding: StdMutex<HashMap<WorkspaceId, Arc<Mutex<()>>>>,
+    /// How many characters each person sent since when their count began ([`LiveDocs::limit_sent`]).
+    sent: StdMutex<HashMap<UserId, Sent>>,
+}
+
+/// What somebody sent, until the count begins anew.
+struct Sent {
+    until: Instant,
+    chars: usize,
 }
 
 /// A doc in memory, once it was read.
@@ -73,6 +101,8 @@ struct Live {
     number: u64,
     /// The newest edits, in order.
     recent: VecDeque<DocEditedDto>,
+    /// What those weigh.
+    recent_bytes: usize,
     /// How far the stored text goes, and the newest version.
     stored: u64,
     in_version: u64,
@@ -105,11 +135,17 @@ impl LiveDocs {
         self.docs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The turn to change who sees docs, from before it's changed until it has taken hold: what
-    /// was read first must not take hold last. Take it before a connection to the database, as
+    fn all_deciding(&self) -> std::sync::MutexGuard<'_, HashMap<WorkspaceId, Arc<Mutex<()>>>> {
+        self.deciding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The turn to change who sees `workspace`'s docs, from before it's changed until it has
+    /// taken hold: what was read first must not take hold last. Only for someone who may, or
+    /// anybody could keep everyone there waiting. Take it before a connection to the database, as
     /// whoever has it needs one too.
-    pub(super) async fn deciding(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.deciding.lock().await
+    pub(super) async fn deciding(&self, workspace: WorkspaceId) -> OwnedMutexGuard<()> {
+        let turn = self.all_deciding().entry(workspace).or_default().clone();
+        turn.lock_owned().await
     }
 
     /// `doc`, for whoever's turn it is.
@@ -118,8 +154,43 @@ impl LiveDocs {
         held.lock_owned().await
     }
 
+    /// Count `chars` that `user` sends to be kept in docs, `most` of them in each `window`, or
+    /// refuse them. How often they send is limited apart from that: a letter and a whole page are
+    /// one edit each, and every one is kept for days.
+    pub(crate) fn limit_sent(
+        &self,
+        user: UserId,
+        chars: usize,
+        (most, window): (usize, Duration),
+    ) -> Result<(), AppError> {
+        let now = Instant::now();
+        let mut all = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let anew = || Sent {
+            until: now + window,
+            chars: 0,
+        };
+        let sent = all.entry(user).or_insert_with(anew);
+        if sent.until <= now {
+            *sent = anew();
+        }
+        if sent.chars.saturating_add(chars) > most {
+            return Err(AppError::RateLimited {
+                retry_after_s: sent.until.duration_since(now).as_secs() + 1,
+                limit: None,
+            });
+        }
+        sent.chars += chars;
+        Ok(())
+    }
+
     /// Let go of what nobody uses.
     fn forget_idle(&self) {
+        let now = Instant::now();
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.retain(|_, sent| sent.until > now);
+        drop(sent);
+        // Nobody else can get at one while the list is locked.
+        (self.all_deciding()).retain(|_, turn| Arc::strong_count(turn) > 1);
         self.all().retain(|_, held| {
             // Nobody else can get at it while the list is locked.
             if Arc::strong_count(held) > 1 {
@@ -154,13 +225,16 @@ impl Held {
                 text: was.body,
                 number: unsigned(was.number),
                 recent: VecDeque::new(),
+                recent_bytes: 0,
                 stored: unsigned(was.number),
                 in_version: unsigned(was.in_version),
                 edited_at: Instant::now(),
                 edited_by: None,
                 untold: false,
             };
-            for edit in store::edits_after(db, doc, was.number).await? {
+            // Never many: the text is stored after so few.
+            let all = (i64::MAX, i64::MAX);
+            for edit in store::edits_after(db, doc, was.number, all).await? {
                 let text = edit.edit.apply(&live.text);
                 live.text = text.map_err(|e| {
                     tracing::error!(%doc, number = edit.number, "a stored edit doesn't fit: {e}");
@@ -174,36 +248,42 @@ impl Held {
     }
 }
 
+/// What `edit` takes up in memory, about.
+fn weight(edit: &DocEditedDto) -> usize {
+    let parts = edit.edit.parts().iter();
+    parts.map(|p| size_of::<DocEditPart>() + p.text.len()).sum()
+}
+
 impl Live {
     /// `edit` is its newest.
     fn keep(&mut self, edit: DocEditedDto) {
         self.number = edit.number;
         self.edited_by = edit.user_id.or(self.edited_by);
+        self.recent_bytes += weight(&edit);
         self.recent.push_back(edit);
-        if self.recent.len() > HELD {
-            self.recent.pop_front();
+        while self.recent.len() > HELD || self.recent_bytes > HELD_BYTES {
+            let Some(gone) = self.recent.pop_front() else {
+                return;
+            };
+            self.recent_bytes -= weight(&gone);
         }
     }
 
-    /// The edits after `after`: `None` if some of them aren't kept any more, or it never was.
-    async fn after(
-        &self,
-        db: &mut PgConnection,
-        doc: DocId,
-        after: u64,
-    ) -> Result<Option<Vec<DocEditedDto>>, AppError> {
-        if after > self.number {
-            return Ok(None);
-        }
-        let missing = self.number - after;
-        let edits: Vec<DocEditedDto> = match missing <= self.recent.len() as u64 {
-            true => (self.recent.iter())
-                .filter(|edit| edit.number > after)
-                .cloned()
-                .collect(),
-            false => store::edits_after(db, doc, signed(after)).await?,
-        };
-        Ok((edits.len() as u64 == missing).then_some(edits))
+    /// Every edit after `after` is in memory.
+    fn remembers(&self, after: u64) -> bool {
+        self.number.saturating_sub(after) <= self.recent.len() as u64
+    }
+
+    /// The edits after `after`, of which `ahead` were read before ([`read_ahead`]): `None` if some
+    /// aren't there, or it never was. Everyone waits for this, so it reads nothing.
+    fn after(&self, after: u64, ahead: Vec<DocEditedDto>) -> Option<Vec<DocEditedDto>> {
+        let missing = self.number.checked_sub(after)?;
+        let first = self.recent.front().map_or(u64::MAX, |edit| edit.number);
+        let mut edits = ahead;
+        edits.retain(|edit| edit.number > after && edit.number < first);
+        let recent = self.recent.iter().filter(|edit| edit.number > after);
+        edits.extend(recent.cloned());
+        (edits.len() as u64 == missing).then_some(edits)
     }
 
     fn text_now(&self) -> store::TextNow<'_> {
@@ -240,6 +320,57 @@ impl Live {
     }
 }
 
+/// The edits of `doc` after `after` (`None`: those in no version yet), for [`Live::after`], if
+/// they aren't all in memory. Read while others go on writing. None if there are more than `most`.
+async fn read_ahead(
+    state: &AppState,
+    user: UserId,
+    doc: DocId,
+    after: Option<u64>,
+    most: u64,
+) -> Result<Vec<DocEditedDto>, AppError> {
+    let mut held = state.docs_live.lock(doc).await;
+    if held.0.is_none() {
+        let mut conn = state.pool.acquire().await?;
+        held.live(&mut conn, doc).await?;
+    }
+    let Some(live) = &held.0 else {
+        return Ok(Vec::new());
+    };
+    let after = after.unwrap_or(live.in_version);
+    let behind = live.number.saturating_sub(after);
+    if live.remembers(after) || behind > most {
+        return Ok(Vec::new());
+    }
+    drop(held);
+    if behind > MOST_BEHIND {
+        state.limit_doc_catching_up(user)?;
+    }
+    let mut conn = state.pool.acquire().await?;
+    let limits = (signed(most), MOST_MISSED_BYTES);
+    store::edits_after(&mut conn, doc, signed(after), limits).await
+}
+
+/// `own`, and a cursor in the text it leaves, moved past the edits `since`. `None` if they'd keep
+/// others waiting ([`MOST_MOVED_PAST`]).
+fn moved_past(
+    mut own: DocEdit,
+    mut cursor: Option<DocSelection>,
+    since: &[DocEditedDto],
+) -> Option<(DocEdit, Option<DocSelection>)> {
+    let mut gone_through = 0;
+    for earlier in since {
+        gone_through += own.parts().len() + earlier.edit.parts().len();
+        if gone_through > MOST_MOVED_PAST {
+            return None;
+        }
+        let (theirs, moved) = DocEdit::past_each_other(&earlier.edit, &own);
+        own = moved;
+        cursor = cursor.map(|at| at.moved_past(&theirs, Stays::Before));
+    }
+    Some((own, cursor))
+}
+
 /// `user`'s device `session` shows `doc` from now on, and has it up to the edit `have`.
 async fn open(
     state: &AppState,
@@ -259,16 +390,15 @@ async fn open(
         }
         // Not while waiting: whoever's turn it is needs one.
         drop(conn);
+        let ahead = match have {
+            Some(have) => read_ahead(state, user, doc, Some(have), MOST_MISSED).await?,
+            None => Vec::new(),
+        };
         let mut held = state.docs_live.lock(doc).await;
         let mut conn = state.pool.acquire().await?;
         let live = held.live(&mut conn, doc).await?;
         let summary = read_as(&mut conn, &view, doc, None).await?.summary;
-        let since = match have {
-            Some(have) if live.number.saturating_sub(have) <= MOST_BEHIND => {
-                live.after(&mut conn, doc, have).await?
-            }
-            _ => None,
-        };
+        let since = have.and_then(|have| live.after(have, ahead));
         let opening = Opening {
             user,
             session,
@@ -287,12 +417,13 @@ async fn open(
                 ));
             }
         };
-        let edits = since.map(|edits| for_viewer(state, user, edits));
+        let (number, text) = (live.number, since.is_none().then(|| live.text.clone()));
+        drop(held);
         return Ok(OpenDocResponse {
             doc: summary,
-            number: live.number,
-            text: edits.is_none().then(|| live.text.clone()),
-            edits: edits.unwrap_or_default(),
+            number,
+            text,
+            edits: for_viewer(state, user, since.unwrap_or_default()),
             device: company.device,
             people: company.people,
             cursors: company.cursors,
@@ -348,7 +479,10 @@ async fn edit(
     req: EditDocRequest,
 ) -> Result<Vec<DocEditedDto>, AppError> {
     ensure_open(state.hub.may_write(device.0, device.1, doc))?;
-    let edits = in_turn!(state, doc, live => edit_held(state, device, doc, req, &mut live))?;
+    let ahead = read_ahead(state, device.0, doc, Some(req.on), MOST_BEHIND).await?;
+    let edits = in_turn!(state, doc, live => {
+        edit_held(state, device, doc, (req, ahead), &mut live)
+    })?;
     Ok(for_viewer(state, device.0, edits))
 }
 
@@ -356,12 +490,12 @@ async fn edit_held(
     state: &AppState,
     (user, session): (UserId, SessionId),
     doc: DocId,
-    req: EditDocRequest,
+    (req, ahead): (EditDocRequest, Vec<DocEditedDto>),
     held: &mut Held,
 ) -> Result<Vec<DocEditedDto>, AppError> {
     let mut tx = state.pool.begin().await?;
     let live = held.live(&mut tx, doc).await?;
-    let mut edits = live.after(&mut tx, doc, req.on).await?.ok_or(OPEN_AGAIN)?;
+    let mut edits = live.after(req.on, ahead).ok_or(OPEN_AGAIN)?;
     if let Some(known) = edits.iter().find(|edit| edit.id == req.id) {
         // Sent again: the answer got lost.
         return match known.user_id == Some(user) {
@@ -369,12 +503,7 @@ async fn edit_held(
             false => Err(refused_edit("another edit has this id")),
         };
     }
-    let (mut own, mut cursor) = (req.edit, req.cursor);
-    for earlier in &edits {
-        let (theirs, moved) = DocEdit::past_each_other(&earlier.edit, &own);
-        own = moved;
-        cursor = cursor.map(|at| at.moved_past(&theirs, Stays::Before));
-    }
+    let (own, cursor) = moved_past(req.edit, req.cursor, &edits).ok_or(OPEN_AGAIN)?;
     if !own.fits() {
         return Err(refused_edit("too much of this changed meanwhile"));
     }
@@ -415,10 +544,11 @@ async fn missed(
         false => Err(OPEN_AGAIN),
     };
     open()?;
+    let ahead = read_ahead(state, user, doc, Some(after), MOST_BEHIND).await?;
     let mut held = state.docs_live.lock(doc).await;
     let mut conn = state.pool.acquire().await?;
-    let live = held.live(&mut conn, doc).await?;
-    let edits = live.after(&mut conn, doc, after).await?;
+    let edits = held.live(&mut conn, doc).await?.after(after, ahead);
+    drop(held);
     open()?;
     Ok(for_viewer(state, user, edits.ok_or(OPEN_AGAIN)?))
 }
@@ -531,8 +661,9 @@ pub(super) async fn save(
         .await?
         .may_change(Some(doc))?;
     drop(conn);
+    let ahead = read_ahead(state, actor, doc, None, MOST_MISSED).await?;
     let (saved, renamed) = in_turn!(state, doc, live => {
-        save_held(state, actor, doc, req.version, (&title, &text), &mut live)
+        save_held(state, actor, doc, (req.version, ahead), (&title, &text), &mut live)
     })?;
     if let Some(renamed) = renamed {
         let place = saved.summary.workspace_id;
@@ -548,7 +679,7 @@ async fn save_held(
     state: &AppState,
     actor: UserId,
     doc: DocId,
-    version: u32,
+    (version, ahead): (u32, Vec<DocEditedDto>),
     (title, text): (&DocTitle, &DocText),
     held: &mut Held,
 ) -> Result<(DocDto, Option<bool>), AppError> {
@@ -569,9 +700,8 @@ async fn save_held(
     let live = held.live(&mut tx, doc).await?;
     let mut added = None;
     if !own.is_empty() {
-        let since = live.after(&mut tx, doc, live.in_version).await?;
-        let since = since.ok_or(SOMEONE_ELSE)?;
-        let own = (since.iter()).fold(own, |own, earlier| own.moved_past(&earlier.edit));
+        let since = live.after(live.in_version, ahead).ok_or(SOMEONE_ELSE)?;
+        let (own, _) = moved_past(own, None, &since).ok_or(SOMEONE_ELSE)?;
         if !own.fits() {
             return Err(SOMEONE_ELSE);
         }
@@ -596,29 +726,51 @@ async fn save_held(
     Ok((saved, Some(was != *title)))
 }
 
-/// Who still has which doc open once a change to a workspace's tree is committed: read in that
-/// change, and to take hold right after it.
+/// Who still has which doc open once a change to a workspace's tree is committed, and whose list
+/// is another one: read in that change, and to take hold right after it.
 pub(super) struct Seen {
-    workspace: WorkspaceId,
     sees: HashMap<DocReader, bool>,
+    lists: DocListsNow,
+}
+
+/// What those who show `workspace`'s list see of it, now that `docs` changed.
+pub(super) async fn lists_now(
+    state: &AppState,
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    docs: Vec<DocId>,
+) -> Result<DocListsNow, AppError> {
+    let listing = state.hub.docs_listed_by(workspace);
+    let views = match listing.is_empty() {
+        true => HashMap::new(),
+        false => View::of_each(tx, listing, workspace).await?,
+    };
+    let sees = (views.into_iter()).map(|(user, view)| (user, view.seen().collect()));
+    Ok(DocListsNow {
+        workspace,
+        docs,
+        sees: sees.collect(),
+    })
 }
 
 impl Seen {
-    /// As `tx` leaves it.
+    /// As `tx` leaves it, which changed `docs`.
     pub(super) async fn after(
         state: &AppState,
         tx: &mut PgConnection,
         workspace: WorkspaceId,
+        docs: Vec<DocId>,
     ) -> Result<Seen, AppError> {
         let readers = state.hub.doc_readers(|r| r.workspace == workspace);
-        let sees = who_sees(tx, &readers).await?;
-        Ok(Seen { workspace, sees })
+        let sees = who_sees(&mut *tx, &readers).await?;
+        let lists = lists_now(state, tx, workspace, docs).await?;
+        Ok(Seen { sees, lists })
     }
 
     /// It's committed: whoever doesn't see a doc any more is out of it now.
     pub(super) fn take_hold(self, state: &AppState) {
-        let here = |reader: DocReader| reader.workspace == self.workspace;
-        (state.hub).hold_docs(here, &self.sees, Some(self.workspace));
+        let here = |reader: DocReader| reader.workspace == self.lists.workspace;
+        (state.hub).hold_docs(here, &self.sees, Some(&self.lists));
     }
 }
 
@@ -643,26 +795,50 @@ async fn who_sees(
     Ok(sees)
 }
 
-/// What those `which` picks may do changed: hold them to it in the docs they have open. A role
+/// Whose right to change docs may be another one now.
+#[derive(Debug, Clone, Copy)]
+pub enum Whose<'a> {
+    People(&'a [UserId]),
+    /// Everyone's in it.
+    Workspace(WorkspaceId),
+    /// Nobody said that anything changed: it's looked at now and then.
+    Anyones,
+}
+
+/// What some people may do changed: hold them to it in the docs they have open. A role
 /// that went took them out already ([`crate::hub::Hub::docs_ask_again`]); this is for what a role
 /// has no part in, like a time-out.
-pub async fn recheck(state: &AppState, which: impl Fn(DocReader) -> bool) {
-    if state.hub.doc_readers(&which).is_empty() {
-        return;
+pub async fn recheck(state: &AppState, whose: Whose<'_>) {
+    // Before looking who has one open: someone who's opening one is among them in a moment, with
+    // what was found before this.
+    match whose {
+        Whose::People(users) => state.hub.docs_asked_before(users, None),
+        Whose::Workspace(workspace) => state.hub.docs_asked_before(&[], Some(workspace)),
+        Whose::Anyones => {}
     }
-    // One look at a time, or an older one could have the last word.
-    let _turn = state.docs_live.deciding().await;
-    let readers = state.hub.doc_readers(&which);
-    let sees = async {
-        let mut conn = state.pool.acquire().await?;
-        who_sees(&mut conn, &readers).await
+    let which = |reader: DocReader| match whose {
+        Whose::People(users) => users.contains(&reader.user),
+        Whose::Workspace(workspace) => reader.workspace == workspace,
+        Whose::Anyones => true,
     };
-    let sees = sees.await.unwrap_or_else(|e: AppError| {
-        // Failing closed: they open it again, which asks anew.
-        tracing::warn!(error = %e, "looking again at who sees the docs that are open failed");
-        HashMap::new()
-    });
-    state.hub.hold_docs(which, &sees, None);
+    let readers = state.hub.doc_readers(which);
+    let places: HashSet<WorkspaceId> = readers.iter().map(|r| r.workspace).collect();
+    for place in places {
+        // One look at a time, or an older one could have the last word.
+        let _turn = state.docs_live.deciding(place).await;
+        let here = |reader: DocReader| reader.workspace == place && which(reader);
+        let readers = state.hub.doc_readers(here);
+        let sees = async {
+            let mut conn = state.pool.acquire().await?;
+            who_sees(&mut conn, &readers).await
+        };
+        let sees = sees.await.unwrap_or_else(|e: AppError| {
+            // Failing closed: they open it again, which asks anew.
+            tracing::warn!(error = %e, "looking again at who sees the docs that are open failed");
+            HashMap::new()
+        });
+        state.hub.hold_docs(here, &sees, None);
+    }
 }
 
 /// Store the texts nobody is writing in any more, and tell lists that they changed.
@@ -702,6 +878,7 @@ async fn make_versions(state: &AppState) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     let due = store::due_for_a_version(&mut conn, VERSION_PAUSE, VERSION_LONGEST).await?;
     store::forget_old_edits(&mut conn, DOC_EDITS_KEPT_DAYS).await?;
+    store::forget_most_edits(&mut conn, MOST_MISSED_BYTES).await?;
     drop(conn);
     for doc in due {
         match version_now(state, doc).await {
@@ -751,8 +928,90 @@ pub fn spawn(state: AppState) {
                     tracing::warn!(error = %e, "looking for docs that are due a version failed");
                 }
                 // For what nobody told us of, like a time-out that ran out.
-                recheck(&state, |_| true).await;
+                recheck(&state, Whose::Anyones).await;
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live() -> Live {
+        Live {
+            text: String::new(),
+            number: 0,
+            recent: VecDeque::new(),
+            recent_bytes: 0,
+            stored: 0,
+            in_version: 0,
+            edited_at: Instant::now(),
+            edited_by: None,
+            untold: false,
+        }
+    }
+
+    fn putting(number: u64, text: &str) -> DocEditedDto {
+        DocEditedDto {
+            number,
+            id: DocEditId::new(),
+            user_id: None,
+            edit: DocEdit::replacing(0, 0, text),
+        }
+    }
+
+    #[test]
+    fn many_letters_are_held_in_memory_and_few_whole_pages() {
+        let mut live = live();
+        for n in 1..=500 {
+            live.keep(putting(n, "a"));
+        }
+        assert_eq!(live.recent.len(), HELD);
+        let page = "漢".repeat(yapp_domain::MAX_DOC_CHARS);
+        for n in 501..=600 {
+            live.keep(putting(n, &page));
+        }
+        let held: usize = live.recent.iter().map(weight).sum();
+        assert_eq!(held, live.recent_bytes);
+        assert!(held <= HELD_BYTES && live.recent.len() >= 5);
+        assert!(live.remembers(599) && !live.remembers(500));
+    }
+
+    #[test]
+    fn what_was_read_ahead_joins_what_is_in_memory_or_isnt_used() {
+        let mut live = live();
+        for n in 1..=500 {
+            live.keep(putting(n, "a"));
+        }
+        let ahead =
+            |to: u64| -> Vec<DocEditedDto> { (101..=to).map(|n| putting(n, "a")).collect() };
+        let numbers = |after, ahead| -> Option<Vec<u64>> {
+            Some(live.after(after, ahead)?.iter().map(|e| e.number).collect())
+        };
+        // Some of those that were read are in memory too, or more came meanwhile.
+        for to in [300, 301, 400, 500] {
+            assert_eq!(numbers(100, ahead(to)), Some((101..=500).collect()));
+        }
+        assert_eq!(numbers(100, ahead(299)), None, "one is missing");
+        assert_eq!(numbers(99, ahead(500)), None);
+        assert_eq!(numbers(480, Vec::new()), Some((481..=500).collect()));
+        assert_eq!(numbers(500, Vec::new()), Some(Vec::new()));
+        assert_eq!(numbers(501, Vec::new()), None, "it never was");
+    }
+
+    #[test]
+    fn an_edit_that_would_take_long_to_move_isnt_moved() {
+        let part = |i: usize| DocEditPart {
+            at: i * 2,
+            removed: 1,
+            text: String::new(),
+        };
+        let own =
+            |parts: usize| DocEdit::try_from((0..parts).map(part).collect::<Vec<_>>()).unwrap();
+        let since: Vec<DocEditedDto> = (1..=1_000).map(|n| putting(n, "a")).collect();
+        assert!(moved_past(own(1), None, &since).is_some());
+        assert!(moved_past(own(2_000), None, &since[..50]).is_some());
+        assert!(moved_past(own(2_000), None, &since).is_none());
+    }
 }
