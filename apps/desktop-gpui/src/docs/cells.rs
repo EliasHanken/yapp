@@ -64,7 +64,22 @@ pub(crate) fn nth(start: usize, columns: usize, cell: usize) -> CellAt {
     }
 }
 
+impl TableDo {
+    /// It's done to a column, all the way down.
+    pub(crate) fn is_to_column(self) -> bool {
+        matches!(
+            self,
+            TableDo::ColumnLeft | TableDo::ColumnRight | TableDo::RemoveColumn
+        )
+    }
+}
+
 impl CellAt {
+    /// Where its table starts in the text it was found in: the names of its columns.
+    pub(crate) fn table_start(&self) -> usize {
+        self.start
+    }
+
     /// Where its row starts in `text`, the one it was found in.
     pub(crate) fn row_start(&self, text: &str) -> Option<usize> {
         let lines = text.get(self.start..)?.split_inclusive('\n');

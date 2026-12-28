@@ -975,3 +975,26 @@ async fn a_name_is_looked_for_everywhere_in_the_page(pool: PgPool) {
     assert_eq!(mos[0].line, "Bread: @mo");
     assert_eq!(mos[0].by.as_ref().unwrap().id, di.0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_word_cut_to_a_name_is_nobodys_unless_one_person_did_it(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let mo = c.joined("mo", f.ws, "admin").await;
+    let block = format!("/v1/account/blocks/{}", c.s.alice);
+    c.put_json(&f.bob, &block, &json!({})).await;
+    // Alice, whom Bob blocked, cuts another's word down to his name.
+    f.write_as(&mo.1, 0, DocEdit::replacing(4, 0, "\n@bobby"))
+        .await;
+    f.write(1, DocEdit::replacing(9, 2, "")).await;
+    f.looked_at(2).await;
+    assert!(f.mentions(&f.bob).await.is_empty(), "blocked, or not known");
+    // Mo does so with their own.
+    f.write_as(&mo.1, 2, DocEdit::replacing(9, 0, "\n@cyx"))
+        .await;
+    f.write_as(&mo.1, 3, DocEdit::replacing(13, 1, "")).await;
+    f.looked_at(4).await;
+    let cys = f.mentions(&f.cy.1).await;
+    assert_eq!(cys.len(), 1);
+    assert_eq!(cys[0].by.as_ref().unwrap().id, mo.0);
+}

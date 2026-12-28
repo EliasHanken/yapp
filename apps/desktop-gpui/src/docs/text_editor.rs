@@ -171,6 +171,8 @@ pub(crate) struct TextEditor {
     /// The words the mouse went down on, while it's held: a drag goes on from all of them.
     pressed: Option<Range<Place>>,
     drags_on: Option<Task<()>>,
+    /// The name the mouse went down on, for a click that may become.
+    on_name: Option<PressedName>,
     a11y_runs: a11y::RunIds,
     /// Hears that the keys went elsewhere, from when it's first drawn.
     left: Option<Subscription>,
@@ -239,6 +241,7 @@ impl TextEditor {
             seen: None,
             pressed: None,
             drags_on: None,
+            on_name: None,
             a11y_runs: Default::default(),
             left: None,
         }
@@ -815,7 +818,7 @@ impl Render for TextEditor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .relative()
             .child(element::Text(cx.entity()));
-        let element = self.over_names(element, window, cx).children(bar);
+        let element = self.over_names(element).children(bar);
         self.accessible(moves::listen(element, cx), window, cx)
     }
 }

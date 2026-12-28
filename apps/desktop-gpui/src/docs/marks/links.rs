@@ -7,12 +7,13 @@ use yapp_client_core::format::{PairKind, opens, page_pairs};
 use super::{Rewrite, pieces};
 
 /// What's `selected` as a link to `pasted`, with the caret behind it. The words of a link get
-/// the new address. `None` where it's to be pasted as words: it's no address that opens, or
-/// what's selected is an address itself, is on several lines or in code, or can't be in a link.
+/// the new address. `None` where it's to be pasted as words: nothing is selected, it's no
+/// address that opens, what's selected is an address itself, is on several lines or in code,
+/// or it can't be in a link.
 pub(crate) fn link_to(text: &str, selected: Range<usize>, pasted: &str) -> Option<Rewrite> {
     let address = pasted.trim();
     let words = text.get(selected.clone())?;
-    if !opens(address) || opens(words.trim()) || words.contains('\n') {
+    if words.is_empty() || !opens(address) || opens(words.trim()) || words.contains('\n') {
         return None;
     }
     // What would end the address too early.
@@ -20,6 +21,10 @@ pub(crate) fn link_to(text: &str, selected: Range<usize>, pasted: &str) -> Optio
         .replace('(', "%28")
         .replace(')', "%29")
         .replace('[', "%5B");
+    // An IPv6 address needs them, so it can't be a link's.
+    if !opens(&address) {
+        return None;
+    }
     let close = format!("]({address})");
     let pieces = pieces(text, &selected);
     let [piece] = pieces.as_slice() else {
@@ -41,12 +46,12 @@ pub(crate) fn link_to(text: &str, selected: Range<usize>, pasted: &str) -> Optio
     }
     let (words, _) = piece.free_for(PairKind::Link)?;
     let (start, end) = (base + words.start, base + words.end);
-    // Brackets among the words may keep it from being one.
+    // Brackets among the words may keep it from being one, or end it early.
     let line = &text[base..end];
     let made = format!("{}[{}{close}", &line[..words.start], &line[words.clone()]);
-    let is_link = page_pairs(&made)
-        .iter()
-        .any(|p| p.kind == PairKind::Link && p.open.start == words.start);
+    let is_link = page_pairs(&made).iter().any(|p| {
+        p.kind == PairKind::Link && p.open.start == words.start && p.close.end == made.len()
+    });
     is_link.then(|| ending(vec![(start..start, "[".to_owned()), (end..end, close)]))
 }
 

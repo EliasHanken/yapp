@@ -60,6 +60,8 @@ pub(crate) enum EditorEvent {
     Link(SharedString, SharedString),
     /// Somebody's name was pressed, for their card under there.
     Name(SharedString, Point<Pixels>),
+    /// The same in the text that's written, which keeps the keys.
+    NameInText(PressedName, Entity<TextEditor>),
 }
 
 impl EventEmitter<EditorEvent> for DocEditor {}
@@ -214,8 +216,8 @@ impl DocEditor {
         nameable::ask(workspace, &client, &rt, cx);
         cx.observe_global::<Everyone>(|this, cx| this.show_names(cx))
             .detach();
-        cx.subscribe(&text, |_, _, pressed: &PressedName, cx| {
-            cx.emit(EditorEvent::Name(pressed.0.clone(), pressed.1))
+        cx.subscribe(&text, |_, text, pressed: &PressedName, cx| {
+            cx.emit(EditorEvent::NameInText(pressed.clone(), text))
         })
         .detach();
         let people = Nameable::of(&client, Some(workspace), cx);

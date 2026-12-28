@@ -315,6 +315,7 @@ impl Shell {
         match ask {
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
             DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
+            DocsAsk::PersonInText(name, text) => self.open_card_by_text(name, text, window, cx),
             DocsAsk::Picture(does, doc, id, shows) => {
                 self.with_doc_picture((*doc, *id, shows.clone()), *does, window, cx)
             }

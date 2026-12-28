@@ -52,6 +52,18 @@ pub fn primary_button(
     button(id, label, Kind::Primary, t).when(!enabled, |d| d.opacity(0.6).cursor_default())
 }
 
+/// `button` can't be used for now, and `why` is read after its name: dimmed, in its place. The
+/// keys still get to it. Its press is the owner's to ignore, as with
+/// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet).
+pub fn not_yet(button: Stateful<Div>, why: &'static str) -> Stateful<Div> {
+    button
+        .aria_description(why)
+        .opacity(0.5)
+        .cursor_default()
+        // GPUI has no disabled state, AccessKit's says it.
+        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+}
+
 /// An action beside the main one (Cancel, Close).
 pub fn secondary_button(
     id: impl Into<ElementId>,

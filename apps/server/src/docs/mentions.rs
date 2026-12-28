@@ -11,6 +11,8 @@
 //!   pause. Who wrote their name is kept until then ([`in_page`]). If that isn't known, nobody is
 //!   told.
 
+mod written;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -38,12 +40,10 @@ use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::profiles::user_dto;
+use written::{MOST_WORK, Written, written};
 
 /// So many places where a page names somebody are looked at, from its start.
 const MOST_PLACES: usize = 100;
-/// So often a letter of a name is followed back past an edit in one look, well under a second.
-/// Whoever's name comes after that isn't known to be written by anyone, so they aren't told.
-const MOST_STEPS: usize = 20_000_000;
 /// How much of the line is kept.
 const MOST_LINE: usize = 200;
 /// The newest so many are listed.
@@ -237,7 +237,7 @@ pub(super) async fn last_look(db: &mut PgConnection, doc: DocId) -> Result<Optio
 /// Those newly mentioned in the page `doc`, which says `text` after its edit `number`. Whoever is
 /// named and isn't told may be at a later look, so who wrote their name is kept until then, with
 /// where it stands: once the edits that say it are past, nothing else does. If it isn't known who
-/// wrote a name, nobody is told: there could be a block between the two.
+/// wrote a name ([`written`]), nobody is told: there could be a block between the two.
 ///
 /// Of several places where somebody is named, the first counts that somebody else wrote whom no
 /// block parts from them: their own, or one by somebody they blocked, hides no other. If there's
@@ -255,36 +255,53 @@ pub(super) async fn in_page(
             .bind(doc)
             .fetch_all(&mut *db)
             .await?;
-    let mut steps = MOST_STEPS;
-    let mut by = |member: &Member, name: &Range<usize>| match &wrote {
-        Wrote::One(by) => Some(*by),
-        Wrote::Since(edits) => match who_wrote((*edits)?, name.clone(), &mut steps) {
+    // Each place where one of them is named, in bytes and in letters.
+    let mut there: Vec<(usize, Range<usize>, Range<usize>)> = Vec::new();
+    let mut looked_at = vec![0; members.len()];
+    let (mut bytes, mut chars) = (0, 0);
+    for (range, name) in mention_spans(text) {
+        let is_them = |member: &Member| member.username.eq_ignore_ascii_case(name);
+        let Some(ix) = members.iter().position(is_them) else {
+            continue;
+        };
+        looked_at[ix] += 1;
+        if looked_at[ix] > MOST_PLACES {
+            continue;
+        }
+        chars += text[bytes..range.start].chars().count();
+        bytes = range.start;
+        // A name is only of letters of one byte.
+        there.push((ix, range.clone(), chars..chars + range.len()));
+    }
+    let wrote = match wrote {
+        Wrote::One(by) => vec![Written::By(Some(by)); there.len()],
+        Wrote::Since(None) => vec![Written::By(None); there.len()],
+        Wrote::Since(Some(edits)) => {
+            let names = there.iter().map(|(_, _, name)| name.clone()).collect();
+            written(text, names, edits, MOST_WORK)
+        }
+    };
+    // Those by somebody else who's known.
+    let mut by_others: Vec<(Member, Vec<_>)> = Vec::new();
+    by_others.extend(members.into_iter().map(|member| (member, Vec::new())));
+    for ((ix, range, name), wrote) in there.into_iter().zip(wrote) {
+        let (member, places) = &mut by_others[ix];
+        let by = match wrote {
             Written::By(by) => by,
-            Written::Before(at) => {
+            Written::Before(at, doubt) => {
                 let mut kept = kept.iter();
                 let same = |(user, _, was): &&(Uuid, Uuid, i32)| {
                     *user == member.id && usize::try_from(*was) == Ok(at)
                 };
-                kept.find(same).map(|(_, by, _)| UserId::from_uuid(*by))
+                let by = kept.find(same).map(|(_, by, _)| UserId::from_uuid(*by));
+                doubt.leaves(by)
             }
-        },
-    };
-    // Each place where one of them is named by somebody else who's known.
-    let mut by_others = Vec::new();
-    for member in members {
-        let places = places_of(text, &member.username).take(MOST_PLACES);
-        let places = places.filter_map(|range| {
-            let start = text[..range.start].chars().count();
-            // A name is only of letters of one byte.
-            let name = start..start + range.len();
-            let by = by(&member, &name).filter(|by| *by != member.id())?;
-            Some((name.end - 1, by, range))
-        });
-        let places: Vec<_> = places.collect();
-        if !places.is_empty() {
-            by_others.push((member, places));
+        };
+        if let Some(by) = by.filter(|by| *by != member.id()) {
+            places.push((name.end - 1, by, range));
         }
     }
+    by_others.retain(|(_, places)| !places.is_empty());
     let apart = {
         let all = by_others.iter();
         let pairs = all.flat_map(|(who, places)| places.iter().map(|(_, by, _)| (who.id(), *by)));
@@ -357,37 +374,6 @@ fn line_at(text: &str, range: Range<usize>) -> String {
     let before = text[start..range.start].chars().count();
     let from = (before + 40).saturating_sub(MOST_LINE);
     line.chars().skip(from).take(MOST_LINE).collect()
-}
-
-enum Written {
-    /// In one of the edits, by whoever that says.
-    By(Option<UserId>),
-    /// It was there before them, with its last letter at this place.
-    Before(usize),
-}
-
-/// Who wrote the `name` at these letters of the text after `edits`: whoever wrote the newest of
-/// them, as the name wasn't one before that. An `@` put before a word names somebody. Nobody's
-/// known once there are no `steps` left.
-fn who_wrote(edits: &[DocEditedDto], name: Range<usize>, steps: &mut usize) -> Written {
-    let mut letters: Vec<usize> = name.collect();
-    for edit in edits.iter().rev() {
-        match steps.checked_sub(letters.len()) {
-            Some(left) => *steps = left,
-            None => return Written::By(None),
-        }
-        for at in &mut letters {
-            match edit.edit.before(*at) {
-                Some(before) => *at = before,
-                None => return Written::By(edit.user_id),
-            }
-        }
-        // What was between them went with this one: that made it a name.
-        if letters.windows(2).any(|two| two[0] + 1 != two[1]) {
-            return Written::By(edit.user_id);
-        }
-    }
-    Written::Before(letters.last().copied().unwrap_or(0))
 }
 
 /// The tree was as `was` has it, and what happened to `docs` is committed: tell those who lost one
@@ -588,35 +574,4 @@ async fn put_done(
     state.limit_change(session.user.id)?;
     to_the_end(async move { set_done(&state, session.user.id, id, done).await }).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-#[cfg(test)]
-mod tests {
-    use yapp_domain::{DocEdit, DocEditId};
-
-    use super::*;
-
-    fn edit(number: u64, by: UserId, edit: DocEdit) -> DocEditedDto {
-        DocEditedDto {
-            id: DocEditId::new(),
-            number,
-            user_id: Some(by),
-            edit,
-        }
-    }
-
-    #[test]
-    fn a_name_is_followed_back_no_further_than_the_steps_go() {
-        let by = UserId::new();
-        // `@bob`, and then a letter at a time before it.
-        let mut edits = vec![edit(1, by, DocEdit::replacing(0, 0, "@bob"))];
-        edits.extend((2..12).map(|n| edit(n, by, DocEdit::replacing(0, 0, " "))));
-        let wrote = |steps: usize| {
-            let mut left = steps;
-            let written = who_wrote(&edits, 10..14, &mut left);
-            (matches!(written, Written::By(Some(who)) if who == by), left)
-        };
-        assert_eq!(wrote(44), (true, 0));
-        assert_eq!(wrote(43), (false, 3));
-    }
 }

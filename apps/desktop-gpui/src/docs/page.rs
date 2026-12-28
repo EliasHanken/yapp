@@ -40,8 +40,7 @@ use super::nameable::{self, Everyone};
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
-#[cfg(test)]
-use super::text_editor::TextEditor;
+use super::text_editor::{PressedName, TextEditor};
 use super::together::{Together, TogetherEvent};
 use crate::avatar::ProfileImages;
 use crate::file_menu::FileAction;
@@ -74,6 +73,8 @@ pub(crate) enum DocsAsk {
     OpenLink(SharedString, SharedString),
     /// Show the card of whoever this names (`@ada`), at that point.
     Person(SharedString, Point<Pixels>),
+    /// The same for a name clicked in the text that's written, which keeps the keys.
+    PersonInText(PressedName, Entity<TextEditor>),
     /// Do this with a picture of a page, which is said to show that.
     Picture(FileAction, DocId, DocPictureId, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
@@ -107,7 +108,17 @@ struct Place {
     open: DocsOpenNow,
     /// What's said while they may be old: they couldn't be loaded again.
     old: Option<String>,
+    asked: Asked,
     _load: Option<Task<()>>,
+}
+
+/// Where the question for a workspace's list is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Answered,
+    Waiting,
+    /// The connection may have come back since it was asked. If it fails, that's from before.
+    Overtaken,
 }
 
 impl Place {
@@ -403,7 +414,17 @@ impl DocsPage {
             let (place, load) = match known.map(|at| before.swap_remove(at)) {
                 Some(place) => {
                     let failed = matches!(place.docs, Remote::Failed(_)) || place.old.is_some();
-                    (Place { name, ..place }, failed)
+                    let (asked, load) = match place.asked {
+                        Asked::Answered => (Asked::Answered, failed),
+                        // What it comes to isn't known yet.
+                        Asked::Waiting | Asked::Overtaken => (Asked::Overtaken, false),
+                    };
+                    let place = Place {
+                        name,
+                        asked,
+                        ..place
+                    };
+                    (place, load)
                 }
                 None => {
                     let docs = Remote::Loading;
@@ -414,6 +435,7 @@ impl DocsPage {
                         watching: None,
                         open: DocsOpenNow::default(),
                         old: None,
+                        asked: Asked::Answered,
                         _load: None,
                     };
                     (place, true)
@@ -584,6 +606,9 @@ impl DocsPage {
             // It says so itself.
             TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
             TogetherEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
+            TogetherEvent::NameInText(name, text) => {
+                cx.emit(DocsAsk::PersonInText(name.clone(), text.clone()))
+            }
             TogetherEvent::DeleteComment(id, answers) => {
                 if let Some(comments) = live.read(cx).comments().map(|c| c.downgrade()) {
                     cx.emit(DocsAsk::DeleteComment(comments, *id, *answers));
@@ -626,10 +651,17 @@ impl DocsPage {
         if !matches!(place.docs, Remote::Loaded(_)) {
             place.docs = Remote::Loading;
         }
+        place.asked = Asked::Waiting;
         place._load = Some(cx.spawn(async move |this, cx| {
             let docs = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
-                if let Some(place) = this.places.iter_mut().find(|p| p.id == id) {
+                let ix = this.places.iter().position(|p| p.id == id);
+                if let Some(ix) = ix {
+                    let place = &mut this.places[ix];
+                    let asked = std::mem::replace(&mut place.asked, Asked::Answered);
+                    if asked == Asked::Overtaken && matches!(docs, Remote::Failed(_)) {
+                        return this.load_place(ix, cx);
+                    }
                     let said = place.old.take();
                     match docs {
                         // What was there stays.
@@ -881,6 +913,9 @@ impl DocsPage {
                 cx.emit(DocsAsk::Say(says.into()));
             }
             EditorEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
+            EditorEvent::NameInText(name, text) => {
+                cx.emit(DocsAsk::PersonInText(name.clone(), text.clone()))
+            }
             EditorEvent::Leave => {
                 this.go_back(window, cx);
             }
