@@ -61,6 +61,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
+use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _, with_unloaded};
 use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
@@ -1629,13 +1630,7 @@ impl Shell {
                 list.state
                     .set_scroll_handler(crate::list_scroll::after_scroll(
                         cx.entity().downgrade(),
-                        |s: &mut Self, ev, cx| {
-                            if ev.visible_range.start <= LOAD_OLDER_WITHIN {
-                                s.load_older(cx);
-                            }
-                            // Scrolling back down to the newest messages reads them.
-                            s.mark_seen_if_watching(cx);
-                        },
+                        |s: &mut Self, ev, cx| s.messages_moved(ev.visible_range.start, cx),
                     ));
                 self.list = Some(list);
                 self.list_error = None;
@@ -1707,6 +1702,29 @@ impl Shell {
             }
             Err(e) => self.list_error = Some(format!("Could not refresh messages: {e}")),
         }
+    }
+
+    /// The open channel was scrolled by its bar. There's one only when more is there than fits,
+    /// else the list has no first row to tell of.
+    fn messages_dragged(&mut self, cx: &mut Context<Self>) {
+        let top = self.list.as_ref().map(|l| l.state.logical_scroll_top());
+        if let Some(top) = top {
+            self.messages_moved(top.item_ix, cx);
+        }
+    }
+
+    /// The open channel was scrolled, and `first` is the first row in view.
+    fn messages_moved(&mut self, first: usize, cx: &mut Context<Self>) {
+        if first <= LOAD_OLDER_WITHIN {
+            self.load_older(cx);
+        }
+        // Scrolling back down to the newest messages reads them.
+        self.mark_seen_if_watching(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loading_older(&self) -> bool {
+        self.loading_older
     }
 
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -2071,6 +2089,18 @@ impl Shell {
             let panel = self.show_settings(window, cx);
             panel.update(cx, |p, cx| p.select_tab(SettingsTab::Voice, cx));
         }
+    }
+
+    /// The settings on `tab`, for the bench that scrolls it (`drawing_bench/pages.rs`).
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn show_settings_at(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.show_settings(window, cx);
+        panel.update(cx, |p, cx| p.select_tab(tab, cx));
     }
 
     /// The settings, open where `found` is, marked for a moment.
@@ -3051,7 +3081,6 @@ impl Shell {
                     .aria_label("Channels")
                     .on_drag_move(cx.listener(|this, e, _, cx| this.person_dragged(e, cx)))
                     .flex_1()
-                    .overflow_y_scroll()
                     .px(Theme::space(2))
                     .py(Theme::space(3))
                     .flex()
@@ -3110,7 +3139,8 @@ impl Shell {
                                 }),
                             )
                             .children(directs),
-                    ),
+                    )
+                    .scrolls(&t),
             )
             .children(update_notice)
             .children(live_call)
@@ -3602,6 +3632,8 @@ impl Shell {
             Some(l) if l.len() == 0 => self.render_no_messages(cx),
             Some(l) => {
                 let state = l.state.clone();
+                let all_here = (self.channel).is_some_and(|c| self.history_complete.contains(&c));
+                let unloaded = if all_here { 0.0 } else { l.not_loaded() };
                 self.begin_catching_up();
                 let catching_up = self.render_catching_up(cx);
                 let messages = div()
@@ -3621,7 +3653,7 @@ impl Shell {
                     .flex_col()
                     .child(
                         list(
-                            state,
+                            state.clone(),
                             cx.processor(|this, ix, window, cx| {
                                 let pane = ComposeTarget::Channel;
                                 let row = this.render_moving_row(pane, ix, window, cx);
@@ -3629,7 +3661,9 @@ impl Shell {
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2)),
+                        .pb(Theme::space(2))
+                        .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
+                        .on_moved(cx, Self::messages_dragged),
                     )
                     .children(catching_up)
                     .into_any_element()
@@ -4100,8 +4134,6 @@ impl Render for Shell {
                     .pt(px(MODAL_TOP))
                     .pb(Theme::space(5))
                     // In a low window the whole dialog scrolls, and follows the keys.
-                    .overflow_y_scroll()
-                    .track_scroll(&modal.scroll)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -4117,7 +4149,8 @@ impl Render for Shell {
                             .id("modal-panel")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(modal.view.clone()),
-                    ),
+                    )
+                    .scrolls_with(&modal.scroll, &t),
             )
         })
         .children(confirm)
