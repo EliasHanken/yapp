@@ -56,6 +56,7 @@ fn people() -> DocPeople {
     };
     DocPeople {
         people: vec![person(1, true), person(2, false)],
+        more: 0,
         beat_ms: 150,
     }
 }
@@ -149,6 +150,28 @@ fn golden_frames() {
                 docs: vec![DocOpenDto {
                     doc_id,
                     people: vec![UserId::from_uuid(uid(1))],
+                    more: 0,
+                }],
+            }),
+        ),
+        (
+            "frame_doc_people_many",
+            ServerFrame::DocPeople(DocPeopleChanged {
+                doc_id,
+                people: DocPeople {
+                    more: 70,
+                    ..people()
+                },
+            }),
+        ),
+        (
+            "frame_docs_open_many",
+            ServerFrame::DocsOpen(DocsOpen {
+                workspace_id,
+                docs: vec![DocOpenDto {
+                    doc_id,
+                    people: vec![UserId::from_uuid(uid(1))],
+                    more: 119,
                 }],
             }),
         ),

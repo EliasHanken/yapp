@@ -353,6 +353,11 @@ impl Together {
         &self.people
     }
 
+    /// How many others have it open besides [`Self::people`]: the server names only so many.
+    pub(super) fn unnamed_people(&self) -> usize {
+        self.now.more_people as usize
+    }
+
     /// Someone's name or picture may be another.
     pub(crate) fn user_changed(&mut self, user: UserId, cx: &mut Context<Self>) {
         if self.known.forget(user) {

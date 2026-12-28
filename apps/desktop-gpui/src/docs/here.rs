@@ -163,10 +163,11 @@ fn alike(a: Paint, b: Paint) -> bool {
     is_grey(a) == is_grey(b) && (is_grey(a) || apart.min(1.0 - apart) < ALIKE)
 }
 
-/// What the row says to who hears it: "Mira, writing. Jonas, reading."
-fn all_say(people: &[Person]) -> String {
-    let all: Vec<String> = people.iter().map(|p| format!("{}.", p.says())).collect();
-    all.join(" ")
+/// What the row says to who hears it: "Mira, writing. Jonas, reading. And 3 more."
+fn all_say(people: &[Person], unnamed: usize) -> String {
+    let all = people.iter().map(|p| format!("{}.", p.says()));
+    let rest = (unnamed > 0).then(|| format!("And {unnamed} more."));
+    all.chain(rest).collect::<Vec<_>>().join(" ")
 }
 
 /// How many of `all` have a picture of their own, and how many "+3" stands for.
@@ -177,10 +178,12 @@ pub(super) fn shown(all: usize, most: usize) -> (usize, usize) {
     }
 }
 
-/// The pictures of `people` in the page's header, at most `most` of them. `go` makes a picture
+/// The pictures of `people` in the page's header, at most `most` of them, and how many more there
+/// are, with `unnamed` whom the server only counted. `go` makes a picture
 /// one to press, for who has a place in the page to go to.
 pub(super) fn row(
     people: &[Person],
+    unnamed: usize,
     most: usize,
     images: &ProfileImages,
     t: &Theme,
@@ -190,8 +193,9 @@ pub(super) fn row(
         return None;
     }
     let c = t.colors;
-    let (faces, more) = shown(people.len(), most);
-    let faces = people.iter().take(faces).enumerate().map(|(ix, person)| {
+    let (faces, rest) = people.split_at(shown(people.len(), most).0);
+    let more = rest.len() + unnamed;
+    let faces = faces.iter().enumerate().map(|(ix, person)| {
         let says = SharedString::from(person.says());
         let ring: Option<Hsla> = person.writes.then(|| person.paint.ring(t));
         let selector = format!("doc-person: {says}");
@@ -209,14 +213,17 @@ pub(super) fn row(
         .id("doc-people")
         .debug_selector(|| "doc-people".to_owned())
         .role(Role::Group)
-        .aria_label(SharedString::from(format!("Here now: {}", all_say(people))))
+        .aria_label(SharedString::from(format!(
+            "Here now: {}",
+            all_say(people, unnamed)
+        )))
         .flex_none()
         .px(Theme::space(1))
         .flex()
         .items_center()
         .children(faces)
         .children((more > 0).then(|| {
-            let rest = SharedString::from(all_say(&people[people.len() - more..]));
+            let rest = SharedString::from(all_say(rest, unnamed));
             div()
                 .id("doc-people-more")
                 .debug_selector(|| "doc-people-more".to_owned())
@@ -232,25 +239,38 @@ pub(super) fn row(
     Some(row.into_any_element())
 }
 
-/// "Mira, Jonas".
-pub(super) fn names(users: &[Option<UserDto>]) -> String {
-    let names: Vec<SharedString> = users.iter().map(|u| name_of(u.as_ref())).collect();
-    names.join(", ")
+/// Who has a page of the list open.
+#[derive(Default)]
+pub(super) struct Readers {
+    pub users: Vec<Option<UserDto>>,
+    /// How many more there are, whom the server only counted.
+    pub unnamed: usize,
 }
 
-/// Small pictures of `users`, who have a page of the list open. The row says who they are.
+impl Readers {
+    /// "Mira, Jonas, and 3 more".
+    pub(super) fn names(&self) -> String {
+        let names = self.users.iter().map(|u| name_of(u.as_ref()));
+        let rest = (self.unnamed > 0).then(|| format!("and {} more", self.unnamed).into());
+        names.chain(rest).collect::<Vec<SharedString>>().join(", ")
+    }
+}
+
+/// Small pictures of `readers`, who have a page of the list open. The row says who they are.
 pub(super) fn small_row(
     page: DocId,
-    users: &[Option<UserDto>],
+    readers: &Readers,
     images: &ProfileImages,
     t: &Theme,
 ) -> Option<AnyElement> {
+    let users = &readers.users;
     if users.is_empty() {
         return None;
     }
     let (faces, more) = shown(users.len(), AT_MOST_IN_LIST);
+    let more = more + readers.unnamed;
     let faces = (users.iter().take(faces)).map(|user| face(user.as_ref(), IN_LIST, images, t));
-    let who = names(users);
+    let who = readers.names();
     let selector = format!("doc-open-by: {who}");
     let row = div()
         .id(SharedString::from(format!("doc-open-by-{page}")))

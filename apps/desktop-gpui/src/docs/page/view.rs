@@ -501,11 +501,12 @@ impl DocsPage {
         let writes_too = !now.reads();
         let most = match wide {
             _ if wide >= px(WORDS_FROM) => here::AT_MOST,
-            _ if wide >= px(FACES_FROM) || now.people().len() <= 2 => 2,
+            _ if wide >= px(FACES_FROM) || now.people().len() + now.unnamed_people() <= 2 => 2,
             _ => 0,
         };
         here::row(
             now.people(),
+            now.unnamed_people(),
             most,
             &self.images,
             &self.theme,
@@ -533,7 +534,10 @@ impl DocsPage {
         let live = self.inside.as_ref().and_then(Inside::live);
         let people = live.map_or(&[][..], |live| live.read(cx).people());
         let inside = people.iter().filter_map(|p| p.user.as_ref()?.avatar);
-        let listed = self.places.iter().flat_map(|p| p.open.values().flatten());
+        let listed = self
+            .places
+            .iter()
+            .flat_map(|p| p.open.values().flat_map(|by| &by.people));
         let listed = listed.filter_map(|id| self.known.get(*id)?.avatar);
         let faces = (inside.map(|picture| (picture, here::IN_HEADER)))
             .chain(listed.map(|picture| (picture, here::IN_LIST)));

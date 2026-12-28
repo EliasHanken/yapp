@@ -35,7 +35,7 @@ use yapp_protocol::docs_live::{
 };
 use yapp_protocol::http::ErrorCode;
 
-pub use self::lists::{DocsOpenNow, WatchingDocs};
+pub use self::lists::{DocsOpenNow, OpenBy, WatchingDocs};
 pub(crate) use self::page::Unsent;
 use self::page::{Page, Sent};
 use crate::api::{ApiError, transport};
@@ -77,8 +77,10 @@ pub struct LiveDocNow {
     pub state: LiveState,
     /// Its title, and whether you may change it. `None` until it was opened once.
     pub doc: Option<DocSummaryDto>,
-    /// Who has it open, you too, those there first in front.
+    /// Who has it open, you too: those who may change it first, and of each kind who came first.
     pub people: Vec<DocPersonDto>,
+    /// How many more there are, whom the server only counts.
+    pub more_people: u32,
     /// Everyone else's cursors, and yours on your other devices. They stand in the text as it is
     /// once you put in what [`LiveDoc::take`] gives.
     pub cursors: Vec<DocCursorDto>,
@@ -258,6 +260,7 @@ struct Going {
     page: Page,
     doc: Option<DocSummaryDto>,
     people: Vec<DocPersonDto>,
+    more_people: u32,
     beat: Duration,
     connected: bool,
     /// The server has this device among those who have it open.
@@ -320,6 +323,7 @@ impl Going {
             page: Page::default(),
             doc: None,
             people: Vec::new(),
+            more_people: 0,
             beat: BEAT,
             connected,
             opened: false,
@@ -387,6 +391,7 @@ impl Going {
             state,
             doc: self.doc.clone(),
             people: self.people.clone(),
+            more_people: self.more_people,
             cursors: self.page.cursors(),
             unsent: self.page.has_unsent(),
             copies: self.copies,
@@ -504,6 +509,7 @@ impl Going {
         self.unanswered = 0;
         self.trouble = false;
         self.people.clear();
+        self.more_people = 0;
         self.page.forget_cursors();
         self.page.cursor_is_forgotten();
         self.changes += 1;
@@ -594,6 +600,7 @@ impl Going {
         self.page.set_cursors(answer.device, answer.cursors);
         if !self.people_heard {
             self.people = answer.people.people;
+            self.more_people = answer.people.more;
         }
     }
 
@@ -827,6 +834,7 @@ impl LiveDocs {
             going.people_heard = true;
             going.beat = Duration::from_millis(told.people.beat_ms).clamp(BEAT, BEAT * 20);
             going.people = told.people.people;
+            going.more_people = told.people.more;
             let you = going.people.iter().find(|p| p.user_id == sh.user.id);
             if let Some(may) = you.map(|you| you.may_change) {
                 going.hear_may_change(may);

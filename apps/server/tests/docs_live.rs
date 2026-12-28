@@ -631,6 +631,7 @@ async fn who_is_in_a_doc_shows_only_to_those_who_see_it(pool: PgPool) {
     let of = |doc_id: DocId| DocOpenDto {
         doc_id,
         people: vec![c.s.alice],
+        more: 0,
     };
     let mut both = vec![of(f.doc), of(open)];
     both.sort_by_key(|doc| doc.doc_id);

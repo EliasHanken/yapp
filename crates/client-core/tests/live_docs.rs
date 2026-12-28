@@ -196,7 +196,11 @@ async fn two_see_each_others_letters_and_cursors(pool: PgPool) {
     assert!(sees(&bobs, t.env.s.alice, 6));
 
     let list = t.alice.watch_docs(t.env.s.ws_a);
-    let open = || async { list.now().get(&t.doc).is_some_and(|there| there == &both) };
+    let open = || async {
+        list.now()
+            .get(&t.doc)
+            .is_some_and(|there| there.people == both && there.more == 0)
+    };
     assert!(eventually(T, open).await);
     drop(alices);
     assert!(eventually(T, || async { here(&bobs) == [t.env.s.bob] }).await);

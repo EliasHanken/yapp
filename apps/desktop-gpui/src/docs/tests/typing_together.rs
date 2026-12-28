@@ -29,6 +29,7 @@ fn answer(about: &DocSummaryDto, may_change: bool, number: u64, text: &str) -> O
         device: 1,
         people: DocPeople {
             people: Vec::new(),
+            more: 0,
             beat_ms: 150,
         },
         cursors: Vec::new(),
@@ -65,11 +66,17 @@ impl Fx<'_> {
 
     /// These have House rules open.
     fn are_there(&mut self, people: Vec<DocPersonDto>) {
+        self.are_there_and(people, 0);
+    }
+
+    /// These do, and `more` who aren't named.
+    fn are_there_and(&mut self, people: Vec<DocPersonDto>, more: u32) {
         let doc_id = self.rules().id;
         self.said(ServerFrame::DocPeople(DocPeopleChanged {
             doc_id,
             people: DocPeople {
                 people,
+                more,
                 beat_ms: 150,
             },
         }));
@@ -491,6 +498,12 @@ fn more_than_five_are_counted_and_still_named(cx: &mut TestAppContext) {
     assert!(f.has("Image", "P4, reading") && !f.has("Image", "P5, reading"));
     let rest = "P5, reading. P6, reading. P7, reading.";
     assert!(f.has("Label", rest), "{:#?}", f.named());
+    // The server names only so many.
+    f.are_there_and(people.iter().map(|p| is_there(p, false)).collect(), 70);
+    let rest = "P5, reading. P6, reading. P7, reading. And 70 more.";
+    assert!(f.has("Label", rest), "{:#?}", f.named());
+    f.are_there_and(vec![is_there(&people[0], false)], 70);
+    assert!(f.has("Label", "And 70 more."), "{:#?}", f.named());
 }
 
 #[gpui::test]
@@ -521,16 +534,18 @@ fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     let (mira, you) = (person("Mira"), f.client().user());
     f.knows(&[&mira]);
-    let open = |f: &mut Fx<'_>, people: Vec<yapp_domain::UserId>| {
+    let open_and = |f: &mut Fx<'_>, people: Vec<yapp_domain::UserId>, more| {
         let docs = vec![DocOpenDto {
             doc_id: f.rules().id,
             people,
+            more,
         }];
         f.said(ServerFrame::DocsOpen(DocsOpen {
             workspace_id: f.ws,
             docs,
         }));
     };
+    let open = |f: &mut Fx<'_>, people| open_and(f, people, 0);
     open(&mut f, vec![mira.id]);
     f.keys("escape");
     let row = "House rules. Ada, just now";
@@ -542,6 +557,12 @@ fn the_list_shows_who_has_which_page_open(cx: &mut TestAppContext) {
     open(&mut f, vec![you.id, mira.id]);
     assert!(
         f.has("TreeItem", &format!("{row}. Open now: Mira")),
+        "{:#?}",
+        f.named()
+    );
+    open_and(&mut f, vec![you.id, mira.id], 70);
+    assert!(
+        f.has("TreeItem", &format!("{row}. Open now: Mira, and 70 more")),
         "{:#?}",
         f.named()
     );

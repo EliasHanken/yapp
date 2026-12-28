@@ -64,6 +64,7 @@ fn answer(doc: DocId, may_change: bool, text: &str) -> OpenDocResponse {
         device: 1,
         people: DocPeople {
             people: Vec::new(),
+            more: 0,
             beat_ms: 150,
         },
         cursors: Vec::new(),
