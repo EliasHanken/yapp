@@ -12,7 +12,7 @@ use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 
 use super::super::here::{face, name_of};
 use super::super::nameable::Nameable;
-use super::{Comments, CommentsEvent, Place};
+use super::{Asked, Comments, CommentsEvent, Place};
 use crate::form::link;
 use crate::icons::{Icon, icon};
 use crate::rich_text::RichColors;
@@ -20,16 +20,18 @@ use crate::selectable_text::SelectableText;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
-use crate::ui::button::{ghost_button, primary_button};
+use crate::ui::button::{ghost_button, not_yet, primary_button};
 use crate::ui::card_parts::framed;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::in_view::follow;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 
 /// How large the picture of who wrote something is.
 const FACE: f32 = 20.0;
+/// Why a thread's buttons do nothing for a moment.
+const WAITS: &str = "Waiting for the server";
 /// So much of the words a thread is about is shown.
 const QUOTED: usize = 80;
 
@@ -156,7 +158,15 @@ impl Comments {
 
     /// Why the last thing at `place` wasn't done.
     fn render_wrong(&self, place: Place) -> Option<Stateful<Div>> {
-        let (_, why) = self.wrong.as_ref().filter(|(at, _)| *at == place)?;
+        let wrong = self.wrong.as_ref().filter(|(at, _)| *at == place);
+        let refused = || match place {
+            Place::In(thread) => match self.asked.get(&thread)? {
+                Asked::Refused(why) => Some(why),
+                Asked::Waiting => None,
+            },
+            Place::New => None,
+        };
+        let why = wrong.map(|(_, why)| why).or_else(refused)?;
         let t = self.theme;
         Some(problem(why.clone(), &t).text_size(px(t.size.small)))
     }
@@ -242,6 +252,7 @@ impl Comments {
 
     fn render_comment(
         &self,
+        thread: DocCommentId,
         comment: &DocCommentDto,
         answers: usize,
         now: i64,
@@ -249,7 +260,7 @@ impl Comments {
     ) -> Stateful<Div> {
         let (t, c) = (self.theme, self.theme.colors);
         let (of, who) = (comment.id, author_of(comment));
-        let is_folded = self.is_folded(comment);
+        let (is_folded, waits) = (self.is_folded(comment), self.waits(thread));
         let at = ms(comment.at);
         let shown = rendered(&comment.text);
         let spoken = ago_spoken(at, now, &self.tz);
@@ -324,22 +335,23 @@ impl Comments {
                     )
                     .when(comment.may_delete, |d| {
                         let label = SharedString::from(format!("Delete the comment by {who}"));
+                        let named = "Delete the comment";
+                        let delete =
+                            IconButton::new(id("doc-comment-delete", of), Icon::Delete, named);
+                        let delete = match waits {
+                            true => delete.hint(WAITS).not_yet(),
+                            false => delete,
+                        };
                         d.child(
-                            icon_button(
-                                id("doc-comment-delete", of),
-                                Icon::Delete,
-                                "Delete the comment",
-                                &t,
-                            )
-                            .aria_label(label)
-                            .debug_selector(|| "doc-comment-delete".to_owned())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if !this.asking {
+                            delete
+                                .build(&t)
+                                .aria_label(label)
+                                .debug_selector(|| "doc-comment-delete".to_owned())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.waits(thread) {
                                         cx.emit(CommentsEvent::Delete(of, answers));
                                     }
-                                },
-                            )),
+                                })),
                         )
                     }),
             )
@@ -397,7 +409,7 @@ impl Comments {
                 } else {
                     0
                 };
-                self.render_comment(comment, answers, now, cx)
+                self.render_comment(of, comment, answers, now, cx)
             })
             .collect();
         let answering = self.input(Place::In(of)).cloned();
@@ -463,10 +475,9 @@ impl Comments {
                         .child(
                             ghost_button(id(done.0, of), done.1, &t)
                                 .debug_selector(move || done.0.to_owned())
+                                .when(self.waits(of), |d| not_yet(d, WAITS))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.asking {
-                                        this.set_done(of, !is_done, cx);
-                                    }
+                                    this.set_done(of, !is_done, cx);
                                 })),
                         ),
                 ),

@@ -7,19 +7,19 @@ use crate::form::testing::run_jobs_until;
 
 impl Fx<'_> {
     /// From now on what's written, moved or deleted isn't answered, until [`Self::answers`].
-    fn slow(&mut self) {
+    pub(super) fn slow(&mut self) {
         self.kept.lock().unwrap().slow = Some(Default::default());
     }
 
     /// Wait until the server has done `what`, and hasn't said so.
-    fn did(&mut self, what: impl Fn(&super::Kept) -> bool) {
+    pub(super) fn did(&mut self, what: impl Fn(&super::Kept) -> bool) {
         let kept = self.kept.clone();
         let did = run_jobs_until(&self.o.rt, self.o.cx, |_| what(&kept.lock().unwrap()));
         assert!(did, "it was never asked");
     }
 
     /// The server answers what it was asked, and all that comes.
-    fn answers(&mut self) {
+    pub(super) fn answers(&mut self) {
         self.kept.lock().unwrap().slow = None;
     }
 
