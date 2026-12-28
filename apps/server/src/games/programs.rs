@@ -80,19 +80,13 @@ pub async fn look(state: &AppState, program: &Arc<Program>) {
         }
         Ok(None) => {
             program.goes(ProgramOver::Revoked);
-            players::recheck_names(state, program.served.app).await;
+            players::recheck_names(state).await;
         }
         Err(e) => {
             tracing::warn!(error = %e, "looking again at a game's program failed");
             program.goes(ProgramOver::TryAgain);
         }
     }
-}
-
-/// What `app` may do has changed: its games' pages hear no name any more if it was taken from
-/// everybody.
-pub async fn recheck_names(state: &AppState, app: AppId) {
-    players::recheck_names(state, app).await;
 }
 
 /// What the programs that are `whose` may do has changed: once this returns, none does more than

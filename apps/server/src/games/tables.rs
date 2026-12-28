@@ -17,7 +17,7 @@
 //!
 //! What's said is in these queues and nowhere else: never read, stored or logged.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -205,7 +205,7 @@ pub struct TableOf {
 
 impl TableOf {
     /// Whose program may come to it.
-    fn served_by(&self) -> Option<Served> {
+    pub(super) fn served_by(&self) -> Option<Served> {
         let (app, workspace) = self.app.zip(self.workspace)?;
         Some(Served { app, workspace })
     }
@@ -219,7 +219,7 @@ pub struct Comes {
     pub name: String,
     /// Their number at the game's program, if they said yes to one.
     pub player: Option<GamePlayerId>,
-    /// Whether the game's program is YAPP's own, and not taken from everybody, as of now.
+    /// Whether the game's program is YAPP's own and runs there, as of now.
     pub is_ours: bool,
     /// Whether the page they have open is the one that comes with that program.
     pub has_our_page: bool,
@@ -441,12 +441,22 @@ impl Tables {
         })
     }
 
-    /// The program of `app` isn't YAPP's own any more, or nobody's: from now on no page of its
-    /// games hears a name.
-    pub(super) fn gives_no_names(&self, app: AppId) {
+    /// The programs whose tables' pages may hear names, and where.
+    pub(super) fn where_names_are_given(&self) -> HashSet<Served> {
+        let held = lock(&self.held);
+        let tables = held.tables.values().map(|table| lock(&table.state));
+        tables
+            .filter(|there| there.is_ours)
+            .filter_map(|there| there.of.served_by())
+            .collect()
+    }
+
+    /// The program that `served` there isn't YAPP's own any more, or doesn't run: from now on no
+    /// page at its tables hears a name.
+    pub(super) fn gives_no_names(&self, served: Served) {
         for table in lock(&self.held).tables.values() {
             let mut there = lock(&table.state);
-            if there.of.app == Some(app) && std::mem::take(&mut there.is_ours) {
+            if there.of.served_by() == Some(served) && std::mem::take(&mut there.is_ours) {
                 there.tell_people();
             }
         }

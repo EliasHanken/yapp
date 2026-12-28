@@ -446,15 +446,32 @@ async fn only_our_own_open_page_hears_names(pool: PgPool) {
     hers.hears_no_names().await;
     let mut again = AtTable::comes(&here, &dans.token, dans.table, ours.clone()).await;
     again.hears_no_names().await;
-    // Put back, and then taken away where the server doesn't hear of it: it looks again whenever
-    // somebody comes.
+    // Put back, and then taken from everybody or only switched off there, where neither the
+    // server nor an app hears of it: the server looks again whenever somebody comes, whatever
+    // their app says.
     kill(false).await;
-    let mut hers = comes("alice", ours.clone()).await;
-    while !hers.next().await.unwrap().contains(&"Alice".to_owned()) {}
-    let sql = "UPDATE apps SET killed_at = now() WHERE official";
-    sqlx::query(sql).execute(&here.c.pool).await.unwrap();
-    let mut again = AtTable::comes(&here, &hers.token, hers.table, ours).await;
-    again.hears_no_names().await;
+    let runs = async |sql: &'static str| {
+        let done = sqlx::query(sql).execute(&here.c.pool).await.unwrap();
+        assert_eq!(done.rows_affected(), 1, "{sql}");
+    };
+    for (stops, goes_on) in [
+        (
+            "UPDATE apps SET killed_at = now() WHERE official",
+            "UPDATE apps SET killed_at = NULL WHERE official",
+        ),
+        (
+            "UPDATE app_installations SET enabled = false",
+            "UPDATE app_installations SET enabled = true",
+        ),
+    ] {
+        let mut hers = comes("alice", ours.clone()).await;
+        while !hers.next().await.unwrap().contains(&"Alice".to_owned()) {}
+        runs(stops).await;
+        let mut again = AtTable::comes(&here, &hers.token, hers.table, ours.clone()).await;
+        let told = again.next().await.unwrap_or_default();
+        assert!(told.iter().all(|n| n.starts_with("Guest ")), "{told:?}");
+        runs(goes_on).await;
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

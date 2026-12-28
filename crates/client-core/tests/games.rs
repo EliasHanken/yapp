@@ -1231,6 +1231,21 @@ async fn only_the_page_that_comes_with_the_server_hears_names(pool: PgPool) {
         last.is_some_and(|last| last == gone || last == NOBODY)
     });
     assert!(is_told.await, "{:?}", hers.heard());
+
+    // Nobody told her app, which goes on saying that it's the server's: she gets none by that.
+    assert!(alice.games()[0].comes_with_server);
+    alice.stop_game(game);
+    becomes(&alice, game, GameNow::Closed).await;
+    hers.read += hers.heard().len();
+    let plays = alice.begin_game(game, Some(channel), inside, hers.window.clone());
+    plays.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    hers.says(r#""listens""#);
+    let heard = hers.hears(NOBODY).await;
+    assert!(
+        !heard.iter().any(|line| line.contains("Alice")),
+        "{heard:?}"
+    );
 }
 
 /// A window that is asked to leave does so only once the test says.

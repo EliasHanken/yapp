@@ -43,9 +43,6 @@ use crate::games::{programs, seats};
 /// programs are held to it before
 /// this returns ([`programs`]), and those who see their panels are told.
 pub async fn changed(state: &AppState, whose: panels::Whose) {
-    if let panels::Whose::App(app) = whose {
-        programs::recheck_names(state, app).await;
-    }
     if !matches!(whose, panels::Whose::Keeper(..)) {
         seats::leave_gone(state).await;
     }
