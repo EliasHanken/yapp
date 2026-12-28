@@ -32,7 +32,7 @@ use yapp_protocol::http::UserDto;
 use self::copies::Seeing;
 use super::access::AccessTarget;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
-use super::here::{Known, Watching};
+use super::here::{Known, Readers, Watching};
 use super::moving::Target;
 use super::naming::Naming;
 use super::pictures::DocPictures;
@@ -390,10 +390,10 @@ impl DocsPage {
         };
         let me = self.client.user().id;
         place.open = watching;
-        for people in place.open.values_mut() {
-            people.retain(|id| *id != me);
+        for by in place.open.values_mut() {
+            by.people.retain(|id| *id != me);
         }
-        let people = place.open.values().flatten().copied();
+        let people = place.open.values().flat_map(|by| &by.people).copied();
         for id in people.collect::<Vec<_>>() {
             self.known
                 .who(id, &self.client, &self.rt, cx, |this, user, cx| {
@@ -405,11 +405,16 @@ impl DocsPage {
     }
 
     /// Who else has `doc` open, as far as the list was told.
-    fn who_is_in(&self, doc: &DocSummaryDto) -> Vec<Option<UserDto>> {
+    fn who_is_in(&self, doc: &DocSummaryDto) -> Readers {
         let place = self.places.iter().find(|p| p.id == doc.workspace_id);
-        let people = place.and_then(|p| p.open.get(&doc.id));
-        let people = people.into_iter().flatten();
-        people.map(|id| self.known.get(*id).cloned()).collect()
+        let Some(by) = place.and_then(|p| p.open.get(&doc.id)) else {
+            return Readers::default();
+        };
+        let users = by.people.iter().map(|id| self.known.get(*id).cloned());
+        Readers {
+            users: users.collect(),
+            unnamed: by.more as usize,
+        }
     }
 
     /// Someone's name or picture may be another.

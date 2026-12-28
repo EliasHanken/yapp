@@ -177,8 +177,8 @@ pub struct Config {
     pub doc_edits_per_user: (usize, Duration),
     /// Characters one person may send to be kept in docs, as edits and as whole pages.
     pub doc_chars_per_user: (usize, Duration),
-    /// Times a person may read what they missed of a doc while they were away for long: thousands
-    /// of edits each.
+    /// Times a person may have what they missed of a doc read from the database, at its largest
+    /// (4 MB): smaller ones count for as much as they are.
     pub doc_catch_ups_per_user: (usize, Duration),
     /// How often it's looked for docs that are due a version, and for edits kept for long enough.
     pub doc_upkeep_every: Duration,
@@ -426,7 +426,6 @@ pub struct AppState {
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub doc_edit_limiter: Arc<LoginLimiter>,
-    pub doc_catch_up_limiter: Arc<LoginLimiter>,
     /// The docs people write in now.
     pub docs_live: Arc<crate::docs::live::LiveDocs>,
     pub game_seat_limiter: Arc<LoginLimiter>,
@@ -617,10 +616,6 @@ impl AppState {
                 config.doc_edits_per_user.0,
                 config.doc_edits_per_user.1,
             )),
-            doc_catch_up_limiter: Arc::new(LoginLimiter::new(
-                config.doc_catch_ups_per_user.0,
-                config.doc_catch_ups_per_user.1,
-            )),
             docs_live: Arc::default(),
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
@@ -809,13 +804,13 @@ impl AppState {
         (self.docs_live).limit_sent(user, chars, self.config.doc_chars_per_user)
     }
 
-    /// Count that `user` reads much that they missed of a doc
+    /// Count that what `user` missed of a doc is read from the database
     /// ([`Config::doc_catch_ups_per_user`]), or refuse it.
     pub fn limit_doc_catching_up(
         &self,
         user: yapp_domain::UserId,
     ) -> Result<(), crate::error::AppError> {
-        limit_unnamed(&self.doc_catch_up_limiter, user)
+        (self.docs_live).limit_read(user, self.config.doc_catch_ups_per_user)
     }
 
     /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.

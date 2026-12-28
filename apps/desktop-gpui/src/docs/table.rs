@@ -31,28 +31,45 @@ pub(crate) struct Table {
     pub(crate) cells: Vec<String>,
 }
 
-/// The table that `text` starts with, if it does, and how many bytes of it that is.
-pub(crate) fn starting(text: &str) -> Option<(Table, usize)> {
+/// The table that `text` starts with, and how many bytes of it that is. If it starts with none, how
+/// many bytes were read as one's rows until it was wrong: no line in them starts one either. That's
+/// 0 if it doesn't even look like one.
+pub(crate) fn starting(text: &str) -> Result<(Table, usize), usize> {
     let mut lines = text.split_inclusive('\n');
+    let Some((columns, mut cells, mut end)) = names(&mut lines) else {
+        return Err(0);
+    };
+    let mut too_large = false;
+    for line in lines {
+        let Some(mut more) = row(line) else { break };
+        if more.len() > columns.len() {
+            return Err(end);
+        }
+        end += line.len();
+        too_large |= cells.len() >= MAX_CELLS;
+        // The rest of it is still read, or it would start anew in there.
+        if !too_large {
+            more.resize(columns.len(), String::new());
+            cells.append(&mut more);
+        }
+    }
+    match too_large {
+        true => Err(end),
+        false => Ok((Table { columns, cells }, end)),
+    }
+}
+
+/// The columns and their names, which take two lines, and how many bytes those are.
+fn names<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<(Vec<Side>, Vec<String>, usize)> {
     let (names, under) = (lines.next()?, lines.next()?);
     let columns: Vec<Side> = (row(under)?.iter())
         .map(|cell| side(cell))
         .collect::<Option<_>>()?;
-    let mut cells = row(names)?;
+    let cells = row(names)?;
     if cells.len() != columns.len() || columns.len() > MAX_COLUMNS {
         return None;
     }
-    let mut end = names.len() + under.len();
-    for line in lines {
-        let Some(mut more) = row(line) else { break };
-        if more.len() > columns.len() || cells.len() >= MAX_CELLS {
-            return None;
-        }
-        more.resize(columns.len(), String::new());
-        cells.append(&mut more);
-        end += line.len();
-    }
-    Some((Table { columns, cells }, end))
+    Some((columns, cells, names.len() + under.len()))
 }
 
 /// The cells of a line, if it has a pipe between or around them.
@@ -140,12 +157,17 @@ mod tests {
             "a\n---",
             "",
         ] {
-            assert_eq!(starting(text), None, "{text:?}");
+            assert!(starting(text).is_err(), "{text:?}");
         }
         let wide = |n: usize| format!("{}\n{}", "|a".repeat(n) + "|", "|-".repeat(n) + "|");
-        assert!(starting(&wide(MAX_COLUMNS)).is_some());
-        assert_eq!(starting(&wide(MAX_COLUMNS + 1)), None);
+        assert!(starting(&wide(MAX_COLUMNS)).is_ok());
+        assert_eq!(starting(&wide(MAX_COLUMNS + 1)), Err(0));
         let long = "|a|\n|-|\n".to_owned() + &"|1|\n".repeat(MAX_CELLS);
-        assert_eq!(starting(&long), None);
+        assert_eq!(starting(&long), Err(long.len()), "all of it was tried");
+        assert_eq!(
+            starting("|a|\n|-|\n|1|\n|1|2|"),
+            Err(12),
+            "up to what's wrong"
+        );
     }
 }

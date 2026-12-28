@@ -15,7 +15,15 @@ use crate::panels::a_moment;
 const AGAIN: Duration = Duration::from_secs(5);
 
 /// Who has which docs of a workspace open, of those you see.
-pub type DocsOpenNow = HashMap<DocId, Vec<UserId>>;
+pub type DocsOpenNow = HashMap<DocId, OpenBy>;
+
+/// Who has a doc open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenBy {
+    pub people: Vec<UserId>,
+    /// How many more there are, whom the server only counts.
+    pub more: u32,
+}
 
 /// The lists that are shown here.
 #[derive(Default)]
@@ -125,7 +133,10 @@ impl Lists {
     pub(super) fn hear(&self, sh: &Shared, open: DocsOpen) {
         if let Some(list) = self.lock().lists.get_mut(&open.workspace_id) {
             list.open = (open.docs.into_iter())
-                .map(|doc| (doc.doc_id, doc.people))
+                .map(|doc| {
+                    let (people, more) = (doc.people, doc.more);
+                    (doc.doc_id, OpenBy { people, more })
+                })
                 .collect();
         }
         let _ = sh

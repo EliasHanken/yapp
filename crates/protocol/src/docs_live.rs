@@ -147,10 +147,19 @@ pub struct DocCursorRequest {
     pub at: DocSelection,
 }
 
-/// Who has a doc open. You are among them.
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// Who has a doc open. You are among them, whoever else is left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocPeople {
+    /// Those who may type first, and of each kind who came first. Not everyone when many are
+    /// there: what's told has to fit in a frame.
     pub people: Vec<DocPersonDto>,
+    /// How many have it open besides `people`. Apps from before this field don't show them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
     /// How many milliseconds a device waits between two edits or cursors it sends: more when
     /// many are there.
     pub beat_ms: u64,
@@ -197,8 +206,9 @@ pub struct DocCursors {
     pub gone: Vec<u32>,
 }
 
-/// `doc.people`: who has it open changed, or what they may do. The cursors of whoever isn't in
-/// it are gone.
+/// `doc.people`: who has it open changed, or what they may do. A cursor of
+/// somebody who isn't in it stays until `doc.cursors` says that it's gone, or [`DocPeople::more`]
+/// is 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocPeopleChanged {
     pub doc_id: DocId,
@@ -218,5 +228,9 @@ pub struct DocsOpen {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocOpenDto {
     pub doc_id: DocId,
+    /// As in [`DocPeople::people`], but fewer the more docs are open.
     pub people: Vec<UserId>,
+    /// How many have it open besides `people`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
 }

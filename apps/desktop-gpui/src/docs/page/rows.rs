@@ -124,9 +124,9 @@ impl DocsPage {
             false => format!("{title}. {}", about.join(", ")),
         };
         let here = self.who_is_in(doc);
-        let says = match here.is_empty() {
+        let says = match here.users.is_empty() {
             true => says,
-            false => format!("{says}. Open now: {}", here::names(&here)),
+            false => format!("{says}. Open now: {}", here.names()),
         };
         let arrow = match line.open {
             true => Icon::Unfold,

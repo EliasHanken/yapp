@@ -39,6 +39,15 @@ const LIST_BEAT: Duration = Duration::from_secs(3);
 pub const DOC_AWAY: Duration = Duration::from_secs(10);
 /// Most docs one device has open.
 const MAX_OPEN: usize = 20;
+/// So many people are named of those who have a doc open. The rest are counted.
+const NAMED: usize = 50;
+/// So many are named in one `docs.open` in all, and so many docs are in it: with them it's under
+/// [`MAX_FRAME_BYTES`].
+const NAMED_IN_LIST: usize = 800;
+const MAX_LISTED: usize = 300;
+/// The same for one `doc.cursors`: what's more goes in another one.
+const CURSORS_AT_ONCE: usize = 400;
+const GONE_AT_ONCE: usize = 1_000;
 
 type Device = (UserId, SessionId);
 
@@ -181,6 +190,16 @@ impl Reader {
 }
 
 impl OpenDoc {
+    /// Who has it open, as `viewer` is told ([`Here::told`]).
+    fn people(&self, here: &Here, viewer: UserId, hidden: &[UserId]) -> DocPeople {
+        let (people, more) = here.told(viewer, hidden, NAMED);
+        DocPeople {
+            people,
+            more,
+            beat_ms: self.beat().as_millis().try_into().unwrap_or(u64::MAX),
+        }
+    }
+
     fn beat(&self) -> Duration {
         match self.devices.len() > MANY {
             true => SLOW_BEAT,
@@ -208,6 +227,75 @@ impl OpenDoc {
             }
             self.people_changed = true;
         }
+    }
+}
+
+/// Who has a doc open, each once: those who may change it first, and of each kind who came first.
+struct Here {
+    people: Vec<Someone>,
+    /// Where each is in `people`.
+    places: HashMap<UserId, usize>,
+    shown: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Someone {
+    person: DocPersonDto,
+    /// To the others.
+    is_shown: bool,
+}
+
+impl Here {
+    fn new(doc: &OpenDoc) -> Here {
+        // Of several devices the one others see counts, and of those the first.
+        let mut best: HashMap<UserId, &Reader> = HashMap::new();
+        for ((user, _), reader) in &doc.devices {
+            let counts = |r: &Reader| (!r.is_shown(), r.came);
+            let held = best.entry(*user).or_insert(reader);
+            if counts(reader) < counts(held) {
+                *held = reader;
+            }
+        }
+        let mut best: Vec<(UserId, &Reader)> = best.into_iter().collect();
+        best.sort_by_key(|(_, reader)| (!reader.may_change, reader.came));
+        let people = best.iter().map(|(user_id, reader)| Someone {
+            person: DocPersonDto {
+                user_id: *user_id,
+                may_change: reader.may_change,
+            },
+            is_shown: reader.is_shown(),
+        });
+        let people: Vec<Someone> = people.collect();
+        let places = people.iter().enumerate();
+        Here {
+            places: places.map(|(ix, p)| (p.person.user_id, ix)).collect(),
+            shown: people.iter().filter(|p| p.is_shown).count(),
+            people,
+        }
+    }
+
+    fn get(&self, user: UserId) -> Option<&Someone> {
+        self.people.get(*self.places.get(&user)?)
+    }
+
+    /// Up to `most` of them, for `viewer`, who is always among them if they're there, and how
+    /// many more there are. `hidden` are those with a block between them and `viewer`, each once.
+    fn told(&self, viewer: UserId, hidden: &[UserId], most: usize) -> (Vec<DocPersonDto>, u32) {
+        let own = self.get(viewer);
+        let hides = |user: &UserId| *user != viewer && hidden.contains(user);
+        let seen = (self.people.iter())
+            .filter(|p| p.person.user_id == viewer || p.is_shown && !hides(&p.person.user_id));
+        let mut told: Vec<DocPersonDto> = seen.take(most).map(|p| p.person).collect();
+        if let Some(own) = own.filter(|own| !told.contains(&own.person)) {
+            told.truncate(most.saturating_sub(1));
+            told.push(own.person);
+        }
+        let not_seen = hidden.iter().filter(|user| hides(user));
+        let not_seen = not_seen.filter(|user| self.get(**user).is_some_and(|p| p.is_shown));
+        let only_to_you = usize::from(own.is_some_and(|own| !own.is_shown));
+        let all = (self.shown + only_to_you).saturating_sub(not_seen.count());
+        let more = all.saturating_sub(told.len());
+        (told, more.try_into().unwrap_or(u32::MAX))
     }
 }
 
@@ -259,27 +347,12 @@ impl Inner {
         }
     }
 
-    /// Who has `doc` open, for `viewer`, those there first in front.
-    fn doc_people(&self, doc: &OpenDoc, viewer: UserId) -> DocPeople {
-        let mut readers: Vec<(&Device, &Reader)> = doc.devices.iter().collect();
-        readers.sort_by_key(|(_, reader)| reader.came);
-        let mut people: Vec<DocPersonDto> = Vec::new();
-        for ((user, _), reader) in readers {
-            let hidden = !reader.is_shown() || self.blocks.hidden(viewer, *user);
-            if *user != viewer && hidden {
-                continue;
-            }
-            if people.iter().all(|p| p.user_id != *user) {
-                people.push(DocPersonDto {
-                    user_id: *user,
-                    may_change: reader.may_change,
-                });
-            }
-        }
-        DocPeople {
-            people,
-            beat_ms: doc.beat().as_millis().try_into().unwrap_or(u64::MAX),
-        }
+    /// Of `here`, those with a block between them and `viewer`.
+    fn hidden_in(&self, here: &Here, viewer: UserId) -> Vec<UserId> {
+        let users = here.people.iter().map(|p| p.person.user_id);
+        users
+            .filter(|user| self.blocks.hidden(viewer, *user))
+            .collect()
     }
 
     fn doc_cursors(
@@ -331,6 +404,7 @@ impl Inner {
         let gone = std::mem::take(&mut doc.gone);
         let people_changed = std::mem::take(&mut doc.people_changed);
         let devices: Vec<Device> = doc.devices.keys().copied().collect();
+        let here = people_changed.then(|| Here::new(doc));
         // Nearly everyone is told the same, which is written once.
         let blocked = |viewer: UserId| -> Vec<UserId> {
             let users = devices.iter().map(|(user, _)| *user);
@@ -343,31 +417,36 @@ impl Inner {
             hidden.dedup();
             hidden
         };
-        let mut same: HashMap<Vec<UserId>, (Option<EncodedFrame>, Option<EncodedFrame>)> =
+        let mut same: HashMap<Vec<UserId>, (Option<EncodedFrame>, Vec<EncodedFrame>)> =
             HashMap::new();
         let keeps_free = |conn: &Conn| conn.tx.max_capacity() / 4;
         for device in &devices {
             let viewer = device.0;
             let hidden = blocked(viewer);
+            let mut news = None;
+            if let Some(here) = &here {
+                let people = doc.people(here, viewer, &hidden);
+                let reader = doc.devices.get_mut(device);
+                if let Some(reader) = reader.filter(|r| r.told.as_ref() != Some(&people)) {
+                    reader.told = Some(people.clone());
+                    let frame = ServerFrame::DocPeople(DocPeopleChanged { doc_id: id, people });
+                    news = encode(&frame);
+                }
+            }
             let (edited, cursors) = same.entry(hidden).or_insert_with_key(|hidden| {
                 let edited = (!edits.is_empty()).then(|| edited(id, doc.number, &edits, hidden));
                 let cursors = self.doc_cursors(doc, viewer, |d| moved.contains(&d));
                 let gone = gone.iter().filter(|(_, user)| !hidden.contains(user));
                 let gone: Vec<u32> = gone.map(|(device, _)| *device).collect();
-                // One with nothing in it would say that somebody is there who doesn't show.
-                let any = !(cursors.is_empty() && gone.is_empty());
-                let frame = ServerFrame::DocCursors(DocCursors {
-                    doc_id: id,
-                    number: doc.number,
-                    cursors,
-                    gone,
-                });
-                (edited.flatten(), any.then(|| encode(&frame)).flatten())
+                (
+                    edited.flatten(),
+                    cursor_frames(id, doc.number, &cursors, &gone),
+                )
             });
             if let Some(text) = edited {
                 out.sent(deliver(self.doc_conns(*device), text));
             }
-            if let Some(text) = cursors {
+            for text in cursors {
                 for (_, conn) in self.doc_conns(*device) {
                     if conn.tx.capacity() >= keeps_free(conn) {
                         // Full by now, or gone: whoever sends it something it needs finds out.
@@ -375,16 +454,8 @@ impl Inner {
                     }
                 }
             }
-            if people_changed {
-                let people = self.doc_people(doc, viewer);
-                let Some(reader) = doc.devices.get_mut(device) else {
-                    continue;
-                };
-                if reader.told.as_ref() != Some(&people) {
-                    reader.told = Some(people.clone());
-                    let frame = ServerFrame::DocPeople(DocPeopleChanged { doc_id: id, people });
-                    self.tell_device(*device, &frame, out);
-                }
+            if let Some(text) = news {
+                out.sent(deliver(self.doc_conns(*device), &text));
             }
         }
         if people_changed {
@@ -412,20 +483,27 @@ impl Inner {
             return;
         };
         lists.told_at = Some(now);
-        let here = |doc: &(&DocId, &OpenDoc)| doc.1.workspace == workspace;
+        let open = self.docs.open.iter();
+        let open = open.filter(|(_, doc)| doc.workspace == workspace);
+        let mut open: Vec<(DocId, Here)> = open.map(|(id, doc)| (*id, Here::new(doc))).collect();
+        open.sort_by_key(|(id, _)| *id);
         for (device, lister) in &mut lists.devices {
-            let mut docs: Vec<DocOpenDto> = (self.docs.open.iter().filter(here))
-                .filter(|(id, _)| lister.sees.contains(id))
-                .map(|(id, doc)| DocOpenDto {
+            let viewer = device.0;
+            let seen = open.iter().filter(|(id, _)| lister.sees.contains(id));
+            let seen = seen.map(|(id, here)| (id, here, self.hidden_in(here, viewer)));
+            // Whoever hides is there only for themselves.
+            let seen = seen.filter(|(_, here, hidden)| !here.told(viewer, hidden, 1).0.is_empty());
+            let seen: Vec<_> = seen.take(MAX_LISTED).collect();
+            let each = (NAMED_IN_LIST / seen.len().max(1)).clamp(1, NAMED);
+            let docs = seen.into_iter().map(|(id, here, hidden)| {
+                let (people, more) = here.told(viewer, &hidden, each);
+                DocOpenDto {
                     doc_id: *id,
-                    people: (self.doc_people(doc, device.0).people.iter())
-                        // Whoever hides is among them only for themselves.
-                        .map(|p| p.user_id)
-                        .collect(),
-                })
-                .filter(|doc| !doc.people.is_empty())
-                .collect();
-            docs.sort_by_key(|doc| doc.doc_id);
+                    people: people.iter().map(|p| p.user_id).collect(),
+                    more,
+                }
+            });
+            let docs: Vec<DocOpenDto> = docs.collect();
             if docs != lister.told {
                 lister.told.clone_from(&docs);
                 let frame = ServerFrame::DocsOpen(DocsOpen {
@@ -594,6 +672,30 @@ fn number_besides(taken: &HashSet<u32>) -> u32 {
     }
 }
 
+/// `doc.cursors`, in as many frames as it takes. None if there's nothing in them: that would say
+/// that somebody is there who doesn't show.
+fn cursor_frames(
+    doc_id: DocId,
+    number: u64,
+    cursors: &[DocCursorDto],
+    gone: &[u32],
+) -> Vec<EncodedFrame> {
+    let mut cursors = cursors.chunks(CURSORS_AT_ONCE);
+    let mut gone = gone.chunks(GONE_AT_ONCE);
+    let next = || match (cursors.next(), gone.next()) {
+        (None, None) => None,
+        (cursors, gone) => Some(ServerFrame::DocCursors(DocCursors {
+            doc_id,
+            number,
+            cursors: cursors.unwrap_or_default().to_vec(),
+            gone: gone.unwrap_or_default().to_vec(),
+        })),
+    };
+    std::iter::from_fn(next)
+        .filter_map(|frame| encode(&frame))
+        .collect()
+}
+
 /// `doc.edited`, without the names of `hidden`. One that's too long for a frame says only how far
 /// the edits go.
 fn edited(
@@ -760,9 +862,11 @@ impl Hub {
             let Some(mut doc) = inner.docs.open.remove(&opening.doc) else {
                 return Err(DocRefused::AskAgain);
             };
+            let here = Here::new(&doc);
+            let hidden = inner.hidden_in(&here, user);
             let company = DocCompany {
                 device: own,
-                people: inner.doc_people(&doc, user),
+                people: doc.people(&here, user, &hidden),
                 cursors: inner.doc_cursors(&doc, user, |d| d != own),
             };
             if let Some(reader) = doc.devices.get_mut(&device) {
