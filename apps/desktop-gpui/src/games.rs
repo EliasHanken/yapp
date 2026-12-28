@@ -43,6 +43,11 @@ const PROGRAM: &str = if cfg!(windows) {
 /// Said wherever a game would open while games are turned off, by [`ClientError::GamesOff`] too.
 const OFF: &str = "Games are turned off for now. They come back by themselves";
 
+/// Whether `game` is played only at a table: its program sits there, and by yourself there's none.
+fn needs_table(game: &GameDto) -> bool {
+    game.program.is_some()
+}
+
 /// The game window this app has. Where it isn't set, nothing of games is shown.
 struct Games(GameWindow);
 

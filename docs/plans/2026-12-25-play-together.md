@@ -143,12 +143,14 @@ Today each game has its own Play. Now one game is chosen with ↑↓, and the fo
 | The chosen game | Foot |
 |---|---|
 | Closed | **Just me** · **Play in #games** (Enter). In a conversation: **Play here** |
+| Closed, and it needs a table, as Chess does | **Play in #games** (Enter) alone. By yourself its program has no table to sit at |
 | Open | **Stop** · **Show**, and if it's shown in a channel **Keep it to myself**, which only gives up the seat |
 | Stopped by itself | As closed, with why, and **Delete saves** where that helps |
 
 Under the list: "People in #games see that you play." In a conversation "Seen in your conversation with Ada.": nobody's name
 comes first, as people choose theirs. Where you may not write, in a forum, or with games off, only **Just
-me** is there, with why. From a call's More it's the call's room, else the open channel.
+me** is there, with why. A game that needs a table says there that you wait for somebody, as long as nobody else plays it.
+Where it can't be shown it has no button, with why. From a call's More it's the call's room, else the open channel.
 
 ### The row
 
