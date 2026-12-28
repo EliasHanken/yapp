@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::focus::{reachable, ring_around};
+use crate::ui::focus::{reachable, ring_around, says_disabled};
 use crate::ui::look::Look;
 use crate::ui::tooltip::Tooltip;
 
@@ -150,11 +150,7 @@ impl IconButton {
             .group(GROUP)
             .when_some(paint.fill, |d, fill| d.bg(fill))
             .map(|d| match self.not_yet {
-                // As in a menu: GPUI has no disabled state, AccessKit's says it.
-                true => d
-                    .opacity(0.5)
-                    .cursor_default()
-                    .a11y_synthetic_children(|b| b.parent_node().set_disabled()),
+                true => says_disabled(d).opacity(0.5).cursor_default(),
                 false => d
                     .hover(|s| match look {
                         Look::Rest | Look::OnItsWay { .. } => s.bg(c.hover),
@@ -230,6 +226,12 @@ mod tests {
                         .ring_outside()
                         .build(&t),
                 )
+                .child(
+                    IconButton::new("call", Icon::Voice, "Call")
+                        .hint("They're offline")
+                        .not_yet()
+                        .build(&t),
+                )
         }
     }
 
@@ -247,5 +249,14 @@ mod tests {
         let camera = tree.labelled("Camera");
         assert_eq!(camera.toggled.as_deref(), Some("False"));
         assert_eq!(camera.description.as_deref(), Some("Turn on camera"));
+    }
+
+    #[gpui::test]
+    fn one_that_cant_be_used_yet_says_so_and_why(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Header);
+        let tree = a11y_tree::tree(cx);
+        let call = tree.labelled("Call");
+        assert!(call.disabled && !tree.labelled("Camera").disabled);
+        assert_eq!(call.description.as_deref(), Some("They're offline"));
     }
 }
