@@ -929,18 +929,7 @@ impl Shell {
         })
         .detach();
         // However it quits: a notice's words are nowhere else.
-        cx.on_app_quit(|shell, cx| {
-            let saved = (shell.lost_edits.is_some() && !shell.signing_out).then(|| {
-                shell.keep_drafts_now(cx);
-                shell.drafts.flush()
-            });
-            async move {
-                if let Some(saved) = saved {
-                    let _ = saved.await;
-                }
-            }
-        })
-        .detach();
+        cx.on_app_quit(Shell::quits).detach();
         if !fixture {
             shell.watch_idle(cx);
         }

@@ -28,7 +28,7 @@ mod together;
 mod tree;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, Role, StatefulInteractiveElement as _, Subscription, Window,
 };
 use jiff::tz::TimeZone;
@@ -117,6 +117,12 @@ impl Shell {
     pub(crate) fn docs_page(&self) -> Option<&Entity<DocsPage>> {
         let docs = self.docs.as_ref().filter(|docs| !docs.aside)?;
         Some(&docs.page)
+    }
+
+    /// Something is being written that's gone if it isn't saved, also where you left it to go to
+    /// a channel. Not in a page people write in together: that's kept as it's written.
+    pub(crate) fn has_unsaved_doc(&self, cx: &App) -> bool {
+        (self.docs.as_ref()).is_some_and(|docs| docs.page.read(cx).has_unsaved(cx))
     }
 
     /// Something else takes the main area.

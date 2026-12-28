@@ -597,6 +597,11 @@ impl DocsPage {
         self.turned(cx);
     }
 
+    /// Something is being written that isn't saved.
+    pub(crate) fn has_unsaved(&self, cx: &App) -> bool {
+        (self.writing.as_ref()).is_some_and(|(editor, _)| editor.read(cx).has_unsaved(cx))
+    }
+
     /// Leave the editor, with what's in it.
     pub(crate) fn stop_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.writing = None;

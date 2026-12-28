@@ -347,6 +347,42 @@ fn in_the_narrowest_window_a_live_pages_buttons_are_inside_it(cx: &mut TestAppCo
     f.sees("Heading", "History of House rules");
 }
 
+/// What was typed last is on its way to the disk or the server.
+#[gpui::test]
+fn quitting_waits_until_the_client_has_closed(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let client = f.client();
+    f.types("Last words");
+    assert!(client.doc_copies().is_ok(), "it can be read");
+    f.o.cx.update(|_, cx| crate::quitting::close_the_client(cx));
+    // The client tells the window as it closes, from a thread of its own.
+    f.o.cx.executor().allow_parking();
+    let (rt, cx) = (&f.o.rt, &mut *f.o.cx);
+    let (done, is_done) = tokio::sync::oneshot::channel::<()>();
+    std::thread::scope(|threads| {
+        threads.spawn(|| rt.block_on(is_done));
+        TestAppContext::update(cx, |cx| cx.shutdown());
+        done.send(()).unwrap();
+    });
+    assert!(client.doc_copies().is_err(), "it's closed");
+}
+
+/// Quitting keeps it, and signing out deletes it.
+#[gpui::test]
+fn whats_unsent_in_a_live_page_is_only_asked_about_when_signing_out(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.shell(|s, window, cx| s.ask_to_sign_out(window, cx));
+    assert!(!f.warns("in Docs"));
+    f.keys("escape");
+    f.types("New ");
+    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
+    let quits = quit.clone();
+    f.shell(|s, window, cx| s.before_quitting(window, cx, move |_, _| quits.set(true)));
+    assert!(quit.get(), "without a question");
+    f.shell(|s, window, cx| s.ask_to_sign_out(window, cx));
+    assert!(f.warns("What you wrote last in Docs isn't saved"));
+}
+
 #[gpui::test]
 fn what_undo_would_put_in_twice_is_forgotten_when_the_page_is_read_anew(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
