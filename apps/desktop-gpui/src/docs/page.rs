@@ -487,9 +487,11 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
-        if self.inside.is_none() {
-            self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
-        }
+        let place = self.inside.as_ref().map(|i| i.about.workspace_id);
+        self.pictures.update(cx, |pictures, cx| match place {
+            Some(workspace) => pictures.are_in(workspace),
+            None => pictures.let_go(cx),
+        });
         self.text_scroll.set_offset(gpui::Point::default());
         cx.notify();
     }

@@ -39,6 +39,21 @@ fn at_a_picture<'a>(cx: &'a mut TestAppContext, tone: Tone, file: &[u8]) -> Fx<'
     f
 }
 
+#[gpui::test]
+fn a_picture_that_moves_waits_for_play_in_focus(cx: &mut TestAppContext) {
+    let mut f = at_a_picture(cx, Tone::Focus, &moving());
+    f.sees("Button", "Play The way in");
+    f.click("doc-picture-play-1");
+    assert!(!f.has("Button", "Play The way in"), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn elsewhere_a_picture_that_moves_plays_by_itself(cx: &mut TestAppContext) {
+    let mut f = at_a_picture(cx, Tone::Play, &moving());
+    crate::form::testing::run_jobs(&f.o.rt, f.o.cx);
+    assert!(!f.has("Button", "Play The way in"), "{:#?}", f.named());
+}
+
 /// `file` is let go when its page is left, for the list or for a channel.
 fn is_let_go(cx: &mut TestAppContext, file: &[u8]) {
     let mut f = at_a_picture(cx, Tone::Play, file);

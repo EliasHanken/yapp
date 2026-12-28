@@ -192,6 +192,12 @@ impl DocEditor {
         .detach();
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        pictures.update(cx, |pictures, _| {
+            pictures.are_in(match &subject {
+                Subject::New(spot) => spot.workspace,
+                Subject::Change(doc) => doc.summary.workspace_id,
+            })
+        });
         DocEditor {
             theme,
             rt,

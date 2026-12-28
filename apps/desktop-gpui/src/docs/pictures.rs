@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, ImageSource, ImgResourceLoader,
+    AnyElement, App, AppContext as _, Context, Entity, ImageSource, Img, ImgResourceLoader,
     InteractiveElement as _, IntoElement as _, ParentElement as _, RenderImage, Resource, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, WeakEntity,
     div, img, px,
@@ -19,12 +19,13 @@ use gpui::{
 use image::codecs::webp::WebPDecoder;
 use tokio::sync::Semaphore;
 use yapp_client_core::{ClientError, ClientHandle, DocPictureFile};
-use yapp_domain::{DocId, DocPictureId};
+use yapp_domain::{DocId, DocPictureId, WorkspaceId};
 use yapp_protocol::http::ImageInfo;
 
 use super::reader::COLUMN;
 use crate::attachments::damaged_in_place;
 use crate::avatar::render_image;
+use crate::gif_play::{self, Playing};
 use crate::icons::{Icon, icon};
 use crate::job::Job;
 use crate::theme::Theme;
@@ -52,8 +53,9 @@ enum Fetched {
 enum Drawn {
     /// Made as big as it's drawn.
     Made(Arc<RenderImage>),
-    /// The file, which GPUI reads at its own size: it moves, or can't be made smaller.
-    File(PathBuf),
+    /// The file, which GPUI reads at its own size: it moves, or can't be made smaller. And how
+    /// far it has played, where pictures wait for that.
+    File(PathBuf, Playing),
 }
 
 impl Drawn {
@@ -61,7 +63,7 @@ impl Drawn {
     fn let_go(self, cx: &mut App) {
         match self {
             Drawn::Made(picture) => cx.drop_image(picture, None),
-            Drawn::File(path) => {
+            Drawn::File(path, _) => {
                 let file = Resource::Path(path.into());
                 if let Some(Ok(picture)) = cx.fetch_asset::<ImgResourceLoader>(&file) {
                     cx.drop_image(picture, None);
@@ -133,6 +135,8 @@ pub(crate) struct DocPictures {
     /// Itself, for the button that tries again.
     me: WeakEntity<DocPictures>,
     doc: Option<DocId>,
+    /// Where that is: its tone says whether pictures that move wait for you.
+    workspace: Option<WorkspaceId>,
     all: HashMap<DocPictureId, Fetched>,
 }
 
@@ -146,9 +150,15 @@ impl DocPictures {
                 client,
                 me: cx.weak_entity(),
                 doc: None,
+                workspace: None,
                 all: HashMap::new(),
             }
         })
+    }
+
+    /// What's shown is in `workspace`.
+    pub(crate) fn are_in(&mut self, workspace: WorkspaceId) {
+        self.workspace = Some(workspace);
     }
 
     /// The page was left: its pictures' memory is given back.
@@ -203,6 +213,13 @@ impl DocPictures {
         }
     }
 
+    fn play(&mut self, id: DocPictureId, cx: &mut Context<Self>) {
+        if let Some(Fetched::Here(_, Drawn::File(_, playing))) = self.all.get_mut(&id) {
+            playing.press();
+            cx.notify();
+        }
+    }
+
     fn get(&mut self, doc: DocId, id: DocPictureId, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let job = (self.rt).spawn(bring(client, doc, id));
@@ -210,7 +227,9 @@ impl DocPictures {
             let _stops_with_this = Job(job.abort_handle());
             let got = match job.await {
                 Ok(Ok((file, Some(made)))) => Fetched::Here(file.size, Drawn::Made(Arc::new(made))),
-                Ok(Ok((file, None))) => Fetched::Here(file.size, Drawn::File(file.path)),
+                Ok(Ok((file, None))) => {
+                    Fetched::Here(file.size, Drawn::File(file.path, Playing::default()))
+                }
                 Ok(Err(ClientError::NotFound)) => Fetched::Gone,
                 _ => Fetched::Failed,
             };
@@ -266,23 +285,47 @@ impl DocPictures {
                 let (w, h) = (size.width.max(1) as f32, size.height.max(1) as f32);
                 let width = drawn_width(size.width, size.height);
                 let t = *t;
-                let source: ImageSource = match drawn {
-                    Drawn::Made(picture) => picture.clone().into(),
-                    Drawn::File(path) => path.clone().into(),
+                let dressed = |picture: Img| {
+                    picture
+                        .size_full()
+                        .rounded(px(t.radius.md))
+                        .with_fallback(move || damaged_in_place(&t))
                 };
-                let picture = img(source)
-                    .size_full()
-                    .rounded(px(t.radius.md))
-                    .with_fallback(move || damaged_in_place(&t));
-                named(match what.is_empty() {
+                let (picture, play) = match drawn {
+                    Drawn::Made(picture) => {
+                        let source = ImageSource::from(picture.clone());
+                        (dressed(img(source)).into_any_element(), None)
+                    }
+                    Drawn::File(path, playing) => {
+                        let waits = gif_play::wait_for_you(self.client.tone_in(self.workspace));
+                        let (which, playing) = (gif_play::Which::Doc(id), waits.then_some(playing));
+                        let source = gif_play::Source::File(path.clone());
+                        gif_play::drawn(which, source, playing, &shows, dressed, &t)
+                    }
+                };
+                let me = self.me.clone();
+                let play = play.map(|button| {
+                    button
+                        .debug_selector(move || format!("doc-picture-play-{ix}"))
+                        .on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.play(id, cx));
+                        })
+                });
+                let picture = named(match what.is_empty() {
                     true => "Picture without a description".to_owned(),
                     false => shows,
                 })
-                .w(px(width))
-                .max_w_full()
+                .w_full()
                 .aspect_ratio(w / h)
-                .child(picture)
-                .into_any_element()
+                .child(picture);
+                // Beside it, as nothing in a picture can be pressed.
+                div()
+                    .relative()
+                    .w(px(width))
+                    .max_w_full()
+                    .child(picture)
+                    .children(play)
+                    .into_any_element()
             }
             Some(Fetched::Coming(_)) => instead(format!("Loading: {shows}"), Icon::File),
             Some(Fetched::Failed) => {
