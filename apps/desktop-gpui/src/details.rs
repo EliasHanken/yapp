@@ -159,7 +159,7 @@ fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
 }
 
 /// How many pictures a voice room shows before the count.
-const STACKED: usize = 3;
+pub(crate) const STACKED: usize = 3;
 
 impl Shell {
     pub(crate) fn render_details(&mut self, cx: &mut Context<Self>) -> AnyElement {

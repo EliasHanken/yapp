@@ -12,7 +12,12 @@ use crate::room_row::all_of;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Yours {
     OnItsWay,
+    /// In a window of its own, as for everyone now.
     Open,
+    /// In YAPP, and not large.
+    PutAway,
+    /// In a window of its own, out of YAPP's.
+    PoppedOut,
     /// You play it there on another of your devices.
     Elsewhere,
     Stopped(GameStop),
@@ -59,6 +64,8 @@ pub(super) enum Act {
     PlayAgain,
     /// Bring its window to the front.
     Show,
+    /// From its own window back into YAPP.
+    PutBack,
     /// Close the game, open or on its way.
     Stop,
     Leave,
@@ -77,6 +84,7 @@ impl Act {
             Act::PlayHere => "Play here",
             Act::PlayAgain => "Play again",
             Act::Show => "Show",
+            Act::PutBack => "Put back",
             Act::Stop => "Stop",
             Act::Leave => "Leave",
             Act::Close => "Close",
@@ -91,6 +99,7 @@ impl Act {
             Act::PlayToo => format!("Play {game} too"),
             Act::PlayHere => format!("Play {game} here"),
             Act::PlayAgain => format!("Play {game} again"),
+            Act::PutBack => format!("Put {game} back"),
             Act::Show | Act::Stop | Act::Leave | Act::Close => format!("{} {game}", self.label()),
             Act::LetKnow => format!("Let {game} know me…"),
             Act::Forget => self.label().to_owned(),
@@ -101,7 +110,8 @@ impl Act {
 impl Line {
     /// Whether you're among those who play it.
     fn you_play(&self) -> bool {
-        matches!(self.yours, Some(Yours::Open | Yours::Elsewhere))
+        use Yours::{Elsewhere, Open, PoppedOut, PutAway};
+        matches!(self.yours, Some(Open | PutAway | PoppedOut | Elsewhere))
     }
 
     /// Everyone who plays it, their names short enough that the rest of the sentence is seen.
@@ -126,7 +136,7 @@ impl Line {
         match self.yours {
             Some(Yours::OnItsWay) => format!("Getting {}…", self.name),
             Some(Yours::Stopped(stop)) => ended(&self.name, stop),
-            Some(Yours::Open | Yours::Elsewhere) | None => {
+            Some(Yours::Open | Yours::PutAway | Yours::PoppedOut | Yours::Elsewhere) | None => {
                 format!("{} {}", self.who_plays(), self.name)
             }
         }
@@ -138,7 +148,7 @@ impl Line {
             Some(Yours::OnItsWay) => self.words(),
             // Why is in the list.
             Some(Yours::Stopped(_)) => format!("{} stopped", self.name),
-            Some(Yours::Open | Yours::Elsewhere) | None => {
+            Some(Yours::Open | Yours::PutAway | Yours::PoppedOut | Yours::Elsewhere) | None => {
                 format!("{}: {}", self.name, all_of(&self.names()))
             }
         }
@@ -147,8 +157,11 @@ impl Line {
     /// The second line.
     pub fn under(&self) -> Option<String> {
         match (self.yours, &self.joining) {
-            (Some(Yours::Open), _) if self.no_room => Some(NO_ROOM.to_owned()),
-            (Some(Yours::Open), _) => Some("In its own window".to_owned()),
+            (Some(Yours::Open | Yours::PoppedOut | Yours::PutAway), _) if self.no_room => {
+                Some(NO_ROOM.to_owned())
+            }
+            (Some(Yours::Open | Yours::PoppedOut), _) => Some("In its own window".to_owned()),
+            (Some(Yours::PutAway), _) => Some("Put away".to_owned()),
             (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => None,
             (_, Joining::Cannot(Some(why))) => Some(why.clone()),
             (Some(Yours::Elsewhere), _) => Some("On another of your devices".to_owned()),
@@ -159,7 +172,8 @@ impl Line {
     pub fn acts(&self) -> &'static [Act] {
         match (self.yours, &self.joining) {
             (Some(Yours::OnItsWay), _) => &[Act::Stop],
-            (Some(Yours::Open), _) => &[Act::Show, Act::Leave],
+            (Some(Yours::Open | Yours::PutAway), _) => &[Act::Show, Act::Leave],
+            (Some(Yours::PoppedOut), _) => &[Act::Show, Act::PutBack, Act::Leave],
             (Some(Yours::Stopped(_)), Joining::Can) => &[Act::PlayAgain, Act::Close],
             (Some(Yours::Stopped(_)), Joining::Cannot(_)) => &[Act::Close],
             (Some(Yours::Elsewhere), Joining::Can) => &[Act::PlayHere],
@@ -181,7 +195,9 @@ impl Line {
     pub fn in_list(&self) -> String {
         match (self.yours, &self.joining) {
             (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => self.words(),
-            (Some(Yours::Open), _) if self.no_room => format!("{} · {NO_ROOM}", self.who_plays()),
+            (Some(Yours::Open | Yours::PoppedOut | Yours::PutAway), _) if self.no_room => {
+                format!("{} · {NO_ROOM}", self.who_plays())
+            }
             (_, Joining::Cannot(Some(why))) => format!("{} · {why}", self.who_plays()),
             _ => self.who_plays(),
         }
@@ -251,7 +267,9 @@ pub(super) fn says(lines: &[Line], narrow: bool) -> Option<Says> {
     // Of one that isn't open here, the words are about it and not about people.
     let faces: &[Player] = match first.yours {
         Some(Yours::OnItsWay | Yours::Stopped(_)) => &[],
-        Some(Yours::Open | Yours::Elsewhere) | None => &first.others,
+        Some(Yours::Open | Yours::PutAway | Yours::PoppedOut | Yours::Elsewhere) | None => {
+            &first.others
+        }
     };
     Some(Says {
         words: first.words(),

@@ -91,5 +91,9 @@ pub(super) fn yours(
     let place = (now != GameNow::Closed).then_some(GamePlace { game, channel });
     shell.client.pretend_shown_game(place);
     shell.client.pretend_game_now(game, now);
+    // Where games stand in the window (`games-inside`), this one does.
+    if let Some(place) = place {
+        shell.game_begins(place, cx);
+    }
     Ok(())
 }

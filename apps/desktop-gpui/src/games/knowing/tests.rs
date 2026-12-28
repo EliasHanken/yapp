@@ -19,6 +19,7 @@ use crate::paged::Paged as _;
 use crate::settings::SettingsTab;
 use crate::shell_fixture::{Opened, open, person, workspace};
 use crate::ui::in_view::place_of_focused;
+use crate::watch_and_talk::tests::shows;
 
 fn whose(official: bool) -> Whose {
     Whose {
@@ -320,6 +321,71 @@ fn who_said_yes_on_another_device_isnt_asked(cx: &mut TestAppContext) {
     e.plays();
     assert!(e.started());
     assert!(!e.has("Dialog", TITLE));
+}
+
+/// A game that would stand inside YAPP asks as one with a window of its own does, and only then
+/// takes its place; also from the button in that place.
+#[gpui::test]
+fn inside_yapp_it_asks_before_it_takes_its_place(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.app.cx.update(|_, cx| crate::games::pretend_inside(cx));
+    let place = e.place;
+    e.plays();
+    assert!(e.is_asked());
+    assert!(!shows(&mut e.app, "large-game"), "nothing runs yet");
+    e.app.press("escape");
+    assert!(!shows(&mut e.app, "large-game"));
+
+    // One that stood there and stopped: it asks over its place, and stays as it was.
+    e.app.shell(move |s, _, cx| {
+        s.client.pretend_shown_game(Some(place));
+        s.client.pretend_game_now(place.game, GameNow::Open);
+        s.game_begins(place, cx);
+        let crashed = GameNow::Stopped(GameStop::Crashed);
+        s.client.pretend_game_now(place.game, crashed);
+    });
+    e.app.cx.run_until_parked();
+    assert!(shows(&mut e.app, "large-game"));
+    e.app.tab_to("Play Lantern again");
+    e.app.press("enter");
+    assert!(e.is_asked());
+    e.app.press("escape");
+    assert!(!e.has("Dialog", TITLE));
+    let crashed = GameNow::Stopped(GameStop::Crashed);
+    let now = e.app.shell(move |s, _, _| s.client.game_now(place.game));
+    assert_eq!(now, crashed, "not now is not now");
+    e.app.tab_to("Play Lantern again");
+    e.app.press("enter");
+    assert!(e.is_asked());
+    e.app.tab_to("Play as a guest");
+    e.app.press("enter");
+    // There's no server to get its package from: it's another end than before.
+    let tried = move |s: &mut Shell| {
+        let now = s.client.game_now(place.game);
+        now != crashed && matches!(now, GameNow::Stopped(_))
+    };
+    assert!(e.app.until(tried));
+    assert!(shows(&mut e.app, "large-game"));
+}
+
+/// The list hands on where in YAPP it goes, after the question too.
+#[gpui::test]
+fn from_the_list_it_goes_inside_yapp_after_the_question(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.app.cx.update(|_, cx| crate::games::pretend_inside(cx));
+    e.app.shell(|s, window, cx| s.open_games(window, cx));
+    e.app.tab_to("Play in #games: Lantern");
+    e.app.press("enter");
+    assert!(e.is_asked());
+    assert!(!shows(&mut e.app, "large-game"));
+    e.app.tab_to("Play as a guest");
+    e.app.press("enter");
+    assert!(e.started());
+    // The shell listens to the client it was made with, not to the evening's.
+    let game = e.place.game;
+    e.app.shell(move |s, _, cx| s.game_inside_changed(game, cx));
+    e.app.press("escape");
+    assert!(shows(&mut e.app, "large-game"));
 }
 
 /// From the list of games, which is there again after the question and says how it goes.
