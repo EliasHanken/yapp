@@ -202,10 +202,17 @@ async fn a_doc_takes_its_pictures_along(pool: PgPool) {
     let raids = c.folder(&alice, c.s.ws_a, "Raids", None).await;
     let map = c.page(&alice, c.s.ws_a, "Map", Some(raids)).await;
     let id = c.picture_in(&alice, map).await;
+    let text = format!("![x]({})", picture_address(id));
+    c.write(&alice, map, 1, &text).await;
     assert!(c.file_is_there(id).await);
     assert_eq!(c.deleted(&alice, raids, 1).await, StatusCode::NO_CONTENT);
     assert!(!c.sees_picture(&alice, map, id).await);
     c.a_day_later().await;
+    assert!(c.file_is_there(id).await, "the doc can be restored");
+    assert_eq!(c.restored(&alice, raids).await, StatusCode::NO_CONTENT);
+    assert!(c.sees_picture(&alice, map, id).await);
+    assert_eq!(c.deleted(&alice, raids, 1).await, StatusCode::NO_CONTENT);
+    c.in_the_bin_for(30).await;
     assert!(!c.file_is_there(id).await);
 }
 

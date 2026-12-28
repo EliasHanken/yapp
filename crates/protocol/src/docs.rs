@@ -10,8 +10,14 @@
 //! - `GET /v1/docs/{id}` ([`DocDto`]): whoever sees it. With what's being typed in it.
 //! - `PUT /v1/docs/{id}` ([`SaveDocRequest`]): [`DocDto`]; `conflict` when somebody saved another
 //!   version since the one it was written on.
-//! - `DELETE /v1/docs/{id}` ([`DeleteDocQuery`]): `204`; its versions go with it, and
-//!   everything inside it. `conflict` if that isn't as many as you say.
+//! - `DELETE /v1/docs/{id}` ([`DeleteDocQuery`]): `204`; everything inside it goes along.
+//!   `conflict` if that isn't as many as you say. Nobody sees it any more, but it's kept for
+//!   [`yapp_domain::DOC_BIN_DAYS`] days in the bin.
+//! - `GET /v1/workspaces/{id}/docs/bin` ([`DocBinResponse`]): the deleted docs you may restore,
+//!   which are those you might delete where they stood.
+//! - `POST /v1/docs/{id}/restore`: `204`. It comes back from the bin with everything that was
+//!   deleted with it, where it was and for whom it was. If that place is gone it stands at the
+//!   top, for the owner and admins only until one of them says otherwise.
 //! - `PUT /v1/docs/{id}/place` ([`MoveDocRequest`], `docs.tree.v1`): `204`.
 //! - `GET` and `PUT /v1/docs/{id}/access` ([`DocAccessResponse`], [`SetDocAccessRequest`],
 //!   `docs.access.v1`): for those who may change the workspace's settings, and that doc.
@@ -70,6 +76,28 @@ pub struct DocSummaryDto {
     /// How many wrote besides `authors`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_authors: u32,
+}
+
+/// A doc that was deleted and can be restored, with everything that was deleted with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocInBinDto {
+    /// `parent` is what it goes back into, and missing where that isn't there any more, too.
+    pub doc: DocSummaryDto,
+    /// How many others that you see come back with it.
+    pub inside: usize,
+    #[serde(with = "time::serde::rfc3339")]
+    pub deleted_at: OffsetDateTime,
+    /// Missing if their account is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_by: Option<UserDto>,
+}
+
+/// `GET /v1/workspaces/{id}/docs/bin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocBinResponse {
+    /// Deleted last first. Each goes for good [`yapp_domain::DOC_BIN_DAYS`] days after it was
+    /// deleted.
+    pub docs: Vec<DocInBinDto>,
 }
 
 /// How many of those who wrote a version are named.

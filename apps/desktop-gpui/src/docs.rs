@@ -28,6 +28,8 @@ pub(crate) mod text_editor;
 mod together;
 mod tree;
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, Role, StatefulInteractiveElement as _, Subscription, Window,
@@ -58,6 +60,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::thread_summary::ago;
 use crate::ui::row::Row;
+use crate::ui::toast::OnUndo;
 
 /// The Docs page, from when it was first opened.
 pub(crate) struct Docs {
@@ -264,6 +267,13 @@ impl Shell {
         match ask {
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
             DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
+            DocsAsk::Deleted(words, doc, workspace) => {
+                let (doc, workspace) = (*doc, *workspace);
+                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.undo_delete(doc, workspace, cx));
+                });
+                self.show_toast(words.clone(), Some(undo), cx);
+            }
             DocsAsk::Discard => {
                 let sure = Confirmation::new(asks::discard_doc(), cx, move |_, window, cx| {
                     let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));

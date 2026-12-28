@@ -19,6 +19,10 @@ pub const MAX_DOCS: usize = 200;
 pub const MAX_DOCS_IN_ALL: usize = 1_000;
 /// Most people named on a doc for one thing: seeing it, or changing it.
 pub const MAX_DOC_PEOPLE: usize = 100;
+/// How many days a deleted doc can be restored.
+pub const DOC_BIN_DAYS: u32 = 30;
+/// Most docs in a workspace's bin: nothing more is deleted then, rather than losing one early.
+pub const MAX_DOCS_IN_BIN: usize = 1_000;
 /// How deep a doc may stand: 1 is at the top.
 pub const MAX_DOC_DEPTH: usize = 6;
 /// How many versions of a doc are kept, the newest among them: fewer the older they get.

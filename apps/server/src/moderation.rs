@@ -113,6 +113,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::DocDeleted => "doc_deleted",
         AuditAction::DocMoved => "doc_moved",
         AuditAction::DocAccessChanged => "doc_access_changed",
+        AuditAction::DocRestored => "doc_restored",
         AuditAction::Unknown => "unknown",
     }
 }

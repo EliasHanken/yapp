@@ -596,6 +596,7 @@ const KEPT: &[(&str, &str)] = &[
     ("workspace_doc_versions", "changed_by"),
     ("workspace_doc_texts", "changed_by"),
     ("workspace_doc_edits", "user_id"),
+    ("workspace_docs", "deleted_by"),
 ];
 
 const EMPTIED: &[(&str, &str)] = &[

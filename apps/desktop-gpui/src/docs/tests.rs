@@ -31,6 +31,8 @@ mod slow_answers;
 #[derive(Default)]
 struct Kept {
     docs: Vec<Vec<DocDto>>,
+    /// Those that were deleted last.
+    bin: Vec<Vec<DocDto>>,
     /// You may write them, in every workspace.
     may_write: bool,
     /// It doesn't answer as it should.
@@ -177,6 +179,10 @@ impl Kept {
             return refused(404, ErrorCode::NotFound);
         };
         let id: DocId = id.parse().unwrap();
+        if rest == ["restore"] {
+            self.docs.append(&mut self.bin);
+            return (204, String::new());
+        }
         let Some(at) = self.docs.iter().position(|d| d[0].summary.id == id) else {
             return refused(404, ErrorCode::NotFound);
         };
@@ -238,7 +244,9 @@ impl Kept {
                 if told != going.len() - 1 {
                     return refused(409, ErrorCode::Conflict);
                 }
-                self.docs.retain(|d| !going.contains(&d[0].summary.id));
+                let goes = |d: &Vec<DocDto>| going.contains(&d[0].summary.id);
+                self.bin = self.docs.iter().filter(|d| goes(d)).cloned().collect();
+                self.docs.retain(|d| !goes(d));
                 (204, String::new())
             }
             _ => refused(404, ErrorCode::NotFound),
@@ -573,6 +581,12 @@ fn deleting_asks_first(cx: &mut TestAppContext) {
     f.keys("enter");
     f.sees("Heading", "Docs");
     assert!(f.texts().is_empty());
+    f.gone("TreeItem", "House rules. Ada, just now");
+    // It can be undone.
+    f.keys("cmd-z");
+    f.is_told("It’s back.");
+    f.sees("TreeItem", "House rules. Ada, just now");
+    assert_eq!(f.texts(), [RULES]);
 }
 
 #[gpui::test]

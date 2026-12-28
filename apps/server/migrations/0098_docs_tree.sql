@@ -9,6 +9,18 @@ ALTER TABLE workspace_docs
     ADD FOREIGN KEY (workspace_id, parent_id) REFERENCES workspace_docs (workspace_id, id);
 CREATE INDEX workspace_docs_parent ON workspace_docs (parent_id) WHERE parent_id IS NOT NULL;
 
+-- The bin. A deleted doc is kept for 30 days, and nobody sees it anywhere but there. It keeps its
+-- place and its access.
+ALTER TABLE workspace_docs
+    ADD COLUMN deleted_at timestamptz,
+    ADD COLUMN deleted_by uuid REFERENCES users (id) ON DELETE SET NULL,
+    -- What's deleted in one go is restored in one go: the outermost of it, or itself.
+    ADD COLUMN deleted_with uuid,
+    ADD CHECK ((deleted_at IS NULL) = (deleted_with IS NULL));
+CREATE INDEX workspace_docs_deleted ON workspace_docs (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX workspace_docs_deleted_by ON workspace_docs (deleted_by)
+    WHERE deleted_by IS NOT NULL;
+
 -- The list from 0097_workspace_docs.sql, plus one.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (

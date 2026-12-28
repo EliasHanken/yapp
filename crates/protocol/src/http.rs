@@ -1577,6 +1577,9 @@ pub enum AuditAction {
     /// Who sees or changes a doc was set (`docs.access.v1`); `detail` says the doc and what holds
     /// now ("Plans: seen by Raiders; changed by everyone who sees it").
     DocAccessChanged,
+    /// A deleted doc was restored, with what was deleted with it (`docs.v1`); `detail` is its
+    /// title.
+    DocRestored,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

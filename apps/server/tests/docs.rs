@@ -350,6 +350,8 @@ async fn a_server_has_docs_only_if_its_operator_says_so(pool: PgPool) {
         ("POST", list.clone()),
         ("PUT", format!("{list}/watching")),
         ("DELETE", format!("{list}/watching")),
+        ("GET", format!("{list}/bin")),
+        ("POST", format!("{one}/restore")),
         ("GET", one.clone()),
         ("PUT", one.clone()),
         ("DELETE", one.clone()),

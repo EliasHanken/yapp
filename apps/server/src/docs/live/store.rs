@@ -29,7 +29,8 @@ pub(super) async fn stored(db: &mut PgConnection, doc: DocId) -> Result<Stored, 
         "SELECT d.kind, t.number, coalesce(t.body, v.body) AS body, t.in_version \
          FROM workspace_docs d \
          JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
-         LEFT JOIN workspace_doc_texts t ON t.doc_id = d.id WHERE d.id = $1",
+         LEFT JOIN workspace_doc_texts t ON t.doc_id = d.id \
+         WHERE d.id = $1 AND d.deleted_at IS NULL",
     )
     .bind(doc.as_uuid())
     .fetch_optional(db)
@@ -104,11 +105,12 @@ pub(super) async fn workspace_of(
     db: &mut PgConnection,
     doc: DocId,
 ) -> Result<WorkspaceId, AppError> {
-    let place: Option<Uuid> =
-        sqlx::query_scalar("SELECT workspace_id FROM workspace_docs WHERE id = $1")
-            .bind(doc.as_uuid())
-            .fetch_optional(db)
-            .await?;
+    let place: Option<Uuid> = sqlx::query_scalar(
+        "SELECT workspace_id FROM workspace_docs WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(doc.as_uuid())
+    .fetch_optional(db)
+    .await?;
     place.map(WorkspaceId::from_uuid).ok_or(AppError::NotFound)
 }
 
@@ -229,9 +231,10 @@ pub(super) async fn due_for_a_version(
     longest: std::time::Duration,
 ) -> Result<Vec<DocId>, AppError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT doc_id FROM workspace_doc_texts WHERE since IS NOT NULL \
-         AND (changed_at <= now() - make_interval(secs => $1) \
-              OR since <= now() - make_interval(secs => $2)) ORDER BY since LIMIT 100",
+        "SELECT t.doc_id FROM workspace_doc_texts t JOIN workspace_docs d ON d.id = t.doc_id \
+         WHERE t.since IS NOT NULL AND d.deleted_at IS NULL \
+         AND (t.changed_at <= now() - make_interval(secs => $1) \
+              OR t.since <= now() - make_interval(secs => $2)) ORDER BY t.since LIMIT 100",
     )
     .bind(pause.as_secs_f64())
     .bind(longest.as_secs_f64())

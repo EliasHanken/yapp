@@ -4192,8 +4192,8 @@ fn golden_soundboard() {
 fn golden_docs() {
     use yapp_domain::{DocId, DocKind};
     use yapp_protocol::docs::{
-        DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
-        SaveDocRequest,
+        DocBinResponse, DocDto, DocInBinDto, DocSummaryDto, DocVersionsResponse, DocsResponse,
+        MoveDocRequest, NewDocRequest, SaveDocRequest,
     };
     let summary = DocSummaryDto {
         id: DocId::from_uuid(uid(9)),
@@ -4249,6 +4249,17 @@ fn golden_docs() {
         &DocsResponse {
             docs: vec![folder.clone(), inside],
             may_write: false,
+        },
+    );
+    check(
+        "doc_bin",
+        &DocBinResponse {
+            docs: vec![DocInBinDto {
+                doc: folder.clone(),
+                inside: 2,
+                deleted_at: datetime!(2026-12-27 11:00:00 UTC),
+                deleted_by: Some(user()),
+            }],
         },
     );
     check(
@@ -4309,6 +4320,7 @@ fn golden_docs() {
             AuditAction::DocDeleted,
             AuditAction::DocMoved,
             AuditAction::DocAccessChanged,
+            AuditAction::DocRestored,
         ],
     );
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());

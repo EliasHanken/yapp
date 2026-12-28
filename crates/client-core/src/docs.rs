@@ -158,13 +158,21 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// Delete `doc`, with its versions and everything in it, which whoever does this was told is
-    /// `inside` others: the server refuses if it isn't.
+    /// Delete `doc`, with everything in it, which whoever does this was told is `inside` others: the
+    /// server refuses if it isn't. It can be restored for some weeks ([`Self::take_out_of_bin`]).
     pub async fn delete_doc(&self, doc: DocId, inside: usize) -> Result<(), ClientError> {
         let path = format!("/v1/docs/{doc}");
         let told = [("inside", inside.to_string())];
         let sent = self.shared.api.send_query(Method::DELETE, &path, &told);
         Ok(sent.await?)
+    }
+
+    /// Restore `doc`, which was deleted, with everything that was deleted with it: where it was if
+    /// that's still there.
+    pub async fn take_out_of_bin(&self, doc: DocId) -> Result<(), ClientError> {
+        let path = format!("/v1/docs/{doc}/restore");
+        self.shared.api.send(Method::POST, &path).await?;
+        Ok(())
     }
 
     /// Who sees and who changes `doc`, as it says itself; for those who may set it.

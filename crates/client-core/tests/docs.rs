@@ -62,6 +62,13 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
     assert!(untold.is_err(), "one is inside");
     alice.delete_doc(raids, 1).await.unwrap();
     assert!(bob.docs(ws).await.unwrap().docs.is_empty());
+    let refused = bob.take_out_of_bin(raids).await;
+    assert!(
+        matches!(refused, Err(ClientError::Forbidden)),
+        "{refused:?}"
+    );
+    alice.take_out_of_bin(raids).await.unwrap();
+    assert_eq!(bob.docs(ws).await.unwrap().docs.len(), 2);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

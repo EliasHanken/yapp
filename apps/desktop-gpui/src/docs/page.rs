@@ -78,6 +78,8 @@ pub(crate) enum DocsAsk {
     /// Ask first, then [`DocsPage::stop_writing`].
     Discard,
     Say(SharedString),
+    /// Say that a doc of a workspace is deleted, with Undo: [`DocsPage::undo_delete`].
+    Deleted(SharedString, DocId, WorkspaceId),
 }
 
 impl EventEmitter<DocsAsk> for DocsPage {}
@@ -880,10 +882,29 @@ impl DocsPage {
                 this.turned(cx);
             }
             this.reload(workspace, cx);
-            cx.emit(DocsAsk::Say(match inside {
-                0 => "It’s deleted.".into(),
-                _ => "It’s deleted, with what was in it.".into(),
-            }));
+            let words = match inside {
+                0 => "It’s deleted.",
+                _ => "It’s deleted, with what was in it.",
+            };
+            cx.emit(DocsAsk::Deleted(words.into(), id, workspace));
+        });
+    }
+
+    /// Have `doc`, which was just deleted, back in `workspace`.
+    pub(crate) fn undo_delete(
+        &mut self,
+        doc: DocId,
+        workspace: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_asking("It isn’t back", cx) {
+            return;
+        }
+        let client = self.client.clone();
+        let job = (self.rt).spawn(async move { client.take_out_of_bin(doc).await });
+        self.carry_out(job, cx, move |this, (), cx| {
+            this.reload(workspace, cx);
+            cx.emit(DocsAsk::Say("It’s back.".into()));
         });
     }
 

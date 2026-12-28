@@ -10,6 +10,9 @@
 //!
 //! A doc somebody doesn't see is never counted or named to them, here or in an error.
 //!
+//! **What's in the bin isn't in the tree**, so no route finds it. Only [`View::with_bin`] has both:
+//! a deleted doc is there to those who'd see it, if everything it stood in were still there.
+//!
 //! A tree is read whole. It's a thousand short rows at the most, and the rules are plain
 //! functions over it instead of SQL in every route.
 
@@ -42,6 +45,8 @@ pub(super) struct Item {
     pub(super) changers: DocChangers,
     /// Whom [`DocChangers::Some`] means.
     pub(super) changed_by: Named,
+    /// It's in the bin, where this was deleted: itself, or what it stood in.
+    pub(super) deleted_with: Option<DocId>,
 }
 
 impl Item {
@@ -83,7 +88,12 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    async fn of(db: &mut PgConnection, workspace: WorkspaceId) -> Result<Tree, AppError> {
+    /// With what's in the bin if `with_bin`.
+    async fn of(
+        db: &mut PgConnection,
+        workspace: WorkspaceId,
+        with_bin: bool,
+    ) -> Result<Tree, AppError> {
         #[derive(FromRow)]
         struct Row {
             id: Uuid,
@@ -91,6 +101,7 @@ impl Tree {
             kind: String,
             seen_by_some: bool,
             changers: Option<String>,
+            deleted_with: Option<Uuid>,
         }
         #[derive(FromRow)]
         struct NamedRow {
@@ -100,10 +111,11 @@ impl Tree {
             user_id: Option<Uuid>,
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, parent_id, kind, seen_by_some, changers FROM workspace_docs \
-             WHERE workspace_id = $1",
+            "SELECT id, parent_id, kind, seen_by_some, changers, deleted_with \
+             FROM workspace_docs WHERE workspace_id = $1 AND ($2 OR deleted_with IS NULL)",
         )
         .bind(workspace.as_uuid())
+        .bind(with_bin)
         .fetch_all(&mut *db)
         .await?;
         let item = |r: Row| {
@@ -117,6 +129,7 @@ impl Tree {
                     None => DocChangers::AsAbove,
                 },
                 changed_by: Named::default(),
+                deleted_with: r.deleted_with.map(DocId::from_uuid),
             };
             (DocId::from_uuid(r.id), item)
         };
@@ -229,7 +242,18 @@ impl View {
     ) -> Result<View, AppError> {
         // First, so that nothing is read for someone outside it.
         let (standing, who) = View::who(&mut *db, user, workspace).await?;
-        let tree = Tree::of(db, workspace).await?;
+        let tree = Tree::of(db, workspace, false).await?;
+        Ok(View::with(workspace, standing, who, tree))
+    }
+
+    /// [`Self::of`], and what's in the bin as well.
+    pub(super) async fn with_bin(
+        db: &mut PgConnection,
+        user: UserId,
+        workspace: WorkspaceId,
+    ) -> Result<View, AppError> {
+        let (standing, who) = View::who(&mut *db, user, workspace).await?;
+        let tree = Tree::of(db, workspace, true).await?;
         Ok(View::with(workspace, standing, who, tree))
     }
 
@@ -239,7 +263,7 @@ impl View {
         users: HashSet<UserId>,
         workspace: WorkspaceId,
     ) -> Result<HashMap<UserId, View>, AppError> {
-        let tree = Tree::of(&mut *db, workspace).await?;
+        let tree = Tree::of(&mut *db, workspace, false).await?;
         let mut views = HashMap::new();
         for user in users {
             match View::who(&mut *db, user, workspace).await {
@@ -360,11 +384,6 @@ impl View {
         self.who.is_among(named)
     }
 
-    /// Whether everyone in the workspace sees `doc`.
-    pub(super) fn is_open(&self, doc: DocId) -> bool {
-        self.tree.is_open(doc)
-    }
-
     pub(super) fn parent(&self, doc: DocId) -> Option<DocId> {
         self.tree.parent(doc)
     }
@@ -438,6 +457,46 @@ impl View {
         Ok(going)
     }
 
+    /// What was deleted together, by the outermost of it: all of it that they see, that one first.
+    pub(super) fn deleted(&self) -> HashMap<DocId, Vec<DocId>> {
+        let mut deleted: HashMap<DocId, Vec<DocId>> = HashMap::new();
+        for doc in self.seen() {
+            let with = self.tree.items.get(&doc).and_then(|item| item.deleted_with);
+            if let Some(with) = with.filter(|with| self.seen.contains(with)) {
+                let docs = deleted.entry(with).or_default();
+                let at = if doc == with { 0 } else { docs.len() };
+                docs.insert(at, doc);
+            }
+        }
+        deleted
+    }
+
+    /// They may restore `docs`, one of [`Self::deleted`]: whoever may delete them there now.
+    pub(super) fn may_restore(&self, docs: &[DocId]) -> Result<(), AppError> {
+        self.may_change(docs.first().and_then(|doc| self.parent(*doc)))?;
+        docs.iter().try_for_each(|doc| self.may_change(Some(*doc)))
+    }
+
+    /// Everything that was deleted with `doc`, itself among it, whoever sees it.
+    pub(super) fn deleted_with(&self, doc: DocId) -> Vec<DocId> {
+        let docs = self.tree.items.iter();
+        let with = docs.filter(|(_, item)| item.deleted_with == Some(doc));
+        with.map(|(doc, _)| *doc).collect()
+    }
+
+    /// `docs`, which were deleted with `doc`, fit where that stood: it's still there, and not too
+    /// deep by now.
+    pub(super) fn fits_back(&self, doc: DocId, docs: &[DocId]) -> bool {
+        let is_there = |parent: DocId| {
+            let item = self.tree.items.get(&parent);
+            item.is_some_and(|item| item.deleted_with.is_none())
+        };
+        self.parent(doc).is_none_or(is_there)
+            && docs
+                .iter()
+                .all(|doc| self.tree.depth(*doc) <= MAX_DOC_DEPTH)
+    }
+
     /// Everything they see in `doc`, at any depth.
     pub(super) fn inside(&self, doc: DocId) -> impl Iterator<Item = DocId> {
         self.tree.inside(doc).filter(|d| self.seen.contains(d))
@@ -488,6 +547,16 @@ impl View {
     }
 }
 
+/// The docs of `workspace` that everyone there sees, or would if they weren't in the bin.
+pub(super) async fn open_to_all(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+) -> Result<Vec<DocId>, AppError> {
+    let tree = Tree::of(db, workspace, true).await?;
+    let docs = tree.items.keys().copied();
+    Ok(docs.filter(|doc| tree.is_open(*doc)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +570,7 @@ mod tests {
                 seen_by: None,
                 changers: DocChangers::AsAbove,
                 changed_by: Named::default(),
+                deleted_with: None,
             };
             (doc(*id), item)
         };

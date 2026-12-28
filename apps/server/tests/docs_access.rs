@@ -325,6 +325,30 @@ async fn whats_hidden_in_a_moved_folder_opens_to_nobody_else(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whats_hidden_in_the_bin_opens_to_nobody_else_when_its_place_is_moved(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let leads = f.c.folder(&f.alice, f.ws, "Leads", None).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", Some(leads)).await;
+    let old = f.c.folder(&f.alice, f.ws, "Old", Some(raids)).await;
+    let pay = f.c.page(&f.alice, f.ws, "Pay", Some(old)).await;
+    f.close(&f.alice, leads, &[], &[f.cy.0, f.mo.0]).await;
+    f.close(&f.alice, pay, &[], &[f.cy.0, f.c.s.bob]).await;
+    assert_eq!(f.c.deleted(&f.alice, old, 1).await, StatusCode::NO_CONTENT);
+
+    // Mo sees neither: the folder is in the bin, and the page in it isn't for them.
+    let moved = f.c.moved(&f.mo.1, raids, None).await;
+    assert_eq!(moved, StatusCode::NO_CONTENT);
+    assert_eq!(f.c.restored(&f.alice, old).await, StatusCode::NO_CONTENT);
+    for token in [&f.bob, &f.mo.1, &f.cy.1] {
+        assert!(!f.tree(token).await.iter().any(|p| p.ends_with("Pay")));
+        let read = f.c.get(token, &format!("/v1/docs/{pay}")).await;
+        assert_eq!(read.status(), StatusCode::NOT_FOUND);
+    }
+    assert!(f.tree(&f.bob).await.contains(&"Raids/Old/".to_owned()));
+    assert!(f.tree(&f.alice).await.contains(&"Raids/Old/Pay".to_owned()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn whats_hidden_in_a_moved_folder_is_changed_by_nobody_else(pool: PgPool) {
     let f = Fx::new(pool).await;
     let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;

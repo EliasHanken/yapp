@@ -18,6 +18,7 @@
 //!   doesn't exist.
 
 pub(crate) mod access;
+pub(crate) mod bin;
 pub mod live;
 pub(crate) mod pictures;
 mod tree;
@@ -48,7 +49,7 @@ use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
-use crate::moderation::{BanLock, lock_bans, record, record_doc};
+use crate::moderation::{BanLock, lock_bans, record_doc};
 use crate::profiles::user_dto;
 
 /// Largest request with a doc in it: the longest text in letters of four bytes, and room for
@@ -425,10 +426,12 @@ pub async fn move_to(
     if view.parent(doc) == to {
         return Ok(());
     }
-    let moving: Vec<DocId> = std::iter::once(doc).chain(view.inside(doc)).collect();
+    // Also what's in the bin and would come back there, and what's in that.
+    let all = View::with_bin(&mut tx, actor, view.workspace).await?;
+    let moving: Vec<DocId> = std::iter::once(doc).chain(all.inside(doc)).collect();
     let mut changed = vec![doc];
-    for unseen in view.unseen_in(&moving) {
-        if let Some(held) = view.held_when_moved(unseen, doc, to) {
+    for unseen in all.unseen_in(&moving) {
+        if let Some(held) = all.held_when_moved(unseen, doc, to) {
             access::hold(&mut tx, actor, view.workspace, unseen, &held).await?;
             changed.push(unseen);
         }
@@ -444,8 +447,8 @@ pub async fn move_to(
     Ok(())
 }
 
-/// Delete `doc` with its versions and everything in it, as `actor`, who was told that this is
-/// `inside` others.
+/// Put `doc` and everything in it into the [`bin`], as `actor`, who was told that this is `inside`
+/// others.
 pub async fn delete(
     state: &AppState,
     actor: UserId,
@@ -485,23 +488,9 @@ pub async fn delete(
     for gone in going {
         let title = read(&mut tx, gone, None).await?.summary.title;
         let action = AuditAction::DocDeleted;
-        // Nobody sees it any more. If everyone did, its entries are for all who read the log;
-        // otherwise they stay with a doc that isn't there, for admins and the owner.
-        if view.is_open(gone) {
-            sqlx::query("UPDATE audit_log SET doc_id = NULL WHERE doc_id = $1")
-                .bind(gone.as_uuid())
-                .execute(&mut *tx)
-                .await?;
-            record(&mut tx, view.workspace, actor, action, None, &title).await?;
-        } else {
-            record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
-        }
+        record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
     }
-    pictures::unlist_of(&mut tx, &ids).await?;
-    sqlx::query("DELETE FROM workspace_docs WHERE id = ANY($1)")
-        .bind(&ids)
-        .execute(&mut *tx)
-        .await?;
+    bin::put_in(&mut tx, actor, (view.workspace, doc), &ids).await?;
     let seen = live::Seen::after(state, &mut tx, view.workspace, moved_up).await?;
     tx.commit().await?;
     seen.take_hold(state);
@@ -525,6 +514,8 @@ pub(crate) fn routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
         .route("/v1/docs/{id}/place", put(put_place))
+        .route("/v1/docs/{id}/restore", post(bin::post_restore))
+        .route("/v1/workspaces/{id}/docs/bin", get(bin::get))
         .route("/v1/docs/{id}/access", get(access::get).put(access::put))
         .route("/v1/docs/{id}/pictures/{picture}", get(pictures::get))
         .route("/v1/docs/{id}/versions", get(get_versions))

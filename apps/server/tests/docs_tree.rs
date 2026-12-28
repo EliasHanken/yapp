@@ -13,7 +13,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use yapp_domain::{DocId, DocKind, MAX_DOC_DEPTH};
+use yapp_domain::{DocId, DocKind, MAX_DOC_DEPTH, MAX_DOCS_IN_BIN};
 use yapp_protocol::docs::DocsResponse;
 use yapp_protocol::http::{AuditAction, AuditLogResponse};
 
@@ -167,6 +167,134 @@ async fn deleting_takes_whats_inside_only_if_you_were_told_how_much(pool: PgPool
     c.page(&alice, ws, "Bosses", Some(raids)).await;
     let gone = sqlx::query("DELETE FROM workspaces WHERE id = $1");
     gone.bind(ws.as_uuid()).execute(&c.pool).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_deleted_is_in_the_bin_and_nowhere_else(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let bosses = c.page(&alice, ws, "Bosses", Some(raids)).await;
+    let first = c.page(&alice, ws, "The first", Some(bosses)).await;
+    c.page(&alice, ws, "Rules", None).await;
+    let before = c.tree(&bob, ws).await;
+    assert_eq!(c.deleted(&alice, bosses, 1).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.tree(&alice, ws).await, ["Raids/", "Rules"]);
+    for doc in [bosses, first] {
+        let one = format!("/v1/docs/{doc}");
+        for path in [
+            one.clone(),
+            format!("{one}/versions"),
+            format!("{one}/access"),
+        ] {
+            let r = c.get(&alice, &path).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let save = json!({ "title": "Bosses", "text": "mine", "version": 1 });
+        let r = c.put_json(&alice, &one, &save).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(c.moved(&alice, doc, None).await, StatusCode::NOT_FOUND);
+        assert_eq!(c.deleted(&alice, doc, 0).await, StatusCode::NOT_FOUND);
+    }
+
+    let bin = c.bin(&alice, ws).await;
+    assert_eq!(bin.len(), 1, "what went in one go");
+    let (doc, by) = (&bin[0].doc, bin[0].deleted_by.as_ref().unwrap().id);
+    assert_eq!((doc.id, doc.title.as_str()), (bosses, "Bosses"));
+    assert_eq!((doc.parent, bin[0].inside, by), (Some(raids), 1, c.s.alice));
+    assert!(c.bin(&bob, ws).await.is_empty(), "he couldn't delete it");
+    let r = c
+        .get(&carol, &format!("/v1/workspaces/{ws}/docs/bin"))
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    assert_eq!(c.restored(&bob, bosses).await, StatusCode::FORBIDDEN);
+    assert_eq!(c.restored(&carol, bosses).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.restored(&alice, first).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.restored(&alice, raids).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.restored(&alice, bosses).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.tree(&bob, ws).await, before);
+    assert!(c.bin(&alice, ws).await.is_empty());
+    assert_eq!(c.restored(&alice, bosses).await, StatusCode::NOT_FOUND);
+    let log = c.get(&alice, &format!("/v1/workspaces/{ws}/audit")).await;
+    let log: AuditLogResponse = log.json().await.unwrap();
+    let back = log
+        .entries
+        .iter()
+        .find(|e| e.action == AuditAction::DocRestored);
+    assert_eq!(back.unwrap().detail, "Bosses");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_doc_whose_place_is_gone_comes_back_for_admins_only(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let bosses = c.page(&alice, ws, "Bosses", Some(raids)).await;
+    assert_eq!(c.deleted(&alice, bosses, 0).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.deleted(&alice, raids, 0).await, StatusCode::NO_CONTENT);
+    let bin = c.bin(&alice, ws).await;
+    let titles: Vec<&str> = bin.iter().map(|b| b.doc.title.as_str()).collect();
+    assert_eq!(titles, ["Raids", "Bosses"], "deleted last first");
+    assert_eq!(bin[1].doc.parent, None, "it isn't there");
+    assert_eq!(c.restored(&alice, bosses).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.tree(&alice, ws).await, ["Bosses"]);
+    assert!(c.tree(&bob, ws).await.is_empty(), "until it's opened");
+    assert_eq!(c.restored(&alice, raids).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.tree(&bob, ws).await, ["Raids/"]);
+
+    // Its place got deeper meanwhile than anything may stand.
+    let last = c.page(&alice, ws, "Last", Some(raids)).await;
+    assert_eq!(c.deleted(&alice, last, 0).await, StatusCode::NO_CONTENT);
+    let mut deep: Option<DocId> = None;
+    for n in 1..MAX_DOC_DEPTH {
+        deep = Some(c.page(&alice, ws, &n.to_string(), deep).await);
+    }
+    assert_eq!(c.moved(&alice, raids, deep).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.restored(&alice, last).await, StatusCode::NO_CONTENT);
+    let there = c.tree(&alice, ws).await;
+    assert!(there.contains(&"Last".to_owned()), "{there:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_bin_keeps_a_doc_for_thirty_days(pool: PgPool) {
+    let c = Ctx::with_docs(pool).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    let raids = c.folder(&alice, ws, "Raids", None).await;
+    let bosses = c.page(&alice, ws, "Bosses", Some(raids)).await;
+    let rules = c.page(&alice, ws, "Rules", None).await;
+    assert_eq!(c.deleted(&alice, bosses, 0).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.deleted(&alice, raids, 0).await, StatusCode::NO_CONTENT);
+    c.in_the_bin_for(29).await;
+    assert_eq!(c.bin(&alice, ws).await.len(), 2);
+    assert_eq!(c.deleted(&alice, rules, 0).await, StatusCode::NO_CONTENT);
+    c.in_the_bin_for(1).await;
+    let left = c.bin(&alice, ws).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].doc.id, rules);
+    assert_eq!(c.restored(&alice, raids).await, StatusCode::NOT_FOUND);
+    // What the log says of it stays, for all who read it.
+    let about = "SELECT count(*) FROM audit_log WHERE detail = 'Bosses' AND doc_id IS NULL";
+    let about: i64 = sqlx::query_scalar(about).fetch_one(&c.pool).await.unwrap();
+    assert_eq!(about, 2, "made and deleted");
+
+    // Nothing in it goes early: when it's full nothing more is deleted.
+    let one = c.page(&alice, ws, "One more", None).await;
+    let fill = "INSERT INTO workspace_docs (id, workspace_id, deleted_at, deleted_with) \
+                SELECT id, $1, now(), id FROM (SELECT gen_random_uuid() AS id \
+                FROM generate_series(1, $2)) new";
+    let fill = sqlx::query(fill).bind(ws.as_uuid());
+    let fill = fill.bind(i32::try_from(MAX_DOCS_IN_BIN).unwrap() - 1);
+    fill.execute(&c.pool).await.unwrap();
+    assert_eq!(c.deleted(&alice, one, 0).await, StatusCode::BAD_REQUEST);
+    assert_eq!(c.tree(&alice, ws).await, ["One more"]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

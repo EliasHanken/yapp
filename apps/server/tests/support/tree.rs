@@ -4,7 +4,7 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use yapp_domain::{DocId, DocKind, WorkspaceId};
-use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
+use yapp_protocol::docs::{DocBinResponse, DocDto, DocInBinDto, DocSummaryDto, DocsResponse};
 
 use super::support::Ctx;
 
@@ -51,6 +51,30 @@ impl Ctx {
     pub async fn deleted(&self, token: &str, doc: DocId, inside: usize) -> StatusCode {
         let path = format!("/v1/docs/{doc}?inside={inside}");
         self.delete(token, &path).await.status()
+    }
+
+    /// Restore `doc` from the bin: how that's answered.
+    pub async fn restored(&self, token: &str, doc: DocId) -> StatusCode {
+        let path = format!("/v1/docs/{doc}/restore");
+        self.post_json(token, &path, &json!({})).await.status()
+    }
+
+    /// What's in `ws`'s bin for `token`.
+    pub async fn bin(&self, token: &str, ws: WorkspaceId) -> Vec<DocInBinDto> {
+        let r = self
+            .get(token, &format!("/v1/workspaces/{ws}/docs/bin"))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<DocBinResponse>().await.unwrap().docs
+    }
+
+    /// As if what's in the bin had been there `days` longer; and what's due then.
+    pub async fn in_the_bin_for(&self, days: i32) {
+        let older = "UPDATE workspace_docs SET deleted_at = deleted_at - make_interval(days => $1)";
+        let older = sqlx::query(older).bind(days);
+        older.execute(&self.pool).await.unwrap();
+        let state = self.srv.state();
+        yapp_server::attachments::sweep_unsent(state).await.unwrap();
     }
 
     /// What an app that knows trees is sent.

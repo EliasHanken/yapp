@@ -298,7 +298,8 @@ async fn in_words(
     Ok(format!("{title}: seen by {seen}; changed by {changed}"))
 }
 
-/// Those of `roles` that open a doc `viewer` doesn't see.
+/// Those of `roles` that open a doc `viewer` doesn't see. One in the bin counts too: restored, it
+/// would be open to them.
 pub(crate) async fn opening_unseen(
     db: &mut PgConnection,
     viewer: UserId,
@@ -314,7 +315,7 @@ pub(crate) async fn opening_unseen(
     let mut unseen = BTreeSet::new();
     let places: BTreeSet<Uuid> = opened.iter().map(|(workspace, ..)| *workspace).collect();
     for place in places {
-        let view = View::of(&mut *db, viewer, WorkspaceId::from_uuid(place)).await?;
+        let view = View::with_bin(&mut *db, viewer, WorkspaceId::from_uuid(place)).await?;
         let here = opened.iter().filter(|(workspace, ..)| *workspace == place);
         let hidden = here.filter(|(_, doc, _)| view.item(DocId::from_uuid(*doc)).is_err());
         unseen.extend(hidden.map(|(.., role)| *role));
@@ -336,13 +337,13 @@ pub(crate) async fn ensure_opens_nothing_unseen(
     }
 }
 
-/// The docs of `workspace` that `viewer` sees.
+/// The docs of `workspace` that `viewer` sees, or would if they weren't in the bin.
 pub(crate) async fn seen_by(
     db: &mut PgConnection,
     viewer: UserId,
     workspace: WorkspaceId,
 ) -> Result<Vec<Uuid>, AppError> {
-    let view = View::of(db, viewer, workspace).await?;
+    let view = View::with_bin(db, viewer, workspace).await?;
     Ok(view.seen().map(|doc| doc.as_uuid()).collect())
 }
 

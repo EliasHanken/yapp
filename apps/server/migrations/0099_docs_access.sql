@@ -32,12 +32,12 @@ CREATE INDEX workspace_doc_access_role ON workspace_doc_access (role_id) WHERE r
 CREATE INDEX workspace_doc_access_user ON workspace_doc_access (user_id) WHERE user_id IS NOT NULL;
 
 -- The doc an entry is about: whoever doesn't see the doc doesn't read the entry, admins and the
--- owner aside. Taken off when a doc that everyone saw is deleted, so its entries stay for all
--- who read the log.
+-- owner aside. Taken off when a doc that everyone saw is deleted for good, so its entries stay for
+-- all who read the log.
 ALTER TABLE audit_log ADD COLUMN doc_id uuid;
 CREATE INDEX audit_log_doc ON audit_log (doc_id) WHERE doc_id IS NOT NULL;
 
--- The list from 0098_docs_tree.sql, plus one.
+-- The list from 0098_docs_tree.sql, plus two.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -65,4 +65,4 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'games_enabled', 'games_disabled',
     'panel_lines_opened', 'panel_lines_closed',
     'doc_added', 'doc_changed', 'doc_deleted', 'doc_moved',
-    'doc_access_changed'));
+    'doc_access_changed', 'doc_restored'));

@@ -492,6 +492,26 @@ async fn nobody_wipes_the_history_by_saving_a_lot(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn what_was_typed_last_comes_back_from_the_bin(pool: PgPool) {
+    let f = Fx::new(pool, "one").await;
+    let c = &f.c;
+    let mut mos = c.live(&f.mo.1).await;
+    c.open(&f.mo.1, f.doc, None).await;
+    c.types(&f.mo.1, f.doc, 0, 3, " two").await;
+    // Only for some, which stays so.
+    f.close_to(&[f.mo.0]).await;
+    assert_eq!(c.deleted(&f.alice, f.doc, 0).await, StatusCode::NO_CONTENT);
+    over(&mut mos, f.doc).await;
+    let shut = c.try_open(&f.mo.1, f.doc, Some(1)).await;
+    assert_eq!(shut.status(), StatusCode::NOT_FOUND);
+    assert_eq!(c.restored(&f.mo.1, f.doc).await, StatusCode::NO_CONTENT);
+    let back = c.open(&f.mo.1, f.doc, None).await;
+    assert_eq!((back.number, back.text.as_deref()), (1, Some("one two")));
+    let bob = c.try_open(&f.bob, f.doc, None).await;
+    assert_eq!(bob.status(), StatusCode::NOT_FOUND, "it isn't for him");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_version_names_everybody_who_wrote_it(pool: PgPool) {
     let config = Config {
         doc_upkeep_every: Duration::from_millis(50),
