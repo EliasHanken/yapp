@@ -596,7 +596,11 @@ fn a_server_that_doesnt_answer_is_tried_again(cx: &mut TestAppContext) {
     let mut f = gamers(cx, false);
     f.kept.lock().unwrap().broken = true;
     f.click("open-docs");
-    f.sees("Button", "Try again");
+    // Each workspace has one of its own until the last has failed too.
+    let all_failed = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+        cx.debug_bounds("docs-retry-all").is_some()
+    });
+    assert!(all_failed, "{:#?}", f.named());
     f.kept.lock().unwrap().broken = false;
     f.click("docs-retry-all");
     f.sees("TreeItem", "House rules. Ada, just now");
