@@ -141,12 +141,6 @@ impl ClientHandle {
         }
     }
 
-    /// Call `doc` something else. Its text stays as it is now.
-    pub async fn rename_doc(&self, doc: DocId, title: &str) -> Result<DocSaved, ClientError> {
-        let now = self.doc(doc).await?;
-        (self.save_doc(doc, now.summary.version, title, &now.text)).await
-    }
-
     /// Put `doc`, with everything in it, into `to`, or to the top of its workspace.
     pub async fn move_doc(&self, doc: DocId, to: Option<DocId>) -> Result<(), ClientError> {
         let path = format!("/v1/docs/{doc}/place");

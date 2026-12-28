@@ -1114,6 +1114,12 @@ impl Shell {
             Some(_) => {}
         }
         match ev {
+            // Docs as they are typed: the Docs page asks once it speaks `docs.live.v1`.
+            Some(
+                ClientEvent::LiveDocChanged(_)
+                | ClientEvent::DocsOpenChanged(_)
+                | ClientEvent::DocsChanged(_),
+            ) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {

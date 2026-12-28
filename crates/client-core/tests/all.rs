@@ -40,6 +40,7 @@ mod inbox;
 mod interactions;
 mod invites;
 mod link_cards;
+mod live_docs;
 mod live_lines;
 mod looks;
 mod mentions_inbox;
