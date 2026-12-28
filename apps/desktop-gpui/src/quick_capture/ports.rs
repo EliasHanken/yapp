@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{App, Bounds, DisplayId, Global, Pixels, PlatformDisplay, Size, Window, point, px};
-use gpui::{WindowBounds, WindowKind, WindowOptions};
+use gpui::{Render, WindowBounds, WindowHandle, WindowKind, WindowOptions};
 use yapp_global_keys::GlobalKeys;
 use yapp_media_livekit::capture::still::StillSource;
 
@@ -90,6 +90,16 @@ pub(super) fn window_options(
         is_minimizable: false,
         display_id: Some(display),
         ..WindowOptions::default()
+    }
+}
+
+/// Give `window`, just opened, the `size` it was asked for. On Windows, one that opens on a
+/// display of another scale than the main one gets that scale twice: GPUI counts it in, and
+/// again when Windows tells the window about it on its way there. At 150 % beside 100 %, a
+/// card was so large that its Send stood below the screen.
+pub(super) fn at_size<V: Render>(window: &WindowHandle<V>, size: Size<Pixels>, cx: &mut App) {
+    if cfg!(windows) {
+        let _ = window.update(cx, |_, window, _| window.resize(size));
     }
 }
 

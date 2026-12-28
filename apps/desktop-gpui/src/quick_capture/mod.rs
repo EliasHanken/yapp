@@ -336,6 +336,7 @@ impl QuickCapture {
                     return;
                 }
             };
+            cx.update(|cx| ports::at_size(&window, size, cx));
             let kept = this.update(cx, |q, cx| {
                 let wanted = q.turn == turn;
                 if wanted {
@@ -771,9 +772,11 @@ impl QuickCapture {
         );
         cx.spawn(async move |this, cx| {
             let window = match window.await {
-                Ok(window) => window.into(),
+                Ok(window) => window,
                 Err(e) => return log::error!("a quick capture note didn't open: {e:#}"),
             };
+            cx.update(|cx| ports::at_size(&window, status::SIZE, cx));
+            let window = window.into();
             let kept = this.update(cx, |q, _| {
                 let sending = q.sending.iter_mut().find(|s| s.id == id);
                 sending.map(|s| s.window = Some(window)).is_some()
