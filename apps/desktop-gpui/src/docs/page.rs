@@ -701,7 +701,7 @@ impl DocsPage {
 
     /// Delete `doc`: whoever calls this asked first, and said that `inside` others go too.
     pub(crate) fn delete(&mut self, doc: &DocSummaryDto, inside: usize, cx: &mut Context<Self>) {
-        if self.asking.is_some() {
+        if self.is_asking(&format!("{} isn’t deleted", doc.title), cx) {
             return;
         }
         let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
@@ -777,6 +777,16 @@ impl DocsPage {
                 );
             }
         });
+    }
+
+    /// Whether something else is on its way: then it says so, and that this is `not` done.
+    fn is_asking(&self, not: &str, cx: &mut Context<Self>) -> bool {
+        let asking = self.asking.is_some();
+        if asking {
+            let says = format!("{not}: the last change isn’t done yet. Try again in a moment.");
+            cx.emit(DocsAsk::Say(says.into()));
+        }
+        asking
     }
 
     /// Wait for `job`, one at a time, then do `then` with what came of it or say why not.

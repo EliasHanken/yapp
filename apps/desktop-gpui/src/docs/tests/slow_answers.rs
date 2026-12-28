@@ -292,3 +292,22 @@ fn why_a_long_page_isnt_saved_is_in_view(cx: &mut TestAppContext) {
     f.sees("Button", "Show theirs");
     in_view(&mut f);
 }
+
+#[gpui::test]
+fn a_delete_confirmed_while_a_move_is_on_its_way_says_it_wasnt_done(cx: &mut TestAppContext) {
+    let mut f = super::with_raids(cx, true);
+    f.at_docs();
+    f.slow();
+    f.keys("shift-f10");
+    f.keys("down down down down enter");
+    assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
+    f.types("raids bos");
+    f.keys("down enter");
+    f.keys("down shift-f10 up enter");
+    assert!(f.o.says("Delete Raids?"), "{:#?}", f.named());
+    f.keys("enter");
+    f.is_told("Raids isn’t deleted: the last change isn’t done yet.");
+    assert_eq!(f.texts().len(), 4);
+    f.answers();
+    f.sees("TreeItem", "The first. Ada, just now, 1 inside");
+}
