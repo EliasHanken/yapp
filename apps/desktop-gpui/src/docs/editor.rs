@@ -486,7 +486,7 @@ impl DocEditor {
             return self.read_with_keys(nothing.child("Nothing written yet."));
         }
         let editor = cx.entity().downgrade();
-        let on: OnHeard = Rc::new(move |heard, _, cx| {
+        let on: OnHeard = Rc::new(move |heard, window, cx| {
             let _ = editor.update(cx, |this, cx| {
                 match (heard, &mut this.reading) {
                     (Heard::Link(text, address), _) => cx.emit(EditorEvent::Link(text, address)),
@@ -494,7 +494,14 @@ impl DocEditor {
                         Heard::Select(block, event),
                         Some(Reading::Mine(reader) | Reading::Theirs(reader)),
                     ) => reader.select(block, event),
-                    (Heard::Select(..), None) => {}
+                    (
+                        Heard::Right(pressed),
+                        Some(Reading::Mine(reader) | Reading::Theirs(reader)),
+                    ) => {
+                        reader.pressed_right(pressed);
+                        window.focus(&this.preview, cx);
+                    }
+                    (Heard::Select(..) | Heard::Right(_), None) => {}
                 }
                 cx.notify();
             });
@@ -510,6 +517,31 @@ impl DocEditor {
             .track_focus(&self.preview)
             .child(words)
             .into_any_element()
+    }
+
+    /// The text, while that's what is shown.
+    pub(super) fn writes_in(&self) -> Option<&Entity<TextEditor>> {
+        self.reading.is_none().then_some(&self.text)
+    }
+
+    /// What's shown instead of the text.
+    pub(super) fn reader(&mut self) -> Option<&mut Reader> {
+        match self.reading.as_mut()? {
+            Reading::Mine(reader) | Reading::Theirs(reader) => Some(reader),
+        }
+    }
+
+    /// The Markdown of what's shown, and the page it's of.
+    pub(super) fn shown_text(&self, cx: &App) -> (String, Option<DocId>) {
+        let doc = match &self.subject {
+            Subject::New(_) => None,
+            Subject::Change(doc) => Some(doc.summary.id),
+        };
+        let text = match (&self.reading, &self.theirs) {
+            (Some(Reading::Theirs(_)), Some(theirs)) => theirs.text.clone(),
+            _ => self.text.read(cx).text(),
+        };
+        (text, doc)
     }
 
     /// What's selected of what's shown instead of the text.

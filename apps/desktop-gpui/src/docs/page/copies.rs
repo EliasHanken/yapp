@@ -247,6 +247,12 @@ impl DocsPage {
                     }
                     cx.notify();
                 }
+                Heard::Right(pressed) => {
+                    window.focus(&this.reading, cx);
+                    if let Some(seeing) = &mut this.seeing {
+                        seeing.reader.pressed_right(pressed);
+                    }
+                }
             });
         });
         let now = OffsetDateTime::now_utc()

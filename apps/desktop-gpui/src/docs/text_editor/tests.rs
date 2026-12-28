@@ -2,6 +2,8 @@
 //! what it draws of a long page.
 #![allow(clippy::unwrap_used)]
 
+mod marking;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 

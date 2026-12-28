@@ -7,20 +7,23 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, ParentElement as _, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::format::{Rendered, Segment, Style, rendered};
+use yapp_client_core::format::{Rendered, Segment, Style, page_rendered};
 use yapp_domain::DocPictureId;
 
+use super::cells;
 use super::in_place::Places;
 use super::markdown::{self, Kind, Mark};
 use super::pictures::DocPictures;
 use super::table::Side;
+use super::under::{Under, name_at};
 use crate::message_body::code_box;
 use crate::panels::soft_ends;
 use crate::rich_text::RichColors;
-use crate::selectable_text::{SelectEvent, SelectableText};
+use crate::selectable_text::{SelectEvent, SelectableText, links_in};
 use crate::shell::input_colors;
 use crate::theme::Theme;
 use crate::ui::check_box::check_box;
@@ -50,6 +53,25 @@ pub(crate) enum Heard {
     Select(Place, SelectEvent),
     /// Pressed a link: its text and its address.
     Link(SharedString, SharedString),
+    /// Pressed the right button here: [`Reader::pressed_right`].
+    Right(Pressed),
+}
+
+/// Where the right button went down: on a text, with the letter if it was on one, or only
+/// somewhere on a block.
+pub(crate) struct Pressed {
+    block: usize,
+    text: Option<(usize, Option<usize>)>,
+}
+
+/// What a right-click in a doc that's read is about.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReadSpot {
+    pub under: Under,
+    /// Where its block is in the Markdown.
+    pub source: Range<usize>,
+    /// The start of its line in that.
+    pub line: usize,
 }
 
 pub(crate) type OnHeard = Rc<dyn Fn(Heard, &mut Window, &mut App)>;
@@ -64,12 +86,23 @@ struct Shown {
     columns: Vec<Side>,
     /// How far a table is moved sideways.
     scroll: ScrollHandle,
+    /// Where it is in the Markdown.
+    source: Range<usize>,
 }
 
 #[derive(Clone, PartialEq)]
 struct Words {
     text: SharedString,
     segments: Vec<Segment>,
+}
+
+impl Words {
+    /// The link that the byte `at` is in: all its words, and its address.
+    fn link_at(&self, at: usize) -> Option<(SharedString, SharedString)> {
+        let is_here = |(range, _): &(Range<usize>, _)| range.contains(&at);
+        let (range, address) = links_in(&self.segments).into_iter().find(is_here)?;
+        Some((self.text[range].to_owned().into(), address))
+    }
 }
 
 impl From<Rendered> for Words {
@@ -109,14 +142,20 @@ pub(crate) struct Reader {
     blocks: Vec<Shown>,
     selected: Option<Selected>,
     places: Places,
+    /// Where the right button went down, until the menu for it is asked for.
+    pressed: Option<Pressed>,
 }
 
 impl Reader {
     pub(crate) fn new(markdown: &str) -> Reader {
-        let blocks = markdown::blocks(markdown).into_iter().map(|b| {
+        let read = markdown::blocks(markdown);
+        let starts: Vec<usize> = read.iter().map(|b| b.at).collect();
+        let blocks = read.into_iter().enumerate().map(|(ix, b)| {
+            let end = starts.get(ix + 1).copied().unwrap_or(markdown.len());
+            let source = b.at..b.at + markdown[b.at..end].trim_end().len();
             let (texts, columns) = match (b.kind, b.table) {
                 (_, Some(table)) => {
-                    let cells = table.cells.iter().map(|cell| rendered(cell).into());
+                    let cells = table.cells.iter().map(|cell| page_rendered(cell).into());
                     (cells.collect(), table.columns)
                 }
                 (Kind::Code, None) => (vec![as_code(b.text).into()], Vec::new()),
@@ -124,7 +163,7 @@ impl Reader {
                     vec![as_written(b.text, Style::default()).into()],
                     Vec::new(),
                 ),
-                (_, None) => (vec![rendered(&b.text).into()], Vec::new()),
+                (_, None) => (vec![page_rendered(&b.text).into()], Vec::new()),
             };
             Shown {
                 kind: b.kind,
@@ -132,12 +171,14 @@ impl Reader {
                 texts,
                 columns,
                 scroll: ScrollHandle::new(),
+                source,
             }
         });
         Reader {
             blocks: blocks.collect(),
             selected: None,
             places: Places::default(),
+            pressed: None,
         }
     }
 
@@ -157,10 +198,11 @@ impl Reader {
         self.places.change(now);
         for (ix, block) in self.blocks.drain(..).enumerate() {
             if let Some(ix) = now(ix) {
-                new[ix] = block;
+                let source = new[ix].source.clone();
+                new[ix] = Shown { source, ..block };
             }
         }
-        self.blocks = new;
+        (self.blocks, self.pressed) = (new, None);
         self.selected = self.selected.take().and_then(|s| {
             let block = now(s.at.block)?;
             let at = Place { block, ..s.at };
@@ -206,6 +248,46 @@ impl Reader {
         }
     }
 
+    /// The right button went down there. A text is heard before the block it's in.
+    pub(crate) fn pressed_right(&mut self, pressed: Pressed) {
+        self.pressed.get_or_insert(pressed);
+    }
+
+    /// What that was about, once.
+    pub(crate) fn right_spot(&mut self) -> Option<ReadSpot> {
+        let pressed = self.pressed.take()?;
+        let block = self.blocks.get(pressed.block)?;
+        let source = block.source.clone();
+        let mut spot = ReadSpot {
+            line: source.start,
+            source,
+            under: Under::default(),
+        };
+        match block.kind {
+            Kind::Picture(id) => {
+                let shows = block.texts.first().map(|own| own.text.clone());
+                spot.under.picture = Some((id, shows.unwrap_or_default()));
+            }
+            Kind::Item {
+                mark: Mark::Tick(done),
+                ..
+            } => spot.under.task = Some((spot.line, done)),
+            _ => {}
+        }
+        let Some((cell, letter)) = pressed.text else {
+            return Some(spot);
+        };
+        if block.kind == Kind::Table {
+            spot.under.cell = Some(cells::nth(spot.line, block.columns.len(), cell));
+        }
+        let words = block.texts.get(cell)?;
+        if let Some(letter) = letter.filter(|_| block.kind != Kind::Code) {
+            spot.under.link = words.link_at(letter);
+            spot.under.name = name_at(&words.text, letter);
+        }
+        Some(spot)
+    }
+
     /// The selected words, if any are.
     pub(crate) fn selection(&self) -> Option<&str> {
         let s = self.selected.as_ref()?;
@@ -216,7 +298,18 @@ impl Reader {
 
     pub(crate) fn render(&self, pictures: &DocPictures, t: &Theme, on: &OnHeard) -> Div {
         let blocks = self.blocks.iter().enumerate();
-        let blocks = blocks.map(|(ix, block)| self.render_block(ix, block, pictures, t, on));
+        let blocks = blocks.map(|(ix, block)| {
+            let (on, own) = (on.clone(), self.render_block(ix, block, pictures, t, on));
+            let pressed = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                let pressed = Pressed {
+                    block: ix,
+                    text: None,
+                };
+                on(Heard::Right(pressed), window, cx)
+            };
+            let around = div().on_mouse_down(MouseButton::Right, pressed);
+            around.child(own).into_any_element()
+        });
         div()
             .w_full()
             .max_w(px(COLUMN))
@@ -255,7 +348,7 @@ impl Reader {
         t: &Theme,
         on: &OnHeard,
     ) -> SelectableText {
-        let (select, link) = (on.clone(), on.clone());
+        let (select, link, right) = (on.clone(), on.clone(), on.clone());
         let here = self.selected.as_ref().filter(|s| s.at == place);
         SelectableText::new(words.text.clone(), ink, move |event, window, cx| {
             select(Heard::Select(place, event), window, cx)
@@ -264,6 +357,13 @@ impl Reader {
         .drag_active(here.is_some_and(|s| s.dragging))
         .formatted(words.segments.clone(), RichColors::of(t, ink))
         .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx))
+        .on_right(move |letter, window, cx| {
+            let pressed = Pressed {
+                block: place.block,
+                text: Some((place.cell, letter)),
+            };
+            right(Heard::Right(pressed), window, cx)
+        })
     }
 
     /// A table, as wide as its words need. One wider than the page moves sideways by itself:
@@ -283,8 +383,17 @@ impl Reader {
                 true => Role::ColumnHeader,
                 false => Role::Cell,
             };
+            let on_cell = on.clone();
             div()
                 .id(("doc-cell", cell))
+                // Also beside its words.
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    let pressed = Pressed {
+                        block: ix,
+                        text: Some((cell, None)),
+                    };
+                    on_cell(Heard::Right(pressed), window, cx)
+                })
                 .debug_selector(move || format!("doc-cell-{ix}-{cell}"))
                 .role(role)
                 .aria_label(name)

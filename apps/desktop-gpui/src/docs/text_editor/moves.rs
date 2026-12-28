@@ -123,7 +123,7 @@ impl TextEditor {
         cx.notify();
     }
 
-    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.select(Place::default(), false, cx);
         self.select(self.text.end(), true, cx);
         // Nobody asked to see the end.
