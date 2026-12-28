@@ -744,7 +744,7 @@ impl Shell {
             .border_r_1()
             .border_color(c.line)
             .children(rows)
-            .scrolls_with(&open.scroll, &t)
+            .scrolls_with(&open.scroll, t)
     }
 
     fn render_action_row(

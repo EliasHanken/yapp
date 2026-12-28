@@ -277,11 +277,7 @@ impl Shell {
                 .state
                 .set_scroll_handler(crate::list_scroll::after_scroll(
                     cx.entity().downgrade(),
-                    move |s: &mut Self, _, cx| {
-                        if s.followed.of(root_id) > 0 {
-                            s.read_thread_if_watching(cx);
-                        }
-                    },
+                    |s: &mut Self, _, cx| s.replies_moved(cx),
                 ));
         }
         self.restore_thread_draft(cx);
@@ -292,6 +288,14 @@ impl Shell {
         self.read_thread_if_watching(cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
+    }
+
+    /// The open thread was scrolled, by the wheel or by its bar.
+    fn replies_moved(&mut self, cx: &mut Context<Self>) {
+        let root = self.thread.as_ref().map(|panel| panel.root);
+        if root.is_some_and(|root| self.followed.of(root) > 0) {
+            self.read_thread_if_watching(cx);
+        }
     }
 
     /// Open the thread under `root` in `channel` (the channel just opened) at its reply
@@ -640,7 +644,8 @@ impl Shell {
                         )
                         .flex_1()
                         .pb(Theme::space(2))
-                        .scrollbar("replies-bar", &state, &t),
+                        .scrollbar("replies-bar", &state, &t)
+                        .on_moved(cx, Self::replies_moved),
                     ),
                 )
                 .child(composer)

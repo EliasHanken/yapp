@@ -212,6 +212,9 @@ impl Render for KeptOutList {
                     .flex_col()
                     .gap(Theme::space(3))
                     .max_h(px(360.0))
+                    // The scrollbar is beside the buttons.
+                    .mr(-Theme::space(4))
+                    .pr(Theme::space(4))
                     .children(body)
                     .scrolls(&t),
             )
