@@ -81,7 +81,6 @@ impl TextEditor {
                 .tooltip(Tooltip::builder(HOW, self.theme))
         });
         element
-            .relative()
             .on_modifiers_changed(cx.listener(|this, _, _, cx| {
                 if !this.names_at.is_empty() {
                     cx.notify();

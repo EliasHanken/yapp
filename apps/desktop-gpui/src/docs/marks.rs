@@ -7,6 +7,8 @@
 //!
 //! Places are byte offsets into the whole text.
 
+mod look;
+
 use std::ops::Range;
 
 use yapp_client_core::format::{LINK_PLACEHOLDER, Pair, PairKind, opens, page_pairs};
