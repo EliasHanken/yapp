@@ -171,6 +171,12 @@ channels, which looks again at what's old, 5 and 10 more.
 A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
 it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
 
+### Docs
+
+Docs, pages that a workspace's members write together, are still being tried out: a server has them
+only if it's started with `--docs` (or `YAPP_DOCS=1`). Without it the app shows no Docs. Turning
+it off again deletes nothing: the pages are there when it's back on.
+
 ### Behind a reverse proxy instead
 
 If a proxy (Caddy, nginx, `tailscale serve`) on the same machine already does TLS, drop

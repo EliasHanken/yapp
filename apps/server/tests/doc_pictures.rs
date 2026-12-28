@@ -74,7 +74,7 @@ impl Ctx {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_picture_is_seen_by_whoever_sees_its_doc_and_by_nobody_else(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let raids = c.folder(&alice, ws, "Raids", None).await;
@@ -112,7 +112,7 @@ async fn a_picture_is_seen_by_whoever_sees_its_doc_and_by_nobody_else(pool: PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn only_those_who_may_change_a_page_add_pictures(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let folder = c.folder(&alice, ws, "Raids", None).await;
@@ -137,7 +137,7 @@ async fn only_those_who_may_change_a_page_add_pictures(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_picture_is_kept_without_its_hidden_notes(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let map = c.page(&alice, c.s.ws_a, "Map", None).await;
     for kind in KINDS {
@@ -156,7 +156,7 @@ async fn a_picture_is_kept_without_its_hidden_notes(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_picture_goes_with_the_last_version_that_names_it(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let map = c.page(&alice, ws, "Map", None).await;
@@ -190,7 +190,7 @@ async fn a_picture_goes_with_the_last_version_that_names_it(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_doc_takes_its_pictures_along(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let raids = c.folder(&alice, c.s.ws_a, "Raids", None).await;
     let map = c.page(&alice, c.s.ws_a, "Map", Some(raids)).await;

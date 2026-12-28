@@ -427,6 +427,7 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
     use Body::{Image, Json, None};
     let config = Config {
         mcp: true,
+        docs: true,
         ..Config::default()
     };
     let c = Ctx::with_config(pool, config).await;

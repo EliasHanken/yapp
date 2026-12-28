@@ -17,7 +17,7 @@ use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, PATIENCE, Ws, comes_true, next_matching};
+use support::{Ctx, PATIENCE, Ws, comes_true, next_matching, with_docs};
 use tokio::time::timeout;
 use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocVersionsResponse};
@@ -43,7 +43,7 @@ struct Fx {
 impl Fx {
     /// With a page that says `text`.
     async fn new(pool: PgPool, text: &str) -> Fx {
-        Fx::on(Ctx::new(pool).await, text).await
+        Fx::on(Ctx::with_docs(pool).await, text).await
     }
 
     async fn on(c: Ctx, text: &str) -> Fx {
@@ -419,7 +419,7 @@ async fn an_older_app_reads_what_was_typed_and_saves_past_it(pool: PgPool) {
 async fn a_version_comes_after_a_pause_and_old_edits_go(pool: PgPool) {
     let config = Config {
         doc_upkeep_every: Duration::from_millis(50),
-        ..Config::default()
+        ..with_docs()
     };
     let f = Fx::on(Ctx::with_config(pool, config).await, "").await;
     let c = &f.c;
@@ -972,7 +972,7 @@ async fn two_who_paste_much_and_type_fast_are_never_held_up(pool: PgPool) {
 async fn edits_are_kept_up_to_a_size_and_whoever_needs_older_ones_starts_anew(pool: PgPool) {
     let config = Config {
         doc_upkeep_every: Duration::from_millis(50),
-        ..Config::default()
+        ..with_docs()
     };
     let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
     let c = &f.c;
@@ -1008,7 +1008,7 @@ async fn edits_are_kept_up_to_a_size_and_whoever_needs_older_ones_starts_anew(po
 async fn letting_go_of_many_small_edits_looks_at_each_once(pool: PgPool) {
     let config = Config {
         doc_upkeep_every: Duration::from_millis(50),
-        ..Config::default()
+        ..with_docs()
     };
     let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
     // Looked at anew for each edit, these take minutes.
@@ -1148,7 +1148,7 @@ async fn how_much_typing_together_costs(pool: PgPool) {
     let config = Config {
         // Everyone signs in from here.
         login_attempts_per_ip: (1_000, Duration::from_secs(60)),
-        ..Config::default()
+        ..with_docs()
     };
     let f = Fx::on(Ctx::with_config(pool, config).await, "").await;
     for (writers, readers) in [(2, 3), (5, 50), (20, 80)] {
@@ -1160,7 +1160,7 @@ async fn how_much_typing_together_costs(pool: PgPool) {
 async fn who_opens_a_doc_while_others_are_looked_at_again_stays_in_it(pool: PgPool) {
     let config = Config {
         doc_upkeep_every: Duration::from_millis(1),
-        ..Config::default()
+        ..with_docs()
     };
     let f = Fx::on(Ctx::with_config(pool, config).await, "").await;
     let c = &f.c;

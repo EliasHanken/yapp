@@ -32,7 +32,7 @@ struct Fx {
 
 impl Fx {
     async fn new(pool: PgPool) -> Fx {
-        let c = Ctx::new(pool).await;
+        let c = Ctx::with_docs(pool).await;
         let ws = c.s.ws_a;
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
         let (cy, mo) = (

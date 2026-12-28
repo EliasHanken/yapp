@@ -19,7 +19,7 @@ use yapp_protocol::http::{AuditAction, AuditLogResponse};
 
 #[sqlx::test(migrations = "./migrations")]
 async fn pages_and_folders_stand_in_each_other(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ws = c.s.ws_a;
     let raids = c.folder(&alice, ws, "Raids", None).await;
@@ -84,7 +84,7 @@ async fn pages_and_folders_stand_in_each_other(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_doc_never_goes_inside_itself_or_too_deep(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let ws = c.s.ws_a;
     let mut path: Vec<DocId> = Vec::new();
@@ -131,7 +131,7 @@ async fn a_doc_never_goes_inside_itself_or_too_deep(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_takes_whats_inside_only_if_you_were_told_how_much(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let ws = c.s.ws_a;
     let raids = c.folder(&alice, ws, "Raids", None).await;
@@ -171,7 +171,7 @@ async fn deleting_takes_whats_inside_only_if_you_were_told_how_much(pool: PgPool
 
 #[sqlx::test(migrations = "./migrations")]
 async fn nobody_makes_moves_renames_and_deletes_docs_without_end(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let ws = c.s.ws_a;
     let raids = c.folder(&alice, ws, "Raids", None).await;
@@ -199,7 +199,7 @@ async fn nobody_makes_moves_renames_and_deletes_docs_without_end(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn only_those_who_may_change_a_place_arrange_it(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let (alice, bob, carol) = (
         c.login("alice").await,
         c.login("bob").await,
@@ -235,7 +235,7 @@ async fn only_those_who_may_change_a_place_arrange_it(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn an_app_from_before_trees_sees_every_page_and_no_folder(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let ws = c.s.ws_a;
     let raids = c.folder(&alice, ws, "Raids", None).await;

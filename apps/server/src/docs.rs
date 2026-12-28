@@ -11,6 +11,7 @@
 //!   changes that afterwards who couldn't before ([`tree::View::held_when_moved`]).
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
+//! - Only a server whose operator says so has them (`--docs`): without it none of this runs.
 //! - A doc you don't see, as one of a workspace you aren't in, is `NotFound`, as one that
 //!   doesn't exist.
 
@@ -19,10 +20,11 @@ pub mod live;
 pub(crate) mod pictures;
 mod tree;
 
-use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -488,6 +490,35 @@ pub async fn delete(
     tx.commit().await?;
     seen.take_hold(state);
     Ok(())
+}
+
+/// The routes of docs, but for [`uploads`].
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/v1/workspaces/{id}/docs",
+            get(get_docs)
+                .post(post_doc)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/docs/{id}",
+            get(get_doc)
+                .put(put_doc)
+                .delete(delete_doc)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route("/v1/docs/{id}/place", put(put_place))
+        .route("/v1/docs/{id}/access", get(access::get).put(access::put))
+        .route("/v1/docs/{id}/pictures/{picture}", get(pictures::get))
+        .route("/v1/docs/{id}/versions", get(get_versions))
+        .route("/v1/docs/{id}/versions/{version}", get(get_version))
+        .merge(live::http::routes())
+}
+
+/// The route files are sent to, for the router without the others' limits.
+pub(crate) fn uploads() -> Router<AppState> {
+    Router::new().route("/v1/docs/{id}/pictures", post(pictures::post))
 }
 
 /// `GET /v1/workspaces/{id}/docs`.

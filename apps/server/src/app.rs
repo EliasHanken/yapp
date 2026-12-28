@@ -242,6 +242,10 @@ pub struct Config {
     /// listed. Off by default: the operator's switch is opt-in. Off, making a token,
     /// turning a workspace's AI tools on and every use of a token answer `503`.
     pub mcp: bool,
+    /// On (`--docs`): workspaces have docs (docs/plans/2026-12-27-docs.md), and `docs.v1` and
+    /// what goes with it are listed. Off by default. Off, their routes answer as unknown ones,
+    /// and what's stored of them is left as it is.
+    pub docs: bool,
     /// Failed AI token lookups per address (ADR-0020 §5): someone trying made-up tokens.
     pub ai_token_failures_per_address: (usize, Duration),
     /// Requests to `/v1/mcp` per AI token, and per person across their tokens (ADR-0020
@@ -363,6 +367,7 @@ impl Default for Config {
             incoming_webhooks: true,
             app_registration: Default::default(),
             mcp: false,
+            docs: false,
             ai_token_failures_per_address: (20, Duration::from_secs(60)),
             mcp_calls_per_token: (30, Duration::from_secs(60)),
             mcp_calls_per_person: (60, Duration::from_secs(60)),
@@ -892,6 +897,10 @@ fn limit_unnamed(
 
 /// The HTTP router.
 pub fn router(state: AppState) -> Router {
+    let (docs, doc_uploads) = match state.config.docs {
+        true => (crate::docs::routes(), crate::docs::uploads()),
+        false => (Router::new(), Router::new()),
+    };
     let api = Router::new()
         .route("/v1/sessions", post(http::login).get(http::list_sessions))
         .route("/v1/sessions/current", delete(http::logout))
@@ -1163,37 +1172,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/welcome/seen",
             post(crate::welcome::post_seen),
         )
-        .route(
-            "/v1/workspaces/{id}/docs",
-            get(crate::docs::get_docs)
-                .post(crate::docs::post_doc)
-                .layer(DefaultBodyLimit::max(crate::docs::MAX_BODY_BYTES)),
-        )
-        .route(
-            "/v1/docs/{id}",
-            get(crate::docs::get_doc)
-                .put(crate::docs::put_doc)
-                .delete(crate::docs::delete_doc)
-                .layer(DefaultBodyLimit::max(crate::docs::MAX_BODY_BYTES)),
-        )
-        .route(
-            "/v1/docs/{id}/place",
-            axum::routing::put(crate::docs::put_place),
-        )
-        .route(
-            "/v1/docs/{id}/access",
-            get(crate::docs::access::get).put(crate::docs::access::put),
-        )
-        .route(
-            "/v1/docs/{id}/pictures/{picture}",
-            get(crate::docs::pictures::get),
-        )
-        .route("/v1/docs/{id}/versions", get(crate::docs::get_versions))
-        .route(
-            "/v1/docs/{id}/versions/{version}",
-            get(crate::docs::get_version),
-        )
-        .merge(crate::docs::live::http::routes())
+        .merge(docs)
         .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
@@ -1637,7 +1616,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/attachments",
             post(http::upload_attachment),
         )
-        .route("/v1/docs/{id}/pictures", post(crate::docs::pictures::post))
+        .merge(doc_uploads)
         .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
         .route("/v1/account/banner", axum::routing::put(http::set_banner))
         .route(
@@ -1917,7 +1896,9 @@ async fn spawn_inner(
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
-    crate::docs::live::spawn(state.clone());
+    if state.config.docs {
+        crate::docs::live::spawn(state.clone());
+    }
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.

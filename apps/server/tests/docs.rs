@@ -8,13 +8,17 @@ mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, error_code};
+use support::{Ctx, comes_true, error_code};
 use yapp_domain::{DocId, MAX_DOC_CHARS, MAX_DOC_VERSIONS, MAX_DOCS, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocVersionsResponse, DocsResponse};
 use yapp_protocol::http::{AuditAction, AuditLogResponse};
+use yapp_protocol::version::FEATURES;
+use yapp_server::app::Config;
 
 impl Ctx {
     async fn docs(&self, token: &str, ws: WorkspaceId) -> DocsResponse {
@@ -59,7 +63,7 @@ impl Ctx {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ws = c.s.ws_a;
     assert_eq!(
@@ -133,7 +137,7 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_member_reads_and_a_stranger_learns_nothing(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let (alice, bob, carol) = (
         c.login("alice").await,
         c.login("bob").await,
@@ -181,7 +185,7 @@ async fn a_member_reads_and_a_stranger_learns_nothing(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn nobody_saves_over_what_they_havent_seen(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let id = c.made(&alice, c.s.ws_a, "Rules", "one").await.summary.id;
     let saying = |text: &str| json!({ "title": "Rules", "text": text, "version": 1 });
@@ -205,7 +209,7 @@ async fn nobody_saves_over_what_they_havent_seen(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn docs_have_limits(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;
     let ws = c.s.ws_a;
     // The longest there may be, in the largest letters: more than other requests may carry.
@@ -269,4 +273,104 @@ async fn fill(pool: &PgPool, ws: WorkspaceId, by: UserId, many: usize) {
         .await
         .unwrap();
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_has_docs_only_if_its_operator_says_so(pool: PgPool) {
+    let on = Ctx::with_docs(pool).await;
+    let alice = on.login("alice").await;
+    let id = (on.made(&alice, on.s.ws_a, "Rules", "Be kind").await)
+        .summary
+        .id;
+    let every = |feature: &&&str| feature.starts_with("docs.");
+    let every: Vec<&str> = FEATURES.iter().filter(every).copied().collect();
+    let listed = async |c: &Ctx| -> Vec<String> {
+        let mut features = c.server_lists(&alice, &every).await;
+        features.retain(|feature| feature.starts_with("docs."));
+        features
+    };
+    assert_eq!(listed(&on).await, every);
+
+    // A letter that's in no version yet, from long ago, and a picture nothing names.
+    for sql in [
+        "INSERT INTO workspace_doc_edits (doc_id, number, edit_id, edit, at) \
+         SELECT id, n, gen_random_uuid(), '[]', now() - interval '9 days' \
+         FROM workspace_docs, generate_series(1, 2) n",
+        "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since, changed_at) \
+         SELECT id, 2, 'Be kinder', 1, now() - interval '1 day', now() - interval '1 day' \
+         FROM workspace_docs",
+        "INSERT INTO workspace_doc_pictures \
+         (id, doc_id, size, content_type, width, height, created_at) \
+         SELECT gen_random_uuid(), id, 1, 'image/png', 1, 1, now() - interval '9 days' \
+         FROM workspace_docs",
+    ] {
+        sqlx::query(sql).execute(&on.pool).await.unwrap();
+    }
+    let kept = async |c: &Ctx| -> (i64, i64, i64) {
+        let sql = "SELECT (SELECT count(*) FROM workspace_doc_versions), \
+                   (SELECT count(*) FROM workspace_doc_edits), \
+                   (SELECT count(*) FROM workspace_doc_pictures)";
+        sqlx::query_as(sql).fetch_one(&c.pool).await.unwrap()
+    };
+
+    // Off unless it's said.
+    let config = |docs| Config {
+        doc_upkeep_every: Duration::from_millis(20),
+        docs,
+        ..Config::default()
+    };
+    assert!(!Config::default().docs);
+    let off = on.restarted_as(config(false)).await;
+    assert_eq!(listed(&off).await, Vec::<String>::new());
+    let ask = async |method: &str, path: &str| {
+        let asked = off.http.request(method.parse().unwrap(), off.url(path));
+        let r = asked.bearer_auth(&alice).json(&json!({})).send();
+        let r = r.await.unwrap();
+        (r.status(), r.text().await.unwrap())
+    };
+    let ws = off.s.ws_a;
+    let (list, one) = (
+        format!("/v1/workspaces/{ws}/docs"),
+        format!("/v1/docs/{id}"),
+    );
+    let picture = DocId::new();
+    for (method, path) in [
+        ("GET", list.clone()),
+        ("POST", list.clone()),
+        ("PUT", format!("{list}/watching")),
+        ("DELETE", format!("{list}/watching")),
+        ("GET", one.clone()),
+        ("PUT", one.clone()),
+        ("DELETE", one.clone()),
+        ("PUT", format!("{one}/place")),
+        ("GET", format!("{one}/access")),
+        ("PUT", format!("{one}/access")),
+        ("GET", format!("{one}/versions")),
+        ("GET", format!("{one}/versions/1")),
+        ("POST", format!("{one}/pictures")),
+        ("GET", format!("{one}/pictures/{picture}")),
+        ("PUT", format!("{one}/open")),
+        ("DELETE", format!("{one}/open")),
+        ("GET", format!("{one}/edits?after=0")),
+        ("POST", format!("{one}/edits")),
+        ("PUT", format!("{one}/cursor")),
+    ] {
+        let answer = ask(method, &path).await;
+        let never = ask(method, "/v1/never/was").await;
+        assert_eq!(answer, never, "{method} {path}: as an older server");
+        assert_eq!(answer.0, StatusCode::NOT_FOUND);
+        assert!(answer.1.contains("unknown_endpoint"), "{}", answer.1);
+    }
+    let swept = yapp_server::attachments::sweep_unsent(off.srv.state()).await;
+    assert_eq!(swept.unwrap(), 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(kept(&off).await, (1, 2, 1), "nothing sees to docs");
+
+    // On again, everything is there, and what's due is done.
+    let on = off.restarted_as(config(true)).await;
+    assert_eq!(listed(&on).await, every);
+    let seen_to = async || kept(&on).await.0 == 2;
+    assert!(comes_true(seen_to).await);
+    let read = on.get(&alice, &one).await.json::<DocDto>().await.unwrap();
+    assert_eq!(read.text, "Be kinder");
 }

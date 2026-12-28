@@ -19,6 +19,7 @@ use yapp_client_core::paths::cache_path;
 use yapp_domain::{DocChangers, DocEdit, DocId, UserId};
 use yapp_protocol::docs::SetDocAccessRequest;
 use yapp_protocol::docs_live::DocSelection;
+use yapp_server::app::Config;
 use yapp_server::testing::add_member;
 
 const T: Duration = support::PATIENCE;
@@ -763,6 +764,55 @@ async fn whats_kept_and_cant_be_read_isnt_lost(pool: PgPool) {
     bob.forget_doc_copy(copy.id).await.unwrap();
     copies_change(&mut events).await;
     assert_eq!(bob.doc_copies().unwrap(), []);
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_you_wrote_waits_while_the_server_has_docs_switched_off(pool: PgPool) {
+    let mut t = Two::new(pool, "one").await;
+    let bob = t.env.client("bob").await;
+    back_online(&[&bob]).await;
+    let other = t.alice.new_doc(t.env.s.ws_a, None, "Other", "two").await;
+    let other = other.unwrap().summary.id;
+    let closed = Screen::of(&bob, other).await;
+    let bobs = Screen::of(&bob, t.doc).await;
+    t.env.stop_server().await;
+    bobs.is(LiveState::Offline).await;
+    bobs.write(3, 0, " more");
+    closed.write(3, 0, " more");
+    drop(closed);
+
+    let off = Config {
+        docs: false,
+        ..support::server_config()
+    };
+    t.env.start_server_with(off).await;
+    back_online(&[&bob]).await;
+    assert!(!bob.server_has_docs() && !bob.server_has_live_docs());
+    // Long enough to be asked for, if it were.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(bobs.doc.now().state, LiveState::Offline);
+    bobs.write(8, 0, " still");
+    let waits = || async { bob.keeps_unsent_docs() == 2 };
+    assert!(eventually(T, waits).await, "both wait on disk");
+    assert!(
+        bob.doc_copies().unwrap().is_empty(),
+        "and neither is a copy"
+    );
+
+    t.env.stop_server().await;
+    t.env.start_server().await;
+    back_online(&[&bob]).await;
+    assert!(bob.server_has_docs());
+    bobs.is(LiveState::Live).await;
+    bobs.shows("one more still").await;
+    bobs.all_sent().await;
+    assert!(eventually(T, || async { bob.keeps_unsent_docs() == 0 }).await);
+    assert_eq!(t.text().await, "one more still");
+    let closed = Screen::of(&bob, other).await;
+    closed.shows("two more").await;
+    assert!(bob.doc_copies().unwrap().is_empty());
     bob.shutdown().await;
     t.alice.shutdown().await;
 }
