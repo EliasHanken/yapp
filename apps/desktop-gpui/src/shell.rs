@@ -1642,7 +1642,7 @@ impl Shell {
                 list.state
                     .set_scroll_handler(crate::list_scroll::after_scroll(
                         cx.entity().downgrade(),
-                        |s: &mut Self, _, cx| s.messages_moved(cx),
+                        |s: &mut Self, ev, cx| s.messages_moved(ev.visible_range.start, cx),
                     ));
                 self.list = Some(list);
                 self.list_error = None;
@@ -1716,17 +1716,27 @@ impl Shell {
         }
     }
 
-    /// The open channel was scrolled, by the wheel or by its bar.
-    fn messages_moved(&mut self, cx: &mut Context<Self>) {
-        let first = self
-            .list
-            .as_ref()
-            .map(|l| l.state.logical_scroll_top().item_ix);
-        if first.is_some_and(|ix| ix <= LOAD_OLDER_WITHIN) {
+    /// The open channel was scrolled by its bar. There's one only when more is there than fits,
+    /// else the list has no first row to tell of.
+    fn messages_dragged(&mut self, cx: &mut Context<Self>) {
+        let top = self.list.as_ref().map(|l| l.state.logical_scroll_top());
+        if let Some(top) = top {
+            self.messages_moved(top.item_ix, cx);
+        }
+    }
+
+    /// The open channel was scrolled, and `first` is the first row in view.
+    fn messages_moved(&mut self, first: usize, cx: &mut Context<Self>) {
+        if first <= LOAD_OLDER_WITHIN {
             self.load_older(cx);
         }
         // Scrolling back down to the newest messages reads them.
         self.mark_seen_if_watching(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loading_older(&self) -> bool {
+        self.loading_older
     }
 
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -3668,7 +3678,7 @@ impl Shell {
                         .flex_1()
                         .pb(Theme::space(2))
                         .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
-                        .on_moved(cx, Self::messages_moved),
+                        .on_moved(cx, Self::messages_dragged),
                     )
                     .children(catching_up)
                     .into_any_element()

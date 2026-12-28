@@ -264,6 +264,11 @@ impl DocEditor {
         &self.text
     }
 
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn read_for_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_preview(window, cx);
+    }
+
     pub(crate) fn is_saving(&self) -> bool {
         self.busy
     }

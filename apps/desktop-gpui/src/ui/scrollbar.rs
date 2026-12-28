@@ -35,11 +35,34 @@ pub(crate) use moves::Moves;
 
 /// The strip at the right edge that's the bar's: a button or words there would be under it.
 pub(crate) const LANE: f32 = 10.0;
-/// How wide the handle is, at rest and under the pointer.
-const WIDTH: f32 = 4.0;
-const WIDTH_OVER: f32 = 8.0;
-/// Between the handle and the edges.
+/// Between the handle and the top and bottom.
 const INSET: f32 = 2.0;
+/// How far from its place the handle is before it's said to be elsewhere.
+const APART: f32 = 4.0;
+
+/// How wide the bar is.
+#[derive(Clone, Copy)]
+struct Wide {
+    lane: f32,
+    /// The handle, at rest and under the pointer, and how far it is from the edge.
+    rest: f32,
+    over: f32,
+    inset: f32,
+}
+
+const USUAL: Wide = Wide {
+    lane: LANE,
+    rest: 4.0,
+    over: 8.0,
+    inset: 2.0,
+};
+/// Beside something that comes nearly to the edge.
+const SLIM: Wide = Wide {
+    lane: 5.0,
+    rest: 3.0,
+    over: 4.0,
+    inset: 1.0,
+};
 /// How often a drag looks again at where it got to: rows drawn for the first time may be higher
 /// than guessed.
 const LOOKS: u8 = 4;
@@ -102,6 +125,7 @@ pub(crate) struct Scrolled {
     id: ElementId,
     what: What,
     colors: [gpui::Hsla; 3],
+    wide: Wide,
     on_moved: Option<OnMoved>,
 }
 
@@ -154,8 +178,15 @@ impl Scrolled {
             id,
             what,
             colors: [c.faint.opacity(0.5), c.faint, c.muted],
+            wide: USUAL,
             on_moved: None,
         }
+    }
+
+    /// Half as wide, where what scrolls has no room at that edge.
+    pub(crate) fn slim(mut self) -> Scrolled {
+        self.wide = SLIM;
+        self
     }
 
     /// The view hears of it when the bar moved it, for what a wheel does by the list's own
@@ -211,8 +242,8 @@ impl Scrolled {
             }
         }
         let lane = Bounds::new(
-            point(bounds.right() - px(LANE), bounds.top()),
-            size(px(LANE), bounds.size.height),
+            point(bounds.right() - px(self.wide.lane), bounds.top()),
+            size(px(self.wide.lane), bounds.size.height),
         );
         let lane = window.insert_hitbox(lane, HitboxBehavior::BlockMouseExceptScroll);
         if held.is_some() {
@@ -244,7 +275,7 @@ impl Scrolled {
         if held.rows != moves.count() {
             held.rows = moves.count();
             held.looks = 0;
-            held.apart |= !held.waits && off > WIDTH;
+            held.apart |= !held.waits && off > APART;
         }
         if off < 1.0 || held.apart || held.looks >= LOOKS {
             return;
@@ -338,13 +369,13 @@ impl Element for Scrolled {
         drawn.bar.0.is_over.set(is_over);
         let [rest, over, held] = self.colors;
         let (width, color) = match (is_held, is_over) {
-            (true, _) => (WIDTH_OVER, held),
-            (_, true) => (WIDTH_OVER, over),
-            _ => (WIDTH, rest),
+            (true, _) => (self.wide.over, held),
+            (_, true) => (self.wide.over, over),
+            _ => (self.wide.rest, rest),
         };
         let handle = Bounds::new(
             point(
-                bounds.right() - px(INSET + width),
+                bounds.right() - px(self.wide.inset + width),
                 bounds.top() + px(INSET + drawn.handle.top),
             ),
             size(px(width), px(drawn.handle.length)),

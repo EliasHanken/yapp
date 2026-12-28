@@ -131,6 +131,7 @@ impl Shell {
                 )
             })
             .scrolls_with(&self.rail.scroll, &t)
+            .slim()
     }
 
     /// Start fetching the pictures on icons, so they show.

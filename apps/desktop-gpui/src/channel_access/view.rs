@@ -118,6 +118,9 @@ impl Render for AccessPage {
                     .gap(Theme::space(3))
                     // Never higher than what's seen of the dialog in a low window.
                     .max_h(CARDS_HIGH.min(window.viewport_size().height - px(48.0)))
+                    // The scrollbar is beside the cards.
+                    .mr(-Theme::space(4))
+                    .pr(Theme::space(4))
                     .children(
                         (cards.into_iter().enumerate())
                             .map(|(at, card)| in_view(("access-card", at), card)),
