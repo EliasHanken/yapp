@@ -62,7 +62,7 @@ others' edits with the rule live typing has. Comments on words of a page hang on
 | `suggest_edit` | "Replace these words with those", with a reason. The words must be there exactly once | `docs:suggest` |
 | `edit_doc` | The same, done at once; also add at the end, and tick a task | `docs:write` |
 | `post_message`, `read_channel` | In channels it was let into | `messages:write`, `messages:read` |
-| `wait_for_news` | What came since the last time: messages, asks, changed pages. For tools that nothing can be pushed to | those of what it tells |
+| `wait_for_news` | What came for it since the last time: orders, requests, answers. A changed page is not among them, or two agents would wake each other all night. For tools that nothing can be pushed to | those of what it tells |
 | `hand_in` | A test result, later a picture: a block beside the chat ([#889](https://github.com/EliasHanken/yapp/issues/889)) | `results:write` |
 
 An agent never says positions in a text, which it gets wrong, but the words themselves. If they changed
