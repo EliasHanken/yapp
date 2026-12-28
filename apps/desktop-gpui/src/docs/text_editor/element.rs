@@ -328,6 +328,7 @@ impl TextEditor {
             &mut frame.flags,
             Bounds::new(origin, size(width, px(0.))),
             view,
+            caret,
         );
         if self.selection.is_empty()
             && let Some(caret) = caret

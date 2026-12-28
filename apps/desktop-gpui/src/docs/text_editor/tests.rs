@@ -418,11 +418,19 @@ fn someone(id: u32, name: &str, at: usize) -> Other {
 impl Opened<'_> {
     /// The names at cursors in the first paragraph of a text 400 wide, and where they stand.
     fn names(&mut self) -> Vec<(String, gpui::Bounds<gpui::Pixels>)> {
+        self.names_with(None)
+    }
+
+    /// The same with your caret there.
+    fn names_with(
+        &mut self,
+        yours: Option<gpui::Bounds<gpui::Pixels>>,
+    ) -> Vec<(String, gpui::Bounds<gpui::Pixels>)> {
         let editor = self.editor.clone();
         self.cx.update(|window, cx| {
             editor.update(cx, |e, _| {
                 let shaped = vec![(0, px(0.), e.shape(0, window).unwrap())];
-                let frame = e.frame(shaped, Default::default(), px(400.), None, window);
+                let frame = e.frame(shaped, Default::default(), px(400.), yours, window);
                 frame.names()
             })
         })
@@ -474,6 +482,31 @@ fn names_at_cursors_stay_inside_the_text_and_off_each_other(cx: &mut TestAppCont
             "{at:?}"
         );
     }
+}
+
+#[gpui::test]
+fn a_name_isnt_over_the_row_you_write_in(cx: &mut TestAppContext) {
+    let mut o = open(cx, &"word ".repeat(200));
+    o.others(vec![someone(1, "Mira", 100)]);
+    let caret = |o: &mut Opened<'_>, at: usize| {
+        let editor = o.editor.clone();
+        o.cx.update(|window, cx| {
+            editor.update(cx, |e, _| {
+                let shaped = e.shape(0, window).unwrap();
+                gpui::Bounds::new(shaped.caret(at, false), size(px(2.), shaped.row))
+            })
+        })
+    };
+    let theirs = caret(&mut o, 100);
+    let names = o.names();
+    assert!(names[0].1.bottom() <= theirs.top(), "over their row");
+    // Yours is in the row above theirs.
+    let above = (0..100)
+        .rev()
+        .find(|at| caret(&mut o, *at).top() < theirs.top());
+    let yours = caret(&mut o, above.unwrap());
+    let names = o.names_with(Some(yours));
+    assert!(names[0].1.top() >= theirs.bottom(), "under it: {names:?}");
 }
 
 #[gpui::test]

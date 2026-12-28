@@ -76,8 +76,14 @@ impl TextEditor {
     }
 }
 
-/// Keep the names within the `text` and in `view`, and none over another.
-pub(super) fn arrange(flags: &mut [Flag], text: Bounds<Pixels>, view: Option<Bounds<Pixels>>) {
+/// Keep the names within the `text` and in `view`, none over another, and off the row where
+/// `yours`, your caret, is.
+pub(super) fn arrange(
+    flags: &mut [Flag],
+    text: Bounds<Pixels>,
+    view: Option<Bounds<Pixels>>,
+    yours: Option<Bounds<Pixels>>,
+) {
     let mut taken: Vec<Bounds<Pixels>> = Vec::new();
     for flag in flags {
         let Some((at, _)) = &mut flag.name else {
@@ -85,8 +91,14 @@ pub(super) fn arrange(flags: &mut [Flag], text: Bounds<Pixels>, view: Option<Bou
         };
         let last = text.right() - at.size.width;
         at.origin.x = at.origin.x.min(last).max(text.left());
-        // There's no room over the first row in view: under it then.
-        let goes_under = view.is_some_and(|view| at.top() < view.top());
+        // There's no room over the first row in view, or you write there: under it then.
+        let hides_yours = |yours: Bounds<Pixels>| {
+            at.top() < yours.bottom()
+                && yours.top() < at.bottom()
+                && flag.caret.top() >= yours.bottom()
+        };
+        let goes_under =
+            view.is_some_and(|view| at.top() < view.top()) || yours.is_some_and(hides_yours);
         if goes_under {
             at.origin.y = flag.caret.bottom();
         }
