@@ -906,6 +906,56 @@ async fn asking_for_every_edit_there_is_holds_nobody_up(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn nobody_has_much_read_from_the_database_without_end(pool: PgPool) {
+    let config = Config {
+        doc_catch_ups_per_user: (2, Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "hello").await;
+    let c = &f.c;
+    let long = json!([{ "at": 0, "removed": 1, "text": "h".repeat(4_000) }]);
+    f.mo_made(1_000, &long, "hello").await;
+    c.open(&f.bob, f.doc, None).await;
+    c.open(&f.alice, f.doc, None).await;
+    // Under what counts as far behind, and 3.6 MB each time.
+    let path = format!("/v1/docs/{}/edits?after=100", f.doc);
+    for _ in 0..2 {
+        assert_eq!(c.get(&f.bob, &path).await.status(), StatusCode::OK);
+    }
+    let limited = c.get(&f.bob, &path).await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers().contains_key("retry-after"));
+    let edit = json!({ "id": DocEditId::new(), "on": 100, "edit": DocEdit::replacing(0, 0, "x") });
+    assert_eq!(
+        c.try_open(&f.bob, f.doc, Some(100)).await.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "it's the same read"
+    );
+    // What's in memory isn't read, and nobody else waits.
+    c.types(&f.alice, f.doc, 1_000, 0, "x").await;
+    let near = format!("/v1/docs/{}/edits?after=1000", f.doc);
+    assert_eq!(c.get(&f.bob, &near).await.status(), StatusCode::OK);
+    assert_eq!(c.send(&f.alice, f.doc, edit).await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_devices_with_many_docs_open_catch_up_after_an_hour(pool: PgPool) {
+    let f = Fx::new(pool, "hello").await;
+    let c = &f.c;
+    let many = 24_000;
+    let now = "a".repeat(many) + "hello";
+    f.mo_made(many as i64, &json!([{ "at": 0, "text": "a" }]), &now)
+        .await;
+    // As many as two devices may have open, a few at once.
+    for _ in 0..5 {
+        let opens = (0..8).map(|_| c.open(&f.alice, f.doc, Some(0)));
+        for back in join_all(opens).await {
+            assert_eq!((back.edits.len(), back.text), (many, None));
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn nobody_sends_whole_pages_without_end(pool: PgPool) {
     let f = Fx::new(pool, "").await;
     let c = &f.c;

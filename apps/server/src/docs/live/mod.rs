@@ -65,7 +65,7 @@ const MOST_BEHIND: u64 = 1_000;
 /// pause.
 const MOST_MISSED: u64 = 50_000;
 /// The same if what it missed weighs more, as it's stored. No more of a doc's edits is kept.
-const MOST_MISSED_BYTES: i64 = 4 * 1024 * 1024;
+const MOST_MISSED_BYTES: usize = 4 * 1024 * 1024;
 /// A part of an edit counts as so many characters, besides those it puts there
 /// ([`LiveDocs::limit_sent`]).
 const PART_COUNTS_AS: usize = 20;
@@ -81,13 +81,44 @@ pub struct LiveDocs {
     /// ([`LiveDocs::deciding`]).
     deciding: StdMutex<HashMap<WorkspaceId, Arc<Mutex<()>>>>,
     /// How many characters each person sent since when their count began ([`LiveDocs::limit_sent`]).
-    sent: StdMutex<HashMap<UserId, Sent>>,
+    sent: StdMutex<Counts>,
+    /// How many bytes of edits were read for each from the database ([`read_ahead`]).
+    read: StdMutex<Counts>,
 }
 
-/// What somebody sent, until the count begins anew.
-struct Sent {
+type Counts = HashMap<UserId, Count>;
+
+/// How much it was for somebody, until the count begins anew.
+struct Count {
     until: Instant,
-    chars: usize,
+    so_far: usize,
+}
+
+/// Count `more` for `user`, `most` in each `window`, or refuse it.
+fn count(
+    all: &StdMutex<Counts>,
+    user: UserId,
+    more: usize,
+    (most, window): (usize, Duration),
+) -> Result<(), AppError> {
+    let now = Instant::now();
+    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    let anew = || Count {
+        until: now + window,
+        so_far: 0,
+    };
+    let count = all.entry(user).or_insert_with(anew);
+    if count.until <= now {
+        *count = anew();
+    }
+    if count.so_far.saturating_add(more) > most {
+        return Err(AppError::RateLimited {
+            retry_after_s: count.until.duration_since(now).as_secs() + 1,
+            limit: None,
+        });
+    }
+    count.so_far += more;
+    Ok(())
 }
 
 /// A doc in memory, once it was read.
@@ -161,34 +192,39 @@ impl LiveDocs {
         &self,
         user: UserId,
         chars: usize,
-        (most, window): (usize, Duration),
+        limit: (usize, Duration),
     ) -> Result<(), AppError> {
-        let now = Instant::now();
-        let mut all = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        let anew = || Sent {
-            until: now + window,
-            chars: 0,
-        };
-        let sent = all.entry(user).or_insert_with(anew);
-        if sent.until <= now {
-            *sent = anew();
+        count(&self.sent, user, chars, limit)
+    }
+
+    /// Count the largest read there is for `user`, `times` of them in each `window`, or refuse it.
+    /// How large it is shows only once it's read: then the rest is given back
+    /// ([`Self::has_read`]).
+    pub(crate) fn limit_read(
+        &self,
+        user: UserId,
+        (times, window): (usize, Duration),
+    ) -> Result<(), AppError> {
+        let most = times.saturating_mul(MOST_MISSED_BYTES);
+        count(&self.read, user, MOST_MISSED_BYTES, (most, window))
+    }
+
+    /// What was counted for `user` by [`Self::limit_read`] was only `bytes`.
+    fn has_read(&self, user: UserId, bytes: usize) {
+        let mut all = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(&user) {
+            let rest = MOST_MISSED_BYTES.saturating_sub(bytes);
+            count.so_far = count.so_far.saturating_sub(rest);
         }
-        if sent.chars.saturating_add(chars) > most {
-            return Err(AppError::RateLimited {
-                retry_after_s: sent.until.duration_since(now).as_secs() + 1,
-                limit: None,
-            });
-        }
-        sent.chars += chars;
-        Ok(())
     }
 
     /// Let go of what nobody uses.
     fn forget_idle(&self) {
         let now = Instant::now();
-        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-        sent.retain(|_, sent| sent.until > now);
-        drop(sent);
+        for counts in [&self.sent, &self.read] {
+            let mut counts = counts.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.retain(|_, count| count.until > now);
+        }
         // Nobody else can get at one while the list is locked.
         (self.all_deciding()).retain(|_, turn| Arc::strong_count(turn) > 1);
         self.all().retain(|_, held| {
@@ -322,6 +358,7 @@ impl Live {
 
 /// The edits of `doc` after `after` (`None`: those in no version yet), for [`Live::after`], if
 /// they aren't all in memory. Read while others go on writing. None if there are more than `most`.
+/// However few they are, each may be as long as a page: what's read counts by its size.
 async fn read_ahead(
     state: &AppState,
     user: UserId,
@@ -343,12 +380,16 @@ async fn read_ahead(
         return Ok(Vec::new());
     }
     drop(held);
-    if behind > MOST_BEHIND {
-        state.limit_doc_catching_up(user)?;
-    }
     let mut conn = state.pool.acquire().await?;
-    let limits = (signed(most), MOST_MISSED_BYTES);
-    store::edits_after(&mut conn, doc, signed(after), limits).await
+    // Not before there's a connection: all that wait for one would count as the largest.
+    state.limit_doc_catching_up(user)?;
+    let bytes = i64::try_from(MOST_MISSED_BYTES).unwrap_or(i64::MAX);
+    let limits = (signed(most), bytes);
+    let edits = store::edits_after(&mut conn, doc, signed(after), limits).await?;
+    state
+        .docs_live
+        .has_read(user, edits.iter().map(weight).sum());
+    Ok(edits)
 }
 
 /// `own`, and a cursor in the text it leaves, moved past the edits `since`. `None` if they'd keep
@@ -881,7 +922,8 @@ async fn make_versions(state: &AppState) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     let due = store::due_for_a_version(&mut conn, VERSION_PAUSE, VERSION_LONGEST).await?;
     store::forget_old_edits(&mut conn, DOC_EDITS_KEPT_DAYS).await?;
-    store::forget_most_edits(&mut conn, MOST_MISSED_BYTES).await?;
+    let most = i64::try_from(MOST_MISSED_BYTES).unwrap_or(i64::MAX);
+    store::forget_most_edits(&mut conn, most).await?;
     drop(conn);
     for doc in due {
         match version_now(state, doc).await {
