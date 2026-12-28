@@ -35,6 +35,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
+use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::steady_button;
 use crate::ui::tooltip::Tooltip;
@@ -680,6 +681,7 @@ impl Render for ActivityPage {
                 cx.processor(|this, ix, window, cx| this.render_line(ix, window, cx)),
             )
             .size_full()
+            .scrollbar("activity-bar", &self.list, &self.theme)
             .into_any_element(),
         };
         div()

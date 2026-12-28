@@ -11,7 +11,8 @@
 //!   pause. Who wrote their name is kept until then ([`in_page`]). If that isn't known, nobody is
 //!   told.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -38,6 +39,11 @@ use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
 use crate::profiles::user_dto;
 
+/// So many places where a page names somebody are looked at, from its start.
+const MOST_PLACES: usize = 100;
+/// So often a letter of a name is followed back past an edit in one look, well under a second.
+/// Whoever's name comes after that isn't known to be written by anyone, so they aren't told.
+const MOST_STEPS: usize = 20_000_000;
 /// How much of the line is kept.
 const MOST_LINE: usize = 200;
 /// The newest so many are listed.
@@ -147,22 +153,29 @@ async fn untold(
     Ok(members)
 }
 
-/// Write down that `named` are mentioned in `text`, each by whoever wrote their name: those who
-/// see the doc, with no block between the two, and not by themselves.
+/// Who's mentioned, by whom, and the line it's in.
+struct Named {
+    who: Member,
+    by: UserId,
+    line: String,
+}
+
+/// Write down that `named` are mentioned: those who see the doc, with no block between them and who
+/// wrote their name, and not by themselves.
 async fn tell(
     db: &mut PgConnection,
     (workspace, doc): (WorkspaceId, DocId),
     comment: Option<DocCommentId>,
-    text: &str,
-    named: Vec<(Member, UserId)>,
+    named: Vec<Named>,
 ) -> Result<Vec<UserId>, AppError> {
-    let others = named.into_iter().filter(|(member, by)| member.id() != *by);
-    let (members, by): (Vec<Member>, Vec<UserId>) = others.unzip();
-    let by: HashMap<Uuid, UserId> = members.iter().map(|m| m.id).zip(by).collect();
+    let others = named.into_iter().filter(|named| named.who.id() != named.by);
+    let others = others.map(|named| (named.who, (named.by, named.line)));
+    let (members, said): (Vec<Member>, Vec<_>) = others.unzip();
+    let said: HashMap<Uuid, _> = members.iter().map(|m| m.id).zip(said).collect();
     let (see, _) = by_sight(&mut *db, workspace, doc, members).await?;
     let mut told = Vec::new();
     for member in see {
-        let Some(by) = by.get(&member.id) else {
+        let Some((by, line)) = said.get(&member.id) else {
             continue;
         };
         let added: Option<Uuid> = sqlx::query_scalar(
@@ -176,7 +189,7 @@ async fn tell(
         .bind(member.id)
         .bind(comment.map(|id| id.as_uuid()))
         .bind(by.as_uuid())
-        .bind(line_with(text, &member.username))
+        .bind(line)
         .fetch_optional(&mut *db)
         .await?;
         told.extend(added.map(UserId::from_uuid));
@@ -194,8 +207,12 @@ pub(super) async fn in_comment(
 ) -> Result<Vec<UserId>, AppError> {
     let place = (view.workspace, doc);
     let members = untold(&mut *db, place, Some(id), text).await?;
-    let named = members.into_iter().map(|member| (member, author)).collect();
-    tell(db, place, Some(id), text, named).await
+    let named = members.into_iter().filter_map(|who| {
+        let line = line_at(text, places_of(text, &who.username).next()?);
+        let by = author;
+        Some(Named { who, by, line })
+    });
+    tell(db, place, Some(id), named.collect()).await
 }
 
 /// Who wrote what a page says.
@@ -221,6 +238,10 @@ pub(super) async fn last_look(db: &mut PgConnection, doc: DocId) -> Result<Optio
 /// named and isn't told may be at a later look, so who wrote their name is kept until then, with
 /// where it stands: once the edits that say it are past, nothing else does. If it isn't known who
 /// wrote a name, nobody is told: there could be a block between the two.
+///
+/// Of several places where somebody is named, the first counts that somebody else wrote whom no
+/// block parts from them: their own, or one by somebody they blocked, hides no other. If there's
+/// only such a one, that's kept.
 pub(super) async fn in_page(
     db: &mut PgConnection,
     place: (WorkspaceId, DocId),
@@ -234,9 +255,10 @@ pub(super) async fn in_page(
             .bind(doc)
             .fetch_all(&mut *db)
             .await?;
-    let by = |member: &Member, at: usize| match &wrote {
+    let mut steps = MOST_STEPS;
+    let mut by = |member: &Member, name: &Range<usize>| match &wrote {
         Wrote::One(by) => Some(*by),
-        Wrote::Since(edits) => match who_wrote((*edits)?, at) {
+        Wrote::Since(edits) => match who_wrote((*edits)?, name.clone(), &mut steps) {
             Written::By(by) => by,
             Written::Before(at) => {
                 let mut kept = kept.iter();
@@ -247,21 +269,39 @@ pub(super) async fn in_page(
             }
         },
     };
+    // Each place where one of them is named by somebody else who's known.
+    let mut by_others = Vec::new();
+    for member in members {
+        let places = places_of(text, &member.username).take(MOST_PLACES);
+        let places = places.filter_map(|range| {
+            let start = text[..range.start].chars().count();
+            // A name is only of letters of one byte.
+            let name = start..start + range.len();
+            let by = by(&member, &name).filter(|by| *by != member.id())?;
+            Some((name.end - 1, by, range))
+        });
+        let places: Vec<_> = places.collect();
+        if !places.is_empty() {
+            by_others.push((member, places));
+        }
+    }
+    let apart = {
+        let all = by_others.iter();
+        let pairs = all.flat_map(|(who, places)| places.iter().map(|(_, by, _)| (who.id(), *by)));
+        blocks_between(&mut *db, pairs.collect()).await?
+    };
     let mut named = Vec::new();
     let (mut users, mut writers, mut places) = (Vec::new(), Vec::new(), Vec::new());
-    for member in members {
-        // Whoever wrote its last letter.
-        let at = first_mention(text, &member.username)
-            .and_then(|(range, _)| text[..range.end].chars().count().checked_sub(1));
-        let Some((at, by)) = at.and_then(|at| Some((at, by(&member, at)?))) else {
-            continue;
-        };
-        users.push(member.id);
+    for (who, mut there) in by_others {
+        let is_free = |(_, by, _): &(usize, UserId, _)| !apart.contains(&(who.id(), *by));
+        let (at, by, range) = there.swap_remove(there.iter().position(is_free).unwrap_or(0));
+        users.push(who.id);
         writers.push(by.as_uuid());
         places.push(i32::try_from(at).unwrap_or(i32::MAX));
-        named.push((member, by));
+        let line = line_at(text, range);
+        named.push(Named { who, by, line });
     }
-    let told = tell(&mut *db, place, None, text, named).await?;
+    let told = tell(&mut *db, place, None, named).await?;
     sqlx::query("DELETE FROM doc_names WHERE doc_id = $1")
         .bind(doc)
         .execute(&mut *db)
@@ -283,15 +323,34 @@ pub(super) async fn in_page(
     Ok(told)
 }
 
-fn first_mention<'t>(text: &'t str, username: &str) -> Option<(std::ops::Range<usize>, &'t str)> {
-    mention_spans(text).find(|(_, name)| name.eq_ignore_ascii_case(username))
+/// Those of `pairs` with a block between the two, whoever made it.
+async fn blocks_between(
+    db: &mut PgConnection,
+    pairs: HashSet<(UserId, UserId)>,
+) -> Result<HashSet<(UserId, UserId)>, AppError> {
+    let ids = |(a, b): (UserId, UserId)| (a.as_uuid(), b.as_uuid());
+    let (these, those): (Vec<Uuid>, Vec<Uuid>) = pairs.into_iter().map(ids).unzip();
+    let apart: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.a, p.b FROM unnest($1::uuid[], $2::uuid[]) AS p(a, b) \
+         WHERE EXISTS (SELECT 1 FROM user_blocks WHERE (blocker_id = p.a AND blocked_id = p.b) \
+         OR (blocker_id = p.b AND blocked_id = p.a))",
+    )
+    .bind(these)
+    .bind(those)
+    .fetch_all(db)
+    .await?;
+    let ids = |(a, b)| (UserId::from_uuid(a), UserId::from_uuid(b));
+    Ok(apart.into_iter().map(ids).collect())
 }
 
-/// The line of `text` that mentions `username`, around the name if it's long.
-fn line_with(text: &str, username: &str) -> String {
-    let Some((range, _)) = first_mention(text, username) else {
-        return String::new();
-    };
+/// Where `text` mentions `username`, `@` included, in bytes.
+fn places_of(text: &str, username: &str) -> impl Iterator<Item = Range<usize>> {
+    let named = mention_spans(text).filter(|(_, name)| name.eq_ignore_ascii_case(username));
+    named.map(|(range, _)| range)
+}
+
+/// The line of `text` with the name at `range`, around that if it's long.
+fn line_at(text: &str, range: Range<usize>) -> String {
     let start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
     let end = text[range.end..].find('\n');
     let line = &text[start..end.map_or(text.len(), |i| range.end + i)];
@@ -303,19 +362,32 @@ fn line_with(text: &str, username: &str) -> String {
 enum Written {
     /// In one of the edits, by whoever that says.
     By(Option<UserId>),
-    /// It was there before them, at this place.
+    /// It was there before them, with its last letter at this place.
     Before(usize),
 }
 
-/// Who wrote the letter at `at` in the text after `edits`.
-fn who_wrote(edits: &[DocEditedDto], mut at: usize) -> Written {
+/// Who wrote the `name` at these letters of the text after `edits`: whoever wrote the newest of
+/// them, as the name wasn't one before that. An `@` put before a word names somebody. Nobody's
+/// known once there are no `steps` left.
+fn who_wrote(edits: &[DocEditedDto], name: Range<usize>, steps: &mut usize) -> Written {
+    let mut letters: Vec<usize> = name.collect();
     for edit in edits.iter().rev() {
-        match edit.edit.before(at) {
-            Some(before) => at = before,
-            None => return Written::By(edit.user_id),
+        match steps.checked_sub(letters.len()) {
+            Some(left) => *steps = left,
+            None => return Written::By(None),
+        }
+        for at in &mut letters {
+            match edit.edit.before(*at) {
+                Some(before) => *at = before,
+                None => return Written::By(edit.user_id),
+            }
+        }
+        // What was between them went with this one: that made it a name.
+        if letters.windows(2).any(|two| two[0] + 1 != two[1]) {
+            return Written::By(edit.user_id);
         }
     }
-    Written::Before(at)
+    Written::Before(letters.last().copied().unwrap_or(0))
 }
 
 /// The tree was as `was` has it, and what happened to `docs` is committed: tell those who lost one
@@ -516,4 +588,35 @@ async fn put_done(
     state.limit_change(session.user.id)?;
     to_the_end(async move { set_done(&state, session.user.id, id, done).await }).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use yapp_domain::{DocEdit, DocEditId};
+
+    use super::*;
+
+    fn edit(number: u64, by: UserId, edit: DocEdit) -> DocEditedDto {
+        DocEditedDto {
+            id: DocEditId::new(),
+            number,
+            user_id: Some(by),
+            edit,
+        }
+    }
+
+    #[test]
+    fn a_name_is_followed_back_no_further_than_the_steps_go() {
+        let by = UserId::new();
+        // `@bob`, and then a letter at a time before it.
+        let mut edits = vec![edit(1, by, DocEdit::replacing(0, 0, "@bob"))];
+        edits.extend((2..12).map(|n| edit(n, by, DocEdit::replacing(0, 0, " "))));
+        let wrote = |steps: usize| {
+            let mut left = steps;
+            let written = who_wrote(&edits, 10..14, &mut left);
+            (matches!(written, Written::By(Some(who)) if who == by), left)
+        };
+        assert_eq!(wrote(44), (true, 0));
+        assert_eq!(wrote(43), (false, 3));
+    }
 }

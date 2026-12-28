@@ -743,6 +743,10 @@ const fn in_page(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, "TextInput && PageText", action)
 }
 
+pub const STRIKE: Key = in_page(&["mod-shift-x"], "Strikethrough", || {
+    Box::new(page_text::FormatStrike)
+});
+
 /// By word, and to the ends of a page: with ⌥ and ⌘ on a Mac, with Ctrl elsewhere.
 const MAC: bool = cfg!(target_os = "macos");
 const WORD_LEFT: &[&str] = if MAC { &["alt-left"] } else { &["ctrl-left"] };
@@ -783,6 +787,9 @@ pub const FILL_IN: Key = Key::new(
 );
 /// Leaves what's being typed in: a command, a reply, a list of suggestions.
 pub const LEAVE_TEXT: Key = in_text(&["escape"], "Leave", || Box::new(text_input::Escape));
+pub const SELECT_ALL: Key = in_text(&["mod-a"], "Select all", || Box::new(text_input::SelectAll));
+pub const CUT: Key = in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut));
+pub const PASTE: Key = in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste));
 pub const COPY: Key = in_text(&["mod-c"], "Copy", || Box::new(text_input::Copy));
 
 const USUAL_IN_TEXT: &[Key] = &[
@@ -811,10 +818,10 @@ const USUAL_IN_TEXT: &[Key] = &[
         Box::new(text_input::Redo)
     })
     .goes_on(),
-    in_text(&["mod-a"], "Select all", || Box::new(text_input::SelectAll)),
+    SELECT_ALL,
     COPY,
-    in_text(&["mod-x"], "Cut", || Box::new(text_input::Cut)),
-    in_text(&["mod-v"], "Paste", || Box::new(text_input::Paste)),
+    CUT,
+    PASTE,
     Key::new(
         &["mod-v"],
         "Paste a picture for the icon, or for the banner in its part",
@@ -831,6 +838,7 @@ const USUAL_IN_TEXT: &[Key] = &[
         Box::new(text_input::SelectDown)
     })
     .goes_on(),
+    STRIKE,
     in_page(WORD_LEFT, "A word left", || Box::new(page_text::WordLeft)).goes_on(),
     in_page(WORD_RIGHT, "A word right", || {
         Box::new(page_text::WordRight)
@@ -990,6 +998,13 @@ pub const PALETTE_FIRST_TAB: Key = in_palette(&["mod-1"], "The first tab", || {
     Box::new(composer_palette::PaletteScope { digit: 1 })
 });
 
+pub const COMMENT_ON_DOC: Key = Key::new(
+    &["mod-shift-k"],
+    "Comment on what’s selected, in Docs",
+    docs::PAGE_CONTEXT,
+    || Box::new(docs::CommentOnDoc),
+);
+
 const USUAL_IN_LISTS: &[Key] = &[
     PICK,
     in_grid(&["up"], "Up", || Box::new(grid::Up)).goes_on(),
@@ -1076,12 +1091,7 @@ const USUAL_IN_LISTS: &[Key] = &[
         docs::PAGE_CONTEXT,
         || Box::new(docs::CopyFromDoc),
     ),
-    Key::new(
-        &["mod-shift-k"],
-        "Comment on what’s selected, in Docs",
-        docs::PAGE_CONTEXT,
-        || Box::new(docs::CommentOnDoc),
-    ),
+    COMMENT_ON_DOC,
     Key::new(&["mod-s"], "Save the doc", docs::EDITOR_CONTEXT, || {
         Box::new(docs::SaveDoc)
     }),

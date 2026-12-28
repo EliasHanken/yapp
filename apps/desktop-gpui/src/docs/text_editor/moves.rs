@@ -38,6 +38,7 @@ actions!(
         ScreenDown,
         SelectScreenUp,
         SelectScreenDown,
+        FormatStrike,
     ]
 );
 
@@ -123,7 +124,7 @@ impl TextEditor {
         cx.notify();
     }
 
-    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.select(Place::default(), false, cx);
         self.select(self.text.end(), true, cx);
         // Nobody asked to see the end.
@@ -321,6 +322,13 @@ impl TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.modifiers.secondary(cx)
+            && let Some(pressed) = self.name_under(event.position)
+        {
+            // The keys go to what that opens.
+            window.prevent_default();
+            return cx.emit(pressed);
+        }
         window.request_virtual_keyboard();
         let (place, ends_row) = self.place_at(event.position, window);
         let shift = event.modifiers.shift;

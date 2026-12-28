@@ -3,7 +3,6 @@
 //! share neither lets it in nor ends it.
 
 use yapp_client_core::call::{OnlySoundNews, Unheard};
-use yapp_protocol::share::ShareSlot;
 
 use super::*;
 
@@ -405,18 +404,24 @@ async fn a_screen_share_comes_and_goes_beside_it() {
         assert_eq!(sounds_sent(&bo), [ONLY_SOUND], "{when}");
         heard.shares.comes_to_hear(PLAYS, DRAWN_AT).await;
     };
-    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     goes_on("a share began").await;
     // Its sound isn't on.
     bo.share_sound(false);
     goes_on("its sound was turned off").await;
-    bo.share(ShareTarget::Screen(2)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(2))
+        .await
+        .unwrap();
     goes_on("another took its place").await;
-    bo.stop_sharing().await;
+    bo.stop_sharing(ShareSlot::First).await;
     goes_on("it was stopped").await;
 
     // Lost in a reconnect, it's the share alone that is over.
-    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     let me = bo.room.local_participant();
     for (sid, publication) in me.track_publications() {
         if publication.source() == TrackSource::Screenshare {
@@ -425,7 +430,7 @@ async fn a_screen_share_comes_and_goes_beside_it() {
     }
     let how = SimulateScenario::FullReconnect;
     bo.room.simulate_scenario(how).await.unwrap();
-    let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(_))) {} };
+    let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(..))) {} };
     tokio::time::timeout(T, ended).await.expect("said");
     comes_to_send(&bo, &[ONLY_SOUND]).await;
     goes_on("it was lost").await;

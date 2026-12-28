@@ -6,7 +6,10 @@
 
 use std::ops::Range;
 
-use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, TextRun, UnderlineStyle, px};
+use gpui::{
+    Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
+    px,
+};
 use yapp_client_core::format::Segment;
 
 use crate::theme::Theme;
@@ -72,7 +75,10 @@ pub fn styled_runs(segments: &[Segment], font: &Font, colors: &RichColors) -> Ve
                 // A block's code sits on the block's box instead.
                 background_color: (style.code && !style.block).then_some(colors.code_fill),
                 underline: style.link.is_some().then(|| underline(colors.link)),
-                strikethrough: None,
+                strikethrough: (style.strike && !style.marker).then(|| StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(color),
+                }),
             }
         })
         .collect()

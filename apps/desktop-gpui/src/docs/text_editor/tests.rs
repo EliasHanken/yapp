@@ -2,6 +2,8 @@
 //! what it draws of a long page.
 #![allow(clippy::unwrap_used)]
 
+mod marking;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -966,4 +968,45 @@ fn pressing_words_with_a_comment_tells_which(cx: &mut TestAppContext) {
     assert_eq!(*told.borrow(), [jam]);
     o.cx.simulate_click(point(text.left() + px(300.), row), Modifiers::none());
     assert_eq!(told.borrow().len(), 1, "beside the words");
+}
+
+#[gpui::test]
+fn a_name_is_a_mention_and_a_press_with_the_key_is_for_the_person(cx: &mut TestAppContext) {
+    let text = "Ask @tom and @me, not @nobody\n```\n@tom\n```";
+    let mut o = open(cx, text);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let heard = pressed.clone();
+    let editor = o.editor.clone();
+    o.cx.update(|_, cx| {
+        let people = crate::docs::nameable::Nameable::these("me", &["tom"]);
+        editor.update(cx, |e, cx| e.set_nameable(people, cx));
+        cx.subscribe(&editor, move |_, name: &PressedName, _| {
+            heard.borrow_mut().push(name.0.to_string())
+        })
+        .detach();
+    });
+    o.settle();
+    let names = o.editor.read_with(o.cx, |e, _| {
+        let names = e.names_at.iter().map(|(name, _)| name.to_string());
+        names.collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["@tom", "@me"]);
+
+    let at = o.cx.debug_bounds("page-name: @tom").unwrap().center();
+    let key = o.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    o.cx.simulate_click(at, key);
+    o.settle();
+    assert_eq!(*pressed.borrow(), ["@tom"]);
+    assert_eq!(o.caret(), (0, 0), "the caret stays");
+    o.cx.simulate_click(at, Modifiers::none());
+    o.settle();
+    assert_eq!(pressed.borrow().len(), 1);
+    let (paragraph, byte) = o.caret();
+    assert!(paragraph == 0 && (4..=8).contains(&byte), "at {byte}");
+    // It's still text: written on, it's another name, which nobody has.
+    o.press("end");
+    o.put_caret(0, 8);
+    o.types("my");
+    let names = o.editor.read_with(o.cx, |e, _| e.names_at.len());
+    assert_eq!(names, 1);
 }

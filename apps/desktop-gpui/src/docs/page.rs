@@ -13,28 +13,30 @@
 mod branches;
 mod copies;
 mod rows;
+mod text_menu;
 mod view;
-pub(super) use view::WORDS_FROM;
 
 use std::collections::HashSet;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
+    Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
-use yapp_domain::{DocCommentId, DocId, DocKind, UserId, WorkspaceId};
+use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse};
 
 use self::copies::Seeing;
+use self::text_menu::TextSpot;
 use super::access::AccessTarget;
 use super::comments::Comments;
 use super::editor::{DocEditor, EditorEvent, Subject, read_with};
 use super::here::{Known, Readers, Watching};
 use super::moving::Target;
+use super::nameable::{self, Everyone};
 use super::naming::Naming;
 use super::pictures::DocPictures;
 use super::reader::Reader;
@@ -42,6 +44,7 @@ use super::reader::Reader;
 use super::text_editor::TextEditor;
 use super::together::{Together, TogetherEvent};
 use crate::avatar::ProfileImages;
+use crate::file_menu::FileAction;
 use crate::job::Answer;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -69,6 +72,10 @@ actions!(
 /// What the page asks of the shell.
 pub(crate) enum DocsAsk {
     OpenLink(SharedString, SharedString),
+    /// Show the card of whoever this names (`@ada`), at that point.
+    Person(SharedString, Point<Pixels>),
+    /// Do this with a picture of a page, which is said to show that.
+    Picture(FileAction, DocId, DocPictureId, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
     Delete(Box<DocSummaryDto>, usize),
     /// Show who sees and changes it, then [`DocsPage::access_changed`].
@@ -206,6 +213,8 @@ pub(crate) struct DocsPage {
     opened: HashSet<DocId>,
     /// What can be done with one, from its row.
     menu: ContextMenu<DocId>,
+    /// Of the text that's shown.
+    text_menu: ContextMenu<TextSpot>,
     inside: Option<Inside>,
     /// The page people type in that was open when something else took the main area.
     was_in: Option<DocSummaryDto>,
@@ -262,6 +271,7 @@ impl DocsPage {
     ) -> Self {
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
         DocsPage {
             theme,
             rt,
@@ -272,6 +282,7 @@ impl DocsPage {
             cursor: None,
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
+            text_menu: ContextMenu::new(cx),
             inside: None,
             was_in: None,
             writing: None,
@@ -572,6 +583,7 @@ impl DocsPage {
         match event {
             // It says so itself.
             TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
+            TogetherEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
             TogetherEvent::DeleteComment(id, answers) => {
                 if let Some(comments) = live.read(cx).comments().map(|c| c.downgrade()) {
                     cx.emit(DocsAsk::DeleteComment(comments, *id, *answers));
@@ -759,6 +771,7 @@ impl DocsPage {
             Part::Old(version) => Some(version.version),
             Part::History => return,
         };
+        nameable::ask(inside.about.workspace_id, &self.client, &self.rt, cx);
         let (client, doc) = (self.client.clone(), inside.about.id);
         let job = self.rt.spawn(async move {
             match old {
@@ -867,6 +880,7 @@ impl DocsPage {
                 let says = "Saved, without what you wrote since.";
                 cx.emit(DocsAsk::Say(says.into()));
             }
+            EditorEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
             EditorEvent::Leave => {
                 this.go_back(window, cx);
             }
@@ -976,9 +990,9 @@ impl DocsPage {
         }
     }
 
-    /// Copy what's selected of the text. Says whether something was.
-    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
-        let selected = match (&self.writing, &self.inside) {
+    /// What's selected of what's read.
+    fn selected_words<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.read(cx).selection(),
             _ if self.seeing.is_some() => self.seeing.as_ref().and_then(|s| s.reader.selection()),
             (None, Some(inside)) if inside.live().is_some() => {
@@ -986,8 +1000,12 @@ impl DocsPage {
             }
             (None, Some(inside)) => (inside.text.loaded()).and_then(|text| text.reader.selection()),
             (None, None) => None,
-        };
-        let Some(selected) = selected.map(str::to_owned) else {
+        }
+    }
+
+    /// Copy what's selected of the text. Says whether something was.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(selected) = self.selected_words(cx).map(str::to_owned) else {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(selected));

@@ -171,11 +171,13 @@ cargo build --profile dist -p yapp-desktop --example drawing --features drawing-
 /usr/bin/time -l target/dist/examples/drawing <fixture copy>   # -v on Linux
 ```
 
-It lays out and paints the whole chat 1,200 times while scrolling, 1,200 times standing
-still and through 200 channel switches, then makes 50 profile pictures small and scrolls
-through lines on a panel, and prints the middle, 95th percentile and slowest of each. Nothing is shown, and what the graphics card
-does isn't in it (`apps/desktop-gpui/src/drawing_bench.rs`). On a Mac, `time -l` adds the
-instructions, which hardly move with what else the computer is doing; the times do, so run
+It lays out and paints the whole chat 1,200 times while scrolling, 1,200 times standing still and
+through 200 channel switches, then pushes the wheel 1,200 times over the chat and over three pages
+of Settings (from the event until the frame is painted), adds messages to a list of 100,000, makes
+50 profile pictures small and scrolls through lines on a panel, and prints the middle, 95th
+percentile and slowest of each. Nothing is shown, and what the graphics card does isn't in it
+(`apps/desktop-gpui/src/drawing_bench.rs`). On a Mac, `time -l` adds the instructions, which hardly
+move with what else the computer is doing; the times do, so run
 the builds in turns, each on a fresh copy of the fixture.
 
 `drawing lines` does only the lines on a panel, and needs no fixture: 60 letters by 14 rows,

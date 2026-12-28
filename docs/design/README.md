@@ -141,6 +141,24 @@ whoever is away longest makes way. Temporary rooms and direct calls have it for 
 call. Whoever is away keeps their number in the order and takes no room; whoever is new stands
 last.
 
+### Scrolling
+
+Whatever scrolls up and down has our scrollbar (`ui/scrollbar.rs`), so it's plain how much there
+is and where you are. One call at the end of what scrolls gives it: `.scrolls(&t)`, or
+`.scrolls_with(&handle, &t)` when the view keeps the place; a `list` or `uniform_list` gets
+`.scrollbar(id, &state, &t)`. Nothing uses `overflow_y_scroll` by itself, and a test says so.
+
+- The handle is thin and `faint` at half strength as long as there's more than fits. Under the
+  pointer it's wider and `faint` in full, and `muted` while it's dragged. When all fits there's none.
+- It lies over the last 10 px (`LANE`) and moves nothing. Words and buttons end before that.
+  Where the icons of a rail come nearly to the edge it's `.slim()`, half as wide.
+- A press beside the handle goes most of a screen that way. The handle is never under 28 px.
+- It's for the pointer: no Tab stop, and nothing for a screen reader. It has no movement of its own.
+- In a list whose rows' heights aren't known yet it counts rows, not pixels. A channel also counts
+  the messages that aren't loaded, so the handle stays put as they come.
+- A notch of a mouse wheel goes 40 px a line on a Mac and 100 px in all where it's three lines,
+  the same everywhere. A trackpad's own pixels are left as they are.
+
 ### Accessibility adjustments from the mockup
 
 WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks

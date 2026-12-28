@@ -9,19 +9,19 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    actions, div, px,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, actions, div, px,
 };
 use yapp_client_core::{ClientHandle, DocSaved};
-use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS};
+use yapp_domain::{DocId, DocText, DocTitle, MAX_DOC_CHARS, WorkspaceId};
 use yapp_protocol::docs::DocDto;
 
 use super::adding::{AddsTo, TakesPictures};
-use super::page::WORDS_FROM;
+use super::nameable::{self, Everyone, Nameable};
 use super::pictures::DocPictures;
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
-use super::text_editor::TextEditor;
+use super::text_editor::{PressedName, TextEditor};
 use super::{Spot, who_changed};
 use crate::errors;
 use crate::form;
@@ -31,10 +31,11 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::IconButton;
+use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow, in_view};
 use crate::ui::problem::{alert, not_yet, problem};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 
 pub(crate) const EDITOR_CONTEXT: &str = "DocEditor";
 
@@ -57,6 +58,8 @@ pub(crate) enum EditorEvent {
     /// Leave it: whoever shows it asks first if something would be lost.
     Leave,
     Link(SharedString, SharedString),
+    /// Somebody's name was pressed, for their card under there.
+    Name(SharedString, Point<Pixels>),
 }
 
 impl EventEmitter<EditorEvent> for DocEditor {}
@@ -143,7 +146,21 @@ impl TakesPictures for DocEditor {
     }
 }
 
+impl Subject {
+    fn workspace(&self) -> WorkspaceId {
+        match self {
+            Subject::New(spot) => spot.workspace,
+            Subject::Change(doc) => doc.summary.workspace_id,
+        }
+    }
+}
+
 impl DocEditor {
+    /// Whose people can be named in it.
+    pub(super) fn workspace(&self) -> WorkspaceId {
+        self.subject.workspace()
+    }
+
     pub(crate) fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,
@@ -192,12 +209,17 @@ impl DocEditor {
         .detach();
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
-        pictures.update(cx, |pictures, _| {
-            pictures.are_in(match &subject {
-                Subject::New(spot) => spot.workspace,
-                Subject::Change(doc) => doc.summary.workspace_id,
-            })
-        });
+        let workspace = subject.workspace();
+        pictures.update(cx, |pictures, _| pictures.are_in(workspace));
+        nameable::ask(workspace, &client, &rt, cx);
+        cx.observe_global::<Everyone>(|this, cx| this.show_names(cx))
+            .detach();
+        cx.subscribe(&text, |_, _, pressed: &PressedName, cx| {
+            cx.emit(EditorEvent::Name(pressed.0.clone(), pressed.1))
+        })
+        .detach();
+        let people = Nameable::of(&client, Some(workspace), cx);
+        text.update(cx, |text, cx| text.set_nameable(people, cx));
         DocEditor {
             theme,
             rt,
@@ -224,6 +246,14 @@ impl DocEditor {
         cx.notify();
     }
 
+    /// The people of its workspace are known, or others than before.
+    fn show_names(&mut self, cx: &mut Context<Self>) {
+        let people = Nameable::of(&self.client, Some(self.subject.workspace()), cx);
+        self.text
+            .update(cx, |text, cx| text.set_nameable(people, cx));
+        cx.notify();
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.went_wrong = None;
         cx.notify();
@@ -232,6 +262,11 @@ impl DocEditor {
     #[cfg(feature = "drawing-bench")]
     pub(crate) fn text_for_bench(&self) -> &Entity<TextEditor> {
         &self.text
+    }
+
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn read_for_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_preview(window, cx);
     }
 
     pub(crate) fn is_saving(&self) -> bool {
@@ -372,7 +407,7 @@ impl DocEditor {
         self.read(reading, window, cx);
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let name: SharedString = match &self.subject {
             Subject::New(spot) => format!("New page in {}", spot.name).into(),
@@ -381,11 +416,6 @@ impl DocEditor {
         let (preview, eye) = match self.reading {
             None => ("Preview", Icon::Show),
             Some(_) => ("Write", Icon::Edit),
-        };
-        let narrow = window.viewport_size().width < px(WORDS_FROM);
-        let quiet = |id: &'static str, glyph, words: &'static str| match narrow {
-            true => IconButton::new(id, glyph, words).build(&t),
-            false => button::ghost_button(id, words, &t),
         };
         let adding = self.adding.is_some();
         let may_add = self.reading.is_none() && self.client.server_has_doc_pictures();
@@ -417,7 +447,7 @@ impl DocEditor {
             )
             // Here and not over the text, so Tab still goes from the title to it.
             .children(may_add.then(|| {
-                quiet("doc-add-picture", Icon::Attach, "Add a picture")
+                icon_button("doc-add-picture", Icon::Picture, "Add a picture", &t)
                     .debug_selector(|| "doc-add-picture".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| {
                         // What it shows is written there next.
@@ -426,7 +456,7 @@ impl DocEditor {
                     }))
             }))
             .child(
-                quiet("doc-preview", eye, preview)
+                icon_button("doc-preview", eye, preview, &t)
                     .debug_selector(|| "doc-preview".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
             )
@@ -486,20 +516,29 @@ impl DocEditor {
             return self.read_with_keys(nothing.child("Nothing written yet."));
         }
         let editor = cx.entity().downgrade();
-        let on: OnHeard = Rc::new(move |heard, _, cx| {
+        let on: OnHeard = Rc::new(move |heard, window, cx| {
             let _ = editor.update(cx, |this, cx| {
                 match (heard, &mut this.reading) {
+                    (Heard::Name(who, at), _) => cx.emit(EditorEvent::Name(who, at)),
                     (Heard::Link(text, address), _) => cx.emit(EditorEvent::Link(text, address)),
                     (
                         Heard::Select(block, event),
                         Some(Reading::Mine(reader) | Reading::Theirs(reader)),
                     ) => reader.select(block, event),
-                    (Heard::Select(..), None) => {}
+                    (
+                        Heard::Right(pressed),
+                        Some(Reading::Mine(reader) | Reading::Theirs(reader)),
+                    ) => {
+                        reader.pressed_right(pressed);
+                        window.focus(&this.preview, cx);
+                    }
+                    (Heard::Select(..) | Heard::Right(_), None) => {}
                 }
                 cx.notify();
             });
         });
-        self.read_with_keys(reader.render(self.pictures.read(cx), &t, &on))
+        let people = Nameable::of(&self.client, Some(self.subject.workspace()), cx);
+        self.read_with_keys(reader.render(self.pictures.read(cx), &people, &t, &on))
     }
 
     fn read_with_keys(&self, words: Div) -> AnyElement {
@@ -510,6 +549,31 @@ impl DocEditor {
             .track_focus(&self.preview)
             .child(words)
             .into_any_element()
+    }
+
+    /// The text, while that's what is shown.
+    pub(super) fn writes_in(&self) -> Option<&Entity<TextEditor>> {
+        self.reading.is_none().then_some(&self.text)
+    }
+
+    /// What's shown instead of the text.
+    pub(super) fn reader(&mut self) -> Option<&mut Reader> {
+        match self.reading.as_mut()? {
+            Reading::Mine(reader) | Reading::Theirs(reader) => Some(reader),
+        }
+    }
+
+    /// The Markdown of what's shown, and the page it's of.
+    pub(super) fn shown_text(&self, cx: &App) -> (String, Option<DocId>) {
+        let doc = match &self.subject {
+            Subject::New(_) => None,
+            Subject::Change(doc) => Some(doc.summary.id),
+        };
+        let text = match (&self.reading, &self.theirs) {
+            (Some(Reading::Theirs(_)), Some(theirs)) => theirs.text.clone(),
+            _ => self.text.read(cx).text(),
+        };
+        (text, doc)
     }
 
     /// What's selected of what's shown instead of the text.
@@ -580,7 +644,7 @@ impl DocEditor {
 impl Render for DocEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let header = self.render_header(window, cx);
+        let header = self.render_header(cx);
         let clash = self.render_clash(cx);
         let wrong = self.went_wrong.clone().map(|why| problem(why, &t));
         // Over what scrolls: someone who writes at the end of a long page sees it, too.
@@ -622,8 +686,6 @@ impl Render for DocEditor {
                     .id("doc-editor-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .p(Theme::space(5))
                     .child(
                         div()
@@ -633,7 +695,8 @@ impl Render for DocEditor {
                             .flex()
                             .flex_col()
                             .child(body),
-                    ),
+                    )
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }

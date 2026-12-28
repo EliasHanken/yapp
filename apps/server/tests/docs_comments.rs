@@ -918,3 +918,60 @@ async fn a_mention_by_someone_blocked_says_nothing_when_the_page_goes(pool: PgPo
     f.close_to(&[f.c.s.alice]).await;
     assert_eq!(f.told([&mut bob]).await, [0]);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_makes_a_word_a_name_is_who_names_somebody(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let mo = c.joined("mo", f.ws, "admin").await;
+    let block = format!("/v1/account/blocks/{}", c.s.alice);
+    c.put_json(&f.bob, &block, &json!({})).await;
+    // Mo only wrote a word. Alice, whom Bob blocked, made it his name.
+    f.write_as(&mo.1, 0, DocEdit::replacing(4, 0, "\nbob"))
+        .await;
+    f.write(1, DocEdit::replacing(5, 0, "@")).await;
+    f.looked_at(2).await;
+    assert!(f.mentions(&f.bob).await.is_empty(), "blocked");
+    // And one that had been there for long.
+    f.write(2, DocEdit::replacing(0, 0, "cy ")).await;
+    f.looked_at(3).await;
+    f.write_as(&mo.1, 3, DocEdit::replacing(0, 0, "@")).await;
+    f.looked_at(4).await;
+    let cys = f.mentions(&f.cy.1).await;
+    assert_eq!(cys.len(), 1);
+    assert_eq!(cys[0].by.as_ref().unwrap().id, mo.0);
+    // So does somebody who takes away what stood between.
+    let di = c.joined("di", f.ws, "admin").await;
+    f.write_as(&mo.1, 4, DocEdit::replacing(0, 0, "@ di "))
+        .await;
+    f.looked_at(5).await;
+    f.write(5, DocEdit::replacing(1, 1, "")).await;
+    f.looked_at(6).await;
+    let dis = f.mentions(&di.1).await;
+    assert_eq!(dis.len(), 1);
+    assert_eq!(dis[0].by.as_ref().unwrap().id, c.s.alice);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_name_is_looked_for_everywhere_in_the_page(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let (mo, di) = (
+        c.joined("mo", f.ws, "admin").await,
+        c.joined("di", f.ws, "admin").await,
+    );
+    let block = format!("/v1/account/blocks/{}", c.s.alice);
+    c.put_json(&mo.1, &block, &json!({})).await;
+    f.write_as(&mo.1, 0, DocEdit::replacing(0, 4, "@mo I do it\n"))
+        .await;
+    f.write(1, DocEdit::replacing(12, 0, "@mo no\n")).await;
+    f.looked_at(2).await;
+    assert!(f.mentions(&mo.1).await.is_empty(), "their own, and blocked");
+    f.write_as(&di.1, 2, DocEdit::replacing(19, 0, "Bread: @mo"))
+        .await;
+    f.looked_at(3).await;
+    let mos = f.mentions(&mo.1).await;
+    assert_eq!(mos.len(), 1);
+    assert_eq!(mos[0].line, "Bread: @mo");
+    assert_eq!(mos[0].by.as_ref().unwrap().id, di.0);
+}
