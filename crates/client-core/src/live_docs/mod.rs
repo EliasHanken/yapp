@@ -591,7 +591,7 @@ impl Going {
             return;
         }
         self.opened = true;
-        self.page.set_cursors(answer.cursors);
+        self.page.set_cursors(answer.device, answer.cursors);
         if !self.people_heard {
             self.people = answer.people.people;
         }

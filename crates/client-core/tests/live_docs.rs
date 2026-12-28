@@ -185,6 +185,12 @@ async fn two_see_each_others_letters_and_cursors(pool: PgPool) {
             .any(|c| c.user_id == who && c.at == at(place))
     };
     assert!(eventually(T, || async { sees(&bobs, t.env.s.alice, 5) }).await);
+    bobs.doc.point(at(7));
+    assert!(eventually(T, || async { sees(&alices, t.env.s.bob, 7) }).await);
+    for (screen, you) in [(&alices, t.env.s.alice), (&bobs, t.env.s.bob)] {
+        let cursors = screen.doc.now().cursors;
+        assert!(cursors.iter().all(|c| c.user_id != you), "not your own");
+    }
     // It moves with what Bob writes, before the server says a word.
     bobs.write(0, 0, "x");
     assert!(sees(&bobs, t.env.s.alice, 6));
@@ -436,8 +442,12 @@ async fn an_open_page_follows_who_may_change_it_both_ways(pool: PgPool) {
         })
     };
 
-    is_changed_by(&t, DocChangers::AsAbove).await;
-    assert!(may(true).await, "without opening it again");
+    is_changed_by(&t, DocChangers::Everyone).await;
+    assert!(
+        may(true).await,
+        "without opening it again: {:?}",
+        bobs.doc.now()
+    );
     bobs.write(4, 0, "!");
     alices.shows("text!").await;
     bobs.all_sent().await;
@@ -476,7 +486,7 @@ async fn an_open_page_follows_who_may_change_it_both_ways(pool: PgPool) {
     assert!(is_kept.await, "{all:?}, {page:?}: {:?}", bob.doc_copies());
     assert_eq!(bobs.doc.write(&edit), Err(CantWrite::ReadsOnly));
 
-    is_changed_by(&t, DocChangers::AsAbove).await;
+    is_changed_by(&t, DocChangers::Everyone).await;
     assert!(may(true).await, "and again");
     bobs.write(0, 0, "New ");
     alices.shows(&format!("New {page}")).await;
