@@ -429,6 +429,9 @@ pub enum ClientEvent {
     /// Who has which docs of a workspace open changed
     /// ([`WatchingDocs::now`](crate::live_docs::WatchingDocs::now)).
     DocsOpenChanged(WorkspaceId),
+    /// There's another "Your copy" of a doc, or one less: ask again
+    /// ([`ClientHandle::doc_copies`]). It comes for docs that aren't open here too.
+    DocCopiesChanged,
     /// The list of a workspace's docs changed: fetch it again if it's shown.
     DocsChanged(WorkspaceId),
     /// The answer to your press on `panel` is this message in its channel: show it to
