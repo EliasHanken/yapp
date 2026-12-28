@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
+use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Cache;
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelUse, ClientMessageId, MessageId, Role, Seq, UserId, WorkspaceId,
@@ -12,7 +13,7 @@ use yapp_domain::{
 use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
 use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
 
-use crate::form::testing::{offline_client_with, run_jobs, run_jobs_until};
+use crate::form::testing::{Asked, offline_client_with, run_jobs, run_jobs_until, serve};
 use crate::shell::Shell;
 
 /// An open shell; keep it all for the length of the test.
@@ -21,7 +22,9 @@ pub(crate) struct Opened<'a> {
     pub cx: &'a mut VisualTestContext,
     pub rt: tokio::runtime::Runtime,
     pub cache: Cache,
-    _dir: tempfile::TempDir,
+    /// Where its requests go.
+    origin: String,
+    dir: tempfile::TempDir,
 }
 
 impl Opened<'_> {
@@ -99,6 +102,24 @@ impl Opened<'_> {
         self.cx.run_until_parked();
     }
 
+    /// The app was closed and starts again: another client over the same store, for the same
+    /// account and server, and a window of its own.
+    pub fn restart(&mut self) {
+        self.rt.block_on(self.cache.close());
+        let me = self.shell(|s, _, _| s.client.user_id());
+        let origin = self.origin.parse().expect("an address");
+        let path = self.dir.path().join("cache.db");
+        let client = ClientHandle::open_offline_at(&path, me, origin).expect("a client");
+        self.cache = client.cache_for_tests();
+        let handle = crate::job::Jobs::on(self.rt.handle());
+        self.shell = self.cx.update(|window, cx| {
+            window.replace_root(cx, |window, cx| {
+                Shell::new(handle, client, false, None, Rc::default(), window, cx)
+            })
+        });
+        self.cx.run_until_parked();
+    }
+
     /// Run the shell's jobs until `done` says so; whether it did.
     pub fn until(&mut self, mut done: impl FnMut(&mut Shell) -> bool) -> bool {
         let shell = self.shell.clone();
@@ -143,6 +164,46 @@ pub(crate) fn open(
             .expect("workspaces kept");
         cache.apply_messages(messages).await.expect("messages kept");
     });
+    window_of(cx, rt, client, "http://offline.invalid".into(), dir)
+}
+
+/// [`open`], over a client whose requests go to a server on this computer that answers with
+/// `answer` while the shell's jobs run ([`serve`]).
+pub(crate) fn open_served<A>(
+    cx: &mut TestAppContext,
+    workspaces: Vec<WorkspaceDto>,
+    answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+) -> Opened<'_>
+where
+    A: Future<Output = (u16, Vec<u8>)> + Send + 'static,
+{
+    cx.update(crate::keys::bind_keys);
+    let (rt, offline, dir) = offline_client_with(|cache| async move {
+        cache
+            .upsert_directory(workspaces, Vec::new())
+            .await
+            .expect("workspaces kept");
+    });
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+    let listener = listener.expect("a port");
+    let origin = format!("http://{}", listener.local_addr().expect("its address"));
+    rt.spawn(serve(listener, answer));
+    // The same store, with somewhere to ask.
+    let me = offline.user_id();
+    rt.block_on(offline.cache_for_tests().close());
+    drop(offline);
+    let at = origin.parse().expect("an address");
+    let client = ClientHandle::open_offline_at(&dir.path().join("cache.db"), me, at);
+    window_of(cx, rt, client.expect("a client"), origin, dir)
+}
+
+fn window_of(
+    cx: &mut TestAppContext,
+    rt: tokio::runtime::Runtime,
+    client: ClientHandle,
+    origin: String,
+    dir: tempfile::TempDir,
+) -> Opened<'_> {
     let cache = client.cache_for_tests();
     let handle = crate::job::Jobs::on(rt.handle());
     let (shell, cx) = cx.add_window_view(|window, cx| {
@@ -154,7 +215,8 @@ pub(crate) fn open(
         cx,
         rt,
         cache,
-        _dir: dir,
+        origin,
+        dir,
     }
 }
 
