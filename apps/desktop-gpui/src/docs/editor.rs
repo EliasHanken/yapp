@@ -156,6 +156,11 @@ impl Subject {
 }
 
 impl DocEditor {
+    /// Whose people can be named in it.
+    pub(super) fn workspace(&self) -> WorkspaceId {
+        self.subject.workspace()
+    }
+
     pub(crate) fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,

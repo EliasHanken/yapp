@@ -50,7 +50,7 @@ pub(crate) use self::named::PressedName;
 pub(crate) use self::noted::{Noted, PressedOn};
 use self::shape::{Look, Seen};
 use self::text::{Count, PageText, Part, Place};
-use super::marks::Markup;
+use super::marks::{self, Markup};
 use crate::rich_text::RichColors;
 use crate::shell::input_colors;
 use crate::text_input::history::{Change, History, How, Selected, Through};
@@ -734,6 +734,11 @@ impl TextEditor {
             Some(text) if files.is_empty() || !text.trim().is_empty() => {
                 // Some programs have line breaks of their own, which would glue words together.
                 let text = normalize_pasted(&text, true).replace(OTHER_BREAKS, "\n");
+                if !self.is_composing()
+                    && let Some(link) = marks::link_to(&self.text(), self.selection(), &text)
+                {
+                    return self.rewrite(link, cx);
+                }
                 self.type_over(self.replaced(), &text, How::AtOnce, window, cx);
             }
             _ if !files.is_empty() => cx.emit(PastedFiles(files)),

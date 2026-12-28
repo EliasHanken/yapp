@@ -6,11 +6,12 @@
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, MouseDownEvent, Pixels, Point, Window, point, px,
 };
-use yapp_domain::{DocEdit, DocId, Stays};
+use yapp_domain::{DocEdit, DocId, Stays, WorkspaceId};
 
 use super::super::adding::TakesPictures as _;
 use super::super::cells::{self, TableDo};
 use super::super::marks::{self, Markup};
+use super::super::nameable::Nameable;
 use super::super::reader::{ReadSpot, Reader};
 use super::super::text_editor::TextEditor;
 use super::super::under::Under;
@@ -45,6 +46,8 @@ pub(super) enum TextAction {
 /// What a right-click was on, and what may be done there.
 #[derive(Clone, PartialEq)]
 pub(super) struct TextSpot {
+    /// The page it's in, if it's one already: another may be shown before something's chosen.
+    doc: Option<DocId>,
     under: Under,
     /// Where the block is that was read. `None` in the text that's written.
     read: Option<ReadSpot>,
@@ -56,6 +59,8 @@ pub(super) struct TextSpot {
     may_comment: bool,
     /// Here, or for one that's read where it's written.
     may_write: bool,
+    /// Tick a task and change a table right there. Where it's read that takes typing together.
+    may_change_there: bool,
     may_add_picture: bool,
     /// What can be put on what's selected, and whether it has it.
     marks: Vec<(Markup, bool)>,
@@ -104,7 +109,7 @@ impl TextSpot {
         if self.is_someone {
             items.push(MenuItem::new(TextAction::Profile, "View profile").icon(Icon::Profile));
         }
-        if let Some((_, done)) = self.under.task.filter(|_| self.may_write) {
+        if let Some((_, done)) = self.under.task.filter(|_| self.may_change_there) {
             let label = if done {
                 "Mark as not done"
             } else {
@@ -183,7 +188,7 @@ impl TextSpot {
                 joined("doc-insert", "Insert", [put_in]),
             ));
         }
-        if let Some(cell) = &self.under.cell {
+        if let Some(cell) = self.under.cell.as_ref().filter(|_| self.may_change_there) {
             let rows = cell.offers().into_iter().map(|does| {
                 let (label, is_danger) = match does {
                     TableDo::RowAbove => ("Add a row above", false),
@@ -305,6 +310,19 @@ impl DocsPage {
         Some((text, Some(inside.about.id)))
     }
 
+    /// The workspace of the page that's shown: whose people can be named in it.
+    fn shown_workspace(&self, cx: &gpui::App) -> Option<WorkspaceId> {
+        if let Some(seeing) = &self.seeing {
+            let open = self.inside.as_ref().map(|inside| &inside.about);
+            let open = open.filter(|about| about.id == seeing.copy.doc);
+            return Some(open.or(self.find(seeing.copy.doc))?.workspace_id);
+        }
+        match &self.writing {
+            Some((editor, _)) => Some(editor.read(cx).workspace()),
+            None => Some(self.inside.as_ref()?.about.workspace_id),
+        }
+    }
+
     /// The page that's shown is its newest text, and you may change that.
     fn may_edit_shown(&self, inside: &Inside, cx: &gpui::App) -> bool {
         match inside.live() {
@@ -315,7 +333,7 @@ impl DocsPage {
 
     /// What may be done at `under`, in the text that's written or at what's `read`.
     fn text_spot(&self, under: Under, read: Option<ReadSpot>, cx: &gpui::App) -> Option<TextSpot> {
-        let (text, _) = self.shown_text(cx)?;
+        let (text, doc) = self.shown_text(cx)?;
         let editor = self.writes_in(cx).filter(|_| read.is_none());
         let is_covered = self.seeing.is_some() || self.writing.is_some();
         let inside = self.inside.as_ref().filter(|_| !is_covered);
@@ -331,11 +349,13 @@ impl DocsPage {
             Some((editor, _)) => editor.read(cx).adds_to().is_ok(),
             None => live.is_some_and(|live| live.adds_to().is_ok()),
         };
-        let is_someone = under.name.as_ref().is_some_and(|name| {
-            let name = name.trim_start_matches('@');
-            self.client.known_user_named(name).is_some()
-        });
+        // Those whose names are drawn as somebody's. In a link that's read it's the link's.
+        let people = Nameable::of(&self.client, self.shown_workspace(cx), cx);
+        let is_links = read.is_some() && under.link.is_some();
+        let name = under.name.as_ref().filter(|_| !is_links);
+        let is_someone = name.is_some_and(|name| people.has(name));
         Some(TextSpot {
+            doc,
             under,
             text,
             has_selection: match selected {
@@ -347,6 +367,10 @@ impl DocsPage {
             may_write: match read {
                 // An older server has no other way to change it than its editor.
                 Some(_) => inside.is_some_and(|inside| self.may_edit_shown(inside, cx)),
+                None => editor.is_some(),
+            },
+            may_change_there: match read {
+                Some(_) => live.is_some_and(|live| live.may_write()),
                 None => editor.is_some(),
             },
             read,
@@ -451,6 +475,9 @@ impl DocsPage {
         let (MenuEvent::Chose(action), Some(spot)) = (event, spot) else {
             return;
         };
+        if self.shown_text(cx).and_then(|(_, doc)| doc) != spot.doc {
+            return cx.emit(DocsAsk::Say("That was on another page.".into()));
+        }
         let under = &spot.under;
         match action {
             TextAction::OpenLink => {
@@ -470,8 +497,7 @@ impl DocsPage {
                 }
             }
             TextAction::Picture(does) => {
-                let doc = self.shown_text(cx).and_then(|(_, doc)| doc);
-                if let (Some(doc), Some((id, shows))) = (doc, &under.picture) {
+                if let (Some(doc), Some((id, shows))) = (spot.doc, &under.picture) {
                     cx.emit(DocsAsk::Picture(does, doc, *id, shows.clone()));
                 }
             }
@@ -550,8 +576,13 @@ impl DocsPage {
                 Under {
                     cell: Some(cell), ..
                 },
-            ) => (spot.still(cell.start(), &now))
-                .and_then(|start| cells::change(&now, &cell.moved_to(start), does, selected)),
+            ) => {
+                // Its own row, and not one that stands in its place now.
+                let row = cell.row_start(&spot.text);
+                row.and_then(|row| spot.still(row, &now))
+                    .and_then(|row| cell.in_row_at(&now, row))
+                    .and_then(|cell| cells::change(&now, &cell, does, selected))
+            }
             _ => None,
         };
         let Some(made) = made else {
@@ -584,6 +615,7 @@ mod tests {
     fn a_line_that_others_moved_is_still_found() {
         let was = "a\n- [ ] b\nc";
         let spot = TextSpot {
+            doc: None,
             under: Under::default(),
             read: None,
             text: was.to_owned(),
@@ -591,6 +623,7 @@ mod tests {
             is_someone: false,
             may_comment: false,
             may_write: true,
+            may_change_there: true,
             may_add_picture: false,
             marks: Vec::new(),
         };

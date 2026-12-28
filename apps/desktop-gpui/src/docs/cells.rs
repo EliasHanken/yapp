@@ -65,16 +65,21 @@ pub(crate) fn nth(start: usize, columns: usize, cell: usize) -> CellAt {
 }
 
 impl CellAt {
-    pub(crate) fn start(&self) -> usize {
-        self.start
+    /// Where its row starts in `text`, the one it was found in.
+    pub(crate) fn row_start(&self, text: &str) -> Option<usize> {
+        let lines = text.get(self.start..)?.split_inclusive('\n');
+        let before: usize = lines.take(self.line).map(str::len).sum();
+        Some(self.start + before)
     }
 
-    /// The same cell of the table once that starts at `start`.
-    pub(crate) fn moved_to(&self, start: usize) -> CellAt {
-        CellAt {
-            start,
-            ..self.clone()
-        }
+    /// The same cell in `text`, where its row starts at `start` now. Others may have put rows
+    /// over it meanwhile, or taken some away.
+    pub(crate) fn in_row_at(&self, text: &str, start: usize) -> Option<CellAt> {
+        let now = at(text, start)?;
+        (self.column < now.columns).then_some(CellAt {
+            column: self.column,
+            ..now
+        })
     }
 
     /// What can be done there.
