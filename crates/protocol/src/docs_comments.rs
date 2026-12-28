@@ -37,7 +37,8 @@ pub struct DocThreadDto {
     /// The words it's about. `None`: it's about the page, or its words are gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<DocSelection>,
-    /// What they were when it began, and "" if it was always about the page.
+    /// What they were when it began, and "" if it was always about the page. To someone who may
+    /// not change the page they're what's there now, and "" once they're gone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub words: String,
     /// Since when it's closed.

@@ -6,7 +6,8 @@
 //! - **They stay on their words.** Where a thread's words stand is kept as of an edit
 //!   (`as_of`), and moved past the edits since when it's read ([`moved`]). A version, after
 //!   which old edits may go, brings it up to date first ([`bring_along`]). Once all of its words
-//!   are gone, a thread is about the page, and says what they were.
+//!   are gone, a thread is about the page, and says what they were to those who may change it: to
+//!   whoever only reads, what was taken out of the page isn't there any more.
 //! - The word filter, time-outs, lockdowns and the rules count as for a message. Bots have no way
 //!   in here.
 
@@ -39,6 +40,8 @@ use crate::profiles::user_dto;
 
 /// How much of a thread's words is kept.
 const MOST_WORDS: usize = 200;
+/// A comment that's read counts as so many bytes besides its text ([`comments`]).
+const ROW_COUNTS_AS: usize = 200;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -178,6 +181,9 @@ async fn comments(
     let mut conn = state.pool.acquire().await?;
     let view = View::at(&mut conn, viewer, doc).await?;
     let manages = view.may_set_access(doc).is_ok();
+    let sees_old_words = view.may_change(Some(doc)).is_ok();
+    // All of it may be large, and is asked for again at each change.
+    state.limit_doc_catching_up(viewer)?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT c.id, c.thread, c.text, c.words, c.from_char, c.to_char, c.as_of, \
              c.created_at, c.done_at, c.done_by, c.author_id, a.username, a.display_name, \
@@ -192,12 +198,22 @@ async fn comments(
     .fetch_all(&mut *conn)
     .await?;
     drop(conn);
+    let bytes = (rows.iter()).map(|row| row.text.len() + row.words.len() + ROW_COUNTS_AS);
+    state.docs_live.has_read(viewer, bytes.sum());
     // After the rows: every edit since any of them is there.
     let placed = rows.iter().filter(|row| row.from_char.is_some());
     let oldest = placed
         .map(|row| u64::try_from(row.as_of).unwrap_or(0))
         .min();
-    let (number, edits, _) = super::live::text_since(state, viewer, doc, oldest).await?;
+    let (number, edits, text) = super::live::text_since(state, viewer, doc, oldest).await?;
+    let shown: Vec<char> = match sees_old_words {
+        true => Vec::new(),
+        false => text.chars().collect(),
+    };
+    let words_at = |at: Option<DocSelection>| -> String {
+        let words = at.and_then(|at| shown.get(at.from..at.to));
+        words.into_iter().flatten().take(MOST_WORDS).collect()
+    };
     let own = |row: &Row| row.author_id == Some(viewer.as_uuid());
     // As in [`remove`]: with a first comment go its answers.
     let answered = |row: &Row| rows.iter().any(|r| r.thread == Some(row.id) && !own(r));
@@ -212,10 +228,16 @@ async fn comments(
     let threads = first.map(|first| {
         let answers = rows.iter().filter(|row| row.thread == Some(first.id));
         let as_of = u64::try_from(first.as_of).unwrap_or(0);
+        // If those edits aren't there any more, it's still said.
+        let at = first.at().zip(edits.as_deref());
+        let at = at.and_then(|(at, edits)| moved(at, as_of, edits));
         DocThreadDto {
             id: DocCommentId::from_uuid(first.id),
-            at: first.at().and_then(|at| moved(at, as_of, &edits)),
-            words: first.words.clone(),
+            at,
+            words: match sees_old_words {
+                true => first.words.clone(),
+                false => words_at(at),
+            },
             done_at: first.done_at,
             done_by: first.done_by(),
             comments: std::iter::once(first).chain(answers).map(comment).collect(),
@@ -223,6 +245,15 @@ async fn comments(
     });
     let threads = threads.collect();
     Ok(DocCommentsResponse { number, threads })
+}
+
+/// Be the only one to change what's said about `doc` until `tx` ends, as `actor`, who sees it.
+async fn in_turn(tx: &mut PgConnection, actor: UserId, doc: DocId) -> Result<View, AppError> {
+    // First without waiting: only those who see it hold others up.
+    View::at(&mut *tx, actor, doc).await?;
+    super::live::hold(&mut *tx, doc).await?;
+    // Now that it's their turn: they may have lost it while they waited, or it was deleted.
+    View::at(tx, actor, doc).await
 }
 
 /// Add `req`'s comment to `doc`, by `author`. Who is mentioned in it is told, if they see it.
@@ -245,12 +276,11 @@ async fn add(
         None => (0, None, String::new()),
     };
     let mut tx = state.pool.begin().await?;
-    let view = View::at(&mut tx, author, doc).await?;
+    // One at a time, for the limit, and so that a thread doesn't go while it's answered.
+    let view = in_turn(&mut tx, author, doc).await?;
     view.may_comment(doc)?;
     let texts = [text.as_str()];
     crate::word_filter::screen_name(&mut tx, author, view.workspace, &texts).await?;
-    // One at a time, for the limit, and so that a thread doesn't go while it's answered.
-    super::live::hold(&mut tx, doc).await?;
     let known: Option<(Uuid, Option<Uuid>)> =
         sqlx::query_as("SELECT doc_id, author_id FROM doc_comments WHERE id = $1")
             .bind(req.id.as_uuid())
@@ -319,6 +349,7 @@ async fn find_words(
         to: about.to,
     };
     let (number, edits, text) = super::live::text_since(state, author, doc, Some(about.on)).await?;
+    let edits = edits.ok_or(super::live::OPEN_AGAIN)?;
     let at = (asked.from < asked.to).then_some(asked);
     let at = at.and_then(|at| moved(at, about.on, &edits));
     let at = at
@@ -352,7 +383,7 @@ async fn set_done(
     done: bool,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    View::at(&mut tx, actor, doc).await?.may_comment(doc)?;
+    in_turn(&mut tx, actor, doc).await?.may_comment(doc)?;
     ensure_thread(&mut tx, doc, thread).await?;
     let changed = sqlx::query(
         "UPDATE doc_comments SET done_at = CASE WHEN $2 THEN now() END, \
@@ -379,9 +410,8 @@ async fn remove(
     comment: DocCommentId,
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    let view = View::at(&mut tx, actor, doc).await?;
+    let view = in_turn(&mut tx, actor, doc).await?;
     let manages = view.may_set_access(doc).is_ok();
-    super::live::hold(&mut tx, doc).await?;
     let authors: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT id, author_id FROM doc_comments WHERE doc_id = $1 AND (id = $2 OR thread = $2)",
     )

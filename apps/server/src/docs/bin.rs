@@ -1,5 +1,5 @@
 //! The bin: a deleted doc is kept for [`DOC_BIN_DAYS`] with everything in it, its versions, its
-//! pictures, its place and its access.
+//! pictures, what's said about it, its place and its access.
 //!
 //! - **Nobody sees it anywhere else:** the tree every route asks ([`super::tree`]) leaves it out,
 //!   and no limit counts it.
@@ -29,7 +29,7 @@ use yapp_protocol::http::AuditAction;
 
 use super::live::Seen;
 use super::tree::{View, open_to_all};
-use super::{access, pictures, put_into, read};
+use super::{access, mentions, pictures, put_into, read};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
@@ -233,9 +233,11 @@ async fn restore(state: &AppState, actor: UserId, doc: DocId) -> Result<(), AppE
     let title = read(&mut tx, doc, None).await?.summary.title;
     let action = AuditAction::DocRestored;
     record_doc(&mut tx, workspace, actor, action, &title, doc).await?;
+    let mentioned = mentions::told_in(&mut tx, workspace, &ids).await?;
     let seen = Seen::after(state, &mut tx, workspace, docs).await?;
     tx.commit().await?;
     seen.take_hold(state);
+    mentions::announce(state, &mentioned);
     Ok(())
 }
 

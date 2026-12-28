@@ -160,7 +160,7 @@ fn unsigned(number: i64) -> u64 {
     u64::try_from(number).unwrap_or(0)
 }
 
-const OPEN_AGAIN: AppError = AppError::Conflict("open this doc again first");
+pub(super) const OPEN_AGAIN: AppError = AppError::Conflict("open this doc again first");
 const SOMEONE_ELSE: AppError =
     AppError::Conflict("someone else changed this doc while you were writing");
 
@@ -217,7 +217,7 @@ impl LiveDocs {
     }
 
     /// What was counted for `user` by [`Self::limit_read`] was only `bytes`.
-    fn has_read(&self, user: UserId, bytes: usize) {
+    pub(super) fn has_read(&self, user: UserId, bytes: usize) {
         let mut all = self.read.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(count) = all.get_mut(&user) {
             let rest = MOST_MISSED_BYTES.saturating_sub(bytes);
@@ -1039,13 +1039,14 @@ async fn tell_mentioned(state: &AppState, doc: DocId, live: &mut Live) -> Result
     Ok(())
 }
 
-/// The page `doc` now: its newest edit, every edit after `after`, and its text.
+/// The page `doc` now: its newest edit, every edit after `after`, and its text. No edits if some
+/// aren't there any more.
 pub(super) async fn text_since(
     state: &AppState,
     user: UserId,
     doc: DocId,
     after: Option<u64>,
-) -> Result<(u64, Vec<DocEditedDto>, String), AppError> {
+) -> Result<(u64, Option<Vec<DocEditedDto>>, String), AppError> {
     let ahead = match after {
         Some(_) => read_ahead(state, user, doc, after, MOST_MISSED).await?,
         None => Vec::new(),
@@ -1054,8 +1055,8 @@ pub(super) async fn text_since(
     let mut conn = state.pool.acquire().await?;
     let live = held.live(&mut conn, doc).await?;
     let edits = match after {
-        Some(after) => live.after(after, ahead).ok_or(OPEN_AGAIN)?,
-        None => Vec::new(),
+        Some(after) => live.after(after, ahead),
+        None => Some(Vec::new()),
     };
     Ok((live.number, edits, live.text.clone()))
 }

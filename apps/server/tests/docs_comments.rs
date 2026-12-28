@@ -40,7 +40,10 @@ impl Fx {
             doc_upkeep_every: Duration::from_millis(50),
             ..with_docs()
         };
-        let c = Ctx::with_config(pool, config).await;
+        Fx::on(Ctx::with_config(pool, config).await, text).await
+    }
+
+    async fn on(c: Ctx, text: &str) -> Fx {
         let ws = c.s.ws_a;
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
         let cy = c.joined("cy", ws, "member").await;
@@ -168,9 +171,13 @@ async fn a_comment_stays_on_its_words_as_the_page_is_edited(pool: PgPool) {
 
     // Without its words it's about the page.
     f.write(2, DocEdit::replacing(20, 8, "")).await;
-    let threads = f.threads(&f.bob).await;
+    let threads = f.threads(&f.alice).await;
     assert_eq!((threads[1].at, threads[1].words.as_str()), (None, "jam"));
     assert_eq!(threads[0].at, at(9, 20));
+    // As in an old version, what was taken out is only there for those who may change the page.
+    let threads = f.threads(&f.bob).await;
+    assert_eq!((threads[1].at, threads[1].words.as_str()), (None, ""));
+    assert_eq!(threads[0].words, "brefresh ad");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -420,4 +427,191 @@ async fn whats_said_about_a_page_has_a_limit(pool: PgPool) {
         full(count, chars).await;
         assert_eq!(say().await, StatusCode::BAD_REQUEST, "{count} of {chars}");
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_said_about_a_deleted_page_is_gone_until_its_back(pool: PgPool) {
+    let f = Fx::new(pool, "Plan, @bob").await;
+    let c = &f.c;
+    let first = f.about(&f.bob, (0, 0, 4), "Which one?").await;
+    let body = json!({ "id": DocCommentId::new(), "text": "@bob @cy that", "thread": first });
+    assert_eq!(f.say(&f.alice, body).await.status(), StatusCode::OK);
+    let (said, bobs) = (f.threads(&f.bob).await, f.mentions(&f.bob).await);
+    assert_eq!((said.len(), bobs.len()), (1, 2));
+
+    let mut bob = c.gateway_with(&f.bob, &["docs.live.v1"]).await;
+    let told = |frame| matches!(frame, ServerFrame::DocMentions).then_some(());
+    assert_eq!(c.deleted(&f.alice, f.doc, 0).await, StatusCode::NO_CONTENT);
+    next_matching(&mut bob, "doc.mentions", told).await;
+    for token in [&f.alice, &f.bob] {
+        let done = json!({ "done": true });
+        let new = json!({ "id": DocCommentId::new(), "text": "x", "thread": first });
+        let one = f.path(&format!("/{first}"));
+        let answers = [
+            c.get(token, &f.path("")).await,
+            f.say(token, new).await,
+            c.put_json(token, &format!("{one}/done"), &done).await,
+            c.delete(token, &one).await,
+            c.get(token, &format!("/v1/docs/{}/cant-see?names=cy", f.doc))
+                .await,
+        ];
+        for r in answers {
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        }
+    }
+    assert!(f.mentions(&f.bob).await.is_empty());
+    assert!(f.mentions(&f.cy.1).await.is_empty());
+
+    assert_eq!(c.restored(&f.alice, f.doc).await, StatusCode::NO_CONTENT);
+    next_matching(&mut bob, "doc.mentions", told).await;
+    assert_eq!(f.threads(&f.bob).await, said);
+    assert_eq!(f.mentions(&f.bob).await, bobs);
+    assert_eq!(f.mentions(&f.cy.1).await.len(), 1);
+
+    assert_eq!(c.deleted(&f.alice, f.doc, 0).await, StatusCode::NO_CONTENT);
+    c.in_the_bin_for(31).await;
+    let left = "SELECT (SELECT count(*) FROM doc_comments) + (SELECT count(*) FROM doc_mentions)";
+    let left: i64 = sqlx::query_scalar(left).fetch_one(&c.pool).await.unwrap();
+    assert_eq!(left, 0, "gone for good with the page");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_loses_a_page_while_they_wait_says_nothing_about_it(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let first = f.about(&f.bob, (0, 0, 4), "Which one?").await;
+    for change in [
+        "UPDATE workspace_docs SET seen_by_some = true WHERE id = $1",
+        "UPDATE workspace_docs SET seen_by_some = false, deleted_at = now(), deleted_with = id \
+         WHERE id = $1",
+    ] {
+        // Somebody closes the page, or deletes it, just as Bob writes.
+        let mut tx = c.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM workspace_docs WHERE id = $1 FOR UPDATE")
+            .bind(f.doc.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let one = f.path(&format!("/{first}"));
+        let (new, done) = (
+            json!({ "id": DocCommentId::new(), "text": "x" }),
+            json!({ "done": true }),
+        );
+        let done_path = format!("{one}/done");
+        let closes = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            sqlx::query(change)
+                .bind(f.doc.as_uuid())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        };
+        let (said, closed, deleted, ()) = tokio::join!(
+            f.say(&f.bob, new),
+            c.put_json(&f.bob, &done_path, &done),
+            c.delete(&f.bob, &one),
+            closes
+        );
+        for r in [said, closed, deleted] {
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{change}");
+        }
+        let now = "SELECT count(*), count(done_at) FROM doc_comments";
+        let now: (i64, i64) = sqlx::query_as(now).fetch_one(&c.pool).await.unwrap();
+        assert_eq!(now, (1, 0), "{change}");
+        sqlx::query("UPDATE workspace_docs SET seen_by_some = false")
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn mentions_in_a_page_you_lost_dont_push_out_the_others(pool: PgPool) {
+    let f = Fx::new(pool, "Plan").await;
+    let c = &f.c;
+    let other = c.page(&f.alice, f.ws, "Other", None).await;
+    let many = "WITH said AS (INSERT INTO doc_comments (id, doc_id, author_id, text) \
+                SELECT gen_random_uuid(), $1, $2, '@bob' FROM generate_series(1, $4) RETURNING id) \
+                INSERT INTO doc_mentions (id, doc_id, user_id, comment_id, by_id, line, at) \
+                SELECT gen_random_uuid(), $1, $3, id, $2, '@bob', \
+                now() - make_interval(hours => $5) FROM said";
+    for (doc, count, hours) in [(other, 1, 1), (f.doc, 200, 0)] {
+        sqlx::query(many)
+            .bind(doc.as_uuid())
+            .bind(c.s.alice.as_uuid())
+            .bind(c.s.bob.as_uuid())
+            .bind(count)
+            .bind(hours)
+            .execute(&c.pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(f.mentions(&f.bob).await.len(), 200, "the newest");
+    f.close_to(&[c.s.alice]).await;
+    let left = f.mentions(&f.bob).await;
+    assert_eq!((left.len(), left[0].doc_id), (1, other));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_said_is_read_as_often_as_its_size_allows(pool: PgPool) {
+    let config = Config {
+        // 8 MB.
+        doc_catch_ups_per_user: (2, Duration::from_secs(60)),
+        ..with_docs()
+    };
+    let f = Fx::on(Ctx::with_config(pool, config).await, "Plan").await;
+    let c = &f.c;
+    // 600 kB.
+    sqlx::query(
+        "INSERT INTO doc_comments (id, doc_id, author_id, text) \
+         SELECT gen_random_uuid(), $1, $2, repeat('漢', 2000) FROM generate_series(1, 100)",
+    )
+    .bind(f.doc.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let mut read = 0;
+    let limited = loop {
+        let r = c.get(&f.bob, &f.path("")).await;
+        if r.status() != StatusCode::OK {
+            break r;
+        }
+        read += 1;
+        assert!(read < 20, "it has an end");
+    };
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers().contains_key("retry-after"));
+    assert!(read >= 5, "a few times is fine: {read}");
+    assert_eq!(f.threads(&f.cy.1).await.len(), 100, "nobody else waits");
+
+    // Each name that's asked about counts.
+    let names: Vec<String> = (0..50).map(|n| format!("nobody{n}")).collect();
+    let path = format!("/v1/docs/{}/cant-see?names={}", f.doc, names.join(","));
+    let mut asked = 0;
+    while c.get(&f.cy.1, &path).await.status() == StatusCode::OK {
+        asked += 1;
+        assert!(asked < 20, "it has an end");
+    }
+    assert!(asked >= 5, "a few times is fine: {asked}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_said_can_be_read_when_the_edits_since_are_gone(pool: PgPool) {
+    let mut f = Fx::new(pool, "Bring bread").await;
+    f.about(&f.bob, (0, 6, 11), "Which one?").await;
+    f.write(0, DocEdit::replacing(0, 0, "x")).await;
+    let stored = async || {
+        let stored = sqlx::query_scalar::<_, i64>("SELECT max(number) FROM workspace_doc_texts");
+        stored.fetch_optional(&f.c.pool).await.unwrap_or_default() == Some(1)
+    };
+    assert!(comes_true(stored).await);
+    sqlx::query("DELETE FROM workspace_doc_edits")
+        .execute(&f.c.pool)
+        .await
+        .unwrap();
+    f.c.restart().await;
+    let thread = f.threads(&f.cy.1).await.remove(0);
+    assert_eq!((thread.at, thread.comments.len()), (None, 1));
 }

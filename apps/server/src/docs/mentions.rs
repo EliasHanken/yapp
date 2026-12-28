@@ -8,7 +8,7 @@
 //! - Someone who can't see it isn't told, and may be later: a page is looked at again at its next
 //!   pause.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -131,7 +131,19 @@ async fn note(
     text: &str,
     by: impl Fn(&str) -> Option<UserId>,
 ) -> Result<Vec<UserId>, AppError> {
-    let members = members(&mut *db, workspace, &mentioned_names(text)).await?;
+    let mut members = members(&mut *db, workspace, &mentioned_names(text)).await?;
+    let ids: Vec<Uuid> = members.iter().map(|member| member.id).collect();
+    let told: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM doc_mentions \
+         WHERE doc_id = $1 AND comment_id IS NOT DISTINCT FROM $2 AND user_id = ANY($3)",
+    )
+    .bind(doc.as_uuid())
+    .bind(comment.map(|id| id.as_uuid()))
+    .bind(ids)
+    .fetch_all(&mut *db)
+    .await?;
+    // A page is looked at again and again, and what each of them sees is much to read.
+    members.retain(|member| !told.contains(&member.id));
     let (see, _) = by_sight(&mut *db, workspace, doc, members).await?;
     let mut told = Vec::new();
     for member in see {
@@ -215,6 +227,34 @@ fn who_wrote(edits: &[DocEditedDto], mut at: usize) -> Option<UserId> {
     None
 }
 
+/// Those with mentions they aren't done with in `docs` of `workspace` that they see now: their list
+/// is another one once those are deleted, or since they're back.
+pub(super) async fn told_in(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    docs: &[Uuid],
+) -> Result<Vec<UserId>, AppError> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT user_id, doc_id FROM doc_mentions \
+         WHERE doc_id = ANY($1) AND done_at IS NULL",
+    )
+    .bind(docs)
+    .fetch_all(&mut *db)
+    .await?;
+    let users: HashSet<UserId> = (rows.iter().map(|(user, _)| UserId::from_uuid(*user))).collect();
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
+    let views = View::of_each(db, users, workspace).await?;
+    let sees = |user: &UserId, view: &View| {
+        let theirs = rows.iter().filter(|(who, _)| *who == user.as_uuid());
+        let mut docs = theirs.map(|(_, doc)| DocId::from_uuid(*doc));
+        docs.any(|doc| view.item(doc).is_ok())
+    };
+    let users = views.iter().filter(|(user, view)| sees(user, view));
+    Ok(users.map(|(user, _)| *user).collect())
+}
+
 /// Tell each of `users`' devices to read their list again.
 pub(super) fn announce(state: &AppState, users: &[UserId]) {
     for user in users {
@@ -240,7 +280,26 @@ async fn mentions(state: &AppState, me: UserId) -> Result<DocMentionsResponse, A
         avatar_id: Option<Uuid>,
         bot: Option<bool>,
     }
-    let mut conn = state.pool.acquire().await?;
+    let mut tx = state.pool.begin().await?;
+    // What they see and what's in it have to be of the same moment.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let places: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT d.workspace_id FROM doc_mentions m JOIN workspace_docs d ON d.id = m.doc_id \
+         WHERE m.user_id = $1",
+    )
+    .bind(me.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut seen: Vec<Uuid> = Vec::new();
+    for place in places {
+        match View::of(&mut tx, me, WorkspaceId::from_uuid(place)).await {
+            Ok(view) => seen.extend(view.seen().map(|doc| doc.as_uuid())),
+            Err(AppError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT m.id, m.doc_id, d.workspace_id, v.title, coalesce(c.thread, c.id) AS thread, \
          m.line, m.at, m.done_at IS NOT NULL AS done, m.by_id, u.username, u.display_name, \
@@ -248,29 +307,17 @@ async fn mentions(state: &AppState, me: UserId) -> Result<DocMentionsResponse, A
          FROM doc_mentions m JOIN workspace_docs d ON d.id = m.doc_id \
          JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
          LEFT JOIN doc_comments c ON c.id = m.comment_id LEFT JOIN users u ON u.id = m.by_id \
-         WHERE m.user_id = $1 AND NOT EXISTS (SELECT 1 FROM user_blocks \
+         WHERE m.user_id = $1 AND m.doc_id = ANY($3) AND NOT EXISTS (SELECT 1 FROM user_blocks \
          WHERE (blocker_id = $1 AND blocked_id = m.by_id) \
          OR (blocker_id = m.by_id AND blocked_id = $1)) \
          ORDER BY m.at DESC, m.id DESC LIMIT $2",
     )
     .bind(me.as_uuid())
     .bind(LISTED)
-    .fetch_all(&mut *conn)
+    .bind(seen)
+    .fetch_all(&mut *tx)
     .await?;
-    let mut views: HashMap<Uuid, Option<View>> = HashMap::new();
-    let places: HashSet<Uuid> = rows.iter().map(|row| row.workspace_id).collect();
-    for place in places {
-        let view = match View::of(&mut conn, me, WorkspaceId::from_uuid(place)).await {
-            Ok(view) => Some(view),
-            Err(AppError::NotFound) => None,
-            Err(e) => return Err(e),
-        };
-        views.insert(place, view);
-    }
-    let sees = |row: &Row| {
-        let view = views.get(&row.workspace_id).and_then(Option::as_ref);
-        view.is_some_and(|view| view.item(DocId::from_uuid(row.doc_id)).is_ok())
-    };
+    drop(tx);
     let dto = |row: Row| {
         let by = (row.by_id.zip(row.username).zip(row.display_name)).map(|((id, name), shown)| {
             user_dto(id, name, shown, row.avatar_id, row.bot.unwrap_or(false))
@@ -287,7 +334,7 @@ async fn mentions(state: &AppState, me: UserId) -> Result<DocMentionsResponse, A
             done: row.done,
         }
     };
-    let mentions = rows.into_iter().filter(sees).map(dto).collect();
+    let mentions = rows.into_iter().map(dto).collect();
     Ok(DocMentionsResponse { mentions })
 }
 
@@ -324,10 +371,14 @@ async fn get_cant_see(
     let Query(CantSeeQuery { names }) =
         query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
     state.limit_doc_edits(session.user.id)?;
-    let mut conn = state.pool.acquire().await?;
-    let view = View::at(&mut conn, session.user.id, id).await?;
     // Read as mentions are, so that the same names count.
     let text: String = names.split(',').map(|name| format!("@{name} ")).collect();
+    // What each of them sees is looked at.
+    for _ in mentioned_names(&text) {
+        state.limit_doc_edits(session.user.id)?;
+    }
+    let mut conn = state.pool.acquire().await?;
+    let view = View::at(&mut conn, session.user.id, id).await?;
     let people = cant_see(&mut conn, &view, id, &text).await?;
     Ok(Json(CantSeeResponse { people }))
 }
