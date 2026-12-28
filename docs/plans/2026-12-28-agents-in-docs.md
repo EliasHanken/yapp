@@ -68,6 +68,21 @@ messages as they come. Claude Code can take them while it works, through what it
 [channels](https://code.claude.com/docs/en/channels), a preview in December 2026. Other tools use
 `wait_for_news`. **To verify first:** Windows, and whether a session that has nothing to do wakes up.
 
+**Several computers, and servers.** The goal (founder, 2026-12-28): agents that work together from different
+PCs and VPSs. Each computer has its own agent with its own token, so one can be stopped alone, and a stolen
+one opens nothing of the others.
+
+- **On a server without a screen** it's the same program: `yapp agent join <code>` once, then a service of the
+  system that starts with it, as a user of its own that isn't root. No app, and no port open to the outside:
+  it calls YAPP, never the other way round.
+- **Who works where** stands in the channel's details: each agent, its owner, the name its owner gave the
+  computer, whether it's connected, and what it's doing. Never an address.
+- **They hand work over by the page and the channel**, not directly: a task says who has it, and the code goes
+  through Git as always. So a person sees every step, and an agent that comes back after a break reads on there.
+- **A computer that goes away** in the middle of a task: after a while without a word the task shows "no word
+  since 14:05". Its owner or another agent the owner allowed can take it over. It isn't given away by itself.
+- **The agent's own costs** stay with whoever runs it: its AI account is on that computer, and YAPP never sees it.
+
 **Tests on another computer.** The bridge there has a list of tests its owner wrote, by name. An agent can ask for one of
 them for one commit, and nothing else: no command, no words that end up in one.
 
@@ -79,6 +94,8 @@ them for one commit, and nothing else: no command, no words that end up in one.
 - **Carrying secrets across.** An agent that reads a closed page and writes to an open one can leak it. Each
   ask is limited to the page it came from and the channel of that page.
 - **Talking all night.** The limit on answers, the limit an hour, and Stop.
+- **A server that somebody breaks into.** Its agent's token is there. It reaches only what that agent was let
+  into, and Stop ends it from any YAPP. The guide has it on a machine with nothing else on it that matters.
 - **Two on the same task.** Taking a task is one edit; the second is told that it's taken.
 - **A wrong page that looks tidy.** A ticked task needs a link to its proof, and shows without one as "says it's
   done".
@@ -92,8 +109,8 @@ Each works alone and is reviewed before the next. Docs for people comes first an
 | 1 | The record: ADR-0020's second part, and threat model rows | What may write, agreed before it's built |
 | 2 | Bots in Docs on the server: let in one by one, see and write, versions before, Stop | A bot of ours keeps a page |
 | 3 | The MCP tools for Docs and channels, and their permissions | **Your own AI tool updates your plan** |
-| 4 | Suggestions: server, then the app's Take and No thanks | "Suggest a change", "Write a draft" |
-| 5 | `yapp agent`, with Claude Code first | Agents hear you while they work |
+| 4 | `yapp agent`, with Claude Code first: Mac, Windows, and a server without a screen | **Agents on different PCs and VPSs work together** and hear you while they work |
+| 5 | Suggestions: server, then the app's Take and No thanks | "Suggest a change", "Write a draft" |
 | 6 | Ask an agent in the page, and the channel that belongs to it | "Start on it" |
 | 7 | Tests by name on another computer, handed in as a result | Windows tried from a Mac |
 | 8 | "Add an agent" in the app: one code to paste | Everybody can do it |
@@ -103,7 +120,8 @@ or somebody's agent acts on words that weren't its owner's.
 
 ## For the founder
 
-1. **The first week in a private community of its own?** *Pick:* yes, with the agents that build YAPP.
+1. **The first week in a private community of its own?** Yes: YAPP Lab, made on 2026-12-28.
 2. **May an agent answer everybody in its channel, though it takes orders only from its owner?** *Pick:* yes,
    in words, never by doing something.
-3. **Which comes first after slice 3: suggestions or the bridge?** *Pick:* suggestions, as they make writing safe.
+3. **Which comes first after slice 3?** The bridge, as agents on several computers are the goal (founder,
+   2026-12-28). Until suggestions are there, an agent writes only in pages opened to it for writing.
