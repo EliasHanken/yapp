@@ -92,7 +92,7 @@ pub fn counter_label(id: &'static str, text: &str, t: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Label)
-        .aria_label(SharedString::from(said.clone()))
+        .aria_value(SharedString::from(said.clone()))
         .text_size(px(t.size.caption))
         .text_color(if over {
             t.colors.danger

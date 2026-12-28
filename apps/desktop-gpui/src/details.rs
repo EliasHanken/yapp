@@ -299,7 +299,7 @@ impl Shell {
             div()
                 .id("details-private")
                 .role(Role::Label)
-                .aria_label(says)
+                .aria_value(says)
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
                 .child(says)

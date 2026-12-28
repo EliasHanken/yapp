@@ -111,6 +111,8 @@ starred". Editing stickers: Enter asks to delete the one you're on.
 5. **Plain text isn't there for a screen reader.** Text without an id has no role (`gpui text.rs:181`). Names, rules,
    warnings and log lines are missing unless someone gave them a role and a name. A sentence
    that explains is made with `ui::note` now, which does both (#870); names and log lines are left.
+   Other text (`Role::Label`) gets its words with `aria_value`: Windows and Linux take its name from there, and
+   leave out an `aria_label` (#934). `a11y_tree.rs` fails any test that draws one.
 6. **`[` can't be pressed on a Norwegian Mac or Windows keyboard**, where it needs AltGr or ⌥. `KeyBinding::new` uses no
    key equivalents. ⌘[ is `BackToActivity` today (`main.rs:455`).
 

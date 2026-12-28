@@ -360,7 +360,7 @@ fn bio(content: &CardContent, t: &Theme) -> Option<Stateful<Div>> {
             div()
                 .id("card-bio")
                 .role(Role::Label)
-                .aria_label(SharedString::from(text.clone()))
+                .aria_value(SharedString::from(text.clone()))
                 .whitespace_normal()
                 .text_color(c.soft)
                 .child(text.clone()),
@@ -912,6 +912,16 @@ mod tests {
         };
         let (cx, _) = draw(cx, open);
         assert!(cx.debug_bounds("in-common-names").is_some());
+    }
+
+    #[gpui::test]
+    fn that_you_share_no_workspace_is_said_with_nothing_to_press(cx: &mut TestAppContext) {
+        let none = Shown {
+            in_common: Some(Known::Here(Vec::new())),
+            ..Shown::default()
+        };
+        let (cx, _) = draw(cx, none);
+        assert!(a11y_tree::tree(cx).has("Label", "No workspaces shared"));
     }
 
     #[gpui::test]

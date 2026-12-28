@@ -7,7 +7,8 @@
 use gpui::VisualTestContext;
 use serde_json::Value;
 
-/// One node of the tree, with the fields the tests look at.
+/// One node of the tree, with the fields the tests look at. Its `label` is the name Windows
+/// and Linux give: for text (`Role::Label`) that's the value it was given.
 #[derive(Debug, Clone)]
 pub struct A11yNode {
     /// The short id GPUI gives the node in this dump (`a`, `b`, …).
@@ -122,9 +123,32 @@ pub fn last(cx: &mut VisualTestContext) -> A11yTree {
     parse(&json)
 }
 
+fn text(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// Fails if text (`Role::Label`) in the tree has its words anywhere but in its value.
+/// AccessKit takes the name of text from there alone (`label_comes_from_value`), so with an
+/// `aria_label` it has no name on Windows and Linux, while GPUI's own dump shows one.
+fn check_text_has_its_words(root: &Value) {
+    let nodes = root["nodes"].as_object().expect("the dump has nodes");
+    for node in nodes.values() {
+        let aria = &node["aria"];
+        let is_text = text(aria, "role").as_deref() == Some("Label");
+        let is_said = text(aria, "value").is_some() && text(aria, "label").is_none();
+        assert!(
+            !is_text || is_said,
+            "give Role::Label its words with aria_value, not aria_label: a screen reader on \
+             Windows or Linux doesn't get them otherwise: {node:#}"
+        );
+    }
+}
+
 fn parse(json: &str) -> A11yTree {
     let root: Value = serde_json::from_str(json).expect("GPUI's dump is JSON");
-    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    if cfg!(test) {
+        check_text_has_its_words(&root);
+    }
     let list = |v: Option<&Value>| -> Vec<String> {
         v.and_then(Value::as_array)
             .map(|a| {
@@ -141,13 +165,18 @@ fn parse(json: &str) -> A11yTree {
         .iter()
         .map(|(key, node)| {
             let aria = &node["aria"];
+            let role = text(aria, "role").unwrap_or_default();
+            let (label, value) = match role.as_str() {
+                "Label" => (text(aria, "value"), None),
+                _ => (text(aria, "label"), text(aria, "value")),
+            };
             A11yNode {
                 key: key.clone(),
                 id: text(node, "accesskit_id").expect("every node has one"),
-                role: text(aria, "role").unwrap_or_default(),
-                label: text(aria, "label"),
+                role,
+                label,
                 description: text(aria, "description"),
-                value: text(aria, "value"),
+                value,
                 placeholder: text(aria, "placeholder"),
                 toggled: text(aria, "toggled"),
                 selected: aria.get("selected").and_then(Value::as_bool),
@@ -160,5 +189,45 @@ fn parse(json: &str) -> A11yTree {
         nodes,
         focus: text(&root, "gpui_focus"),
         active: text(&root, "active_descendant_focus"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+        StatefulInteractiveElement as _, TestAppContext, Window, div,
+    };
+
+    use super::*;
+
+    /// A line of text, with its words where they belong or as its label.
+    struct Line {
+        as_label: bool,
+    }
+
+    impl Render for Line {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let line = div().id("line").role(Role::Label).child("Online");
+            match self.as_label {
+                true => line.aria_label("Online"),
+                false => line.aria_value("Online"),
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn text_is_named_by_its_value(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Line { as_label: false });
+        assert!(tree(cx).has("Label", "Online"));
+    }
+
+    #[gpui::test]
+    #[should_panic(expected = "aria_value")]
+    fn text_that_windows_would_give_no_name_fails_every_test_that_draws_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| Line { as_label: true });
+        tree(cx);
     }
 }

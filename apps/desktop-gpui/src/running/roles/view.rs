@@ -402,7 +402,7 @@ impl RolesPage {
                                 crate::ui::pill::tag(says, &t)
                                     .id("role-staff")
                                     .role(Role::Label)
-                                    .aria_label(says)
+                                    .aria_value(says)
                             })),
                     ),
             )

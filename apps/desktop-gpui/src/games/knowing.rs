@@ -319,7 +319,7 @@ impl Render for KnowDialog {
                     div()
                         .id(("know-me-about", i))
                         .role(Role::Label)
-                        .aria_label(words.clone())
+                        .aria_value(words.clone())
                         .child(words)
                 }),
             )
@@ -338,7 +338,7 @@ impl Render for KnowDialog {
                     div()
                         .id("know-me-guest-is")
                         .role(Role::Label)
-                        .aria_label(self.whose.guest_is())
+                        .aria_value(self.whose.guest_is())
                         .text_color(c.muted)
                         .child(self.whose.guest_is()),
                 )

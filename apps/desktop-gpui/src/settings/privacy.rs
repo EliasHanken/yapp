@@ -142,7 +142,7 @@ pub(super) fn preview_rows(
         div()
             .id(SharedString::from(format!("{id}-{who}")))
             .role(Role::Label)
-            .aria_label(SharedString::from(format!("{who}: {what}")))
+            .aria_value(SharedString::from(format!("{who}: {what}")))
             .flex()
             .items_baseline()
             .gap(Theme::space(3))

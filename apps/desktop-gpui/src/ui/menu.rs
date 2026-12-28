@@ -399,7 +399,7 @@ impl Menu<Action> {
                     let says_more = text != name;
                     let words = div()
                         .id(SharedString::from(format!("{id}-note")))
-                        .when(says_more, |d| d.role(Role::Label).aria_label(text.clone()))
+                        .when(says_more, |d| d.role(Role::Label).aria_value(text.clone()))
                         .px(Theme::space(2))
                         .py(px(4.0))
                         .text_size(px(t.size.caption))

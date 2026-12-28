@@ -444,7 +444,7 @@ impl SettingsPanel {
                 caption(note.clone(), &t)
                     .id("voice-dulled-headset")
                     .role(Role::Label)
-                    .aria_label(note),
+                    .aria_value(note),
             )
             .children(dulled.instead.map(|microphone| {
                 let id = microphone.id.clone();

@@ -467,7 +467,7 @@ fn line_box(id: &'static str, line: String, t: &Theme) -> Stateful<Div> {
         .id(id)
         .debug_selector(move || id.into())
         .role(Role::Label)
-        .aria_label(line.clone())
+        .aria_value(line.clone())
         .w_full()
         .px(Theme::space(3))
         .py(Theme::space(2))
