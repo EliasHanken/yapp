@@ -39,7 +39,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.10>
+version=<the newest, such as 0.0.11>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -311,8 +311,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
-(`/daily`) in a channel. **Chess** needs a game approved beside it (section
-6). Without this, the server runs as before, and a workspace's Apps page
+(`/daily`) in a channel. **Chess** comes with its game (section 6). Without this, the server runs as before, and a workspace's Apps page
 says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
@@ -675,6 +674,10 @@ Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate`
 unit applies database changes on start. Desktop apps reconnect by themselves. Your unit
 file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
 and without it the server runs without them.
+
+From server 0.0.11, chess comes with the server. If YAPP's own bots already run, there's nothing more to set up: an admin of a
+community adds Chess under From YAPP. If they don't, set them up first. If you don't want chess,
+[section 6](#6-the-first-account) says how to remove it.
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:
