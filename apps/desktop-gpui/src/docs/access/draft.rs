@@ -41,6 +41,11 @@ impl Draft {
         .in_order()
     }
 
+    /// Whether `access` is what this asks for.
+    pub fn is_saved_in(&self, access: &DocAccessResponse) -> bool {
+        *self == Draft::of(access)
+    }
+
     /// One order for the same choice, however it was made.
     pub fn in_order(mut self) -> Draft {
         self.roles.iter_mut().for_each(|r| r.sort());

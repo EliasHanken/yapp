@@ -36,6 +36,8 @@ struct Kept {
     pictures_broken: bool,
     /// While it's there, what's written, moved or deleted is done and not answered yet.
     slow: Option<tokio::sync::watch::Sender<()>>,
+    /// What's written, moved or deleted is done, and the answer doesn't come.
+    lost: bool,
     /// Who sees and changes a doc, once that's been set.
     access: Option<SetDocAccessRequest>,
 }
@@ -245,7 +247,10 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
     let at = kept.clone();
     let served = client_served(move |asked| {
         let mut kept = at.lock().unwrap();
-        let answer = kept.answer(&asked);
+        let mut answer = kept.answer(&asked);
+        if kept.lost && asked.method != "GET" {
+            answer = refused(500, ErrorCode::Internal);
+        }
         let slow = (kept.slow.as_ref()).filter(|_| asked.method != "GET");
         let slow = slow.map(|slow| slow.subscribe());
         async move {

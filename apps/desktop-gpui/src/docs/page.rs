@@ -117,6 +117,19 @@ struct Inside {
     _load: Option<Task<()>>,
 }
 
+impl Inside {
+    /// The list says who sees and changes it now, and where it is.
+    fn as_listed(&mut self, now: &DocSummaryDto) {
+        let text = match &mut self.text {
+            Remote::Loaded(text) => Some(&mut text.doc.summary),
+            _ => None,
+        };
+        for doc in std::iter::once(&mut self.about).chain(text) {
+            (doc.closed, doc.may_change, doc.parent) = (now.closed, now.may_change, now.parent);
+        }
+    }
+}
+
 pub(crate) struct DocsPage {
     theme: Theme,
     rt: crate::job::Jobs,
@@ -261,6 +274,14 @@ impl DocsPage {
             let _ = this.update(cx, |this, cx| {
                 if let Some(place) = this.places.iter_mut().find(|p| p.id == id) {
                     place.docs = docs;
+                    let open = this.inside.as_mut();
+                    let open = open.and_then(|i| {
+                        let mut listed = place.docs().iter();
+                        Some((listed.find(|d| d.id == i.about.id)?, i))
+                    });
+                    if let Some((now, inside)) = open {
+                        inside.as_listed(now);
+                    }
                     this.keep_cursor();
                     cx.notify();
                 }
@@ -268,10 +289,17 @@ impl DocsPage {
         }));
     }
 
-    fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+    pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if let Some(ix) = self.places.iter().position(|p| p.id == workspace) {
             self.load_place(ix, cx);
         }
+    }
+
+    /// Whether the page that's open says that only some see it.
+    #[cfg(test)]
+    pub(crate) fn says_only_some(&self) -> bool {
+        let text = self.inside.as_ref().and_then(|i| i.text.loaded());
+        text.is_some_and(|text| text.doc.summary.closed)
     }
 
     fn may_write_in(&self, workspace: WorkspaceId) -> bool {

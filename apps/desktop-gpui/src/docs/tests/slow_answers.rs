@@ -41,6 +41,18 @@ impl Fx<'_> {
         self.sees("Heading", "Be kind");
     }
 
+    fn says_only_some(&mut self) -> bool {
+        self.shell(|s, _, cx| s.docs_page().unwrap().read(cx).says_only_some())
+    }
+
+    fn comes_to_say_only_some(&mut self) {
+        let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
+        let says = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            page.read_with(cx, |page, _| page.says_only_some())
+        });
+        assert!(says, "the page is as it was");
+    }
+
     fn is_told(&mut self, words: &str) {
         let told = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
             let nodes = crate::a11y_tree::tree(cx).nodes;
@@ -173,4 +185,78 @@ fn a_restore_someone_was_before_opens_no_other_pages_history(cx: &mut TestAppCon
     f.is_told("House rules isn’t restored: someone saved it meanwhile.");
     assert!(f.has("Paragraph", "mc.example:25565"), "{:#?}", f.named());
     assert_eq!(f.texts()[0], "newer");
+}
+
+/// House rules, open, with who sees it over it: closed to all but Raiders, and not saved.
+fn closing_rules(cx: &mut TestAppContext) -> Fx<'_> {
+    let mut f = gamers(cx, true);
+    f.shell(|s, _, _| {
+        let ws = s.workspaces[1].id;
+        let me = yapp_domain::Standing::built_in(yapp_domain::Role::Owner);
+        s.client.pretend_all_to_run(ws, me)
+    });
+    f.at_rules();
+    f.click("docs-access");
+    f.sees("RadioButton", "Everyone in the workspace");
+    f.click("doc-access-see-some");
+    f.click("doc-access-see-Raiders");
+    f
+}
+
+#[gpui::test]
+fn the_line_over_an_open_page_says_who_sees_it_now(cx: &mut TestAppContext) {
+    let mut f = closing_rules(cx);
+    assert!(!f.says_only_some());
+    f.click("doc-access-save");
+    f.is_told("Saved. It counts from now on.");
+    f.comes_to_say_only_some();
+}
+
+#[gpui::test]
+fn who_sees_a_doc_is_saved_though_its_dialog_was_closed(cx: &mut TestAppContext) {
+    let mut f = closing_rules(cx);
+    f.slow();
+    f.click("doc-access-save");
+    f.keys("escape");
+    assert!(!f.has("Dialog", "Who can see and change House rules"));
+    f.did(|kept| kept.access.is_some());
+    // Opened again before the answer: it's as you set it, and nobody else did.
+    f.click("docs-access");
+    f.sees("CheckBox", "Raiders");
+    f.is_told("Saved. It counts from now on.");
+    assert!(!f.o.says("Someone else changed this"), "{:#?}", f.named());
+    f.keys("escape");
+    f.answers();
+    f.comes_to_say_only_some();
+}
+
+#[gpui::test]
+fn a_refusal_is_told_though_the_dialog_was_closed(cx: &mut TestAppContext) {
+    let mut f = closing_rules(cx);
+    f.kept.lock().unwrap().broken = true;
+    f.click("doc-access-save");
+    f.keys("escape");
+    f.is_told("Who can see and change House rules isn’t saved.");
+    f.kept.lock().unwrap().broken = false;
+    f.click("docs-access");
+    f.sees("CheckBox", "Raiders");
+    // What was chosen is still there to save.
+    f.click("doc-access-save");
+    f.is_told("Saved. It counts from now on.");
+    assert!(f.kept.lock().unwrap().access.is_some());
+}
+
+#[gpui::test]
+fn a_folder_named_in_a_dialog_that_was_closed_is_in_the_list(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.click("docs-new-folder-1");
+    f.types("Raids");
+    f.slow();
+    f.keys("enter");
+    f.keys("escape");
+    assert!(!f.has("Dialog", "New folder in Gamers"));
+    f.did(|kept| kept.docs.len() == 2);
+    f.answers();
+    f.sees("TreeItem", "Raids. Folder, Empty");
 }
