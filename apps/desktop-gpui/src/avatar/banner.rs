@@ -106,6 +106,11 @@ type Key = (BannerFile, Pixels);
 pub(super) struct Banners(VecDeque<(Key, Made<Banner>)>);
 
 impl Banners {
+    pub(super) fn under_way(&self) -> usize {
+        let coming = |made: &Made<Banner>| matches!(made, Made::Loading(_));
+        self.0.iter().filter(|(_, made)| coming(made)).count()
+    }
+
     fn get(&self, key: &Key) -> Option<&Made<Banner>> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, made)| made)
     }

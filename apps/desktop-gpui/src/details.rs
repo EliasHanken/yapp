@@ -13,6 +13,7 @@ use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, Status};
 use yapp_protocol::http::UserDto;
 
+use crate::ahead::{Part, Ready, opens_card};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
@@ -76,8 +77,18 @@ impl ChannelMembers {
         self.old = true;
     }
 
+    /// Who reads `channel` came, asked for before it opened.
+    pub fn came(&mut self, channel: ChannelId, people: &[UserDto]) {
+        if self.channel == Some(channel) && !self.old {
+            self.asks += 1;
+            self.members = Known::Here(people.to_vec());
+            self.not_refreshed = None;
+        }
+    }
+
     /// `channel`'s members as far as they're here; starts fetching them, and redraws the
-    /// view (whose cache `slot` finds) when they arrive.
+    /// view (whose cache `slot` finds) when they arrive. `ahead`: were they asked for before
+    /// it opened, and who `came` then.
     fn get<V: 'static>(
         &mut self,
         channel: ChannelId,
@@ -85,13 +96,22 @@ impl ChannelMembers {
         rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ChannelMembers,
+        (ahead, came): (Ready, Option<&Vec<UserDto>>),
     ) -> &Known<Vec<UserDto>> {
         if self.channel != Some(channel) {
             self.channel = Some(channel);
-            // Who could read it when last asked, until the newest is here.
-            self.members = Known::from_seen(client.remembered_readers(channel));
+            self.members = match (ahead, came) {
+                (Ready::Here, Some(now)) => Known::Here(now.clone()),
+                // Who could read it when last asked, until the newest is here.
+                _ => Known::from_seen(client.remembered_readers(channel)),
+            };
             self.not_refreshed = None;
-            self.old = true;
+            self.asks += 1;
+            self.old = match ahead {
+                Ready::No => true,
+                Ready::Coming => false,
+                Ready::Here => came.is_none(),
+            };
         }
         if std::mem::take(&mut self.old) {
             self.asks += 1;
@@ -240,9 +260,12 @@ impl Shell {
         let c = t.colors;
         let title = title(Some(voice::channel_icon(&ch)), ch.name.clone(), &t);
         let (client, rt) = (self.client.clone(), self.rt.clone());
+        let now = cx.background_executor().now();
+        let ahead = self.ahead.ready(ch.id, Part::People, now);
+        let ahead = (ahead, self.channel_people.get(&ch.id));
         let members = self
             .channel_members
-            .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members)
+            .get(ch.id, &client, &rt, cx, |s| &mut s.channel_members, ahead)
             .clone();
         // What changes while there's no connection isn't heard of.
         let now = matches!(members, Known::Here(_)) && self.connection == ConnectionState::Online;
@@ -383,7 +406,7 @@ impl Shell {
                     self.voice_ring(u.id),
                 );
                 let shown = self.client.status_of(u.id);
-                let (person, ahead) = (u.clone(), u.clone());
+                let person = u.clone();
                 let menu_for = u.clone();
                 div()
                     .id(("details-person", ix))
@@ -408,10 +431,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover).text_color(c.text))
                     .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| this.card_ahead(&ahead, cx)),
-                    )
+                    .map(|d| opens_card(d, u, cx))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         let opener = Opener::DetailsPanel;
                         this.listed_person_clicked(person.clone(), opener, click, window, cx)

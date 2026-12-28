@@ -305,6 +305,13 @@ impl ProfileImages {
         self.scale = scale;
     }
 
+    /// How many pictures and banners are on their way.
+    pub(crate) fn under_way(&self) -> usize {
+        let pictures = self.pictures.values();
+        let pictures = pictures.filter(|made| matches!(made, Made::Loading(_)));
+        pictures.count() + self.banners.under_way()
+    }
+
     /// The picture made for `size` points, or its stand-in (never starts one: for
     /// rendering code whose view called [`picture`](Self::picture) earlier).
     pub fn ready_picture(&self, id: impl Into<PictureId>, size: f32) -> Option<Arc<RenderImage>> {
