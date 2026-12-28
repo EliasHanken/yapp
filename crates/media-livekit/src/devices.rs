@@ -20,7 +20,9 @@
 //! - **Linux** (PulseAudio) lists a stand-in first as well (`default: <name>`), and
 //!   numbers the others by position (`index:N`), which changes as devices come and go.
 //! - **Windows** lists no stand-in, and ids are the endpoints' own (stable). Until a
-//!   device is picked, libwebrtc uses the default communications device; once one is
+//!   device is picked, it's the default communications device, which our webrtc-sys names
+//!   from the list: asked for as the default for calls, Windows would turn every other
+//!   program down (#881, `tests/windows_call.rs`). Once one is
 //!   picked, the SDK has no way back to "whatever the default is". Asking for the
 //!   default then fails with `CallError::RestartNeeded` instead of pretending, and
 //!   client-core shows it (`DeviceChoice::switch_failed`). Not built or tried on Windows.

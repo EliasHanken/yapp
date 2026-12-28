@@ -1583,6 +1583,7 @@ fn voice_types() {
                 kind: Some(yapp_protocol::share::ShareKind::Window),
                 since: datetime!(2026-12-22 18:00:00 UTC),
             }),
+            second_share: None,
             only_sound: None,
         },
     );
@@ -1596,6 +1597,7 @@ fn voice_types() {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     };
     check(
         "join_voice_response",
@@ -1708,6 +1710,7 @@ fn share_types() {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }),
     );
     check(
@@ -1744,6 +1747,7 @@ fn camera_types() {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }),
     );
     check(
@@ -1793,6 +1797,7 @@ fn a_camera_that_is_off_is_left_out() {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1905,6 +1910,7 @@ fn voice_host_types() {
             muted_by_staff: true,
             terminal: None,
             aside: None,
+            second_share: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -1966,6 +1972,7 @@ fn terminal_types() {
         muted_by_staff: false,
         terminal: Some(share),
         aside: None,
+        second_share: None,
     };
     check(
         "frame_voice_joined_terminal",
@@ -4055,9 +4062,9 @@ fn a_signal_is_never_printed() {
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
         CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
-        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        SERVER_ONLY_FEATURES, SHARE_SECOND, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, SHARE_SECOND]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
@@ -4071,6 +4078,10 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
+    assert!(
+        !named.contains(&SHARE_SECOND),
+        "a call carries no second share yet"
+    );
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
@@ -5374,6 +5385,7 @@ fn aside_types() {
         muted_by_staff: false,
         terminal: None,
         aside,
+        second_share: None,
     };
     check(
         "frame_voice_joined_aside",

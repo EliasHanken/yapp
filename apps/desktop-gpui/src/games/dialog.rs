@@ -89,22 +89,23 @@ fn acts(now: GameNow, showing: &Showing, seen: bool, needs_table: bool) -> Vec<A
         .collect()
 }
 
-/// How the chosen game opens, and where what it saves is.
-pub(super) fn opens_how(has_program: bool, low: bool) -> &'static str {
-    match has_program {
+/// How the chosen game opens, `inside` YAPP or not, and where what it saves is.
+pub(super) fn opens_how(has_program: bool, inside: bool, low: bool) -> String {
+    let opens = match inside {
+        true => "It opens beside the chat",
+        false => "It opens in its own window",
+    };
+    let rest = match has_program {
         true if low => {
-            "It opens in its own window. What it saves stays here. If it knows you, its program also \
-             keeps things for you."
+            ". What it saves stays here. If it knows you, its program also keeps things for you."
         }
         true => {
-            "It opens in its own window, without internet. What it saves stays on this computer. \
-             If it knows you, its program also keeps things for you, and they're there on your \
-             other computers."
+            ", without internet. What it saves stays on this computer. If it knows you, its \
+             program also keeps things for you, and they're there on your other computers."
         }
-        false => {
-            "It opens in its own window, without internet. What it saves stays on this computer."
-        }
-    }
+        false => ", without internet. What it saves stays on this computer.",
+    };
+    format!("{opens}{rest}")
 }
 
 /// The server's games.
@@ -529,7 +530,7 @@ impl Render for GamesDialog {
             .text_size(px(t.size.small))
             .child(form::dialog_header(
                 LABEL,
-                Some(opens_how(has_program, low).into()),
+                Some(opens_how(has_program, self.place.is_some(), low).into()),
                 icon_button("games-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Dismiss))),
                 &t,

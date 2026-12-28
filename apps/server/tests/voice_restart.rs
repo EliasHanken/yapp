@@ -885,9 +885,14 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
     };
     let night = night.restarts(LONG, &[]).await;
     let mut ws = night.c.gateway_with(&night.bob, APP).await;
-    let back = night.reclaim(&night.bob, room, json!({ "sharing": sharing }));
+    let back = night.reclaim(
+        &night.bob,
+        room,
+        json!({ "sharing": sharing, "second_share": sharing }),
+    );
     let back: JoinVoiceResponse = back.await.json().await.unwrap();
     assert_eq!(back.states[0].sharing, Some(sharing));
+    assert_eq!(back.states[0].second_share, Some(sharing));
     // Never told without it: his app would say it again, as a new one.
     let first = state_where(&mut ws, night.c.s.bob, "his seat", |_| true).await;
     assert_eq!(first.sharing, Some(sharing));
@@ -901,7 +906,10 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
 
     // A time ahead of the server's isn't taken, nor a share he may not have any more.
     let ahead = OffsetDateTime::now_utc() + Duration::from_secs(600);
-    let sharing = json!({ "sharing": { "since": ahead.format(&Rfc3339).unwrap() } });
+    let sharing = {
+        let share = json!({ "since": ahead.format(&Rfc3339).unwrap() });
+        json!({ "sharing": share, "second_share": share })
+    };
     let mut night = night;
     for (meanwhile, shares) in [("SELECT 1", true), (TIMED_OUT, false)] {
         night = night.restarts(LONG, &[meanwhile]).await;
@@ -910,6 +918,7 @@ async fn a_share_that_went_on_keeps_its_time(pool: PgPool) {
         let back: JoinVoiceResponse = back.json().await.unwrap();
         let since = back.states[0].sharing.map(|s| s.since);
         assert_eq!(since.is_some(), shares);
+        assert_eq!(back.states[0].second_share.is_some(), shares);
         assert!(
             since.is_none_or(|at| at <= OffsetDateTime::now_utc()),
             "{since:?}"

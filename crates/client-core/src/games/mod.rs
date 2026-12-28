@@ -94,8 +94,8 @@ pub enum GameStop {
 
 /// Whether a game opens in a window of its own though it could be in the app's.
 const GO_OUT: &str = "games.own_window";
-/// Whether games are tried inside the app's window, before everyone gets them there.
-const TRY_INSIDE: &str = "games.try_inside";
+/// Whether games may be in the app's window at all: off in case of trouble.
+const INSIDE: &str = "games.try_inside";
 
 #[derive(Default)]
 pub(crate) struct Games(Mutex<Held>);
@@ -696,7 +696,7 @@ impl ClientHandle {
     /// Whether you like games in a window of their own, also where they could be in the
     /// app's; on this device.
     pub fn games_go_out(&self) -> bool {
-        self.is_kept(GO_OUT)
+        self.kept(GO_OUT) == Some(true)
     }
 
     /// Keep that; on this device.
@@ -704,19 +704,21 @@ impl ClientHandle {
         self.keep(GO_OUT, out);
     }
 
-    /// Whether you try games inside the app's window, on this device. Off until you say so.
-    pub fn tries_games_inside(&self) -> bool {
-        self.is_kept(TRY_INSIDE)
+    /// Whether games may be in the app's window, on this device, where they can be. They may
+    /// until you say otherwise.
+    pub fn games_inside(&self) -> bool {
+        self.kept(INSIDE) != Some(false)
     }
 
     /// Keep that; on this device.
-    pub fn try_games_inside(&self, inside: bool) {
-        self.keep(TRY_INSIDE, inside);
+    pub fn let_games_inside(&self, inside: bool) {
+        self.keep(INSIDE, inside);
     }
 
-    fn is_kept(&self, choice: &str) -> bool {
+    /// What you chose, if you did.
+    fn kept(&self, choice: &str) -> Option<bool> {
         let stored = self.shared.cache.pref(choice).ok().flatten();
-        stored.as_deref() == Some("true")
+        stored?.parse().ok()
     }
 
     fn keep(&self, choice: &str, yes: bool) {
