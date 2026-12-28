@@ -2,13 +2,14 @@
 //! can't see the page. The server tells those who can.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Styled as _, Window, deferred, div, px, size,
+    ParentElement as _, Styled as _, Task, Window, deferred, div, px, size,
 };
 use yapp_client_core::composer::ListKey;
-use yapp_domain::mentions;
+use yapp_domain::{mentioned_names, mentions};
 use yapp_protocol::http::UserDto;
 
 use super::super::names::{Names, not_told};
@@ -17,12 +18,16 @@ use super::{Together, TogetherEvent};
 
 /// How wide the list is.
 const WIDE: f32 = 260.0;
+/// A name nothing was written after for so long is meant as it is.
+const PAUSE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Mentions {
     names: Names,
     /// As much as was typed of the name at the caret, when something was last written.
     typed: Option<String>,
+    /// Until it's taken as it is.
+    pause: Option<Task<()>>,
     /// Whose sight of the page was asked about, once each.
     asked: HashSet<String>,
     /// Those you named who can't see it, until you've read that.
@@ -51,6 +56,13 @@ impl Together {
         if let (None, Some(name)) = (&typed, was) {
             self.named(&name, editor, cx);
         }
+        self.mentions.pause = typed.clone().map(|name| {
+            let editor = editor.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PAUSE).await;
+                let _ = this.update(cx, |this, cx| this.named(&name, &editor, cx));
+            })
+        });
         self.mentions.names.typed(typed.as_deref());
         self.show_offered(editor, cx);
     }
@@ -101,9 +113,12 @@ impl Together {
     /// `typed` was written to its end: ask whether that's somebody who can't see the page. The
     /// people offered may not be here yet.
     fn named(&mut self, typed: &str, editor: &Entity<TextEditor>, cx: &mut Context<Self>) {
-        let name = typed.to_lowercase();
+        // Without the full stop of a sentence, which a name may have within it.
+        let Some(name) = mentioned_names(&format!("@{typed}")).pop() else {
+            return;
+        };
         // It may have been deleted, and in code it names nobody.
-        let is_there = !name.is_empty() && mentions(&editor.read(cx).text(), &name);
+        let is_there = mentions(&editor.read(cx).text(), &name);
         if !is_there || !self.mentions.asked.insert(name.clone()) {
             return;
         }

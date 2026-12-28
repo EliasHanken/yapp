@@ -92,6 +92,24 @@ fn a_name_typed_to_its_end_counts_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_full_stop_after_a_name_isnt_part_of_it(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("Ask @tom. ");
+    f.sees("Status", BLIND);
+}
+
+#[gpui::test]
+fn a_name_you_stop_after_is_seen_to_as_well(cx: &mut TestAppContext) {
+    let mut f = at_rules(cx);
+    f.types("Ask @tom.");
+    assert!(!f.has("Status", BLIND), "there may come more of it");
+    f.o.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    f.sees("Status", BLIND);
+}
+
+#[gpui::test]
 fn who_sees_the_page_is_named_without_a_word(cx: &mut TestAppContext) {
     let mut f = at_rules(cx);
     f.kept.lock().unwrap().blind.clear();
