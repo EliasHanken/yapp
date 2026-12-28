@@ -22,6 +22,7 @@ const BOTS: &[OfficialBot] = &[OfficialBot {
     manifest: "",
     id: "yapp.test",
     build: Bot::new,
+    page: None,
 }];
 
 /// An HTTP server that answers as `script` says and remembers what it was asked.

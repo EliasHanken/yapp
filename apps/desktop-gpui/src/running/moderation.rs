@@ -2,6 +2,8 @@
 //! whose role allows (beta slice 5a), the people banned from the workspace and the log
 //! of what moderators did, which can show one kind of thing at a time.
 
+use std::borrow::Cow;
+
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, prelude::FluentBuilder as _,
@@ -301,6 +303,7 @@ impl RunPanel {
                                             c.accent_text,
                                             &t,
                                         )
+                                        .aria_label(format!("Unban {}", shown_name(&ban.user)))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.unban(id, cx)),
                                         ),
@@ -393,7 +396,9 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::ChannelBanLifted => {
             format!("{actor} let {target} back into {}", entry.detail)
         }
-        AuditAction::TimedOut => format!("{actor} timed {target} out for {}", entry.detail),
+        AuditAction::TimedOut => {
+            format!("{actor} timed {target} out for {}", how_long(&entry.detail))
+        }
         AuditAction::TimeoutLifted => format!("{actor} lifted {target}'s time-out"),
         AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
         AuditAction::LockdownStarted => format!("{actor} locked the workspace down"),
@@ -424,7 +429,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::VoiceMuted => {
             format!(
                 "{actor} muted {target} for everyone in voice ({})",
-                entry.detail
+                how_long(&entry.detail)
             )
         }
         AuditAction::VoiceUnmuted => format!("{actor} lifted {target}'s mute in voice"),
@@ -590,6 +595,32 @@ pub fn describe(entry: &AuditEntryDto) -> String {
     }
 }
 
+/// `detail`, which starts with a length as the server writes it ("1440 min: spam"), with that
+/// as people say it: "1 day: spam".
+fn how_long(detail: &str) -> Cow<'_, str> {
+    let (length, why) = match detail.find(':') {
+        Some(at) => detail.split_at(at),
+        None => (detail, ""),
+    };
+    let minutes = length.strip_suffix(" min").and_then(|n| n.parse().ok());
+    match minutes {
+        Some(minutes @ 1u32..) => format!("{}{why}", length_of(minutes)).into(),
+        _ => detail.into(),
+    }
+}
+
+/// `minutes` in the largest unit it comes out even in.
+fn length_of(minutes: u32) -> String {
+    let (count, unit) = match minutes {
+        m if m % (7 * 24 * 60) == 0 => (m / (7 * 24 * 60), "week"),
+        m if m % (24 * 60) == 0 => (m / (24 * 60), "day"),
+        m if m % 60 == 0 => (m / 60, "hour"),
+        m => (m, "minute"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
 fn name(user: Option<&UserDto>) -> String {
     match user {
         Some(u) if !u.display_name.is_empty() => u.display_name.clone(),
@@ -622,6 +653,41 @@ mod tests {
             target: target.map(user),
             detail: detail.into(),
             at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn a_time_out_or_a_mute_is_as_long_as_its_card_says() {
+        for (minutes, label) in super::super::peace::TIME_OUT_FOR {
+            let e = entry(
+                AuditAction::TimedOut,
+                Some("Bob"),
+                &format!("{minutes} min"),
+            );
+            assert_eq!(describe(&e), format!("Alice timed Bob out for {label}"));
+        }
+        for minutes in yapp_protocol::voice_host::VOICE_MUTE_MINUTES {
+            let e = entry(
+                AuditAction::VoiceMuted,
+                Some("Bob"),
+                &format!("{minutes} min"),
+            );
+            let label = crate::voice_host::mute_length(minutes);
+            let want = format!("Alice muted Bob for everyone in voice ({label})");
+            assert_eq!(describe(&e), want);
+        }
+        // How long it was is all that's put in other words, whatever the reason says.
+        let cases = [
+            ("1440 min: 60 min of spam", "1 day: 60 min of spam"),
+            ("90 min", "90 minutes"),
+            ("120 min", "2 hours"),
+            ("until noon", "until noon"),
+            ("60 minutes", "60 minutes"),
+            ("0 min", "0 min"),
+        ];
+        for (detail, want) in cases {
+            let e = entry(AuditAction::TimedOut, Some("Bob"), detail);
+            assert_eq!(describe(&e), format!("Alice timed Bob out for {want}"));
         }
     }
 

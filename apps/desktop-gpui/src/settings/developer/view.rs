@@ -28,6 +28,7 @@ use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
+use crate::ui::switch::switch_row;
 
 /// Wide enough for "All" and "Errors only" side by side, unclipped.
 const LOG_FILTER_WIDTH: f32 = 200.0;
@@ -45,6 +46,7 @@ impl Render for DeveloperPage {
                 .children(self.render_notice(Said::Top))
                 .child(self.render_list(cx))
                 .children(crate::play::offered(cx).then(|| self.render_try_a_game(cx)))
+                .children(crate::games::try_inside().then(|| self.render_games_inside(cx)))
                 .into_any_element(),
         };
         div()
@@ -84,6 +86,27 @@ impl DeveloperPage {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DeveloperEvent::TryAGame))),
             )
             .into_any_element()
+    }
+
+    /// Games inside YAPP's window, before everyone has them there: only where they can be, and
+    /// in no release.
+    fn render_games_inside(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.client.tries_games_inside();
+        switch_row(
+            "developer-games-inside",
+            icon(Icon::Game, 16.0, t.colors.muted),
+            "Play games inside YAPP",
+            Some("With the chat beside them. Counts from the next game you start.".into()),
+            on,
+            true,
+            &t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.client.try_games_inside(!on);
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     // ---- the list -------------------------------------------------------------------

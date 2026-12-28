@@ -248,7 +248,10 @@ fn who_cant_play_sees_who_does_and_why_not(cx: &mut TestAppContext) {
     cx.update(pretend_none);
     let mut e = evening_without_a_window(cx);
     e.sits(e.seat(&e.ada, &e.lantern, 1));
-    e.reads("Ada is playing Lantern. Games run on Macs for now", &[]);
+    e.reads(
+        "Ada is playing Lantern. Games run on Macs and Windows for now",
+        &[],
+    );
     e.app.shell(|_, _, cx| {
         cx.set_global(NoGames::OldMacos);
         cx.notify();
