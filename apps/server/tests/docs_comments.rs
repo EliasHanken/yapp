@@ -410,8 +410,9 @@ async fn nobody_is_told_of_a_name_when_it_isnt_known_who_wrote_it(pool: PgPool) 
     // The edits that would say it are gone.
     f.write(3, DocEdit::replacing(0, 0, "@cy ")).await;
     let stored = "SELECT count(*) FROM workspace_doc_texts WHERE number = 4";
+    // The server before would look as well, and knows.
+    f.c.srv.state().shutdown.cancel();
     f.c.restart().await;
-    // The server may have looked before it stopped.
     for gone in [
         "DELETE FROM doc_names",
         "DELETE FROM workspace_doc_edits WHERE number = 4",

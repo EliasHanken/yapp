@@ -392,6 +392,9 @@ async fn only_so_much_of_docs_is_held_in_memory(pool: PgPool) {
     assert!(comes_true(opened).await);
     // So the first ones are read again once somebody writes there.
     tokio::time::sleep(Duration::from_secs(8)).await;
+    for page in &pages[..2] {
+        c.open(&f.alice, *page, None).await;
+    }
     assert_eq!(c.types(&f.alice, pages[1], 0, 0, "b").await[0].number, 1);
     assert_eq!(c.types(&f.alice, pages[0], 1, 0, "b").await[0].number, 2);
 }
