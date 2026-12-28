@@ -1036,10 +1036,13 @@ async fn store_paused(state: &AppState) {
 /// Tell those who are newly mentioned in `live`, the text of `doc`.
 async fn tell_mentioned(state: &AppState, doc: DocId, live: &mut Live) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    let edits = live.since(&mut tx, doc, live.looked_at).await?;
+    let last = mentions::last_look(&mut tx, doc).await?;
+    let last = last.unwrap_or(live.looked_at);
+    let edits = live.since(&mut tx, doc, last).await?;
     let place = (store::workspace_of(&mut tx, doc).await?, doc);
-    let edits = edits.unwrap_or_default();
-    let told = mentions::in_page(&mut tx, place, &live.text, &edits, None).await?;
+    let now = (live.number, live.text.as_str());
+    let wrote = mentions::Wrote::Since(edits.as_deref());
+    let told = mentions::in_page(&mut tx, place, now, wrote).await?;
     tx.commit().await?;
     live.looked_at = live.number;
     mentions::announce(state, &told);
