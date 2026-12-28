@@ -106,6 +106,8 @@ the end of that line, so the lead never jumps back.
 said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages
 say to each other**, with `"all"`, `"lead"` or `now`: a page tells its program what it should know. It answers to all or to
 one seat, or says with `now` how things stand. Who leads doesn't change when a program is there.
+At no table `yapp.program` is `false`, but for one case: the app gave the seat up as nobody was at the computer for 10 minutes.
+Then the line is fine, and any input there sits the player down again.
 
 **What a program connects to:** `GET /v1/bot/games`, a WebSocket, with its app's token in the header. One line of JSON a
 message, both ways:
