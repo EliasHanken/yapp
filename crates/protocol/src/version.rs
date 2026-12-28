@@ -389,6 +389,12 @@ pub const DOCS_TREE: &str = "docs.tree.v1";
 /// is sent only the docs its person sees all the same, and is refused what they can't change.
 pub const DOCS_ACCESS: &str = "docs.access.v1";
 
+/// Typing together in a doc ([`crate::docs_live`], docs/plans/2026-12-27-docs.md): opening a page,
+/// its edits and cursors, who has it open, and the frames `doc.*` and `docs.*`, which reach only
+/// connections that name this. An app without it saves whole pages as before: the server makes an
+/// edit of what differs.
+pub const DOCS_LIVE: &str = "docs.live.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -460,6 +466,7 @@ pub const FEATURES: &[&str] = &[
     DOCS,
     DOCS_TREE,
     DOCS_ACCESS,
+    DOCS_LIVE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -469,7 +476,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS, DOCS_LIVE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

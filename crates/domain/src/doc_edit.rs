@@ -20,7 +20,8 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::doc::MAX_DOC_CHARS;
+use crate::doc::{MAX_DOC_CHARS, MAX_DOC_LINES};
+use crate::text::has_hidden_characters;
 
 /// Most parts in an edit that's sent.
 pub const MAX_DOC_EDIT_PARTS: usize = 2_000;
@@ -63,6 +64,12 @@ pub enum DocEditError {
     TooLong,
     #[error("the edit is for a longer text")]
     OutsideText,
+    #[error("a doc is at most {MAX_DOC_CHARS} characters")]
+    DocTooLong,
+    #[error("a doc is at most {MAX_DOC_LINES} lines")]
+    TooManyLines,
+    #[error("a doc can't contain hidden characters")]
+    Hidden,
 }
 
 /// "Replace these characters with this text", at one place or several. See the module for how
@@ -119,8 +126,33 @@ impl DocEdit {
         }
     }
 
-    /// What makes `new` of `old`: one part, from the first character that differs to the last.
+    /// What makes `new` of `old`, line by line: lines that are in both stay, so what someone
+    /// else is doing to them isn't undone. Where lines differ, only what differs in them goes.
     pub fn between(old: &str, new: &str) -> DocEdit {
+        let (old, new): (Vec<&str>, Vec<&str>) = (lines(old), lines(new));
+        let same = |(a, b): &(&&str, &&str)| a == b;
+        let start = old.iter().zip(&new).take_while(same).count();
+        let (old_rest, new_rest) = (&old[start..], &new[start..]);
+        let back = old_rest.iter().rev().zip(new_rest.iter().rev());
+        let end = back.take_while(same).count();
+        let (old_rest, new_rest) = (
+            &old_rest[..old_rest.len() - end],
+            &new_rest[..new_rest.len() - end],
+        );
+        let mut made = Building::default();
+        made.keep(old[..start].iter().map(|l| l.chars().count()).sum());
+        let (mut i, mut j) = (0, 0);
+        for (next_i, next_j) in lines_in_both(old_rest, new_rest) {
+            made.change(&old_rest[i..next_i].concat(), &new_rest[j..next_j].concat());
+            made.keep(old_rest[next_i].chars().count());
+            (i, j) = (next_i + 1, next_j + 1);
+        }
+        made.change(&old_rest[i..].concat(), &new_rest[j..].concat());
+        made.done()
+    }
+
+    /// What makes `new` of `old`: one part, from the first character that differs to the last.
+    fn spanning(old: &str, new: &str) -> DocEdit {
         let same = |(a, b): &(char, char)| a == b;
         let start = old.chars().zip(new.chars()).take_while(same).count();
         let (old_len, new_len) = (old.chars().count(), new.chars().count());
@@ -166,6 +198,36 @@ impl DocEdit {
         }
         out.push_str(rest.0);
         Ok(out)
+    }
+
+    /// [`Self::apply`], if what comes out may be a doc's text: within its limits, and with
+    /// nothing hidden on the lines this edit is on. Spaces at the ends of lines stay, unlike in
+    /// a [`crate::DocText`]: someone is writing there. A tab is hidden, so write four spaces.
+    pub fn apply_to_doc(&self, text: &str) -> Result<String, DocEditError> {
+        let new = self.apply(text)?;
+        if new.chars().count() > MAX_DOC_CHARS {
+            return Err(DocEditError::DocTooLong);
+        }
+        if new.matches('\n').count() >= MAX_DOC_LINES {
+            return Err(DocEditError::TooManyLines);
+        }
+        let mut rest = Chars::of(&new);
+        let (mut old, mut start) = (0, 0);
+        for part in &self.0 {
+            // Bytes, of the new text.
+            start += rest.take(part.at - old).map_or(0, str::len);
+            old = part.end();
+            let end = start + part.text.len();
+            let line_start = new[..start].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = new[end..].find('\n').map_or(new.len(), |i| end + i);
+            let mut lines = new[line_start..line_end].split('\n');
+            if lines.any(has_hidden_characters) {
+                return Err(DocEditError::Hidden);
+            }
+            rest.take(part.added());
+            start = end;
+        }
+        Ok(new)
     }
 
     /// The edit that takes this one back, on the text it leaves. `before` is the text it was
@@ -345,6 +407,45 @@ pub enum Stays {
     After,
 }
 
+/// The lines of a text, each with its line break.
+fn lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').collect()
+}
+
+/// More pairs of lines than this aren't compared: then the whole stretch differs.
+const MOST_LINE_PAIRS: usize = MAX_DOC_LINES * MAX_DOC_LINES;
+
+/// The most lines `old` and `new` have in common in the same order, by where they are in each.
+fn lines_in_both(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    if old.len().saturating_mul(new.len()) > MOST_LINE_PAIRS {
+        return Vec::new();
+    }
+    let wide = new.len() + 1;
+    // How many there are from line i of the old and line j of the new on.
+    let mut most = vec![0_u16; (old.len() + 1) * wide];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            most[i * wide + j] = match old[i] == new[j] {
+                true => most[(i + 1) * wide + j + 1].saturating_add(1),
+                false => most[(i + 1) * wide + j].max(most[i * wide + j + 1]),
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut both = Vec::new();
+    while i < old.len() && j < new.len() {
+        if old[i] == new[j] {
+            both.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if most[(i + 1) * wide + j] >= most[i * wide + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    both
+}
+
 /// The characters that are left of a text.
 struct Chars<'a>(&'a str);
 
@@ -505,6 +606,18 @@ impl Building {
             self.part().removed += n;
             self.at += n;
         }
+    }
+
+    /// `old`, which is what comes next, becomes `new`.
+    fn change(&mut self, old: &str, new: &str) {
+        let mut at = 0;
+        for part in DocEdit::spanning(old, new).0 {
+            self.keep(part.at - at);
+            self.put(&part.text);
+            self.drop(part.removed);
+            at = part.end();
+        }
+        self.keep(old.chars().count() - at);
     }
 
     fn done(self) -> DocEdit {

@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DOCS_ACCESS),
+        Some(&yapp_protocol::version::DOCS_LIVE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4054,10 +4054,13 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, DOCS_ACCESS, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
-        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        CALLS_DIRECT, DOCS_ACCESS, DOCS_LIVE, DOCS_TREE, FEATURES, GAMES_PROGRAM, LINES,
+        LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS]);
+    assert_eq!(
+        SERVER_ONLY_FEATURES,
+        [CALLS_DIRECT, DOCS_TREE, DOCS_ACCESS, DOCS_LIVE]
+    );
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";

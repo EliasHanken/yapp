@@ -399,6 +399,13 @@ fn what_differs_between_two_texts_is_an_edit() {
         assert_eq!(DocEdit::between(&old, &new).apply(&old).unwrap(), new);
     }
     assert!(DocEdit::between("same", "same").is_empty());
+    let (old, new) = ("one\ntwo\nthree\nfour\n", "One\ntwo\nthree\nfour!\n");
+    let far_apart = DocEdit::between(old, new);
+    assert_eq!(far_apart.parts().len(), 2, "what's between them stays");
+    let theirs = DocEdit::replacing(4, 3, "");
+    let both = far_apart.moved_past(&theirs);
+    let text = theirs.apply(old).unwrap();
+    assert_eq!(both.apply(&text).unwrap(), "One\n\nthree\nfour!\n");
     assert_eq!(
         DocEdit::between("aa", "aaa"),
         DocEdit::replacing(2, 0, "a"),
@@ -428,6 +435,35 @@ fn an_edit_that_makes_no_sense_is_refused_when_its_read() {
     }];
     assert_eq!(DocEdit::try_from(long), Err(DocEditError::TooLong));
     assert!(read(&format!(r#"[{{"at":{MAX_DOC_CHARS},"text":"x"}}]"#)).is_ok());
+}
+
+#[test]
+fn a_docs_text_stays_within_its_limits_and_hides_nothing() {
+    let put = |at, text: &str| DocEdit::replacing(at, 0, text);
+    let full = "é".repeat(MAX_DOC_CHARS);
+    assert_eq!(
+        put(0, "x").apply_to_doc(&full),
+        Err(DocEditError::DocTooLong)
+    );
+    assert!(DocEdit::replacing(5, 1, "x").apply_to_doc(&full).is_ok());
+    let lines = "\n".repeat(MAX_DOC_LINES - 1);
+    assert_eq!(
+        put(3, "\n").apply_to_doc(&lines),
+        Err(DocEditError::TooManyLines)
+    );
+    assert!(put(3, "x").apply_to_doc(&lines).is_ok());
+    for hidden in ["\u{202e}", "\t", "\r\n", "\u{200d}"] {
+        assert_eq!(
+            put(2, hidden).apply_to_doc("one\ntwo"),
+            Err(DocEditError::Hidden),
+            "{hidden:?}"
+        );
+    }
+    assert_eq!(put(3, " ").apply_to_doc("one\ntwo").unwrap(), "one \ntwo");
+    assert!(put(1, "👨‍👩‍👧").apply_to_doc("one\ntwo").is_ok());
+    // Half of it taken out leaves what joined it.
+    let half = DocEdit::replacing(3, 1, "");
+    assert_eq!(half.apply_to_doc("a👨‍👩"), Err(DocEditError::Hidden));
 }
 
 #[test]

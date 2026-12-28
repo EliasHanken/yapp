@@ -40,6 +40,7 @@ mod dm_requests;
 mod dms;
 mod docs;
 mod docs_access;
+mod docs_live;
 mod docs_tree;
 mod editing;
 mod events;
