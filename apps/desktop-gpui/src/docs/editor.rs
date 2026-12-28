@@ -19,7 +19,6 @@ use yapp_protocol::docs::DocDto;
 
 use super::adding::{AddsTo, TakesPictures};
 use super::nameable::{self, Everyone, Nameable};
-use super::page::WORDS_FROM;
 use super::pictures::DocPictures;
 use super::reader::{COLUMN, Heard, OnHeard, Reader};
 use super::text_editor::{PressedName, TextEditor};
@@ -32,7 +31,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, PastedFiles, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::IconButton;
+use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow, in_view};
 use crate::ui::problem::{alert, not_yet, problem};
 use crate::ui::scroll_keys::{self, scrolls};
@@ -397,7 +396,7 @@ impl DocEditor {
         self.read(reading, window, cx);
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let name: SharedString = match &self.subject {
             Subject::New(spot) => format!("New page in {}", spot.name).into(),
@@ -406,11 +405,6 @@ impl DocEditor {
         let (preview, eye) = match self.reading {
             None => ("Preview", Icon::Show),
             Some(_) => ("Write", Icon::Edit),
-        };
-        let narrow = window.viewport_size().width < px(WORDS_FROM);
-        let quiet = |id: &'static str, glyph, words: &'static str| match narrow {
-            true => IconButton::new(id, glyph, words).build(&t),
-            false => button::ghost_button(id, words, &t),
         };
         let adding = self.adding.is_some();
         let may_add = self.reading.is_none() && self.client.server_has_doc_pictures();
@@ -442,7 +436,7 @@ impl DocEditor {
             )
             // Here and not over the text, so Tab still goes from the title to it.
             .children(may_add.then(|| {
-                quiet("doc-add-picture", Icon::Attach, "Add a picture")
+                icon_button("doc-add-picture", Icon::Picture, "Add a picture", &t)
                     .debug_selector(|| "doc-add-picture".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| {
                         // What it shows is written there next.
@@ -451,7 +445,7 @@ impl DocEditor {
                     }))
             }))
             .child(
-                quiet("doc-preview", eye, preview)
+                icon_button("doc-preview", eye, preview, &t)
                     .debug_selector(|| "doc-preview".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
             )
@@ -607,7 +601,7 @@ impl DocEditor {
 impl Render for DocEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let header = self.render_header(window, cx);
+        let header = self.render_header(cx);
         let clash = self.render_clash(cx);
         let wrong = self.went_wrong.clone().map(|why| problem(why, &t));
         // Over what scrolls: someone who writes at the end of a long page sees it, too.

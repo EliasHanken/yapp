@@ -260,7 +260,7 @@ fn going_elsewhere_closes_the_page_and_coming_back_opens_it(cx: &mut TestAppCont
 fn its_history_is_a_step_away_and_the_page_goes_on(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.types("New ");
-    f.click("docs-history");
+    f.at_the_history();
     f.sees("ListItem", "Version 1, the newest. Ada, just now");
     f.elsewhere(1, DocEdit::replacing(0, 0, "Theirs "));
     f.keys("escape");
@@ -398,6 +398,36 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
     let says = "A picture needs the connection. Add it when you’re connected again.";
     let named = f.named();
     assert!(named.iter().any(|n| n.contains(says)), "{named:#?}");
+}
+
+impl Fx<'_> {
+    /// From the page people type in, by its menu.
+    fn at_the_history(&mut self) {
+        self.click("docs-more");
+        self.keys("end enter");
+        self.sees("Heading", "History of House rules");
+    }
+}
+
+#[gpui::test]
+fn a_live_pages_buttons_are_icons_in_a_wide_window_too(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.o.cx
+        .simulate_resize(gpui::size(gpui::px(1600.), gpui::px(800.)));
+    for (button, name) in [
+        ("docs-add-picture", "Add a picture"),
+        ("docs-preview", "Preview"),
+        ("docs-more", "Menu for House rules"),
+    ] {
+        let at = f.o.cx.debug_bounds(button).expect(button);
+        assert_eq!(at.size.width, at.size.height, "{button} is an icon");
+        assert!(f.has("Button", name), "no {name}: {:#?}", f.named());
+    }
+    // What's seldom needed is in the menu alone.
+    for button in ["docs-copy", "docs-history"] {
+        assert!(f.o.cx.debug_bounds(button).is_none(), "{button}");
+    }
+    f.at_the_history();
 }
 
 #[gpui::test]
@@ -724,7 +754,7 @@ fn a_copy_is_said_wherever_in_docs_it_cant_be_seen(cx: &mut TestAppContext) {
     };
     f.copied_beside_another("Join");
     assert_eq!(f.toast(), says("Join"), "another page is open");
-    f.click("docs-history");
+    f.at_the_history();
     f.copied_beside("More", WhyCopied::Refused);
     assert_eq!(f.toast(), says("House rules"), "its history is open");
     f.keys("escape escape");

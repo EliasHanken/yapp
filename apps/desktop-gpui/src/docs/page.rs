@@ -14,7 +14,6 @@ mod branches;
 mod copies;
 mod rows;
 mod view;
-pub(super) use view::WORDS_FROM;
 
 use std::collections::HashSet;
 

@@ -31,6 +31,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::in_view::follow;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::look::Look;
 use crate::ui::menu::{MenuItem, ShowMenu};
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
@@ -43,12 +44,12 @@ const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s
 
 const ONLY_SOME: &str = "Only some see it";
 
-/// A window this wide shows a doc's name in the header and its buttons in words. In a
-/// narrower one the buttons are icons, and the name is only over the text, right below.
-pub(in crate::docs) const WORDS_FROM: f32 = 760.0;
-/// The same for a page people type in, whose header also has who's here and how it goes: with
-/// five pictures and "+3" beside the words.
-const LIVE_WORDS_FROM: f32 = 1100.0;
+/// A window this wide shows a doc's name in the header. In a narrower one it's only over the
+/// text, right below.
+const NAME_FROM: f32 = 760.0;
+/// In a window this wide it's said in words how it goes with a page people type in: beside five
+/// pictures and "+3". In a narrower one it's an icon.
+const STATUS_FROM: f32 = 1100.0;
 /// In a narrower window than this there's no room for pictures beside "+3".
 const FACES_FROM: f32 = 620.0;
 /// In a window this wide the comments stand beside the text, and else under it.
@@ -99,17 +100,16 @@ impl DocsPage {
         let adds_pictures = may_write && read && self.client.server_has_doc_pictures();
         let title = inside.about.title.clone();
         let wide = window.viewport_size().width;
-        let small = wide < px(WORDS_FROM);
-        let narrow = small || live.is_some() && wide < px(LIVE_WORDS_FROM);
+        let small = wide < px(NAME_FROM);
         let (to, name): (&'static str, String) = match &inside.part {
             Part::Newest => ("Docs", title),
             Part::History => ("Doc", format!("History of {title}")),
             Part::Old(version) => ("History", format!("{}, version {}", title, version.version)),
         };
-        // Who's here has its place in the header too: the rest is behind ⋯.
+        // Over a page people type in, what's seldom needed is behind ⋯.
         let more = live.filter(|_| read);
-        let more = more.and_then(|_| self.render_more(&inside.about, narrow, cx));
-        let in_menu = narrow && more.is_some();
+        let more = more.and_then(|_| self.render_more(&inside.about, cx));
+        let in_menu = more.is_some();
         let header = self
             .header()
             .child(
@@ -131,13 +131,11 @@ impl DocsPage {
                 .debug_selector(|| "docs-copy".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.copy_as_markdown(cx)))
         };
-        let button = |id: &'static str, glyph, words: &'static str| match narrow {
-            true => IconButton::new(id, glyph, words).build(&t),
-            false => button::ghost_button(id, words, &t).flex_none(),
-        };
         match &inside.part {
             Part::Newest => header
-                .children(live.and_then(|live| self.render_status(live, narrow, cx)))
+                .children(
+                    live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx)),
+                )
                 .children(live.and_then(|live| self.render_people(live, wide, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
                 .children(
@@ -145,7 +143,7 @@ impl DocsPage {
                         .map(|live| {
                             let is_offline = live.read(cx).is_offline();
                             let live = live.clone();
-                            button("docs-add-picture", Icon::Attach, "Add a picture")
+                            icon_button("docs-add-picture", Icon::Picture, "Add a picture", &t)
                                 .debug_selector(|| "docs-add-picture".to_owned())
                                 // Its press says so too.
                                 .when(is_offline, |d| {
@@ -161,7 +159,7 @@ impl DocsPage {
                 )
                 .children(
                     live.filter(|_| read)
-                        .and_then(|live| self.render_comments_button(live, narrow, cx)),
+                        .and_then(|live| self.render_comments_button(live, cx)),
                 )
                 .children(live.filter(|_| may_write && read).map(|live| {
                     let (glyph, words) = match live.read(cx).reads() {
@@ -169,12 +167,12 @@ impl DocsPage {
                         false => (Icon::Show, "Preview"),
                     };
                     let live = live.clone();
-                    button("docs-preview", glyph, words)
+                    icon_button("docs-preview", glyph, words, &t)
                         .debug_selector(|| "docs-preview".to_owned())
                         .on_click(move |_, _, cx| live.update(cx, |l, cx| l.toggle_preview(cx)))
                 }))
                 .children((may_write && !in_menu).then(|| {
-                    button("docs-history", Icon::Pending, "History")
+                    icon_button("docs-history", Icon::Pending, "History", &t)
                         .debug_selector(|| "docs-history".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)))
                 }))
@@ -195,7 +193,7 @@ impl DocsPage {
                 })
                 .when(may_write && read && live.is_none(), |d| {
                     d.child(
-                        button("docs-edit", Icon::Edit, "Edit")
+                        icon_button("docs-edit", Icon::Edit, "Edit", &t)
                             .debug_selector(|| "docs-edit".to_owned())
                             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                     )
@@ -230,12 +228,7 @@ impl DocsPage {
 
     /// Shows and hides what's said about the page, with how many threads are open. With
     /// something selected in the page it begins a comment on that.
-    fn render_comments_button(
-        &self,
-        live: &Entity<Together>,
-        narrow: bool,
-        cx: &App,
-    ) -> Option<AnyElement> {
+    fn render_comments_button(&self, live: &Entity<Together>, cx: &App) -> Option<AnyElement> {
         let t = self.theme;
         let (open, is_shown) = {
             let live = live.read(cx);
@@ -248,21 +241,14 @@ impl DocsPage {
             n => format!("{does} the comments, {n} open"),
         };
         let live = live.clone();
-        let button = match narrow {
-            true => IconButton::new("docs-comments", Icon::Thread, "Comments")
-                .build(&t)
-                .when(open > 0, |d| {
-                    d.child(div().text_size(px(t.size.caption)).child(open.to_string()))
-                }),
-            false => {
-                let words = match open {
-                    0 => "Comments".to_owned(),
-                    n => format!("Comments {n}"),
-                };
-                button::ghost_button("docs-comments", words, &t).flex_none()
-            }
+        let button = IconButton::new("docs-comments", Icon::Thread, "Comments");
+        let button = match open {
+            0 => button,
+            n => button.words(n.to_string()),
         };
         let button = button
+            .look(Look::open(is_shown))
+            .build(&t)
             .aria_label(SharedString::from(label))
             .debug_selector(|| "docs-comments".to_owned())
             .on_click(move |_, window, cx| {
@@ -276,23 +262,13 @@ impl DocsPage {
         Some(button.into_any_element())
     }
 
-    /// ⋯ over a page people type in, with what can be done with it. In a `narrow` window, also
-    /// what has buttons of its own in a wider one.
-    fn render_more(
-        &self,
-        about: &DocSummaryDto,
-        narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// ⋯ over a page people type in, with what can be done with it.
+    fn render_more(&self, about: &DocSummaryDto, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (t, id) = (self.theme, about.id);
-        let menu = self.menu_for(about)?;
-        let menu = match narrow {
-            true => menu
-                .separator()
-                .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
-                .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending)),
-            false => menu,
-        };
+        let menu = (self.menu_for(about)?)
+            .separator()
+            .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
+            .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending));
         let more = icon_button("docs-more", Icon::More, "More", &t)
             .aria_label(SharedString::from(format!("Menu for {}", about.title)))
             .debug_selector(|| "docs-more".to_owned())
@@ -590,7 +566,7 @@ impl DocsPage {
         let now = live.read(cx);
         let writes_too = !now.reads();
         let most = match wide {
-            _ if wide >= px(WORDS_FROM) => here::AT_MOST,
+            _ if wide >= px(NAME_FROM) => here::AT_MOST,
             _ if wide >= px(FACES_FROM) || now.people().len() + now.unnamed_people() <= 2 => 2,
             _ => 0,
         };

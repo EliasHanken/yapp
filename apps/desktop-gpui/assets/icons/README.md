@@ -27,6 +27,8 @@ icons of those names (no package at hand); replace them with the package's at th
 update. `panel-top-close.svg` and `panel-top-open.svg` are Lucide's own, from the older 1.49.0:
 replace them then too.
 
+`image.svg` is Lucide's own from 1.70.0.
+
 ## Why Lucide
 
 Chosen again on 2026-12-14 after comparing Lucide, Tabler (`@tabler/icons` 3.58.0, MIT)

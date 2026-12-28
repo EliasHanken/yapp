@@ -159,6 +159,7 @@ icons! {
     Poll => "chart-no-axes-column",
     More => "ellipsis",
     Bold => "bold",
+    Picture => "image",
     Italic => "italic",
     Code => "code",
     Link => "link",
