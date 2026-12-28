@@ -929,18 +929,7 @@ impl Shell {
         })
         .detach();
         // However it quits: a notice's words are nowhere else.
-        cx.on_app_quit(|shell, cx| {
-            let saved = (shell.lost_edits.is_some() && !shell.signing_out).then(|| {
-                shell.keep_drafts_now(cx);
-                shell.drafts.flush()
-            });
-            async move {
-                if let Some(saved) = saved {
-                    let _ = saved.await;
-                }
-            }
-        })
-        .detach();
+        cx.on_app_quit(Shell::quits).detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -1114,12 +1103,10 @@ impl Shell {
             Some(_) => {}
         }
         match ev {
-            // Docs as they are typed: the Docs page asks once it speaks `docs.live.v1`.
-            Some(
-                ClientEvent::LiveDocChanged(_)
-                | ClientEvent::DocsOpenChanged(_)
-                | ClientEvent::DocsChanged(_),
-            ) => {}
+            // Drawn where it's shown, with what's around it.
+            Some(ClientEvent::LiveDocChanged(doc)) => self.live_doc_changed(Some(doc), cx),
+            Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
+            Some(ClientEvent::DocsOpenChanged(_)) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {
@@ -1441,6 +1428,9 @@ impl Shell {
                 // Where you may make events and join their voice channels, too.
                 self.show_events(cx);
                 self.docs_changed(cx);
+                if ev.is_none() {
+                    self.live_doc_changed(None, cx);
+                }
                 self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
@@ -1566,7 +1556,7 @@ impl Shell {
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         // A channel takes the main area back from Activity, the requests or Friends page.
-        self.close_pages();
+        self.close_pages(cx);
         self.show_channel(channel, cx);
     }
 

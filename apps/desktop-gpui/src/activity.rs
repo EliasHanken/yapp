@@ -178,7 +178,7 @@ impl Shell {
         self.close_requests();
         self.friends = None;
         self.close_events();
-        self.close_docs();
+        self.close_docs(cx);
         self.close_caught_up();
         let page = match &mut self.activity.open {
             Some(open) => {

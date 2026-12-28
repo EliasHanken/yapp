@@ -27,6 +27,9 @@ pub(super) enum DocAction {
     Access,
     /// With what's in it (asks first).
     Delete,
+    /// The text of the open page, and its versions.
+    Copy,
+    History,
 }
 
 impl DocsPage {
@@ -190,7 +193,11 @@ impl DocsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doc = self.menu.close(window, cx).and_then(|id| self.find(id));
+        let doc = self.menu.close(window, cx).and_then(|id| {
+            // One that was just made is open before it's in the list.
+            let open = self.inside.as_ref().map(|inside| &inside.about);
+            self.find(id).or(open.filter(|doc| doc.id == id))
+        });
         if let (MenuEvent::Chose(action), Some(doc)) = (event, doc.cloned()) {
             let inside = Spot {
                 workspace: doc.workspace_id,
@@ -204,6 +211,8 @@ impl DocsPage {
                 DocAction::Move => self.ask_where_to(doc, cx),
                 DocAction::Access => self.show_access(doc, cx),
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
+                DocAction::Copy => self.copy_as_markdown(cx),
+                DocAction::History => self.open_history(cx),
             }
         }
         cx.notify();

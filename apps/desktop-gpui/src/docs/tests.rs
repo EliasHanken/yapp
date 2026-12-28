@@ -2,6 +2,8 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod typing_together;
+
 use std::sync::{Arc, Mutex};
 
 use gpui::{Modifiers, TestAppContext};
@@ -938,4 +940,33 @@ fn a_picture_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
     f.kept.lock().unwrap().pictures_broken = false;
     f.click("doc-picture-retry-1");
     f.sees("Image", "Not in this page any more: The way in");
+}
+
+#[gpui::test]
+fn quitting_and_signing_out_ask_before_whats_written_is_lost(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_docs();
+    f.click("docs-new-1");
+    let quit = std::rc::Rc::new(std::cell::Cell::new(0));
+    let try_to = |f: &mut Fx<'_>| {
+        let quit = quit.clone();
+        f.shell(|s, window, cx| {
+            s.before_quitting(window, cx, move |_, _| quit.set(quit.get() + 1))
+        });
+    };
+    try_to(&mut f);
+    assert_eq!(quit.get(), 1, "nothing is written yet");
+    f.types("Raids");
+    // Also while something else is shown, where nobody sees it.
+    f.click("row-plans");
+    try_to(&mut f);
+    assert!(f.warns("It isn't saved yet"));
+    f.keys("escape");
+    assert_eq!(quit.get(), 1);
+    f.shell(|s, window, cx| s.ask_to_sign_out(window, cx));
+    assert!(f.warns("What you wrote last in Docs isn't saved"));
+    f.keys("escape");
+    try_to(&mut f);
+    f.keys("enter");
+    assert_eq!(quit.get(), 2);
 }

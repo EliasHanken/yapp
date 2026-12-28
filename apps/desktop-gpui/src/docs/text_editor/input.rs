@@ -15,6 +15,12 @@ use crate::text_input::a11y::AccessibleText;
 use crate::text_input::history::How;
 use crate::text_model::normalize_pasted;
 
+/// Hidden until what comes after it is there: what joins two emoji or keeps two letters apart,
+/// and the letters in a flag but its last. A system may type an emoji one of these at a time.
+fn waits_for_more(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}' | '\u{E0020}'..='\u{E007E}')
+}
+
 impl TextEditor {
     fn places_at(&self, range: &Range<usize>) -> Range<Place> {
         let start = self.text.place(Count::Utf16, range.start);
@@ -165,8 +171,13 @@ impl EntityInputHandler for TextEditor {
         cx: &mut Context<Self>,
     ) {
         cx.set_global(crate::text_input::YouWrote);
+        let text = self.joiner.take().unwrap_or_default() + text;
+        if self.marked.is_none() && !text.is_empty() && text.chars().all(waits_for_more) {
+            self.joiner = Some(text);
+            return;
+        }
         let range = range.map_or_else(|| self.replaced(), |range| self.places_at(&range));
-        self.type_over(range, text, How::Keys, window, cx);
+        self.type_over(range, &text, How::Keys, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -180,8 +191,11 @@ impl EntityInputHandler for TextEditor {
         cx.set_global(crate::text_input::YouWrote);
         let range = range.map_or_else(|| self.replaced(), |range| self.places_at(&range));
         let start = self.text.count(Count::Utf16, range.start);
-        let long = text.encode_utf16().count();
-        self.write(range, text, None, How::Composing, cx);
+        if !self.write(range, text, None, How::Composing, cx) {
+            return window.notify_text_input_changed(&self.focus_handle);
+        }
+        let caret = self.text.count(Count::Utf16, self.selection.caret);
+        let long = caret.saturating_sub(start);
         let place = |at: usize| self.text.place(Count::Utf16, start + at.min(long));
         self.marked = (long > 0).then(|| place(0)..place(long));
         if let Some(selected) = selected {

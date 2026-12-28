@@ -183,7 +183,7 @@ fn a_wave_waits_in_the_sidebar_and_is_answered_with_one_press(cx: &mut TestAppCo
     let (mut o, _, [mira, ..]) = open(cx);
     waves(&mut o, mira.id);
     assert_eq!(toast(&mut o).as_deref(), Some("Mira waves at you"));
-    o.shell(|s, _, _| s.close_pages());
+    o.shell(|s, _, cx| s.close_pages(cx));
     let back = o.cx.debug_bounds("wave-back-0").expect("beside Mira");
     o.shell(|s, _, cx| s.show_toast("Something else", None, cx));
     o.cx.simulate_click(back.center(), Modifiers::none());

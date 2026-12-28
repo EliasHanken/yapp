@@ -1,16 +1,18 @@
 //! Putting pictures into a doc: from a file, or pasted. Each is sent at once, and stands in the
 //! text on a line of its own, with the caret where it's written what it shows.
 
-use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::Context;
+use gpui::{Context, Entity, Task};
+use yapp_client_core::ClientHandle;
+use yapp_domain::DocId;
 use yapp_protocol::docs::picture_address;
 
-use super::super::markdown;
-use super::{DocEditor, Subject};
+use super::markdown;
+use super::text_editor::TextEditor;
 use crate::attachments::PendingFile;
+use crate::job::Jobs;
 use crate::remote::Remote;
 use crate::text_input::PastedFile;
 use crate::text_model::normalize_pasted;
@@ -22,68 +24,104 @@ const COMPOSING: Duration = Duration::from_millis(200);
 /// A picture that was sent: what it's said to show, and its address.
 type Sent = (String, String);
 
-impl DocEditor {
+/// Where pictures are added.
+pub(super) struct AddsTo {
+    pub rt: Jobs,
+    pub client: ClientHandle,
+    pub doc: DocId,
+    pub text: Entity<TextEditor>,
+}
+
+/// A view with a text that pictures can be put in.
+pub(super) trait TakesPictures: Sized + 'static {
+    /// Where one goes now, or why none does.
+    fn adds_to(&self) -> Result<AddsTo, &'static str>;
+
+    /// Its text, whatever may be added.
+    fn words(&self) -> Option<Entity<TextEditor>>;
+
+    /// One is on its way, or not any more.
+    fn adding(&mut self) -> &mut Option<Task<()>>;
+
+    /// Say what went wrong, or that nothing does.
+    fn went(&mut self, wrong: Option<String>, cx: &mut Context<Self>);
+
+    /// Whether pictures can be added now; says why not.
+    fn may_add(&mut self, cx: &mut Context<Self>) -> Option<AddsTo> {
+        let to = match self.adding().is_some() {
+            true => Err("A picture is still being added. Try again when it’s there."),
+            false => self.adds_to(),
+        };
+        match to {
+            Ok(to) => Some(to),
+            Err(why) => {
+                self.went(Some(why.to_owned()), cx);
+                None
+            }
+        }
+    }
+
     /// Ask for files and add them.
-    pub(super) fn pick_pictures(&mut self, cx: &mut Context<Self>) {
-        if !self.may_add(cx) {
+    fn pick_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.may_add(cx).is_none() {
             return;
         }
+        self.hold_place(cx);
         let picked = crate::file_dialog::several("Add", cx);
         cx.spawn(async move |this, cx| {
             let files: Vec<_> = (picked.await.into_iter()).map(PastedFile::Path).collect();
-            if !files.is_empty() {
-                let _ = this.update(cx, |this, cx| this.add_pictures(files, cx));
-            }
+            let _ = this.update(cx, |this, cx| match (files.is_empty(), this.words()) {
+                (false, _) => this.add_pictures(files, cx),
+                (true, Some(text)) => text.update(cx, |text, _| text.let_go_of_place()),
+                (true, None) => {}
+            });
         })
         .detach();
     }
 
     /// Files or a picture were pasted. Some programs copy words together with a picture of
     /// them, a spreadsheet for one: then the words are what's meant.
-    pub(super) fn pasted(&mut self, files: Vec<PastedFile>, cx: &mut Context<Self>) {
+    fn pasted(&mut self, files: Vec<PastedFile>, cx: &mut Context<Self>) {
         let is_image = |file: &PastedFile| matches!(file, PastedFile::Image(_));
         let words = (files.iter().all(is_image))
             .then(|| cx.read_from_clipboard()?.text())
             .flatten()
             .filter(|words| !words.trim().is_empty());
-        match words {
-            Some(words) => {
+        match (words, self.words()) {
+            (Some(words), Some(text)) => {
                 let words = normalize_pasted(&words, true);
-                self.text.update(cx, |input, cx| input.insert(&words, cx));
+                text.update(cx, |input, cx| input.insert(&words, cx));
             }
-            None => self.add_pictures(files, cx),
+            _ => {
+                if self.may_add(cx).is_some() {
+                    self.hold_place(cx);
+                    self.add_pictures(files, cx);
+                }
+            }
         }
     }
 
-    /// Whether pictures can be added now; says why not.
-    fn may_add(&mut self, cx: &mut Context<Self>) -> bool {
-        let why = match &self.subject {
-            _ if !self.client.server_has_doc_pictures() => {
-                "This server can’t keep pictures in docs yet."
-            }
-            Subject::New(..) => "Save it once first. Then it can have pictures.",
-            Subject::Change(_) if self.adding.is_some() => {
-                "A picture is still being added. Try again when it’s there."
-            }
-            Subject::Change(_) => return true,
-        };
-        self.went_wrong = Some(why.into());
-        cx.notify();
-        false
+    /// They go where the caret is now, wherever it is once they're there.
+    fn hold_place(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.words() {
+            text.update(cx, |text, _| text.hold_place());
+        }
     }
 
     /// Send `files`, one after the other, and name them in the text once they're there. If one
     /// can't be sent, those before it are named all the same.
     fn add_pictures(&mut self, files: Vec<PastedFile>, cx: &mut Context<Self>) {
-        if !self.may_add(cx) {
-            return;
-        }
-        let Subject::Change(doc) = &self.subject else {
+        let Some(AddsTo {
+            rt,
+            client,
+            doc,
+            text,
+        }) = self.may_add(cx)
+        else {
             return;
         };
-        let (rt, client, doc) = (self.rt.clone(), self.client.clone(), doc.summary.id);
-        self.went_wrong = None;
-        self.adding = Some(cx.spawn(async move |this, cx| {
+        self.went(None, cx);
+        *self.adding() = Some(cx.spawn(async move |this, cx| {
             let mut all: Vec<Sent> = Vec::new();
             let mut wrong = None;
             for file in files {
@@ -108,57 +146,52 @@ impl DocEditor {
                     Remote::Loading => {}
                 }
             }
-            while let Ok(false) = this.update(cx, |this, cx| this.name_in_text(&all, cx)) {
+            // Its place moved along with what you and others wrote meanwhile.
+            while !text.update(cx, |text, cx| name_in_text(text, &all, cx)) {
                 cx.background_executor().timer(COMPOSING).await;
             }
             let _ = this.update(cx, |this, cx| {
-                this.adding = None;
+                *this.adding() = None;
                 if wrong.is_some() {
-                    this.went_wrong = wrong;
+                    this.went(wrong, cx);
                 }
                 cx.notify();
             });
         }));
         cx.notify();
     }
-
-    /// Put `pictures` where the caret is. Says whether that's done: not while a letter is being
-    /// composed there.
-    fn name_in_text(&mut self, pictures: &[Sent], cx: &mut Context<Self>) -> bool {
-        self.text.update(cx, |input, cx| {
-            let Some((at, open, close)) = lines_for(&input.text(), input.selection(), pictures)
-            else {
-                return true;
-            };
-            let before = input.text().len();
-            input.replace(at.clone(), &open, cx);
-            if input.text().len() != before - at.len() + open.len() {
-                return false;
-            }
-            input.insert_pair("", &close, cx);
-            true
-        })
-    }
 }
 
-/// What to put where in `text`, for `pictures` to stand on lines of their own instead of
-/// what's selected `at`: what goes before the caret, and what after it. That's in the last
-/// one's brackets.
-fn lines_for(
-    text: &str,
-    at: Range<usize>,
-    pictures: &[Sent],
-) -> Option<(Range<usize>, String, String)> {
+/// Put `pictures` in the place that was held for them. Says whether that's done: not while a
+/// letter is being composed.
+fn name_in_text(input: &mut TextEditor, pictures: &[Sent], cx: &mut Context<TextEditor>) -> bool {
+    if input.is_composing() {
+        return false;
+    }
+    let selected = input.selection();
+    let at = input.held_place().unwrap_or(selected.end);
+    // Nobody went on writing or elsewhere: what it shows is written next.
+    let waits_there = selected == (at..at);
+    if let Some((at, open, close)) = lines_for(&input.text(), at, pictures) {
+        input.put_in(at, [&open, &close], waits_there, cx);
+    }
+    input.let_go_of_place();
+    true
+}
+
+/// What to put where in `text`, for `pictures` to stand on lines of their own `at` a place: what
+/// goes before the caret, and what after it. That's in the last one's brackets.
+fn lines_for(text: &str, at: usize, pictures: &[Sent]) -> Option<(usize, String, String)> {
     let ((shows, address), earlier) = pictures.split_last()?;
-    let line_start = text.get(..at.start)?.rfind('\n').map_or(0, |i| i + 1);
-    let rest = text.get(at.end..)?;
-    let line_end = rest.find('\n').map_or(text.len(), |i| at.end + i);
-    // The caret is still in the brackets of the one before: this one comes after it.
-    let at = match at.is_empty() && markdown::is_picture(text.get(line_start..line_end)?) {
-        true => line_end..line_end,
+    let line_start = text.get(..at)?.rfind('\n').map_or(0, |i| i + 1);
+    let rest = text.get(at..)?;
+    let line_end = rest.find('\n').map_or(text.len(), |i| at + i);
+    // It's still in the brackets of the one before: this one comes after it.
+    let at = match markdown::is_picture(text.get(line_start..line_end)?) {
+        true => line_end,
         false => at,
     };
-    let (before, after) = (text.get(..at.start)?, text.get(at.end..)?);
+    let (before, after) = text.split_at_checked(at)?;
     let mut open = String::new();
     if !(before.is_empty() || before.ends_with('\n')) {
         open.push('\n');
@@ -198,8 +231,8 @@ mod tests {
         let text = text.replacen('|', "", 1);
         let sent = |shows: &&str| (shows.to_string(), address());
         let sent: Vec<Sent> = pictures.iter().map(sent).collect();
-        let (at, open, close) = lines_for(&text, at..at, &sent).unwrap();
-        let (before, after) = (&text[..at.start], &text[at.end..]);
+        let (at, open, close) = lines_for(&text, at, &sent).unwrap();
+        let (before, after) = text.split_at(at);
         format!("{before}{open}|{close}{after}").replace(&address(), "P")
     }
 

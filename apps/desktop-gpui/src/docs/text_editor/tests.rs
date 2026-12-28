@@ -561,21 +561,158 @@ fn the_text_is_always_what_the_edits_make_of_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_picture_goes_in_with_the_caret_in_its_brackets(cx: &mut TestAppContext) {
     let mut page = open(cx, "år one\ntwo");
-    page.put_caret(0, 3);
-    page.press("shift-end");
-    let (at, before) = page
-        .editor
-        .read_with(page.cx, |e, _| (e.selection(), e.text()));
-    assert_eq!(&before[at.clone()], " one");
+    page.put_caret(0, "år ".len());
+    let before = page.text();
+    let put = ["\n![the way in", "](yapp:1)"];
     page.editor.update(page.cx, |e, cx| {
-        e.replace(at, "\n![the way", cx);
-        e.insert_pair(" in", "](yapp:1)", cx);
+        let at = e.selection().end;
+        e.put_in(at, put, true, cx)
     });
     page.settle();
-    assert_eq!(page.text(), "år\n![the way in](yapp:1)\ntwo");
+    assert_eq!(page.text(), "år \n![the way in](yapp:1)one\ntwo");
     assert_eq!(page.caret(), (1, "![the way in".len()));
     page.editor.update(page.cx, |e, cx| e.insert("!", cx));
-    assert_eq!(page.text(), "år\n![the way in!](yapp:1)\ntwo");
-    page.press("secondary-z secondary-z secondary-z");
+    assert_eq!(page.text(), "år \n![the way in!](yapp:1)one\ntwo");
+    page.press("secondary-z secondary-z");
     assert_eq!(page.text(), before);
+}
+
+#[gpui::test]
+fn what_comes_later_goes_to_the_place_held_for_it_and_replaces_nothing(cx: &mut TestAppContext) {
+    let mut page = open(cx, "one two");
+    page.put_caret(0, 3);
+    page.editor.update(page.cx, |e, _| e.hold_place());
+    // You go on typing there, someone writes before it, and then you select a word.
+    page.types(" and");
+    assert!(page.theirs(&DocEdit::replacing(0, 0, "👋🏽 ")));
+    page.press("end shift-left shift-left shift-left");
+    page.editor.update(page.cx, |e, cx| {
+        let at = e.held_place().unwrap();
+        e.put_in(at, ["<", ">"], false, cx);
+        let words = e.text();
+        assert_eq!(words, "👋🏽 one<> and two");
+        assert_eq!(&words[e.selection()], "two", "still selected");
+    });
+    page.types("x");
+    assert_eq!(page.text(), "👋🏽 one<> and x");
+}
+
+/// Text as the system sends it: a character at a time, however many make an emoji.
+fn typed_apart(o: &mut Opened, text: &str) {
+    o.editor.update_in(o.cx, |e, window, cx| {
+        for c in text.chars() {
+            e.replace_text_in_range(None, &c.to_string(), window, cx);
+        }
+    });
+    o.settle();
+}
+
+#[gpui::test]
+fn an_emoji_that_comes_in_pieces_is_whole_and_never_half_hidden(cx: &mut TestAppContext) {
+    let mut o = open(cx, "");
+    let text =
+        "👩\u{200D}💻 👍🏽 می\u{200C}خواهم 🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}!";
+    typed_apart(&mut o, text);
+    assert_eq!(o.text(), text);
+    let mut now = String::new();
+    for edit in o.edits.borrow().iter() {
+        now = edit
+            .apply_to_doc(&now)
+            .expect("a server takes each of them");
+    }
+    assert_eq!(now, text);
+}
+
+#[gpui::test]
+fn what_nobody_sees_doesnt_stay_in_the_text(cx: &mut TestAppContext) {
+    let mut o = open(cx, "- one\nمی\u{200C}خ");
+    o.put_caret(1, "می\u{200C}خ".len());
+    o.press("backspace");
+    assert_eq!(
+        o.text(),
+        "- one\nمی",
+        "the joiner goes with the letter it was before"
+    );
+    o.press("secondary-z");
+    assert_eq!(o.text(), "- one\nمی\u{200C}خ");
+    o.put_caret(0, 5);
+    let pasted = "\n\t- two\u{202E}\u{200B}\n\t- three";
+    o.cx.write_to_clipboard(ClipboardItem::new_string(pasted.into()));
+    o.press("secondary-v");
+    let shown = "- one\n    - two\n    - three\nمی\u{200C}خ";
+    assert_eq!(o.text(), shown);
+    assert_eq!(o.caret(), (2, "    - three".len()));
+    o.press("secondary-z");
+    assert_eq!(o.text(), "- one\nمی\u{200C}خ");
+}
+
+/// Whoever keeps the text takes this many characters and no more.
+fn keeps_at_most(o: &mut Opened, most: usize) -> Rc<RefCell<String>> {
+    let kept = Rc::new(RefCell::new(o.text()));
+    let there = kept.clone();
+    o.editor.update(o.cx, |e, _| {
+        e.kept_by(Rc::new(move |edit| {
+            let new = edit.apply(&there.borrow()).unwrap();
+            let takes = new.chars().count() <= most;
+            if takes {
+                *there.borrow_mut() = new;
+            }
+            takes
+        }))
+    });
+    kept
+}
+
+#[gpui::test]
+fn what_isnt_taken_never_was_in_the_text(cx: &mut TestAppContext) {
+    let mut o = open(cx, "12345");
+    let kept = keeps_at_most(&mut o, 8);
+    o.types("abcdef");
+    assert_eq!(o.text(), "abc12345");
+    assert_eq!(o.caret(), (0, 3));
+    o.press("shift-right shift-right");
+    o.cx.write_to_clipboard(ClipboardItem::new_string("too long".into()));
+    o.press("secondary-v");
+    assert_eq!(o.selected(), "12", "still selected");
+    o.types("x");
+    assert_eq!(
+        (o.text(), kept.borrow().clone()),
+        ("abcx345".into(), "abcx345".into())
+    );
+    // Others fill the room, so that taking back what was replaced doesn't fit any more.
+    let theirs = DocEdit::replacing(7, 0, "6");
+    *kept.borrow_mut() = theirs.apply(&o.text()).unwrap();
+    assert!(o.theirs(&theirs));
+    o.press("secondary-z");
+    assert_eq!(o.text(), "abcx3456");
+    let theirs = DocEdit::replacing(7, 1, "");
+    *kept.borrow_mut() = theirs.apply(&o.text()).unwrap();
+    assert!(o.theirs(&theirs));
+    o.press("secondary-z");
+    assert_eq!(o.text(), "abc12345", "and it can be taken back later");
+    o.press("secondary-z");
+    assert_eq!(o.text(), "12345");
+    assert_eq!(*kept.borrow(), "12345");
+}
+
+#[gpui::test]
+fn an_input_method_that_isnt_taken_leaves_the_text_whole(cx: &mut TestAppContext) {
+    let mut o = open(cx, "1234");
+    let kept = keeps_at_most(&mut o, 6);
+    o.editor.update_in(o.cx, |e, window, cx| {
+        e.replace_and_mark_text_in_range(None, "かん", None, window, cx);
+        e.replace_and_mark_text_in_range(None, "かんじ", None, window, cx);
+        assert_eq!(e.marked_text_range(window, cx), Some(0..2));
+        e.replace_text_in_range(None, "かんじ", window, cx);
+        assert_eq!(e.marked_text_range(window, cx), None);
+    });
+    assert_eq!(
+        (o.text(), kept.borrow().clone()),
+        ("かん1234".into(), "かん1234".into())
+    );
+    o.press("secondary-z");
+    assert_eq!(
+        (o.text(), kept.borrow().clone()),
+        ("1234".into(), "1234".into())
+    );
 }

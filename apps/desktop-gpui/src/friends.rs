@@ -225,12 +225,12 @@ impl Shell {
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
-    pub(crate) fn close_pages(&mut self) {
+    pub(crate) fn close_pages(&mut self, cx: &mut Context<Self>) {
         self.close_requests();
         self.friends = None;
         self.close_activity();
         self.close_events();
-        self.close_docs();
+        self.close_docs(cx);
         self.close_caught_up();
     }
 
@@ -298,7 +298,7 @@ impl Shell {
         self.close_requests();
         self.close_activity();
         self.close_events();
-        self.close_docs();
+        self.close_docs(cx);
         self.close_caught_up();
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });

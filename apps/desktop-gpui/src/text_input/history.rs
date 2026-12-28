@@ -275,6 +275,18 @@ impl History {
         self.text = self.done.iter().map(Step::text).sum();
     }
 
+    /// What [`Self::undo`] would do to the text.
+    pub fn next_undo(&self) -> Option<&DocEdit> {
+        let last = self.done.back().filter(|_| self.can_undo());
+        last.map(|step| &step.edit)
+    }
+
+    /// What [`Self::redo`] would.
+    pub fn next_redo(&self) -> Option<&DocEdit> {
+        let last = self.undone.last().filter(|_| self.can_redo());
+        last.map(|step| &step.edit)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.done.is_empty() && self.open != Open::Composing
     }
