@@ -21,6 +21,9 @@ use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::way_back::{self, back_to};
 
+/// However many copies there are, the page or the list keeps its place under them.
+const AT_MOST_HIGH: f32 = 180.0;
+
 /// The copy that's being read.
 pub(super) struct Seeing {
     pub copy: DocCopy,
@@ -88,21 +91,32 @@ impl DocsPage {
     }
 
     /// The copies that belong to what's shown: those of the open page, or over the list all.
-    pub(super) fn render_copies(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_copies(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.writing.is_some() || self.seeing.is_some() {
-            return Vec::new();
+            return None;
         }
         let page = match &self.inside {
-            Some(inside) if !matches!(inside.part, Part::Newest) => return Vec::new(),
+            Some(inside) if !matches!(inside.part, Part::Newest) => return None,
             Some(inside) => Some(inside.about.id),
             None => None,
         };
         let copies = self.copies.iter();
         let copies = copies.filter(|copy| page.is_none_or(|page| page == copy.doc));
-        let copies: Vec<&DocCopy> = copies.collect();
-        (copies.into_iter())
+        let copies: Vec<AnyElement> = copies
             .map(|copy| self.render_copy(copy, page.is_none(), cx))
-            .collect()
+            .collect();
+        if copies.is_empty() {
+            return None;
+        }
+        let all = div()
+            .id("doc-copies")
+            .flex_none()
+            .max_h(px(AT_MOST_HIGH))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .children(copies);
+        Some(all.into_any_element())
     }
 
     fn render_copy(&self, copy: &DocCopy, in_list: bool, cx: &mut Context<Self>) -> AnyElement {

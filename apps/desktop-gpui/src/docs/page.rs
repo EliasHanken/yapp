@@ -268,6 +268,7 @@ impl DocsPage {
         if self.writing.is_none() {
             (self.inside, self.went_wrong) = (None, None);
         }
+        self.seeing = None;
         self.look_for_copies(cx);
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
@@ -514,6 +515,7 @@ impl DocsPage {
 
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         self.reveal(doc.id);
+        self.seeing = None;
         // First: it goes on with the text it had if it's the same page.
         let live = self.open_live(doc.id, cx);
         self.inside = Some(Inside {
