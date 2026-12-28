@@ -65,7 +65,7 @@ impl ShownSize {
         let larger = self.told.iter().flat_map(|told| &told.larger);
         let people = larger.filter_map(|(tile, size)| match tile {
             TileId::Person(user) => Some((*user, in_floats(*size))),
-            TileId::Share(_) | TileId::Terminal(_) => None,
+            TileId::Share(_) | TileId::Terminal(_) | TileId::Game(_) => None,
         });
         people.collect()
     }

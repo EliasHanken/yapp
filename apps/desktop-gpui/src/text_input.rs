@@ -1053,6 +1053,11 @@ impl TextInput {
     }
 }
 
+/// Set as you write in any text box. An input method does so without a key that the app hears.
+pub(crate) struct YouWrote;
+
+impl gpui::Global for YouWrote {}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -1128,6 +1133,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.set_global(YouWrote);
         self.type_over(
             self.replaced_range(range_utf16.as_ref()),
             new_text,
@@ -1160,6 +1166,7 @@ impl EntityInputHandler for TextInput {
             self.select(selected, false);
         }
 
+        cx.set_global(YouWrote);
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
         cx.notify();

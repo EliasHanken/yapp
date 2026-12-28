@@ -12,6 +12,7 @@ metric. CI regression thresholds are only set after stable multi-run baselines e
 | `mac-m5pro` | Apple M5 Pro, 24 GB | macOS 27.0.1 (26A434) | Primary dev machine |
 | `win-local` | _founder to fill in_ | Windows | Founder-run via `scripts/xplat/` |
 | `win-markus` | AMD Ryzen 7 9800X3D, 32 GB, RTX 2080 Ti | Windows 11 Pro (26300) | Contributor-run via `scripts/xplat/` ([results](raw/win-markus/results.md)) |
+| `cloud-small` | A container with 2 of a cloud computer's 4 virtual processors (Xeon, 2.3 GHz) and 4 GB | Linux 6.18 | As small as a rented server (`crowd.md`) |
 | `linux-local` | _founder to fill in_ | Linux (record distro, X11/Wayland, GPU) | Founder-run via `scripts/xplat/` |
 
 Every results file also records `rustc -Vv`, the git commit, the build profile and the
@@ -89,6 +90,7 @@ docs/benchmarks/
   fixtures.md        fixture spec, seed, checksums
   m0-desktop.md      UI comparison results (tables)
   m0-server.md       server load results (tables)
+  crowd.md           how many people one small server carries, and what gives way first
   access.md          the rule for who can read a channel, before and after channel bans
   threads.md         fixture v2 against v1: the threads benchmark guard
   share.md           screen sharing: delay, drops, bitrate, CPU, memory, the voice (M2b)

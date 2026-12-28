@@ -16,6 +16,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Env, PW, back_online, eventually, gone_offline, http, server_config};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use yapp_client_core::game_inside::{Act, At, Held, Mouse, PictureId, Place, ToPage};
 use yapp_client_core::{
@@ -189,6 +190,30 @@ async fn a_game_is_played_inside_the_app_and_out_of_it(pool: PgPool) {
     alice.play_game(game, here.window.clone()).await.unwrap();
     becomes(&alice, game, GameNow::Open).await;
     assert_eq!(alice.game_picture(game), None, "nobody asked for a place");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_friend_sees_a_game_that_is_inside_the_app(pool: PgPool) {
+    let here = Here::new(pool, INSIDE).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&alice).await;
+    let channel = here.env.s.a_general;
+    let inside = Place::new(520.0, 300.0, 2.0);
+    let begins = |seen_in| alice.begin_game(game, seen_in, inside, here.window.clone());
+
+    begins(Some(channel)).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    assert!(
+        alice.game_picture(game).is_some(),
+        "its picture comes first"
+    );
+    sees(&bob, channel, &[(game, vec![alice.user_id()])]).await;
+    // Begun again by yourself: it stays where it is, and nobody sees it any more.
+    begins(None).await.unwrap();
+    sees(&bob, channel, &[]).await;
+    assert!(alice.game_picture(game).is_some());
 }
 
 /// Writes down what it's asked, beside itself.
@@ -560,6 +585,30 @@ async fn who_isnt_in_the_channel_sees_nothing_until_they_are(pool: PgPool) {
 
     alice.add_channel_member(den, bob.user_id()).await.unwrap();
     sees(&bob, den, &hers).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_you_like_games_is_remembered_on_this_device(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = env.config(env.origin(), "alice");
+    let alice = env.client("alice").await;
+    assert!(!alice.games_go_out(), "until you choose");
+    alice.shutdown().await;
+    for out in [true, false] {
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        alice.keep_games_out(out);
+        alice.shutdown().await;
+
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.games_go_out(), out, "another run");
+        alice.shutdown().await;
+    }
 }
 
 // ---- a table (`games.table.v1`) --------------------------------------------------------
@@ -969,6 +1018,69 @@ async fn whoever_a_games_program_knows_has_a_store_until_they_take_it_back(pool:
     assert_eq!(here.stores_now(), [second]);
     alice.forget_gone_games(&here.window).await.unwrap();
     here.no_store_is_left("deleted, and taken back").await;
+}
+
+/// A window that is asked to leave does so only once the test says.
+const LEAVES_LATE: &str = r#"#!/bin/sh
+read -r start
+case "$start" in *'"forget"'*) echo forgotten; exit;; esac
+size=$(printf %s "$start" | sed 's/.*"size":\([0-9]*\).*/\1/')
+dd bs=1 count="$size" >/dev/null 2>&1
+echo opened
+while read -r ask && [ "$ask" != leave ]; do :; done
+: > "$0.leaving"
+while [ ! -e "$0.may" ]; do sleep 0.05; done
+echo ended closed
+"#;
+
+/// Alice plays a game with a program in #general and has pressed "Play too" elsewhere: the first
+/// window is asked to leave, and hasn't yet.
+async fn begins_anew(
+    here: &Here,
+) -> (ClientHandle, GamePlace, JoinHandle<Result<(), ClientError>>) {
+    here.add("Snake", "<p>snake").await;
+    Served::new(here).await.is_named(here).await;
+    let elsewhere = insert_channel(&here.env.pool, here.env.s.ws_a, "elsewhere", "public").await;
+    let alice = here.env.client("alice").await;
+    back_online(&[&alice]).await;
+    let game = the_game(&alice).await;
+    let place = |channel| GamePlace { game, channel };
+    let first = alice.play_game_in(place(here.env.s.a_general), here.window.clone());
+    first.await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    let anew = tokio::spawn(alice.play_game_in(place(elsewhere), here.window.clone()));
+    let leaving = here.window.program.with_extension("leaving");
+    assert!(eventually(T, || async { leaving.exists() }).await);
+    (alice, place(elsewhere), anew)
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_second_press_waits_for_the_same_ending(pool: PgPool) {
+    let here = Here::new(pool, LEAVES_LATE).await;
+    let (alice, place, first) = begins_anew(&here).await;
+    let second = tokio::spawn(alice.play_game_in(place, here.window.clone()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(here.window.program.with_extension("may"), "").unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    becomes(&alice, place.game, GameNow::Open).await;
+    sees(
+        &alice,
+        place.channel,
+        &[(place.game, vec![alice.user_id()])],
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn left_while_it_begins_anew_it_stays_closed(pool: PgPool) {
+    let here = Here::new(pool, LEAVES_LATE).await;
+    let (alice, place, anew) = begins_anew(&here).await;
+    alice.stop_game(place.game);
+    std::fs::write(here.window.program.with_extension("may"), "").unwrap();
+    anew.await.unwrap().unwrap();
+    assert_eq!(alice.game_now(place.game), GameNow::Closed);
+    assert_eq!(alice.shown_game(), None);
 }
 
 /// What it kept until then may have been the same wherever it was played.

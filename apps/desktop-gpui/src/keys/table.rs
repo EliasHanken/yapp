@@ -30,7 +30,12 @@ pub const TABLE: &[(Place, &[Key])] = &[
 ];
 
 /// The window, whatever has the keys in it.
-const SHELL: &str = "Shell";
+pub const SHELL: &str = "Shell";
+/// The window while a game inside YAPP has your keys: Escape stays YAPP's, and what goes with
+/// ⌘, or with Ctrl on Windows and Linux. Push-to-talk is heard before any of these.
+pub const GAME_HAS_THEM: &str = "Shell InGame";
+/// Those that are the game's then.
+const SHELL_WITHOUT_GAME: &str = "Shell && !InGame";
 const TEXT: &str = "TextInput";
 /// Not in a box of one line: what's around that one (a search, a list) has ↑ and ↓.
 const MULTILINE: &str = "TextInput && multiline";
@@ -1195,3 +1200,16 @@ const USUAL_IN_LISTS: &[Key] = &[
         Box::new(confirm::No)
     }),
 ];
+
+/// Where a key of `context` works, as `keys` is written: most of the window's go to the game
+/// that has them.
+pub(super) fn works_in(context: &'static str, keys: &str) -> &'static str {
+    let command = match cfg!(target_os = "macos") {
+        true => "cmd-",
+        false => "ctrl-",
+    };
+    match context == SHELL && keys != "escape" && !keys.contains(command) {
+        true => SHELL_WITHOUT_GAME,
+        false => context,
+    }
+}

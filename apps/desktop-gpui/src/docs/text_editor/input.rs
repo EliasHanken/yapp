@@ -164,6 +164,7 @@ impl EntityInputHandler for TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.set_global(crate::text_input::YouWrote);
         let range = range.map_or_else(|| self.replaced(), |range| self.places_at(&range));
         self.type_over(range, text, How::Keys, window, cx);
     }
@@ -176,6 +177,7 @@ impl EntityInputHandler for TextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.set_global(crate::text_input::YouWrote);
         let range = range.map_or_else(|| self.replaced(), |range| self.places_at(&range));
         let start = self.text.count(Count::Utf16, range.start);
         let long = text.encode_utf16().count();

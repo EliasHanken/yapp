@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
 use yapp_domain::{AppId, ChannelId, GameId, UserId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_protocol::games::{GameDto, GameKind};
@@ -87,6 +87,11 @@ pub enum GameStop {
     /// Its window couldn't be opened safely, or at all.
     NotOpened,
 }
+
+/// Whether a game opens in a window of its own though it could be in the app's.
+const GO_OUT: &str = "games.own_window";
+/// Whether games are tried inside the app's window, before everyone gets them there.
+const TRY_INSIDE: &str = "games.try_inside";
 
 #[derive(Default)]
 pub(crate) struct Games(Mutex<Held>);
@@ -157,7 +162,11 @@ struct Playing {
     /// It's to be at a table, and as many games go on as the server carries.
     no_room: bool,
     asks: Asks,
-    task: Option<JoinHandle<()>>,
+    /// Says nothing, and is over once all of it has ended: for as many as wait for that.
+    ended: watch::Receiver<()>,
+    /// What a game that is only pretended was asked, for the test to look at.
+    #[cfg(feature = "testing")]
+    asked: Option<Asked>,
 }
 
 impl Playing {
@@ -174,18 +183,18 @@ impl Games {
 
     /// Close the windows of the games `which` says, and return once they're closed.
     async fn close(&self, which: impl Fn(&GameId) -> bool) {
-        let tasks: Vec<_> = {
+        let endings: Vec<_> = {
             let mut held = self.lock();
             let those = held.plays.iter_mut().filter(|(id, _)| which(id));
             those
-                .filter_map(|(_, playing)| {
+                .map(|(_, playing)| {
                     playing.asks.send(Ask::Leave);
-                    playing.task.take()
+                    playing.ended.clone()
                 })
                 .collect()
         };
-        for task in tasks {
-            let _ = task.await;
+        for mut ended in endings {
+            while ended.changed().await.is_ok() {}
         }
     }
 
@@ -474,9 +483,7 @@ impl ClientHandle {
         game: GameId,
         window: GameWindow,
     ) -> impl Future<Output = Result<()>> + Send + use<> {
-        self.hide_game(game);
-        let client = self.clone();
-        async move { client.open_game(game, window, None) }
+        self.begin_game(game, None, None, window)
     }
 
     /// Play `game` in `place` inside the app, or move it there with its page as it is. Where
@@ -505,8 +512,8 @@ impl ClientHandle {
         let (asks, asked) = window::asks();
         let (id, has_program) = (game.id, game.program.is_some());
         let ears = Ears::of(asks.clone());
-        // The lock is held until the task is written down: it can't end before that.
-        let task = crate::spawning::spawn(async move {
+        let (goes_on, ended) = watch::channel(());
+        let goes = async move {
             let end = tokio::select! {
                 end = play(&sh, &window, &game, channel, inside, asked, ears) => end,
                 // Dropped, the window's process is ended.
@@ -517,6 +524,11 @@ impl ClientHandle {
             if let Err(e) = window.forget_lost().await {
                 tracing::warn!(error = %e, "looking for what games no longer keep failed");
             }
+        };
+        // The lock is held until it's written down: it can't end before that.
+        crate::spawning::spawn(async move {
+            goes.await;
+            drop(goes_on);
         });
         held.plays.insert(
             id,
@@ -528,12 +540,46 @@ impl ClientHandle {
                 busy: false,
                 no_room: false,
                 asks,
-                task: Some(task),
+                ended,
+                #[cfg(feature = "testing")]
+                asked: None,
             },
         );
         drop(held);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game: id });
         Ok(())
+    }
+
+    /// Whether you like games in a window of their own, also where they could be in the
+    /// app's; on this device.
+    pub fn games_go_out(&self) -> bool {
+        self.is_kept(GO_OUT)
+    }
+
+    /// Keep that; on this device.
+    pub fn keep_games_out(&self, out: bool) {
+        self.keep(GO_OUT, out);
+    }
+
+    /// Whether you try games inside the app's window, on this device. Off until you say so.
+    pub fn tries_games_inside(&self) -> bool {
+        self.is_kept(TRY_INSIDE)
+    }
+
+    /// Keep that; on this device.
+    pub fn try_games_inside(&self, inside: bool) {
+        self.keep(TRY_INSIDE, inside);
+    }
+
+    fn is_kept(&self, choice: &str) -> bool {
+        let stored = self.shared.cache.pref(choice).ok().flatten();
+        stored.as_deref() == Some("true")
+    }
+
+    fn keep(&self, choice: &str, yes: bool) {
+        if let Err(e) = (self.shared.cache).queue_pref(choice, &yes.to_string()) {
+            tracing::warn!(error = %e, "couldn't keep where games open");
+        }
     }
 
     /// Bring `game`'s window to the front.
@@ -544,7 +590,7 @@ impl ClientHandle {
     /// Whether the window of `game` has to be another one to be played at `place`. With a program
     /// it is unless others see it there now: what its page remembers and stored elsewhere, or
     /// before you got up, would tell the program who sits there.
-    fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
+    pub fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
         let is_open = self.game_now(place.game).is_on();
         let has_program = has_program(&self.shared, place.game);
         is_open && has_program && self.shown_game() != Some(place)
@@ -564,8 +610,9 @@ impl ClientHandle {
         self.ask_game(game, Ask::Page(said));
     }
 
-    /// Close `game`'s window.
+    /// Close `game`'s window. If it was closing to begin anew elsewhere, it doesn't.
     pub fn stop_game(&self, game: GameId) {
+        self.shared.game_seats.not_anew(game);
         self.ask_game(game, Ask::Leave);
     }
 
@@ -636,22 +683,58 @@ impl ClientHandle {
         waits_for_room(&self.shared, game, waits);
     }
 
-    /// Pretend it goes so with `game`, without a window.
+    /// Pretend it goes so with `game`, without a window. One that goes on keeps its picture.
     #[cfg(feature = "testing")]
     pub fn pretend_game_now(&self, game: GameId, now: GameNow) {
-        let (asks, _) = window::asks();
-        let playing = Playing {
-            has_program: false,
-            now,
-            wanted_inside: false,
-            picture: None,
-            busy: false,
-            no_room: false,
-            asks,
-            task: None,
-        };
-        self.shared.games.lock().plays.insert(game, playing);
+        {
+            let mut held = self.shared.games.lock();
+            let playing = held.plays.entry(game).or_insert_with(|| {
+                let (asks, asked) = window::asks();
+                Playing {
+                    has_program: false,
+                    now,
+                    wanted_inside: false,
+                    picture: None,
+                    busy: false,
+                    no_room: false,
+                    asks,
+                    ended: watch::channel(()).1,
+                    asked: Some(asked),
+                }
+            });
+            playing.now = now;
+            if !now.is_on() {
+                (playing.picture, playing.busy) = (None, false);
+            }
+        }
         self.shared.game_seats.game_is(game, now);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game });
+    }
+
+    /// Pretend that `game`, a pretended one, was opened as one that has a program.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_has_a_program(&self, game: GameId) {
+        if let Some(playing) = self.shared.games.lock().plays.get_mut(&game) {
+            playing.has_program = true;
+        }
+    }
+
+    /// Pretend the window of `game`, a pretended one, said that this is its picture inside the
+    /// app, or that it has a window of its own; and whether its page doesn't answer.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_picture(&self, game: GameId, picture: Option<PictureId>, busy: bool) {
+        change(&self.shared, game, |playing| {
+            playing.wanted_inside |= picture.is_some();
+            (playing.picture, playing.busy) = (picture, busy);
+        });
+    }
+
+    /// What the window of `game`, a pretended one, was asked since the last time.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_was_asked(&self, game: GameId) -> Vec<String> {
+        let mut held = self.shared.games.lock();
+        let playing = held.plays.get_mut(&game);
+        let asked = playing.and_then(|playing| playing.asked.as_mut());
+        asked.map(Asked::so_far).unwrap_or_default()
     }
 }

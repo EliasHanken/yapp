@@ -33,6 +33,7 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Sounds"],
     &["Requests", "ReadingRequest"],
     &["Tabs", "Toolbar"],
+    &["Shell", "InGame"],
 ];
 
 /// What an element must be to have a context whose keys act on what's lit in it.
