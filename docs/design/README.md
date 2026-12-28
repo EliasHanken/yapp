@@ -185,7 +185,19 @@ mockup's colour keeps its other jobs:
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
-- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
+- A game inside YAPP (not in a release yet, #804) and its chat are one surface: a hairline
+  between them, no frame around either, and the channel's header over both. Our bar is
+  always over the game, also with only the picture. The line under it says whether the game
+  has your keys. A click or `Enter` on it gives them, `Esc` takes them back, and the next
+  `Esc` puts the game away; it's never closed by going elsewhere. While the game has them,
+  only `Esc`, push-to-talk and what goes with `⌘` (`Ctrl` on Windows and Linux) are YAPP's:
+  `Tab`, `⌥↑` and `⇧Esc` are the game's. What lies over it has them only meanwhile. When the
+  game ends, its place says so and keeps the keys. When it doesn't answer, the line under it asks
+  whether to wait or to close it.
+- Where the keys go when what had them is gone (`escape.rs`): back to what had them before,
+  if that's drawn; if not, and you closed it, to where you write; if it went by itself, they
+  stay on the window. What happens by itself never takes you from a game to a text box.
+- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share, camera or game you made large; again, or
   `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
 - A row says less where there's less room, by its own width and not the window's
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
@@ -245,6 +257,21 @@ mockup's colour keeps its other jobs:
   all three. Something new that moves by itself goes by it (`tone.rs`, `gif_play.rs`).
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
+- Loading (#835):
+  - What was seen before is in the first frame, also right after a start and offline. The
+    newest is fetched behind it, and only what changed changes. An answer that fails leaves
+    what's there. Say so when what's shown couldn't be refreshed, and never call what's
+    from before today's: who can read a private channel least of all. `Known` (`remote.rs`) holds such a value, and the client keeps them
+    (`remembered_…`).
+  - Not known yet never looks like none: no initials for someone with a picture, no "no
+    roles", no default colour. Its place is kept, empty, at the size of what comes
+    (`ui::waiting`).
+  - What comes within 150 ms comes without a sign of loading.
+  - What's remembered is only for looking at. What someone may do, and every button that
+    acts, goes by what the server just said.
+  - A form filled from what was remembered takes the newest where nothing was typed, and
+    saves only what was typed.
+  - Never remembered: passkeys, recovery codes, tokens, two-factor and sessions.
 
 ## Sound
 

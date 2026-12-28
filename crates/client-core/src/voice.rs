@@ -289,7 +289,7 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
-        let offers = self.shared.calls.direct_offers();
+        let asked = self.shared.calls.seat_asked();
         ready::seat_asked(&self.shared, channel);
         let joined = match self.shared.api.join_voice(channel, &req).await {
             Ok(joined) => joined,
@@ -315,7 +315,7 @@ impl ClientHandle {
         );
         expire_echoes_later(&self.shared);
         self.voice_changed();
-        (self.shared.calls).direct_with_seat(channel, joined.direct, offers);
+        (self.shared.calls).direct_with_seat(channel, joined.direct, asked);
         Ok(())
     }
 
@@ -767,6 +767,8 @@ struct State {
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
     held_back: Option<(ChannelId, HeldBack)>,
+    /// The connection on which the server said so last, or that nothing does.
+    held_back_said_on: u64,
     /// The same as the last connection had it.
     held_back_before: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
@@ -1135,6 +1137,11 @@ impl Voices {
             }
         }
         state.here = here;
+        // What holds you back is said before the seats. They came with yours, so what was
+        // only kept from before a restart is over: the server won't say that nothing does.
+        if snapshot && here.is_some() && state.held_back_said_on != state.connections {
+            state.held_back = None;
+        }
         state.mute_if_held_back();
         let room = here.map(|c| c.to_string());
         if state
@@ -1166,6 +1173,7 @@ impl Voices {
     pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
         let mut state = self.lock();
         state.held_back = why.map(|why| (room, why));
+        state.held_back_said_on = state.connections;
         state.mute_if_held_back();
     }
 

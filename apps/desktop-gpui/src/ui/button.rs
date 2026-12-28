@@ -10,7 +10,7 @@
 
 use gpui::{
     Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Stateful, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
@@ -24,6 +24,21 @@ enum Kind {
     Ghost,
     Danger,
     Ink,
+}
+
+/// The place of a [`ghost_button`] that says `label`, before it's known whether it comes: as
+/// large, and nothing to anyone.
+pub fn ghost_place(label: impl Into<SharedString>, t: &Theme) -> Div {
+    sized(div(), t).invisible().child(label.into())
+}
+
+/// As large as a button is around its words.
+fn sized<D: Styled>(d: D, t: &Theme) -> D {
+    d.px(Theme::space(3))
+        .py(px(6.0))
+        .border_1()
+        .text_size(px(t.size.body))
+        .font_weight(FontWeight::MEDIUM)
 }
 
 /// The main action. A disabled one is dimmed; its handler should ignore clicks while
@@ -95,14 +110,10 @@ fn button(
         .map(reachable)
         .flex()
         .justify_center()
-        .px(Theme::space(3))
-        .py(px(6.0))
+        .map(|d| sized(d, t))
         .rounded(px(t.radius.sm))
-        .border_1()
         .border_color(frame)
         .when_some(fill, |d, fill| d.bg(fill))
-        .text_size(px(t.size.body))
-        .font_weight(FontWeight::MEDIUM)
         .text_color(words)
         .cursor_pointer()
         .map(|d| match fill {

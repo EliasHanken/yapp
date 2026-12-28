@@ -167,6 +167,10 @@ impl Looking<'_> {
             Step::Yours(game, how) => {
                 self.in_chat(|shell, cx| games::yours(shell, game, *how, cx))?
             }
+            Step::GamesInside => self.in_chat(|_, cx| {
+                crate::games::pretend_inside(cx);
+                Ok(())
+            })?,
             Step::NoGames => self.in_chat(|_, cx| {
                 crate::games::pretend_none(cx);
                 Ok(())

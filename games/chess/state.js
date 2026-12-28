@@ -12,6 +12,10 @@ const LOST_AFTER = 3_000;
 const GATHERS = 1_000;
 /** What a premove is has been read after so long. */
 const READ_AFTER = 4_000;
+/** A table is there sooner than this, if there's one at all. */
+const COMES_IN = 5_000;
+/** A line that broke is back sooner than this, mostly. */
+const COMES_BACK = 30_000;
 /** The bot away for so long: nobody has to go on. */
 const LONG_AWAY = 10 * 60_000;
 
@@ -68,24 +72,86 @@ class State {
     this.unsavedAt = 0;
     /** "Wait" was pressed: the other is still gone, and that's fine. */
     this.waits = false;
+    /** Who's there by seat, as YAPP says. */
+    this.people = new Map();
+    /** The number of the player's own seat. */
+    this.me = null;
+    /** Seats were given anew, and the bot didn't say yet who of the game has which. */
+    this.seatsAnew = false;
+    /** The table is full, and the game the player had here is no longer theirs. */
+    this.wentOn = false;
     /** At a table, as YAPP says. */
     this.there = false;
+    /** It was at one before. */
+    this.wasThere = false;
+    /** Since when it's at none. */
+    this.goneAt = this.now();
+    /** At none only as nobody was at this computer: YAPP sits the player down again. */
+    this.leftAlone = false;
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;
+    // Whoever listens was told that it's silent.
+    this.saidSilent = false;
     this.callsOff = false;
   }
 
   /** Who's at the table changed. */
-  here(me) {
+  here(me, people = [], program = false) {
+    this.leftAlone = !me && program;
+    this.people = new Map(people.map(({ seat, name }) => [seat, name]));
+    if (!me || (this.me && me.seat !== this.me)) this.forgetsSeats();
+    this.me = me?.seat ?? null;
+    if (this.game) this.game = this.named(this.game);
     const was = this.there;
     this.there = Boolean(me);
+    this.wasThere ||= this.there;
+    if (was && !this.there) this.goneAt = this.now();
     if (this.there && !was) this.afresh();
     if (!this.there) {
       this.dropPremove("line");
       this.dropAsked();
       this.sent = null;
     }
+  }
+
+  /**
+   * The line broke. After a restart of the server a seat's number may be somebody else's, so
+   * the numbers the bot told before are nobody's. The names stay.
+   */
+  forgetsSeats() {
+    this.seatsAnew = true;
+    if (!this.game) return;
+    const { guests } = this.game;
+    this.game = { ...this.game, next_seat: null, guests: { ...guests, seats: [] } };
+  }
+
+  /** Whether what the bot tells is still the game that was here before the seats changed. */
+  goesOn(told) {
+    const { you, moves } = told;
+    if (!this.seatsAnew || !moves || told === this.game) return true;
+    // Before the first move any game would do. The bot waits for somebody who was in the one that
+    // was here, unless it's over; one that began since has them at the table, or gone.
+    const same = this.moves.length > 0 || (told.awaited && !this.game.over);
+    const more = same && this.moves.every((move, i) => move === moves[i]);
+    return more && you === this.game.you;
+  }
+
+  /**
+   * The game with the names YAPP told this page. The bot knows only seats and is told no name,
+   * so nothing that's said to it may have one.
+   */
+  named(game) {
+    const { names, seats = [], next } = game.guests ?? game;
+    const before = this.game && this.goesOn(game) ? this.game : null;
+    const as = (guest, i) => {
+      // Who isn't at the table is who they were here.
+      const was = before?.guests.names[i] === guest ? before.names[i] : guest;
+      return this.people.get(seats[i]) ?? was;
+    };
+    const guests = { names, seats, next };
+    const again = before?.guests.next === next ? before.next : next;
+    return { ...game, guests, names: names.map(as), next: next && (this.people.get(game.next_seat) ?? again) };
   }
 
   /** Ask for everything, as a page that has nothing. */
@@ -101,6 +167,15 @@ class State {
   /** A word of the bot's. What was said about: "move", "end", or nothing. */
   hear(m) {
     const wasSilent = this.silentSince !== null;
+    const what = this.hears(m, wasSilent);
+    // Whoever listens heard last that it isn't there.
+    const said = this.saidSilent;
+    this.saidSilent = false;
+    if (said) this.news = ["Chess answers again.", ...this.news];
+    return what;
+  }
+
+  hears(m, wasSilent) {
     this.heardAt = this.now();
     this.askedAt = null;
     this.silentSince = null;
@@ -153,11 +228,17 @@ class State {
   /** No game any more, but `where`. */
   leaves(where) {
     this.dropPremove();
+    const { game } = this;
+    const before = this.wentOn;
+    this.wentOn = where === "full" && (before || (this.seatsAnew && Boolean(game) && !game.over));
+    if (this.wentOn && !before) this.news.push(`${WENT_ON}.`);
+    this.seatsAnew = false;
     Object.assign(this, { where, game: null, moves: [], sent: null, asksMove: null, then: null });
   }
 
-  stands(game) {
+  stands(told) {
     const before = this.game;
+    const game = this.named(told);
     const { asksPremove: asked } = this;
     // It's only played on a move that arrives as it happens.
     const next = !game.moves && before && game.ply === before.ply + 1;
@@ -166,6 +247,8 @@ class State {
     else if (game.ply === this.moves.length + 1) this.moves = [...this.moves, game.said];
     else if (game.ply !== this.moves.length) return void this.afresh() ?? "";
     this.game = game;
+    this.wentOn = false;
+    if (game.moves) this.seatsAnew = false;
     this.gameAt = this.now();
     this.where = "game";
     this.seen = false;
@@ -309,6 +392,7 @@ class State {
     if (this.askedAt !== null) {
       if (now - this.askedAt < SILENT_AFTER) return false;
       this.fallsSilent();
+      this.saidSilent = true;
       return true;
     }
     if (now - this.heardAt >= ASK_AFTER) {
@@ -326,17 +410,26 @@ class State {
     this.sent = null;
   }
 
-  /** YAPP says whether the bot is at the table. Whether it just left. */
+  /** YAPP says whether the bot is at the table. Whether it just left a game. */
   program(is) {
     if (is) this.asksAgain();
     if (is || this.away) return false;
     this.fallsSilent();
-    return true;
+    this.saidSilent = Boolean(this.game);
+    return this.saidSilent;
   }
 
   /** While it's silent it's asked again now and then. */
   asksAgain() {
     if (this.there && this.silentSince !== null) this.say("there");
+  }
+
+  /** Why the player is at no table. */
+  get noTable() {
+    if (this.leftAlone) return LEFT_ALONE;
+    const gone = this.now() - this.goneAt;
+    if (!this.game && gone >= (this.wasThere ? COMES_BACK : COMES_IN)) return FOR_TWO;
+    return this.wasThere ? "Trying to reach YAPP…" : "Coming in…";
   }
 
   get away() {
@@ -590,7 +683,7 @@ class State {
     if (!game) return null;
     const mine = side === game.you;
     if (mine && this.away) {
-      if (!this.there) return { text: "Trying to reach YAPP…", mark: "warn" };
+      if (!this.there) return { text: this.noTable, mark: "warn" };
       const text = this.callsOff
         ? "It's called off as soon as Chess is back"
         : "Chess isn't answering. The clocks stand still";

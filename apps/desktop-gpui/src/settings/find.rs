@@ -185,6 +185,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 super::aside::NAME,
                 "side talk whisper private call voice reach few",
             ),
+            (
+                super::game_programs::NAME,
+                "play guest number forget me chess program bot remember",
+            ),
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
         SettingsTab::About => &[
@@ -229,6 +233,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         (SettingsTab::Privacy, super::direct_calls::NAME) => client.server_has_direct_calls(),
         (SettingsTab::Privacy, super::aside::NAME) => client.server_has_asides(),
+        (SettingsTab::Privacy, super::game_programs::NAME) => client.server_has_game_programs(),
         _ => true,
     }
 }

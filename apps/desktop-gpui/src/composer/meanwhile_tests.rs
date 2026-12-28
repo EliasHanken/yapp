@@ -11,7 +11,7 @@ use yapp_protocol::interactions::{CommandDto, InteractRequest, InteractResponse}
 use super::*;
 use crate::form::testing::{Asked, client_served};
 use crate::rooms::shell_tests::{Opened, channel, two_workspaces};
-use crate::shell_fixture::person;
+use crate::shell_fixture::{composing, person, to_copy};
 
 /// What the commands' server was asked, and how it answers.
 #[derive(Default)]
@@ -227,4 +227,58 @@ fn a_message_that_wasnt_queued_comes_back(cx: &mut TestAppContext) {
     p.o.cx.simulate_input("at noon");
     p.until(|_, s, _| s.composer_notice.is_some());
     assert_eq!(p.draft(), "lunch?\nat noon");
+}
+
+/// The word you're writing is as it was, and a notice has `wrote`, which wasn't sent, to copy.
+fn only_to_copy(p: &mut Plans<'_>, wrote: &str) {
+    assert_eq!(p.draft(), "ni");
+    let (said, buttons) = to_copy(p.o.cx).expect("a notice");
+    let says = "Not sent, and not back in the message box.";
+    assert_eq!(said, format!("{says} You had written: “{wrote}”"));
+    assert_eq!(buttons, ["Copy", "Close"]);
+    p.shell(|s, _, cx| s.copy_lost_edits(cx));
+    let clip = p.o.cx.update(|_, cx| cx.read_from_clipboard());
+    assert_eq!(clip.and_then(|c| c.text()).as_deref(), Some(wrote));
+    assert_eq!(to_copy(p.o.cx), None);
+}
+
+/// An input method is in the middle of a word as you take the message back: the box can't
+/// be changed then.
+#[gpui::test]
+fn a_send_undone_while_you_compose_is_there_to_copy(cx: &mut TestAppContext) {
+    let mut p = plans(cx);
+    p.o.cx.simulate_input("lunch?");
+    p.o.cx.simulate_keystrokes("enter");
+    let toast = |s: &Shell| s.toasts.showing();
+    p.until(|_, s, _| toast(s).is_some_and(|(_, undo)| undo));
+    composing(&p.o.shell, p.o.cx);
+    p.shell(|s, window, cx| s.undo_toast(window, cx));
+    p.until(|_, s, _| s.lost_edits.is_some() || toast(s).is_some());
+    assert_eq!(p.shell(|s, _, _| toast(s)), None, "not said to be back");
+    only_to_copy(&mut p, "lunch?");
+}
+
+#[gpui::test]
+fn a_message_that_wasnt_queued_while_you_compose_is_there_to_copy(cx: &mut TestAppContext) {
+    let mut p = plans(cx);
+    p.o.cx.simulate_input("lunch?");
+    let cache = p.shell(|s, _, _| s.client.cache_for_tests());
+    p.o.rt.block_on(cache.close());
+    p.o.cx.simulate_keystrokes("enter");
+    composing(&p.o.shell, p.o.cx);
+    p.until(|_, s, _| s.composer_notice.is_some());
+    assert!(p.o.says("Not queued"));
+    only_to_copy(&mut p, "lunch?");
+}
+
+#[gpui::test]
+fn a_command_refused_while_you_compose_is_there_to_copy(cx: &mut TestAppContext) {
+    let mut p = plans(cx);
+    p.bots.lock().unwrap().refuses = true;
+    let first = p.run_the_first();
+    composing(&p.o.shell, p.o.cx);
+    drop(first);
+    p.told();
+    assert!(p.o.says("Not sent to the app"));
+    only_to_copy(&mut p, "/daily today");
 }

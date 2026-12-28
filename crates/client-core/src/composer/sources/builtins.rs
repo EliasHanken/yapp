@@ -205,8 +205,8 @@ pub const PLAY_GAME: Builtin = Builtin {
     id: "play-game",
     name: "Play a game",
     words: "games fun arcade puzzle",
-    description: "Pick one of this server's games. It opens in its own window, and you play \
-                  alone.",
+    description: "Pick one of this server's games. Some you play alone, some with others \
+                  in the channel.",
     symbol: Symbol::Game,
     keys: None,
     hints_presence: false,
