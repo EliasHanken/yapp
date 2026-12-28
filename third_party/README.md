@@ -66,6 +66,12 @@ webrtc-sys (C++ glue and its cxx bridges):
   for something else it sends, a share's sound or side talk's track on trial, and then
   from no microphone and without the system's recording light. Off unless set, in a
   new factory too. `adm_recording_silent` says whether it's on.
+- `adm_proxy.{h,cpp}`: on Windows, the default device for calls is named by its place in the
+  list and never asked for as what it is, for the speakers and the microphone. A stream opened
+  on it by its role counts as a call to Windows, which then turns every other program down, or
+  off, and from then on counts all that the process plays (measured on Windows 11,
+  `crates/media-livekit/tests/windows_call.rs`). It's looked up again each time playing or
+  recording is set up, as libwebrtc does by role. The other systems are as they were.
 - `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
   after its lock. Upstream does so under it, and if it's then the last to hold one, it
   waits for the signaling thread, which may be waiting for that lock: the call stood still
