@@ -475,8 +475,8 @@ If you approved the page by hand before, the server takes that copy over. If you
 that names our bot, that one stays, and the server's log says why ours isn't there: `remove` yours, and ours is there from
 the next start on. That doesn't switch ours off, but if it was off before, it stays off. `remove` prints which it is. A bot of YAPP's own takes one game,
 and a second that names it is refused. Each community that has chess
-takes one of the connections for bots of YAPP's own. YAPP's apps don't ask yet whether a game may know somebody, so everybody plays as a guest: a
-game outlives a restart of the bots, but not one of the server, nor getting up from the table.
+takes one of the connections for bots of YAPP's own. A game outlives a restart of the bots. Someone who said that Chess may know
+them, which app 0.0.10 asks, finds it again after a restart of the server too; a guest doesn't.
 
 From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
 that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and

@@ -24,7 +24,7 @@ one's look.
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules, events, who can see a channel, sections, a community's own icon, colour, banner and name |
 | **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, official bots, [panels](plans/2026-12-23-app-panels.md): a page on a tab beside a channel's chat that a bot or a small program of your own keeps, with charts, logs that come live and "Copy for your AI" |
-| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own on a Mac ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, the first half of [games that talk to bots](plans/2026-12-25-networked-games.md) (a page can say and hear through YAPP, but no program answers yet), scores for daily word games in the Game night bot |
+| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own on a Mac ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
 **Released:** app 0.0.9 ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.9.md)) and server 0.0.10, both on
@@ -33,11 +33,13 @@ one's look.
 
 ## Now
 
-**0.0.10**: chess, games inside YAPP, and an app that feels instant. Nothing else starts before it's out. On `main` so far:
+**0.0.10** is all on `main` and gets its last tries by hand ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.10.md)):
 
-- **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)): the rules, the board, and settings with moves made ahead, a whole game with clocks and draws. Nobody can open it in YAPP yet
-- **Tables on our server** ([#697](https://github.com/EliasHanken/yapp/issues/697)), where the pages of people who play together talk to each other
-- **Friends in the sidebar have their menu**, by right-click and by keyboard ([#845](https://github.com/EliasHanken/yapp/pull/845))
+- **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)) between two people, on a Mac. It comes with the
+  server, and its bot keeps the clocks and the rules. Ratings, computers to play against and watching come later
+- **A game asks before it knows you again** ([#699](https://github.com/EliasHanken/yapp/issues/699)), and its own program can join its table ([#698](https://github.com/EliasHanken/yapp/issues/698))
+- **What you've seen before opens at once** ([#835](https://github.com/EliasHanken/yapp/issues/835)): profiles, roles and pictures. Pages used less often follow
+- **Games inside YAPP** on a Mac ([#804](https://github.com/EliasHanken/yapp/issues/804)), behind a Developer switch until they were tried on more Macs
 
 Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
 shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).
@@ -62,11 +64,10 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 
 | | What people get | Plan |
 |---|---|---|
-| [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel** between two people, with friends who watch, three looks and moves made ahead. Mac and Windows first | [Chess](plans/2026-12-26-chess.md) |
+| [#790](https://github.com/EliasHanken/yapp/issues/790) | **Chess in a channel** between two people, with three looks and moves made ahead. On a Mac first, then Windows | [Chess](plans/2026-12-26-chess.md) |
 | [#804](https://github.com/EliasHanken/yapp/issues/804) | **Games inside YAPP** on a Mac, with the chat beside them. Switched off in the release until it was tried on macOS 15 and 26 | [Play together](plans/2026-12-25-play-together.md) |
 | [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699) | **A game's own program joins its table**, and one question before a game knows who you are | [Networked games](plans/2026-12-25-networked-games.md) |
-| [#835](https://github.com/EliasHanken/yapp/issues/835), [#837](https://github.com/EliasHanken/yapp/issues/837), [#838](https://github.com/EliasHanken/yapp/issues/838) | **What you've seen before opens at once**, without a flash of the default; channels and profiles are fetched before you click; and a test keeps it fast | In the issues |
-| [#847](https://github.com/EliasHanken/yapp/issues/847) | **A way back in without recovery codes**: whoever runs the server can make one for you, and you're told | In the issue |
+| [#835](https://github.com/EliasHanken/yapp/issues/835) | **What you've seen before opens at once**, without a flash of the default | In the issue |
 
 ### 0.0.11: the music bot and more games
 
@@ -75,7 +76,8 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 | [#770](https://github.com/EliasHanken/yapp/issues/770) | **Bots that can speak in voice rooms**, and never listen: music from files, radio, game sounds, spoken notices | The design is its first task ([#740](https://github.com/EliasHanken/yapp/issues/740)) |
 | [#841](https://github.com/EliasHanken/yapp/issues/841), [#703](https://github.com/EliasHanken/yapp/issues/703), [#709](https://github.com/EliasHanken/yapp/issues/709) | **More to play**: five computers to play chess against, Pong for two, and games with friends on Windows | [Chess](plans/2026-12-26-chess.md), [Networked games](plans/2026-12-25-networked-games.md) |
 | [#791](https://github.com/EliasHanken/yapp/issues/791) | **Made by YAPP**: a shelf with a few bots of our own, none of them on until somebody adds it | In the issue |
-| [#839](https://github.com/EliasHanken/yapp/issues/839), [#840](https://github.com/EliasHanken/yapp/issues/840) | **More that feels instant**: a soft preview until a picture is there, and what you do shows at once | In the issues |
+| [#837](https://github.com/EliasHanken/yapp/issues/837), [#838](https://github.com/EliasHanken/yapp/issues/838), [#839](https://github.com/EliasHanken/yapp/issues/839), [#840](https://github.com/EliasHanken/yapp/issues/840) | **More that feels instant**: channels and profiles are fetched before you click, a test keeps it fast, a soft preview until a picture is there, and what you do shows at once | In the issues |
+| [#847](https://github.com/EliasHanken/yapp/issues/847) | **A way back in without recovery codes**: whoever runs the server can make one for you, and you're told | In the issue |
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
 | [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
