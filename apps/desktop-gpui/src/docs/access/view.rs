@@ -186,13 +186,13 @@ impl DocAccess {
         let choices: &[(DocChangers, &'static str)] = match at_top {
             true => &[
                 (AsAbove, "Managers"),
-                (Everyone, "Everyone who sees it"),
+                (Everyone, "All who see it"),
                 (SOME, "Only some"),
             ],
             false => &[
                 (AsAbove, "As what it’s in"),
                 (Managers, "Managers"),
-                (Everyone, "Everyone who sees it"),
+                (Everyone, "All who see it"),
                 (SOME, "Only some"),
             ],
         };
@@ -208,7 +208,10 @@ impl DocAccess {
         let managers = "Those who may change the workspace’s settings.";
         let says = match now {
             AsAbove if at_top => managers.to_owned(),
-            AsAbove => format!("Whoever can change {} can change this too.", self.over()),
+            AsAbove => format!(
+                "Whoever sees it and can change {} can change it too.",
+                self.over()
+            ),
             Managers => managers.to_owned(),
             Everyone => "Whoever can read it can write in it. History keeps who did.".to_owned(),
             SOME => "Of those who see it, only these:".to_owned(),
@@ -292,10 +295,11 @@ impl DocAccess {
             .collect();
         let nobody = (choices.is_empty() && !typed.is_empty())
             .then(|| helper_text("Nobody by that name who isn’t listed.", &t));
-        // Whoever sets it stays in it: the server adds them.
+        // Whoever sets it stays in it: the server adds them, but the owner and admins, who see
+        // it anyway.
         let me_too = !draft.people(what).contains(&me);
         let people = match me_too {
-            true => "These people, and you unless a role of yours is listed:",
+            true => "These people, and you:",
             false => "These people:",
         };
         div()

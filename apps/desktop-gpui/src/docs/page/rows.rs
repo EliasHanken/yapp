@@ -203,12 +203,7 @@ impl DocsPage {
                     }),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(STEP_IN * (line.level as f32 - 1.0)))
-                    .when(line.level == 1, |d| d.hidden()),
-            )
+            .pl(Theme::space(3) + px(STEP_IN * (line.level as f32 - 1.0)))
             .child(arrow)
             .child(icon(glyph, t.layout.icon, c.muted).flex_none())
             .child(self.two_lines(doc.title.clone(), about.join(" · ")))
