@@ -321,6 +321,15 @@ fn the_address_and_the_programs_are_looked_at_first() {
         "yapp.example",
         "claude lies in the agent's folder",
     );
+    let mut run = home.terminal(OURS);
+    let path = format!(
+        "{}:/usr/bin:/bin:{}",
+        home.path.join("bin").display(),
+        shop.display()
+    );
+    run.env("PATH", path).args(["setup", "--folder"]).arg(&shop);
+    let said = words(&run.output().unwrap());
+    assert!(said.contains("On the PATH of this terminal is"), "{said}");
     let within = shop.join("yapp-agent");
     fs::copy(OURS, &within).unwrap();
     refused(
