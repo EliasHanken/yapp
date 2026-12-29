@@ -805,20 +805,36 @@ async fn an_agent_nobody_owns_is_refused(pool: PgPool) {
 
 // ---- What it can't do ----
 
-/// The bot API's routes as `app.rs` has them, with something in place of each `{…}`.
-fn bot_routes() -> Vec<(Method, String)> {
-    // Windows checks the file out with its own line ends.
-    let source = include_str!("../src/app.rs").replace("\r\n", "\n");
-    let from = source.find("fn bot_api(").expect("the bot API's routes");
+/// Stands for any id in a route.
+const NO_ID: &str = "01900000-0000-7000-8000-00000000000a";
+
+/// What the function that begins with `begins` says in `source`.
+fn body<'a>(source: &'a str, begins: &str) -> &'a str {
+    let from = source.find(begins).expect("the function");
     let source = &source[from..];
-    let source = &source[..source.find("\n}\n").expect("its end")];
-    let id = Uuid::now_v7().to_string();
+    &source[..source.find("\n}\n").expect("its end")]
+}
+
+/// The routes of the bot API, as the source says them, those of routers merged into it too.
+fn bot_routes() -> Vec<(Method, String)> {
+    // Windows checks the files out with its own line ends.
+    let app = include_str!("../src/app.rs").replace("\r\n", "\n");
+    let agents = include_str!("../src/apps/agents/http.rs").replace("\r\n", "\n");
+    let app = body(&app, "fn bot_api(");
+    let merged = app.split(".merge(").skip(1);
+    let merged: Vec<&str> = merged.filter_map(|m| m.split(')').next()).collect();
+    assert_eq!(merged, ["agents"], "read the routes of a new one here too");
+    let agents = body(&agents, "fn bot_routes(");
+    assert!(!agents.contains(".merge("), "nor may one be hidden in that");
     let mut found = Vec::new();
-    for route in source.split(".route(").skip(1) {
+    for route in [app, agents]
+        .iter()
+        .flat_map(|s| s.split(".route(").skip(1))
+    {
         let mut quoted = route.split('"');
         let path = quoted.nth(1).expect("a path");
         let path = path.split('/').map(|part| match part {
-            "{id}" | "{message_id}" => id.as_str(),
+            "{id}" | "{message_id}" => NO_ID,
             part if part.starts_with('{') => "x",
             part => part,
         });
@@ -844,7 +860,8 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let a = Agents::new(pool).await;
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
-    assert!(routes.len() > 15, "{routes:?}");
+    // Exactly: one that isn't found here isn't asked for below either.
+    assert_eq!(routes.len(), 24, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -856,11 +873,21 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             .ask(method.clone(), &agent.token, &path, Some(json!({})))
             .await;
         if r.status() != StatusCode::FORBIDDEN || error_code(r).await != "forbidden" {
-            let last = path.rsplit('/').next().unwrap().to_owned();
-            let_through.push(format!("{method} {last}"));
+            let path = path.replace(NO_ID, "{id}").replace("/v1/bot/", "");
+            let_through.push(format!("{method} {path}"));
         }
     }
-    assert_eq!(let_through, ["GET me", "GET messages", "POST messages"]);
+    assert_eq!(
+        let_through,
+        [
+            "GET me",
+            "GET channels/{id}/messages",
+            "POST channels/{id}/messages",
+            "GET docs",
+            "GET docs/{id}",
+            "POST docs/{id}/edits",
+        ]
+    );
     let games = a.c.url("/v1/bot/games").replace("http", "ws");
     let mut games =
         tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(games)

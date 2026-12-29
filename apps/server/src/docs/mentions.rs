@@ -8,6 +8,8 @@
 //! - Someone who can't see it isn't told, and may be later: a page is looked at again at its next
 //!   pause. Who wrote their name is kept until then ([`in_page`]). If that isn't known, nobody is
 //!   told.
+//! - An agent's owner's blocks are its own, and what it writes tells [`TOLD_BY_AN_AGENT`] people a
+//!   day at most.
 
 mod written;
 

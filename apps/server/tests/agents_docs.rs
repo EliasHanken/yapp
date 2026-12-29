@@ -205,9 +205,9 @@ struct Fared {
 
 const TASKS: usize = 10;
 
-/// An agent works on the page as fast as it can: it takes every task it gets, ticks it off, writes
-/// what it did, and wants the first line.
-async fn works(a: &Agents, agent: &Linked, doc: DocId, backwards: bool) -> Fared {
+/// An agent works on the page as fast as it can: it wants the first line and every task, in the
+/// same order as the other, ticks off what it gets and writes what it did.
+async fn works(a: &Agents, agent: &Linked, doc: DocId) -> Fared {
     let mut fared = Fared::default();
     let me = name(agent);
     let first = a.change(
@@ -225,7 +225,6 @@ async fn works(a: &Agents, agent: &Linked, doc: DocId, backwards: bool) -> Fared
         }
     }
     for n in 0..TASKS {
-        let n = if backwards { TASKS - 1 - n } else { n };
         let task = format!("Step {n} of it");
         let r = a.change(agent, doc, take(&task)).await;
         if r.status() != StatusCode::OK {
@@ -279,8 +278,8 @@ async fn two_agents_and_two_people_write_in_one_page_at_once(pool: PgPool) {
     let (mut alice, mut bob, atlas_did, forge_did) = tokio::join!(
         types(&a.alice, "Alice:", "a"),
         types(&a.bob, "Bob:", "é"),
-        works(&a, &atlas, doc, false),
-        works(&a, &forge, doc, true),
+        works(&a, &atlas, doc),
+        works(&a, &forge, doc),
     );
     alice.catches_up().await;
     bob.catches_up().await;
@@ -750,6 +749,41 @@ async fn nothing_lands_after_it_was_taken_out(pool: PgPool) {
         let r = a.change(&agent, doc, append("late")).await;
         assert_ne!(r.status(), StatusCode::OK, "{way}");
         assert_eq!(a.text(doc).await, then, "{way}");
+    }
+}
+
+/// A change that waits for its turn is asked again when it comes: what let it write may be gone.
+#[sqlx::test]
+async fn a_change_is_asked_again_when_its_turn_comes(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Atlas").await;
+    a.bob_is_staff(&["manage_apps"]).await;
+    for way in ["read", "managers"] {
+        let doc = a.plan("Plan").await;
+        a.let_in_to_write(&a.bob, &agent, doc).await;
+        let on = a.open(&a.alice, doc, None).await.number;
+        // Alice's next letter waits for the database, and the agent for her.
+        let mut tx = a.c.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE workspace_doc_edits IN EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            a.change(&agent, doc, append("late")).await
+        };
+        let ends = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            match way {
+                "read" => drop(a.let_in(&a.bob, &agent, doc).await),
+                _ => a.c.for_managers(doc).await,
+            }
+            tx.rollback().await.unwrap();
+        };
+        let edit = DocEdit::replacing(4, 0, "!");
+        let (_, late, ()) = tokio::join!(a.types_on(&a.alice, doc, on, &edit), late, ends);
+        refused(late, StatusCode::FORBIDDEN, "forbidden").await;
+        assert_eq!(a.text(doc).await, "Plan!", "{way}");
     }
 }
 
