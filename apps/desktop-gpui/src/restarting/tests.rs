@@ -11,6 +11,8 @@ use yapp_domain::{ChannelId, UserId};
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
 use crate::form::testing::Asked;
+use crate::settings::SettingsTab;
+use crate::settings::find::Found;
 use crate::shell_fixture::{Opened, open_signed_in};
 use crate::update_notice::tests::{PUT_AWAY, RESTART, WHY, home};
 use crate::updates::testing::{self, ready};
@@ -347,6 +349,18 @@ fn the_actions_list_shows_what_comes_of_it(cx: &mut TestAppContext) {
 fn with_the_sidebar_hidden_the_actions_list_shows_it_in_settings(cx: &mut TestAppContext) {
     let (mut o, _) = waiting(cx);
     o.shell(|s, window, cx| s.toggle_sidebar(window, cx));
+    assert!(!o.shows_notice());
+    o.disk_hangs();
+    o.shell(|s, window, cx| s.restart_from_search(window, cx));
+    assert!(o.is_disabled("Restarting…"));
+}
+
+/// Settings are where the sidebar was, and the notice isn't in their list.
+#[gpui::test]
+fn over_settings_the_actions_list_shows_it_on_their_page(cx: &mut TestAppContext) {
+    let (mut o, _) = waiting(cx);
+    let elsewhere = Found::on(SettingsTab::Privacy, "Who can message me");
+    o.shell(|s, window, cx| s.open_setting(elsewhere, window, cx));
     assert!(!o.shows_notice());
     o.disk_hangs();
     o.shell(|s, window, cx| s.restart_from_search(window, cx));
