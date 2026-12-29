@@ -165,6 +165,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     if !state.config.docs {
         features.retain(|f| !version::DOCS_FEATURES.contains(&f.as_str()));
     }
+    // Nor agents, which are for docs and answer to the AI tools' switch.
+    if !state.config.agents() {
+        features.retain(|f| f != version::AGENTS);
+    }
     // Not listed when the operator switched them off (`--no-official-bots`).
     if !state.config.official_bots.on {
         features.retain(|f| f != version::OFFICIAL_APPS);
