@@ -229,7 +229,8 @@ sending "these rows moved".
   during a share brings the right back on a rejoin (seen in slice 0). So the 15-second check
   of rooms against seats (`reconcile`) also compares the data right and takes it back. In
   between, viewers ignore the data, as the next points say.
-- **Receiving is decided per person.** `PUT /v1/voice/terminal/{user}/watch` puts you on the
+- **Receiving is decided per person.** `PUT /v1/voice/terminal/{user}/watch` (since
+  `terminal.watching.v1` `PUT /v1/voice/terminal/watching`, with whose in the body) puts you on the
   sharer's list if you hold a seat in the same room, your app names `terminal.v1`, and no
   block stands between you. The sharer's device gets the list (`terminal.watchers`) at each
   change and addresses packets to those identities only. LiveKit filters on them in its
