@@ -137,6 +137,7 @@ chmod +x "$sim"/bin/*
 # ── A release that is right ───────────────────────────────────────────────────────────────
 public=$("$tool" keygen "$sim/key")
 next=$("$tool" keygen "$sim/next")
+"$tool" keygen "$sim/stranger" >/dev/null
 secret=$(grep -v '^#' "$sim/key")
 cat > "$sim/app.c" <<X
 #include <stdio.h>
@@ -193,6 +194,28 @@ offer() { # version file platform: the host offers it on stable, signed by our k
         --channel stable --platform "$3" --version "$1" --file "$2" --out "$sim/host" >/dev/null
 }
 
+# The signing tool gives a manifest a day at least, so an expired one is signed here.
+cat > "$sim/expired.swift" <<'X'
+import CryptoKit
+import Foundation
+let told = CommandLine.arguments
+let lines = try String(contentsOfFile: told[1], encoding: .utf8).split(separator: "\n").filter { !$0.hasPrefix("#") }
+let whole = Data(base64Encoded: lines.joined())!
+let start = whole.range(of: Data([0x04, 0x22, 0x04, 0x20]))!.upperBound // PKCS#8: the 32 bytes of the key
+let key = try Curve25519.Signing.PrivateKey(rawRepresentation: whole[start..<start + 32])
+let file = URL(fileURLWithPath: told[2])
+var text = try String(contentsOf: file, encoding: .utf8)
+for (name, day) in [("issued", "2026-01-01"), ("expires", "2026-01-08")] {
+    text = text.replacingOccurrences(of: "\"\(name)\": \"[^\"]*\"", with: "\"\(name)\": \"\(day)T00:00:00Z\"", options: .regularExpression)
+}
+try Data(text.utf8).write(to: file)
+try (try key.signature(for: Data(text.utf8)).base64EncodedString() + "\n").write(toFile: told[2] + ".sig", atomically: true, encoding: .utf8)
+X
+swiftc -o "$sim/expired" "$sim/expired.swift"
+expire() { # key: the Mac manifest on stable ran out long ago
+    "$sim/expired" "$1" "$sim/host/stable/macos-aarch64.json"
+}
+
 failed=0
 run() { # what is typed, then arguments
     local typed=$1; shift
@@ -247,7 +270,22 @@ run "$version"; stopped "the same, and the note is lost: the host's manifest kno
 cp "$sim/good/$dmg" "$sim/assets/$dmg"
 run "$version"; released "no note and no DMG here, but GitHub's is the one apps are offered" 0
 
-rm "$sim/work/files/$dmg" "$sim/host"/*/macos-aarch64.json*
+# The host's manifest has run out: what our key signed is still true.
+rm "$sim/work/files/$dmg" "$sim/host"/beta/macos-aarch64.json*
+expire "$sim/key"
+said=$("$tool" verify --manifest "$sim/host/stable/macos-aarch64.json" --sig "$sim/host/stable/macos-aarch64.json.sig" \
+    --key "$public" 2>&1 || true)
+[[ $said == *"it expired at"* ]] || bad "that manifest isn't an expired one of ours: $said"
+cp "$sim/host/stable"/macos-aarch64.json* "$sim/good/"
+run "$version"; released "the same, and that manifest has expired" 0
+
+rm "$sim/work/files/$dmg"; cp "$sim/good"/macos-aarch64.json* "$sim/host/stable/"; cp "$sim/old.dmg" "$sim/assets/$dmg"
+run "$version"; stopped "expired, and GitHub has an older YAPP" "nothing says that the one on GitHub"
+
+cp "$sim/good/$dmg" "$sim/assets/$dmg"; expire "$sim/stranger"
+run "$version"; stopped "expired, and signed by a stranger" "isn't right"
+
+rm "$sim/host"/*/macos-aarch64.json*
 run "$version"; stopped "public, with no note and no manifest" "nothing says that the one on GitHub"
 
 start; cp "$sim/old.dmg" "$sim/assets/$dmg"

@@ -97,7 +97,9 @@ Each vendor fact is either cited or marked *to verify*.
      security add-generic-password -a "$USER" -s yapp-update-key -T "" -w
      ```
 
-     The command that prints it is then `security find-generic-password -s yapp-update-key -w`. See that it's the right
+     The command that prints it is then `security find-generic-password -s yapp-update-key -w`. When macOS asks, choose
+     **Allow**, each time, and **never "Always Allow"**: that lets `security` read the key from then on without asking, so
+     every program you run could. (If you did: delete the item in Keychain Access and add it again.) See that it's the right
      one before you delete the file; this prints the public key only:
 
      ```sh
@@ -216,6 +218,27 @@ There's no need to wait for a big one. A small release is a release like any oth
 - **An urgent fix goes through `main` too**: a small PR with the next number, reviewed and merged, then these same steps. Only
   commits of `main` are signed. If `main` holds something that can't go out yet, take that out first, in a PR that reverts
   it, and bring it back after. A release branch, as 0.0.7 had, no longer works.
+
+### If somebody made the draft public too early
+
+The script does that itself, last. If it happens before, people can download files that nobody has checked, though no app
+is offered them: that takes the update key.
+
+1. **Make it a draft again**, at once: `gh release edit desktop-v<version> --draft=true`.
+2. **Find out who did it.** `gh release view desktop-v<version> --json publishedAt` says when. GitHub's API doesn't say who: it
+   names `github-actions[bot]`, which made the draft, also when a person published it. Ask everybody who can write here, and
+   look at which workflows ran then (`gh run list --created <day>`). If it was none of us, stop and sign nothing: somebody
+   has access who shouldn't.
+3. If it was one of us, run `scripts/release-desktop.sh <version>` as usual. It checks every file again, and stops if one was
+   swapped. If it already stopped with "is out, and its … isn't here", that is this case: it goes on once the release is a
+   draft again.
+
+With immutable releases on, step 1 doesn't work: leave that version, and release the next number.
+
+### `beta` and `stable`
+
+A version is published to both, and the script stops if either offers a newer one. So after a `0.0.13-rc.1` on `beta` no
+0.0.12 can go out any more, not to `stable` either: release 0.0.13.
 
 ### Releases that can't change
 
