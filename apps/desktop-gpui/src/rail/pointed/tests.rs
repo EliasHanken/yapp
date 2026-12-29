@@ -352,7 +352,7 @@ fn who_is_there_is_asked_once_and_not_for_an_icon_passed(cx: &mut TestAppContext
     h.move_to(second);
     h.after(130);
     h.answered();
-    assert_eq!(h.server.asked(), [work.clone()], "only where it rested");
+    assert_eq!(h.server.asked(), [work.as_str()], "only where it rested");
     for _ in 0..2 {
         h.move_to(point(px(400.0), px(300.0)));
         h.point_at(1);
@@ -361,7 +361,7 @@ fn who_is_there_is_asked_once_and_not_for_an_icon_passed(cx: &mut TestAppContext
     h.after(31_000);
     h.move_to(point(px(400.0), px(300.0)));
     h.point_at(1);
-    assert_eq!(h.server.asked(), [work.clone()], "for a while");
+    assert_eq!(h.server.asked(), [work.as_str()], "for a while");
 
     // On to another while the first is on its way: one after the other.
     h.after(31_000);
