@@ -412,6 +412,121 @@ async fn an_owner_cannot_delete_without_handing_over(pool: sqlx::PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// The server's two admins ask at the same moment: one goes, and the other hears that they're the
+/// only one left.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_admins_leaving_at_once_one_stays(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (bob, bobs) = (c.s.bob, c.login("bob").await);
+    let (carol, carols) = (c.s.carol, c.login("carol").await);
+    let both = vec![bob.as_uuid(), carol.as_uuid()];
+    let admins = "UPDATE users SET instance_admin = id = ANY($1)";
+    let admins = sqlx::query(admins).bind(&both).execute(&c.pool);
+    admins.await.unwrap();
+    // Neither owns a workspace, which would keep them here too.
+    let owns = "UPDATE memberships SET role = 'member' WHERE user_id = ANY($1)";
+    let owns = sqlx::query(owns).bind(&both).execute(&c.pool);
+    owns.await.unwrap();
+    let carols_words = json!({ "password": PW, "username": "carol" });
+    for first in [bob, carol] {
+        let mut held = c.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE")
+            .bind(&both)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let asks = async |who| match who == bob {
+            true => c.delete_account(&bobs, delete_bob()).await,
+            false => c.delete_account(&carols, carols_words.clone()).await,
+        };
+        let second = if first == bob { carol } else { bob };
+        let (one, other) = c
+            .one_behind_the_other(held, asks(first), asks(second))
+            .await;
+        let (goes, stays) = match one.status() {
+            StatusCode::OK => (one, other),
+            _ => (other, one),
+        };
+        assert_eq!(goes.status(), StatusCode::OK);
+        assert_eq!(stays.status(), StatusCode::BAD_REQUEST);
+        let why = stays.text().await.unwrap();
+        assert!(why.contains("only admin"), "{why}");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM account_deletions")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 1);
+        // Whoever went changes their mind.
+        for undo in [
+            "DELETE FROM account_deletions",
+            "UPDATE sessions SET revoked_at = NULL",
+        ] {
+            sqlx::query(undo).execute(&c.pool).await.unwrap();
+        }
+    }
+}
+
+/// Whoever has `held` gets the row of `person` as well: nobody waiting for them has it.
+async fn gets_the_row_too(held: &mut sqlx::PgTransaction<'static>, person: UserId) {
+    // Before the database ends one of two that wait for each other, which it does after a second.
+    sqlx::query("SET LOCAL lock_timeout = '500ms'")
+        .execute(&mut **held)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(person.as_uuid())
+        .execute(&mut **held)
+        .await
+        .expect("the one who waits has it");
+}
+
+/// Emptying an account holds what was asked and then takes the account. Asking again waits for
+/// it with empty hands, or each would wait for the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_again_waits_for_the_emptying_with_empty_hands(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, Config::default()).await;
+    let bob = c.login("bob").await;
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    sqlx::query("UPDATE sessions SET revoked_at = NULL")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let asked = "SELECT 1 FROM account_deletions WHERE user_id = ANY($1) FOR UPDATE";
+    let mut held = c.hold(asked, &[c.s.bob.as_uuid()]).await;
+    let emptying = async {
+        c.someone_waits().await;
+        gets_the_row_too(&mut held, c.s.bob).await;
+        held.commit().await.unwrap();
+    };
+    let (again, ()) = tokio::join!(c.delete_account(&bob, delete_bob()), emptying);
+    assert_eq!(again.status(), StatusCode::OK);
+}
+
+/// Workspaces and their rooms come before people, everywhere: emptying an account waits for a
+/// workspace without the server's admins in hand.
+#[sqlx::test(migrations = "./migrations")]
+async fn emptying_waits_for_a_workspace_without_the_admins(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    sqlx::query("UPDATE users SET instance_admin = true WHERE id = $1")
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let bob = c.login("bob").await;
+    c.delete_account(&bob, delete_bob()).await;
+    let theirs = "SELECT 1 FROM workspaces WHERE id = ANY($1) FOR UPDATE";
+    let mut held = c.hold(theirs, &[c.s.ws_a.as_uuid()]).await;
+    c.asked_days_ago(c.s.bob, 7).await;
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+                 AND datname = current_database() AND query LIKE '%FOR KEY SHARE OF w%')";
+    let waits = async || sqlx::query_scalar(waits).fetch_one(&c.pool).await.unwrap();
+    eventually(waits).await;
+    gets_the_row_too(&mut held, c.s.alice).await;
+    held.commit().await.unwrap();
+    eventually(async || c.deleted(c.s.bob).await).await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_username_cannot_be_taken_for_a_while(pool: sqlx::PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
@@ -594,6 +709,8 @@ const KEPT: &[(&str, &str)] = &[
     // An agent's bot is no person either. Who stopped one is as with `member_timeouts.by_user`.
     ("agents", "bot_id"),
     ("agents", "stopped_by"),
+    // Only ever an agent's bot: the version from before it changed a page.
+    ("workspace_doc_versions", "before_agent"),
     // Docs belong to the server: who changed one last, and whose an edit was, as with
     // `messages.author_id`. The edits go after a week.
     ("workspace_doc_versions", "changed_by"),
