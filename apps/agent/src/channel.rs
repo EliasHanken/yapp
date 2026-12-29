@@ -203,7 +203,8 @@ impl Channel {
         (Called::No(NO_HOOK.to_owned()), said.collect())
     }
 
-    /// The AI answers the message with this id: each one that it was given, once.
+    /// The AI answers the message with this id: each one that it was given, once. It's given none
+    /// before the hello, so without the hook it can't speak either.
     pub fn reply(&mut self, id: &str, text: &str) -> Called {
         let no = |why: &str| Called::No(why.to_owned());
         let id = id.parse::<MessageId>().ok();
@@ -244,9 +245,6 @@ impl Channel {
     }
 
     fn out(&self, answers: Option<MessageId>, text: &str, most: usize) -> Called {
-        if self.hook != Hook::There {
-            return Called::No("Call the tool hello first.".to_owned());
-        }
         if text.chars().count() > most {
             return Called::No(format!("Too long: {most} characters at most."));
         }
@@ -515,6 +513,7 @@ mod tests {
         assert!(matches!(whole, Called::Post(Some(_), _)));
         // One answer, also before the first is in the channel, unless that didn't get there.
         no(channel.reply(&id, "more"), "answered that already");
+        no(channel.say("and"), "no message of your person");
         channel.not_posted(order.id);
         assert!(matches!(channel.reply(&id, "again"), Called::Post(..)));
         channel.posted(MessageId::new(), Some(order.id), now);
@@ -567,7 +566,14 @@ mod tests {
         assert_eq!(channel.heard(&theirs, true, now), []);
         let later = now + TELLS_STRANGERS;
         assert_eq!(channel.heard(&theirs, true, later).len(), 1);
-        // Nothing of it waits either.
+        // An order counts once, however often it comes.
+        let order = said(&me, me.owner, "@atlas look");
+        pushed(&channel.heard(&order, true, now));
+        assert_eq!(channel.heard(&order, true, now), []);
+        assert!(channel.waiting.is_empty());
+        let mut channel = greeted(&me);
+        channel.heard(&theirs, true, now);
+        // Nothing of a stranger's waits either.
         assert!(channel.open.is_none() && channel.waiting.is_empty());
     }
 

@@ -200,6 +200,8 @@ async fn a_console_without_the_walls_gets_no_order(pool: PgPool) {
     let why = team
         .with(|console| {
             assert_eq!(console.push()["meta"]["from"], "yapp-agent");
+            // A hook that told of another step proves nothing about this one.
+            console.step("Read", "default").unwrap();
             console.call_ours("hello", &json!({})).unwrap_err()
         })
         .await;
@@ -209,11 +211,20 @@ async fn a_console_without_the_walls_gets_no_order(pool: PgPool) {
     team.with(Console::nothing_came).await;
     team.console = None;
 
-    let home = &team.env.home;
-    for (folder, version) in [(home.path.join("agents"), NOW), (home.shop(), "2.1.340")] {
-        let mut console = Console::open(home, &team.own, &folder, version);
+    let shop = team.env.home.shop();
+    for (folder, version) in [(team.env.home.path.join("agents"), NOW), (shop, "2.1.340")] {
+        let console = Console::open(&team.env.home, &team.own, &folder, version);
         assert_eq!(console.hello["capabilities"], json!({ "tools": {} }));
-        let hi = json!({ "text": "hi" });
-        console.call_ours("say", &hi).unwrap_err();
+        team.console = Some(console);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        team.write(&team.env.session, "@atlas look", None).await;
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        team.with(|console| {
+            console.nothing_came();
+            let hi = json!({ "text": "hi" });
+            console.call_ours("say", &hi).unwrap_err();
+        })
+        .await;
+        team.console = None;
     }
 }

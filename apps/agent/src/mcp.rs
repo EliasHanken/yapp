@@ -540,6 +540,83 @@ mod tests {
         assert_eq!(said[3]["result"], json!({}));
     }
 
+    /// The AI hears that its answer didn't get there, and may give it again.
+    #[tokio::test]
+    async fn an_answer_that_isnt_sent_can_be_given_again() {
+        use crate::words::tests::{me, message};
+        use tokio::io::{AsyncBufReadExt as _, duplex};
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let guard = Guard {
+            secret: "s3cret".into(),
+            home: folder.parent().unwrap().to_owned(),
+            folder: folder.clone(),
+            wrong: None,
+            version: None,
+        };
+        let (from_yapp, heard) = mpsc::channel(4);
+        let (posts, mut to_yapp) = mpsc::channel(4);
+        let way = Way {
+            heard,
+            posts,
+            secrets: Vec::new(),
+        };
+        let (mut typed, input) = duplex(1 << 16);
+        let (out, shown) = duplex(1 << 16);
+        let serving = tokio::spawn(serve(guard, way, BufReader::new(input), out));
+        let mut shown = BufReader::new(shown).lines();
+        let mut next = async || {
+            let line = shown.next_line().await.unwrap().unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let mut ask = async |line: String| typed.write_all(line.as_bytes()).await.unwrap();
+
+        ask(call(
+            1,
+            "initialize",
+            json!({ "clientInfo": { "version": "2.1.358" } }),
+        ))
+        .await;
+        next().await;
+        ask("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".into()).await;
+        let me = me();
+        let mut order = message(&me, me.owner, "@atlas look");
+        order.created_at = time::OffsetDateTime::now_utc();
+        let id = order.id;
+        from_yapp.send(Heard::Open(me, Vec::new())).await.unwrap();
+        from_yapp.send(Heard::Words(vec![order])).await.unwrap();
+        assert_eq!(next().await["params"]["meta"]["from"], "yapp-agent");
+        let step = json!({ "name": "hook", "arguments": { "secret": "s3cret", "cwd": folder,
+            "event": "PreToolUse", "tool": "mcp__yapp__hello", "mode": "default" } });
+        ask(call(2, "tools/call", step)).await;
+        next().await;
+        ask(call(3, "tools/call", json!({ "name": "hello" }))).await;
+        next().await;
+        assert_eq!(next().await["params"]["content"], "@atlas look");
+
+        let reply = json!({ "name": "reply",
+            "arguments": { "message_id": id, "text": "Done." } });
+        for (call_id, posted, is_error) in [
+            (4, Err("the server is gone".to_owned()), true),
+            (5, Ok(MessageId::new()), false),
+        ] {
+            ask(call(call_id, "tools/call", reply.clone())).await;
+            let post: Post = to_yapp.recv().await.unwrap();
+            assert_eq!((post.answers, &*post.text), (Some(id), "Done."));
+            from_yapp
+                .send(Heard::Posted(post.id, posted))
+                .await
+                .unwrap();
+            let told = next().await;
+            assert_eq!(
+                (&told["id"], &told["result"]["isError"]),
+                (&json!(call_id), &json!(is_error))
+            );
+        }
+        drop(typed);
+        serving.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn an_older_claude_gets_no_channel() {
         for version in ["2.1.340", "", "new"] {
