@@ -209,6 +209,7 @@ mod selection_bar;
 mod send_menu;
 mod servers;
 mod settings;
+mod settings_page;
 mod share;
 mod share_picker;
 mod share_sound;
