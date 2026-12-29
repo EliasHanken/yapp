@@ -104,7 +104,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             .pretend_in_call(channel, seats, YourCamera::Off);
         shell.stage_folded = call.folded.then_some(channel);
         if call.share {
+            // As a system that can leave YAPP out would have it.
+            let hides = shell.client.hides_app_in_shares();
             let started = ShareStarted {
+                shows_this_app: !hides,
+                leaves_app_out: hides,
                 sound: call.sound.then(|| SoundOf::App(Some("Films".to_owned()))),
                 ..ShareStarted::default()
             };

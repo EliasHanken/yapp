@@ -7,6 +7,7 @@ use yapp_client_core::call::{
     ChatPlace, PretendAnswers, PretendShareSound, ScreenShare, ShareStarted, ShareTarget, SoundOf,
     YourCamera, YourTerminal,
 };
+use yapp_protocol::share::ShareSlot;
 
 use crate::a11y_tree::{A11yTree, tree};
 use crate::call_controls::shell_tests::in_call;
@@ -267,5 +268,66 @@ fn where_a_lock_could_go_unnoticed_the_menu_says_so(cx: &mut TestAppContext) {
         let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
         assert_eq!(labels.any(|l| l == crate::terminals::UNNOTICED), !told);
         o.app.cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    let has = |o: &mut Sharing<'_>, role: &str, words: &str| o.tree().has(role, words);
+    assert!(!has(&mut o, "Status", "Others can't see YAPP"), "a window");
+    for (leaves_app_out, words, whole) in [
+        (
+            true,
+            "Others can't see YAPP",
+            "Notifications and game windows",
+        ),
+        (false, "Others can see YAPP", "the chats and names in it"),
+    ] {
+        let started = ShareStarted {
+            shows_this_app: !leaves_app_out,
+            leaves_app_out,
+            sound: Some(SoundOf::Computer),
+            ..ShareStarted::default()
+        };
+        o.app.shell(|s, _, cx| {
+            s.client.pretend_sharing(ShareTarget::Screen(1), started);
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+        });
+        for wide in [1440.0, 720.0, 560.0] {
+            o.app.cx.simulate_resize(size(px(wide), px(500.0)));
+            assert!(has(&mut o, "Status", words), "{wide} wide");
+            let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
+            assert!(bar.size.height <= px(42.0), "one line, {wide} wide");
+            let said = o.app.cx.debug_bounds("sharing-yapp").expect("said");
+            assert!(said.size.width >= px(100.0), "{wide} wide: {said:?}");
+        }
+        o.click("sharing-info", MouseButton::Left);
+        let tree = o.tree();
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        assert!(labels.any(|label| label.contains(whole)), "{whole}");
+        o.app.cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn yapp_in_only_your_second_share_is_said_in_the_line(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    for (seen_in_second, words) in [
+        (true, "Others can see YAPP"),
+        (false, "Others can't see YAPP"),
+    ] {
+        o.app.shell(|s, _, cx| {
+            let started = |shows_this_app| ShareStarted {
+                shows_this_app,
+                leaves_app_out: !shows_this_app,
+                ..ShareStarted::default()
+            };
+            (s.client).pretend_sharing(ShareTarget::Screen(1), started(false));
+            let second = ScreenShare::On(ShareTarget::Screen(2));
+            (s.client).pretend_share_in(ShareSlot::Second, second, started(seen_in_second));
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+        });
+        assert!(o.tree().has("Status", words), "{words}");
     }
 }
