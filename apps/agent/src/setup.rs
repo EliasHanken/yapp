@@ -22,7 +22,6 @@ pub struct Said {
     pub folder: Option<PathBuf>,
     pub server: Option<String>,
     pub token_file: Option<PathBuf>,
-    pub owner: Option<String>,
     pub runs: Vec<String>,
 }
 
@@ -112,8 +111,7 @@ pub async fn run(
     let file = PathBuf::from(talk.or_ask(file, "Which file has the bot's token?")?);
     folder::is_outside(&file, &folder)?;
     let token = BotToken::from_file(&file)?;
-    let owner = talk.or_ask(said.owner, "What's your username there?")?;
-    let found = look_up(&Client::new(server.as_str(), token.clone())?, &owner).await?;
+    let found = look_up(&Client::new(server.as_str(), token.clone())?).await?;
     let own = Own::named(agents, &found.agent)?;
 
     for command in &said.runs {
@@ -175,27 +173,24 @@ pub struct Found {
     pub owner_name: String,
 }
 
-/// Ask the server who the bot is, and which account goes by `owner`. This once: from here on
-/// it's the account that counts.
-pub async fn look_up(client: &Client, owner: &str) -> Result<Found> {
+/// Ask the server who the bot is, and whose. This once: from here on it's that account whose
+/// word is an order.
+pub async fn look_up(client: &Client) -> Result<Found> {
     let me = client.me().await?;
-    let members = client.members().await.context(
-        "Can't look up your account. The bot needs the right to see who's in the community",
-    )?;
-    let named = owner.trim_start_matches('@');
-    let is = |username: &str| username.eq_ignore_ascii_case(named);
-    let Some(person) = members.into_iter().find(|m| is(&m.username)) else {
-        bail!("Nobody in that community goes by @{named}.");
+    let Some(owner) = me.owner else {
+        bail!(
+            "@{} isn't an agent of somebody's, by what the server says, so there's nobody to take \
+             orders from. Make an agent with: yapp-cli agent new. If it is one, the server is too \
+             old for this.",
+            me.user.username
+        );
     };
-    if person.bot {
-        bail!("@{named} is a bot. An agent takes its orders from a person.");
-    }
     Ok(Found {
         agent: me.user.username,
         name: me.user.display_name,
-        owner: person.id,
-        owner_username: person.username,
-        owner_name: person.display_name,
+        owner: owner.id,
+        owner_username: owner.username,
+        owner_name: owner.display_name,
     })
 }
 

@@ -18,50 +18,86 @@ use yapp_server::testing::{seed_basic_with_hash, server_pool};
 
 const PW: &str = "pw-agent-setup-123";
 
-/// A server with a bot of Alice's, and Alice's own computer.
+/// A server with an agent of Alice's, and Alice's own computer.
 struct Env {
     server: RunningServer,
     alice: String,
+    /// Alice's session, and the workspace.
+    session: String,
+    ws: String,
     home: Home,
     token: PathBuf,
 }
 
 impl Env {
-    async fn new(pool: &PgPool, scopes: &[&str]) -> Env {
+    async fn new(pool: &PgPool) -> Env {
         let seeded = seed_basic_with_hash(pool, &hash_password(PW).unwrap()).await;
-        let state = AppState::with_config(server_pool(pool), Settings::default());
+        let settings = Settings {
+            docs: true,
+            mcp: true,
+            ..Settings::default()
+        };
+        let state = AppState::with_config(server_pool(pool), settings);
         let server = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let admin = "UPDATE users SET instance_admin = true WHERE username = 'alice'";
-        sqlx::query(admin).execute(pool).await.unwrap();
-        let at = format!("http://{}", server.addr);
-        let login = json!({ "username": "alice", "password": PW });
-        let session = ask(&at, "", "/v1/sessions", &login).await;
-        let session = session["token"].as_str().unwrap();
-        let manifest = format!(
-            "manifest = 1\nid = \"com.example.atlas\"\nname = \"Atlas\"\nversion = \"1.0.0\"\n\
-             host_api = \"^1\"\nscopes = {scopes:?}\n"
-        );
-        let app = ask(&at, session, "/v1/apps", &json!({ "manifest": manifest })).await;
-        let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0", "scopes": scopes });
-        let path = format!("/v1/workspaces/{}/apps", seeded.ws_a);
-        let installed = ask(&at, session, &path, &install).await;
-        let home = Home::new();
-        let token = home.path.join("token.txt");
-        fs::write(&token, installed["token"].as_str().unwrap()).unwrap();
-        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
-        let alice = seeded.alice.to_string();
-        Env {
-            server,
-            alice,
-            home,
-            token,
+        for change in [
+            "UPDATE users SET instance_admin = true WHERE username = 'alice'",
+            "UPDATE workspaces SET ai_tools_enabled = true",
+        ] {
+            sqlx::query(change).execute(pool).await.unwrap();
         }
+        let login = json!({ "username": "alice", "password": PW });
+        let at = format!("http://{}", server.addr);
+        let session = ask(&at, "", "/v1/sessions", &login).await;
+        let home = Home::new();
+        let env = Env {
+            server,
+            alice: seeded.alice.to_string(),
+            session: session["token"].as_str().unwrap().to_owned(),
+            ws: seeded.ws_a.to_string(),
+            token: home.path.join("token.txt"),
+            home,
+        };
+        // As `yapp-cli agent new` does.
+        let made = json!({ "name": "Atlas", "password": PW,
+            "scopes": ["docs:read", "messages:read", "messages:write"] });
+        let agents = format!("/v1/workspaces/{}/agents", env.ws);
+        let made = env.ask(&agents, &made).await;
+        let trade = json!({ "code": made["link"]["code"], "computer": "ATTIC" });
+        env.keep(&env.ask("/v1/app-links", &trade).await["token"]);
+        env
     }
 
-    /// `setup` for `owner` in `folder`, with `typed_in` on the keyboard.
-    async fn setup(&self, folder: &Path, owner: &str, typed_in: &str) -> Output {
+    async fn ask(&self, path: &str, body: &Value) -> Value {
+        ask(
+            &format!("http://{}", self.server.addr),
+            &self.session,
+            path,
+            body,
+        )
+        .await
+    }
+
+    /// Put `token` in the file that `setup` is told of.
+    fn keep(&self, token: &Value) {
+        fs::write(&self.token, token.as_str().unwrap()).unwrap();
+        fs::set_permissions(&self.token, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// The token of a bot in the community that's nobody's agent.
+    async fn bots_token(&self) -> Value {
+        let manifest = "manifest = 1\nid = \"com.example.bot\"\nname = \"Bot\"\n\
+            version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"members:read\"]\n";
+        let app = self.ask("/v1/apps", &json!({ "manifest": manifest })).await;
+        let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0",
+            "scopes": ["members:read"] });
+        let apps = format!("/v1/workspaces/{}/apps", self.ws);
+        self.ask(&apps, &install).await["token"].clone()
+    }
+
+    /// `setup` in `folder`, with `typed_in` on the keyboard.
+    async fn setup(&self, folder: &Path, typed_in: &str) -> Output {
         let mut run = self.home.terminal(OURS);
-        run.args(["setup", "--owner", owner, "--runs", "cargo test *"]);
+        run.args(["setup", "--runs", "cargo test *"]);
         run.arg("--server")
             .arg(format!("http://{}", self.server.addr));
         run.arg("--folder")
@@ -112,9 +148,9 @@ async fn ask(at: &str, token: &str, path: &str, body: &Value) -> Value {
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn after_a_typed_yes_the_agent_can_be_started(pool: PgPool) {
-    let env = Env::new(&pool, &["members:read"]).await;
+    let env = Env::new(&pool).await;
     let shop = env.home.shop();
-    let out = env.setup(&shop, "@Alice", "yes\n").await;
+    let out = env.setup(&shop, "yes\n").await;
     let said = words(&out);
     assert!(out.status.success(), "{said}");
     // What it will be is shown before the yes: where, for whom, what it may.
@@ -158,7 +194,7 @@ async fn after_a_typed_yes_the_agent_can_be_started(pool: PgPool) {
     drop(console);
 
     // Once more, and it says that something is there already.
-    let again = words(&env.setup(&shop, "alice", "no\n").await);
+    let again = words(&env.setup(&shop, "no\n").await);
     assert!(
         again.contains("This replaces") && again.contains("Nothing was set up"),
         "{again}"
@@ -168,10 +204,10 @@ async fn after_a_typed_yes_the_agent_can_be_started(pool: PgPool) {
 /// Each before anything is written.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn what_setup_refuses_leaves_nothing_behind(pool: PgPool) {
-    let env = Env::new(&pool, &["members:read"]).await;
+    let env = Env::new(&pool).await;
     let shop = env.home.shop();
-    let refused = async |folder: &Path, owner: &str, typed: &str, why: &str| {
-        let out = env.setup(folder, owner, typed).await;
+    let refused = async |folder: &Path, typed: &str, why: &str| {
+        let out = env.setup(folder, typed).await;
         assert!(
             !out.status.success() && words(&out).contains(why),
             "{why}: {}",
@@ -180,30 +216,23 @@ async fn what_setup_refuses_leaves_nothing_behind(pool: PgPool) {
         assert_eq!(env.written(), Vec::<PathBuf>::new(), "{why}");
     };
     for typed in ["", "\n", "y\n", "no\n"] {
-        refused(&shop, "alice", typed, "Nothing was set up").await;
+        refused(&shop, typed, "Nothing was set up").await;
     }
-    refused(&shop, "nobody", "yes\n", "Nobody in that community").await;
-    refused(&env.home.path, "alice", "yes\n", "your home folder").await;
+    refused(&env.home.path, "yes\n", "your home folder").await;
 
     env.home.claude_is("2.1.340 (Claude Code)");
-    refused(&shop, "alice", "yes\n", "2.1.341").await;
+    refused(&shop, "yes\n", "2.1.341").await;
     env.home.claude_is("something else");
-    refused(&shop, "alice", "yes\n", "doesn't say its version").await;
+    refused(&shop, "yes\n", "doesn't say its version").await;
     env.home.claude_is("2.1.341 (Claude Code)");
 
     fs::create_dir(shop.join(".claude")).unwrap();
     fs::write(shop.join(".claude/settings.local.json"), "{}").unwrap();
-    refused(&shop, "alice", "yes\n", "settings of its own").await;
+    refused(&shop, "yes\n", "settings of its own").await;
     fs::remove_dir_all(shop.join(".claude")).unwrap();
 
-    let bots: Vec<String> = sqlx::query_scalar("SELECT username FROM users WHERE kind = 'bot'")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    refused(&shop, &bots[0], "yes\n", "takes its orders from a person").await;
-
     fs::set_permissions(&env.token, fs::Permissions::from_mode(0o644)).unwrap();
-    refused(&shop, "alice", "yes\n", "can be read by others").await;
+    refused(&shop, "yes\n", "can be read by others").await;
     let holds_it = env.token.parent().unwrap().join("agents/holds-it");
     fs::create_dir(&holds_it).unwrap();
     let inside = holds_it.join("token.txt");
@@ -212,7 +241,7 @@ async fn what_setup_refuses_leaves_nothing_behind(pool: PgPool) {
         token: inside,
         ..env
     };
-    let out = env.setup(&holds_it, "alice", "yes\n").await;
+    let out = env.setup(&holds_it, "yes\n").await;
     assert!(
         words(&out).contains("lies in the agent's folder"),
         "{}",
@@ -221,22 +250,20 @@ async fn what_setup_refuses_leaves_nothing_behind(pool: PgPool) {
     assert_eq!(env.written(), Vec::<PathBuf>::new());
 }
 
+/// Whose orders would it take? The server names an owner for an agent alone.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn a_bot_that_cant_see_who_is_there_is_refused(pool: PgPool) {
-    let env = Env::new(&pool, &["messages:read"]).await;
-    let out = env.setup(&env.home.shop(), "alice", "yes\n").await;
-    assert!(
-        words(&out).contains("right to see who's in the community"),
-        "{}",
-        words(&out)
-    );
+async fn a_bot_that_is_nobodys_agent_is_refused(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    env.keep(&env.bots_token().await);
+    let said = words(&env.setup(&env.home.shop(), "yes\n").await);
+    assert!(said.contains("isn't an agent of somebody's"), "{said}");
     assert_eq!(env.written(), Vec::<PathBuf>::new());
 }
 
 /// Without a word on the command line, it asks for each thing.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn what_isnt_given_is_asked(pool: PgPool) {
-    let env = Env::new(&pool, &["members:read"]).await;
+    let env = Env::new(&pool).await;
     let mut run = env.home.terminal(OURS);
     run.arg("setup")
         .env("HTTPS_PROXY", "http://mira:pw@proxy.example");
@@ -245,7 +272,6 @@ async fn what_isnt_given_is_asked(pool: PgPool) {
         &shop.display().to_string(),
         &format!("http://{}", env.server.addr),
         &token.display().to_string(),
-        "alice",
         "cargo fmt",
         "cargo test && rm x",
         "cargo test *",

@@ -31,9 +31,6 @@ enum Todo {
         /// The file with the bot's token, that only you can read.
         #[arg(long, value_name = "FILE")]
         token_file: Option<PathBuf>,
-        /// Your username there. Only you give it orders.
-        #[arg(long)]
-        owner: Option<String>,
         /// A command it may run without asking, such as "cargo test *". Can be given again.
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
@@ -61,14 +58,12 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             folder,
             server,
             token_file,
-            owner,
             runs,
         } => {
             let said = setup::Said {
                 folder,
                 server,
                 token_file,
-                owner,
                 runs,
             };
             let mut talk = setup::Talk {
