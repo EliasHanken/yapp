@@ -1,14 +1,242 @@
 //! A picture that may have more than one frame (GIF, WebP), playing.
+//!
+//! GPUI plays one too, but asks for the next refresh of the screen each time it draws it:
+//! a GIF of 10 frames a second had the whole window drawn 240 times a second on a 240 Hz
+//! screen (#872). So here a timer waits for the picture's next frame. It can go once
+//! GPUI does the same (zed-industries/gpui#801).
 
-use gpui::{ElementId, ImageSource, Img, InteractiveElement as _, IntoElement, img};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// The picture at `source`, `dressed`, playing if it moves.
+use gpui::{
+    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, ImageSource, Img, ImgResourceLoader,
+    InspectorElementId, InteractiveElement as _, LayoutId, ObjectFit, Pixels, RenderImage, Task,
+    Window, img,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The picture at `source`, `dressed`, playing if it moves: while it's in sight, in a
+/// window that's in front, and unless the system asks for less motion. One that moves is
+/// always shown whole ([`ObjectFit::Contain`]).
+///
+/// Use this and not `img(…).id(…)`, which plays at every refresh. `img(…)` without an id is
+/// right for a picture that stands still: it shows the first frame.
 pub(crate) fn moving_picture(
     id: impl Into<ElementId>,
     source: impl Into<ImageSource>,
     dressed: impl FnOnce(Img) -> Img,
-) -> impl IntoElement {
-    // GPUI plays a picture with an id (it keeps its frame there), and shows the first
-    // frame of one without.
-    dressed(img(source)).id(id)
+) -> MovingPicture {
+    let source = source.into();
+    MovingPicture {
+        id: id.into(),
+        picture: dressed(img(source.clone())),
+        source,
+    }
+}
+
+/// See [`moving_picture`].
+pub(crate) struct MovingPicture {
+    id: ElementId,
+    source: ImageSource,
+    /// Places it, and draws all but the frames: one that stands still, is on its way or
+    /// is damaged.
+    picture: Img,
+}
+
+/// The picture at `source`, if it's here and has more than one frame.
+fn with_frames(
+    source: &ImageSource,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let picture = match source {
+        ImageSource::Resource(file) => window.use_asset::<ImgResourceLoader>(file, cx)?.ok(),
+        ImageSource::Custom(load) => load(window, cx)?.ok(),
+        ImageSource::Render(picture) => Some(picture.clone()),
+        ImageSource::Image(image) => image.clone().use_render_image(window, cx),
+    };
+    picture.filter(|picture| picture.frame_count() > 1)
+}
+
+/// The frame a picture is at. Kept from one draw to the next, and dropped with its timer
+/// when the picture isn't drawn any more.
+#[derive(Default)]
+struct Turn {
+    frame: usize,
+    /// When this frame's time began; nothing while it rests.
+    since: Option<Instant>,
+    /// Draws it again, and when.
+    timer: Option<(Instant, Task<()>)>,
+}
+
+impl Turn {
+    /// Go to the next frame if this one's time is over. When the one it's at then ends.
+    fn go_on(&mut self, picture: &RenderImage, now: Instant) -> Instant {
+        let lasts = |frame| Duration::from(picture.delay(frame));
+        let Some(since) = self.since else {
+            self.since = Some(now);
+            return now + lasts(self.frame);
+        };
+        let ends = since + lasts(self.frame);
+        if now < ends {
+            return ends;
+        }
+        // One at a time, as GPUI does it: frames quicker than the screen all show, only
+        // slower. Its time began when the last one's ended, so being late doesn't add up.
+        self.frame = (self.frame + 1) % picture.frame_count();
+        self.since = Some(ends);
+        ends + lasts(self.frame)
+    }
+
+    /// Play on, and see to it that the view is drawn when the next frame is due.
+    fn play(&mut self, picture: &RenderImage, window: &mut Window, cx: &mut App) {
+        let now = cx.background_executor().now();
+        let due = self.go_on(picture, now);
+        if due <= now {
+            self.timer = None;
+            window.request_animation_frame();
+            return;
+        }
+        let waits = |(at, _): &(Instant, Task<()>)| *at == due;
+        // Drawn for another reason meanwhile.
+        if self.timer.as_ref().is_some_and(waits) {
+            return;
+        }
+        let view = window.current_view();
+        let timer = cx.spawn(async move |cx| {
+            // A timer may go off a little early.
+            loop {
+                let left = due.saturating_duration_since(cx.background_executor().now());
+                if left.is_zero() {
+                    break;
+                }
+                cx.background_executor().timer(left).await;
+            }
+            cx.update(|cx| cx.notify(view));
+        });
+        self.timer = Some((due, timer));
+    }
+
+    /// Stay at this frame. It gets its whole time again afterwards.
+    fn rest(&mut self) {
+        self.since = None;
+        self.timer = None;
+    }
+}
+
+impl Element for MovingPicture {
+    /// The picture if it moves, and what GPUI's own keeps.
+    type RequestLayoutState = (
+        Option<Arc<RenderImage>>,
+        <Img as Element>::RequestLayoutState,
+    );
+    type PrepaintState = Option<Hitbox>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.picture.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let moves = with_frames(&self.source, window, cx);
+        // Without an id, GPUI's own doesn't play it.
+        let id = id.filter(|_| moves.is_none());
+        let (layout, still) = self.picture.request_layout(id, inspector_id, window, cx);
+        (layout, (moves, still))
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (moves, still): &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let id = id.filter(|_| moves.is_none());
+        (self.picture).prepaint(id, inspector_id, bounds, still, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (moves, still): &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (Some(moves), Some(id)) = (moves, id) else {
+            (self.picture).paint(id, inspector_id, bounds, still, hitbox, window, cx);
+            return;
+        };
+        // A list also draws a little of what's above and below it.
+        let in_sight = window.content_mask().bounds.intersects(&bounds);
+        let plays = in_sight && window.is_window_active() && !cx.reduce_motion();
+        let frame = window.with_element_state(id, |turn: Option<Turn>, window| {
+            let mut turn = turn.unwrap_or_default();
+            // Another picture may have come in its place.
+            turn.frame = turn.frame.min(moves.frame_count() - 1);
+            match plays {
+                true => turn.play(moves, window, cx),
+                false => turn.rest(),
+            }
+            (turn.frame, turn)
+        });
+        let hitbox = hitbox.as_ref();
+        (self.picture.interactivity()).paint(
+            None,
+            inspector_id,
+            bounds,
+            hitbox,
+            window,
+            cx,
+            |style, window, _| {
+                let whole = ObjectFit::Contain.get_bounds(bounds, moves.size(frame));
+                let corners = style.corner_radii.to_pixels(window.rem_size());
+                // GPUI keeps each frame on the graphics card by the picture and its number, so
+                // going round again sends nothing there.
+                let drawn = window.paint_image(bounds, whole, corners, moves.clone(), frame, false);
+                if let Err(e) = drawn {
+                    log::warn!("drawing a frame of a picture: {e:#}");
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame, Rgba, RgbaImage};
+
+    /// Frames that stay for `delays`, in milliseconds.
+    pub(crate) fn frames(delays: &[u32]) -> Vec<Frame> {
+        let frame = |(shade, ms): (u8, &u32)| {
+            let picture = RgbaImage::from_pixel(4, 3, Rgba([shade, 90, 90, 255]));
+            Frame::from_parts(picture, 0, 0, Delay::from_numer_denom_ms(*ms, 1))
+        };
+        (0..).step_by(8).zip(delays).map(frame).collect()
+    }
+
+    /// The same as a GIF file.
+    pub(crate) fn gif_file(delays: &[u32]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let written = GifEncoder::new(&mut file).encode_frames(frames(delays));
+        written.expect("a GIF");
+        file
+    }
 }

@@ -1,0 +1,257 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Context, Entity, ImgResourceLoader, IntoElement, ParentElement as _, Render, RenderImage,
+    Resource, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+};
+use yapp_domain::Role;
+use yapp_protocol::http::{AttachmentDto, MessageDto};
+
+use super::testing::{frames, gif_file};
+use super::{Turn, moving_picture};
+use crate::attachments::LocalFile;
+use crate::gallery::testing::image;
+use crate::shell_fixture::{message, open, person, workspace};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// How often the screen is drawn here: 250 times a second.
+const REFRESH: Duration = Duration::from_millis(4);
+
+/// A picture whose frames stay for `delays`, in milliseconds.
+fn picture(delays: &[u32]) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new(frames(delays)))
+}
+
+/// Pictures below each other, `down` from the top of the window.
+struct Page {
+    pictures: Vec<Arc<RenderImage>>,
+    down: f32,
+    /// How often it was drawn.
+    draws: usize,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.draws += 1;
+        let pictures = self.pictures.iter().enumerate().map(|(i, picture)| {
+            moving_picture(("picture", i), picture.clone(), |p| p.size(px(40.0)))
+        });
+        let below = div().pt(px(self.down)).children(pictures);
+        div().size_full().overflow_hidden().child(below)
+    }
+}
+
+/// `pictures` in a window that's in front.
+fn page(
+    cx: &mut TestAppContext,
+    pictures: Vec<Arc<RenderImage>>,
+) -> (Entity<Page>, &mut VisualTestContext) {
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let (page, cx) = cx.add_window_view(|_, _| Page {
+        pictures,
+        down: 0.0,
+        draws: 0,
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (page, cx)
+}
+
+/// `time` goes by. When the page was drawn meanwhile, in milliseconds, to the refresh.
+fn drawn_in(page: &Entity<Page>, cx: &mut VisualTestContext, time: Duration) -> Vec<u128> {
+    let draws = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.draws);
+    let mut at = Vec::new();
+    let mut gone = Duration::ZERO;
+    while gone < time {
+        let before = draws(cx);
+        gone += REFRESH;
+        cx.executor().advance_clock(REFRESH);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        at.extend(vec![gone.as_millis(); draws(cx) - before]);
+    }
+    at
+}
+
+/// Whether frame `ix` of `picture` has been drawn.
+fn seen(cx: &mut VisualTestContext, picture: &RenderImage, ix: usize) -> bool {
+    cx.update(|window, _| window.has_image_frame_atlas_entry(picture.id, ix))
+}
+
+#[gpui::test]
+fn it_is_drawn_again_when_its_next_frame_comes_and_not_before(cx: &mut TestAppContext) {
+    let gif = picture(&[100; 10]);
+    let (page, cx) = page(cx, vec![gif.clone()]);
+    assert!(seen(cx, &gif, 0) && !seen(cx, &gif, 1));
+    assert_eq!(drawn_in(&page, cx, Duration::from_millis(96)), []);
+    assert_eq!(drawn_in(&page, cx, REFRESH), [4]);
+    assert!(seen(cx, &gif, 1) && !seen(cx, &gif, 2));
+    assert_eq!(drawn_in(&page, cx, SECOND).len(), 10);
+    // Each frame goes to the graphics card once, and stays.
+    let all = cx.update(|window, _| window.has_image_atlas_entry(&gif));
+    assert!(all);
+}
+
+#[gpui::test]
+fn each_frame_stays_for_its_own_time(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, vec![picture(&[100, 300, 60])]);
+    let drawn = drawn_in(&page, cx, SECOND);
+    assert_eq!(drawn, [100, 400, 460, 560, 860, 920]);
+}
+
+#[gpui::test]
+fn frames_without_a_time_come_one_at_each_refresh(cx: &mut TestAppContext) {
+    let gif = picture(&[0; 5]);
+    let (page, cx) = page(cx, vec![gif.clone()]);
+    let every_refresh: Vec<u128> = (1..=5).map(|n| n * REFRESH.as_millis()).collect();
+    assert_eq!(drawn_in(&page, cx, 5 * REFRESH), every_refresh);
+    assert!((0..5).all(|ix| seen(cx, &gif, ix)));
+}
+
+#[test]
+fn being_late_doesnt_add_up_and_no_frame_is_left_out() {
+    let ms = Duration::from_millis;
+    let (gif, start) = (picture(&[20; 30]), Instant::now());
+    let mut turn = Turn::default();
+    assert_eq!(turn.go_on(&gif, start), start + ms(20));
+    // Drawn 15 ms late: the next frame has 5 ms left.
+    assert_eq!(turn.go_on(&gif, start + ms(35)), start + ms(40));
+    assert_eq!(turn.frame, 1);
+    // So late that the next one is due already: it comes at the next refresh.
+    assert_eq!(turn.go_on(&gif, start + ms(75)), start + ms(60));
+    assert_eq!(turn.frame, 2);
+}
+
+#[gpui::test]
+fn a_picture_with_one_frame_is_drawn_once(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, vec![picture(&[100])]);
+    assert_eq!(drawn_in(&page, cx, SECOND), []);
+}
+
+#[gpui::test]
+fn two_play_beside_each_other_each_at_its_own_speed(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, vec![picture(&[200, 200]), picture(&[300, 300])]);
+    let drawn = drawn_in(&page, cx, SECOND);
+    assert_eq!(drawn, [200, 300, 400, 600, 800, 900, 1000]);
+}
+
+#[gpui::test]
+fn the_same_one_twice_is_drawn_no_more_often(cx: &mut TestAppContext) {
+    let gif = picture(&[200, 200]);
+    let (page, cx) = page(cx, vec![gif.clone(), gif]);
+    assert_eq!(drawn_in(&page, cx, SECOND), [200, 400, 600, 800, 1000]);
+}
+
+#[gpui::test]
+fn it_rests_while_the_system_asks_for_less_motion(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, vec![picture(&[100; 3])]);
+    assert_eq!(drawn_in(&page, cx, SECOND).len(), 10);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert_eq!(drawn_in(&page, cx, SECOND), []);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    assert_eq!(drawn_in(&page, cx, SECOND).len(), 10);
+}
+
+#[gpui::test]
+fn it_rests_behind_another_window_and_goes_on_afterwards(cx: &mut TestAppContext) {
+    let gif = picture(&[100; 30]);
+    let (page, cx) = page(cx, vec![gif.clone()]);
+    assert_eq!(drawn_in(&page, cx, SECOND).len(), 10);
+    cx.deactivate_window();
+    assert_eq!(drawn_in(&page, cx, 10 * SECOND), []);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    // From the frame it was at, with that one's whole time, and no hurry to catch up.
+    assert_eq!(drawn_in(&page, cx, Duration::from_millis(200)), [100, 200]);
+    assert!(seen(cx, &gif, 12) && !seen(cx, &gif, 13));
+}
+
+#[gpui::test]
+fn one_that_was_taken_away_leaves_no_timer(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, vec![picture(&[100; 3])]);
+    assert_eq!(drawn_in(&page, cx, SECOND).len(), 10);
+    page.update(cx, |page, cx| {
+        page.pictures.clear();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(drawn_in(&page, cx, SECOND), []);
+}
+
+#[gpui::test]
+fn one_that_was_scrolled_out_of_sight_waits(cx: &mut TestAppContext) {
+    let gif = picture(&[100; 30]);
+    let (page, cx) = page(cx, vec![gif.clone()]);
+    assert_eq!(drawn_in(&page, cx, SECOND).len(), 10);
+    let scroll = |down: f32, cx: &mut VisualTestContext| {
+        page.update(cx, |page, cx| {
+            page.down = down;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    scroll(10_000.0, cx);
+    assert_eq!(drawn_in(&page, cx, 10 * SECOND), []);
+    scroll(0.0, cx);
+    assert_eq!(drawn_in(&page, cx, Duration::from_millis(200)), [100, 200]);
+    assert!(seen(cx, &gif, 12) && !seen(cx, &gif, 13));
+}
+
+/// Each place in the app where one plays: in a message, as a sticker, and in full size.
+#[gpui::test]
+fn wherever_one_plays_the_app_rests_between_its_frames(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let home = workspace("Home", Role::Member, &["general"]);
+    let channel = home.channels[0].id;
+    let [mut cat, mut dog, mut owl] = ["cat.gif", "dog.gif", "owl.gif"].map(image);
+    for file in [&mut cat, &mut dog, &mut owl] {
+        file.content_type = "image/gif".into();
+    }
+    dog.sticker = true;
+    let said = |n, file: &AttachmentDto| MessageDto {
+        attachments: vec![file.clone()],
+        ..message(channel, n, &mira, "")
+    };
+    let mut o = open(cx, vec![home], vec![said(1, &cat), said(2, &dog)]);
+    o.cx.update(|_, cx| cx.set_reduce_motion(false));
+    o.bring_to_front();
+    // A refresh of the screen, and how much waited for it. One thing always does here: the
+    // mark of the first frame, which nothing paints (`shell::when_painted`).
+    let refresh = |cx: &mut VisualTestContext| {
+        let waited = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        waited
+    };
+    let dir = tempfile::tempdir().expect("a folder");
+    for (file, full_size) in [(cat, false), (dog, false), (owl, true)] {
+        let path = dir.path().join(&file.name);
+        std::fs::write(&path, gif_file(&[100, 100, 100])).expect("written");
+        let without = refresh(o.cx);
+        o.shell(|s, window, cx| {
+            s.local_files
+                .insert(file.id, LocalFile::Ready(path.clone()));
+            if full_size {
+                s.open_image_viewer(file.clone(), window, cx);
+            }
+            cx.notify();
+        });
+        // What else moves as it's opened comes to rest.
+        for _ in 0..3 {
+            o.cx.executor().advance_clock(SECOND);
+            refresh(o.cx);
+        }
+        let name = &file.name;
+        let file = Resource::Path(path.into());
+        let picture =
+            o.cx.update(|window, cx| window.get_asset::<ImgResourceLoader>(&file, cx));
+        let picture = picture.expect("read").expect("a picture");
+        for _ in 0..100 {
+            o.cx.executor().advance_clock(REFRESH);
+            assert_eq!(refresh(o.cx), without, "{name} asks for the next refresh");
+        }
+        let all = (o.cx).update(|window, _| window.has_image_atlas_entry(&picture));
+        assert!(all, "{name} plays");
+    }
+}
