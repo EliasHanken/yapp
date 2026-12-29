@@ -325,13 +325,13 @@ impl TextEditor {
         self.named.insert(id, passes);
     }
 
-    /// The name at `other`'s cursor is to be read.
     /// Where names are shown at others' cursors, as last drawn.
     #[cfg(test)]
     pub(crate) fn flags_for_tests(&self) -> Vec<gpui::Bounds<gpui::Pixels>> {
         self.flags_at.clone()
     }
 
+    /// The name at the cursor of `id` is to be read.
     fn shows_name(&self, id: u32) -> bool {
         self.pointed == Some(id) || self.named.contains_key(&id)
     }

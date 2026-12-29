@@ -25,6 +25,7 @@ impl Fx<'_> {
     fn has_the_menu_of(&mut self, what: &'static str, name: &str) {
         self.right_on(what);
         self.offers_what_a_person_has();
+        assert!(!self.offers("Text…"), "there's no text");
         self.choose("View profile");
         self.has_the_card_of(name);
     }
@@ -127,7 +128,17 @@ fn a_name_in_the_text_has_its_persons_menu(cx: &mut TestAppContext) {
     f.knows_tom();
     f.right_in_text(0, 2);
     f.offers_what_a_person_has();
-    f.keys("escape");
+    // The text has its own menu a step from there, also for the name.
+    f.choose("Text…");
+    assert!(
+        f.offers("Paste") && f.offers("Select all"),
+        "{:#?}",
+        f.offered()
+    );
+    assert!(f.offers("View profile") && !f.offers("Block"));
+    f.choose("Select all");
+    f.types("@tom and more\n");
+    f.knows_tom();
     // What's selected is text, whoever it names.
     f.keys("secondary-a");
     f.right_in_text(0, 2);
@@ -139,6 +150,8 @@ fn a_name_in_the_text_has_its_persons_menu(cx: &mut TestAppContext) {
     let at = f.o.cx.debug_bounds("doc-block: @tom and more").unwrap();
     f.right_at(gpui::point(at.left() + gpui::px(8.), at.center().y));
     f.offers_what_a_person_has();
+    f.choose("Text…");
+    assert!(f.offers("Edit here") && !f.offers("Block"));
 }
 
 #[gpui::test]
