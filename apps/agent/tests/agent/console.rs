@@ -40,7 +40,7 @@ fn start_opens_claude_code_in_its_folder_with_our_settings() {
     assert_eq!(
         *allow,
         json!([
-            "Edit(*)",
+            format!("Edit(/{shop}/**)"),
             "mcp__yapp__hello",
             "mcp__yapp__reply",
             "mcp__yapp__say",

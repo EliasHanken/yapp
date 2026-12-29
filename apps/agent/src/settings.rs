@@ -206,7 +206,9 @@ pub struct Places<'a> {
 /// The hook says `secret` to be known. The only file it stands in besides is ours.
 pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> Result<Value> {
     let project = text(at.project)?;
-    let mut allow = vec!["Edit(*)".to_owned()];
+    // With a path it's for each tool that writes, new files too. `Edit(*)` is for the tool Edit
+    // alone, and then the console asks before it makes a file.
+    let mut allow = vec![format!("Edit(/{project}/**)")];
     allow.extend(OURS.map(ours));
     allow.extend(runs.iter().map(|command| format!("Bash({command})")));
     let agents = text(at.agents)?;
