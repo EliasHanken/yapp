@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use yapp_bot::types::BotMessageDto;
 use yapp_bot::{BotToken, Client};
 use yapp_domain::MessageId;
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
@@ -26,7 +27,7 @@ use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
 use crate::own::Own;
 use crate::settings::{HELLO, HOOK, OURS, REPLY, SAY, SERVER};
-use crate::yapp::{self, Heard, Post};
+use crate::yapp::{self, Heard, Post, Wish};
 
 /// The revision with channels. A server on the newer one can't have any.
 const REVISION: &str = "2025-11-25";
@@ -63,7 +64,7 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
 /// The way to YAPP, if this console may have one.
 fn way(own: &Own, guard: &Guard) -> Way {
     let (to_us, heard) = mpsc::channel(AT_ONCE);
-    let (posts, to_yapp) = mpsc::channel(AT_ONCE);
+    let (wishes, to_yapp) = mpsc::channel(AT_ONCE);
     let mut secrets = vec![guard.secret.clone()];
     if guard.wrong.is_none() {
         match reach(own) {
@@ -78,7 +79,7 @@ fn way(own: &Own, guard: &Guard) -> Way {
     }
     Way {
         heard,
-        posts,
+        wishes,
         secrets,
     }
 }
@@ -107,7 +108,7 @@ fn right_place(own: &Own, here: &Path, around: &Around) -> Result<PathBuf> {
 /// The way to YAPP, for the console.
 pub struct Way {
     pub heard: mpsc::Receiver<Heard>,
-    pub posts: mpsc::Sender<Post>,
+    pub wishes: mpsc::Sender<Wish>,
     /// What never leaves this computer.
     pub secrets: Vec<String>,
 }
@@ -297,8 +298,7 @@ impl Console {
                 self.open()
             }
             Heard::Words(words) => {
-                // Which Claude Code it is comes with its first word.
-                let right = !self.ready || self.guard.is_right();
+                let right = self.is_right();
                 let Some(channel) = &mut self.channel else {
                     return Vec::new();
                 };
@@ -306,6 +306,7 @@ impl Console {
                 let then = heard.collect::<Vec<_>>().concat();
                 self.all(then)
             }
+            Heard::Looked(id, looked) => self.looked(id, &looked),
             Heard::Posted(post, posted) => {
                 let Some(Said { call, answers }) = self.said.remove(&post) else {
                     return Vec::new();
@@ -343,6 +344,26 @@ impl Console {
         }
     }
 
+    /// Whether an order may go in now.
+    fn is_right(&self) -> bool {
+        // Which Claude Code it is comes with its first word.
+        !self.ready || self.guard.is_right()
+    }
+
+    fn looked(
+        &mut self,
+        id: MessageId,
+        looked: &Result<Option<BotMessageDto>, String>,
+    ) -> Vec<Value> {
+        let right = self.is_right();
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        let is = looked.as_ref().map(Option::as_ref).map_err(|_| ());
+        let then = channel.looked(id, is, right, Instant::now());
+        self.all(then)
+    }
+
     /// Claude Code is ready, and so is the way to YAPP: what waits goes in.
     fn open(&mut self) -> Vec<Value> {
         // In one that isn't right it never opens, so nothing goes in. Whoever writes is told.
@@ -376,6 +397,12 @@ impl Console {
                     };
                     out.extend(self.post(said, text));
                 }
+                Do::Look(id, seq) => {
+                    if self.way.wishes.try_send(Wish::Look(id, seq)).is_err() {
+                        let why = "too much waits to be sent already".to_owned();
+                        out.extend(self.looked(id, &Err(why)));
+                    }
+                }
             }
         }
         out
@@ -389,7 +416,7 @@ impl Console {
             text,
         };
         // Full, or its other end is gone. It never waits here: the hook's answer would too.
-        if self.way.posts.try_send(post).is_ok() {
+        if self.way.wishes.try_send(Wish::Post(post)).is_ok() {
             self.said.insert(self.posts, said);
             return Vec::new();
         }
@@ -485,7 +512,7 @@ mod tests {
     fn nowhere() -> Way {
         Way {
             heard: mpsc::channel(1).1,
-            posts: mpsc::channel(1).0,
+            wishes: mpsc::channel(1).0,
             secrets: Vec::new(),
         }
     }
@@ -558,10 +585,10 @@ mod tests {
             version: None,
         };
         let (from_yapp, heard) = mpsc::channel(4);
-        let (posts, mut to_yapp) = mpsc::channel(4);
+        let (wishes, mut to_yapp) = mpsc::channel(4);
         let way = Way {
             heard,
-            posts,
+            wishes,
             secrets: Vec::new(),
         };
         let (mut typed, input) = duplex(1 << 16);
@@ -586,6 +613,7 @@ mod tests {
         let mut order = message(&me, me.owner, "@atlas look");
         order.created_at = time::OffsetDateTime::now_utc();
         let id = order.id;
+        let same = order.clone();
         from_yapp.send(Heard::Open(me, Vec::new())).await.unwrap();
         from_yapp.send(Heard::Words(vec![order])).await.unwrap();
         assert_eq!(next().await["params"]["meta"]["from"], "yapp-agent");
@@ -595,6 +623,10 @@ mod tests {
         next().await;
         ask(call(3, "tools/call", json!({ "name": "hello" }))).await;
         next().await;
+        let look = Wish::Look(id, same.seq.unwrap());
+        assert_eq!(to_yapp.recv().await, Some(look));
+        let looked = Heard::Looked(id, Ok(Some(same)));
+        from_yapp.send(looked).await.unwrap();
         assert_eq!(next().await["params"]["content"], "@atlas look");
 
         let reply = json!({ "name": "reply",
@@ -604,7 +636,9 @@ mod tests {
             (5, Ok(MessageId::new()), false),
         ] {
             ask(call(call_id, "tools/call", reply.clone())).await;
-            let post: Post = to_yapp.recv().await.unwrap();
+            let Some(Wish::Post(post)) = to_yapp.recv().await else {
+                panic!("no answer");
+            };
             assert_eq!((post.answers, &*post.text), (Some(id), "Done."));
             from_yapp
                 .send(Heard::Posted(post.id, posted))
@@ -635,7 +669,7 @@ mod tests {
         for _ in 0..30 {
             use crate::words::tests::{me, message};
             let (from_yapp, heard) = mpsc::channel(4);
-            let (posts, _to_yapp) = mpsc::channel(4);
+            let (wishes, _to_yapp) = mpsc::channel(4);
             let me = me();
             let mut order = message(&me, me.owner, "@atlas look");
             order.created_at = time::OffsetDateTime::now_utc();
@@ -644,7 +678,7 @@ mod tests {
             drop(from_yapp);
             let way = Way {
                 heard,
-                posts,
+                wishes,
                 secrets: Vec::new(),
             };
             let hello = json!({ "clientInfo": { "version": "2.1.340" } });

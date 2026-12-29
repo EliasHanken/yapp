@@ -68,15 +68,19 @@ const NO_FILES: [&str; 5] = [
 /// can't tell. `.env.example` is there to be read, and neither list takes an exception, so the
 /// patterns for the others leave out what begins with `ex`, in capitals too: a Mac takes both for
 /// one.
-const NO_READS: [&str; 23] = [
+const NO_READS: [&str; 30] = [
     ".env",
     "*.env",
     ".envrc",
     ".env.[a-df-zA-DF-Z0-9]*",
     ".env.e[a-wyzA-WYZ0-9]*",
+    ".env-*",
+    ".env_*",
     "*.pem",
     "*.key",
     "*.p12",
+    "*.p8",
+    "*.ppk",
     "*.pfx",
     "*.jks",
     "*.keystore",
@@ -92,6 +96,9 @@ const NO_READS: [&str; 23] = [
     ".pgpass",
     ".git-credentials",
     ".htpasswd",
+    "credentials.json",
+    "*.tfvars",
+    "*.tfstate",
 ];
 
 /// How the bans for commands reach what's further down.
@@ -386,6 +393,13 @@ mod tests {
             "*.pem",
             "*.key",
             "*.p12",
+            "*.p8",
+            "*.ppk",
+            ".env-*",
+            ".env_*",
+            "credentials.json",
+            "*.tfvars",
+            "*.tfstate",
             "id_rsa",
             "id_ed25519",
             ".npmrc",

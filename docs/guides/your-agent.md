@@ -35,11 +35,15 @@ folder is somewhere else. The start looks at all of it again.
 ## Write to it
 
 - `@atlas what is in README.md?` in its channel, or an answer to one of its messages. In another
-  channel or in a thread it doesn't hear you.
+  channel or in a thread it doesn't hear you. **If a person there is called `atlas`**, what you
+  write to them goes to the agent as well: it can't tell. Its whole name, `@atlas-bot`, is always
+  only it, so give the agent a name that nobody has.
 - **Only your own words are an order**, by your account and not your name. Others hear whose agent
   it is, and nothing of theirs goes to the console. What you pass on, change, or wrote before the
   console opened or more than ten minutes ago isn't one either. Write it again.
-- It takes one at a time. The next waits until the first is answered.
+- It takes one at a time. The next waits until the first is answered. Each message is read once
+  more right before it goes in: one that you deleted or changed meanwhile, or that has waited for
+  more than ten minutes, doesn't.
 - At the first message the console shows a "hello": it proves that our hook is there. Without it no
   order goes in.
 - After half a minute without an answer it says how it stands. If it's quiet for long, look at the
@@ -51,11 +55,15 @@ read, it can tell, also when words planted in a file make it. What's in the way 
 - One answer for each message of yours, of 4,000 characters, and five short words in between. With
   no message of yours open it can't speak at all.
 - It can't read the usual files with secrets in the project: `.env` and its kin (but
-  `.env.example`), `*.pem`, `*.key`, `*.p12`, `id_rsa` and `id_ed25519`, `.npmrc`, `.netrc`,
-  `.pypirc`, `.git-credentials` and a few more. A test that needs one of them fails in the console.
+  `.env.example`), `*.pem`, `*.key`, `*.p12`, `credentials.json`, `*.tfvars`, `id_rsa` and
+  `id_ed25519`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials` and a few more. A test that needs
+  one of them fails in the console.
 - What looks like a token or a password is held back. **That can't catch everything**: a password
-  that's an ordinary word, a key in two halves, or one written backwards goes through. So keep
-  secrets out of the agent's folder, and pick a channel whose readers may see the project.
+  that's an ordinary word, also behind `PASSWORD=`, a key of only small letters and figures (it
+  looks like a commit's hash), one in two halves, or one written backwards goes through. **And it
+  can read `.git/config`:** a token in the address of a remote stands there. So keep
+  secrets out of the agent's folder and that address, and pick a channel whose readers may see the
+  project.
 
 ## What it may do
 
@@ -65,8 +73,9 @@ read, it can tell, also when words planted in a file make it. What's in the way 
 - It never writes in `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`,
   `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. So **it doesn't commit**: you
   do, after you've read the changes.
-- **Don't use `/add-dir` in this console.** It opens folders outside the project to the agent, and
-  loads skills from folders further down.
+- **Don't use `/add-dir` or `/cd` in this console.** The first opens folders outside the project to
+  the agent, and loads skills from folders further down. The second takes the console elsewhere,
+  with the settings there, and every step is refused until you start it again.
 - In another mode than the one that asks, in another folder, or when `yapp-agent` doesn't answer,
   every step is refused.
 

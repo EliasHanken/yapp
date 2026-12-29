@@ -245,10 +245,20 @@ impl Agent {
             true => "nothing".to_owned(),
             false => list.runs.join(", "),
         };
+        // The server doesn't tell an agent who's there, nor whom a name means.
+        let hears = match self.username.strip_suffix("-bot") {
+            Some(short) => format!(
+                "Hears: @{}, and also @{short}. Is somebody there called {short}? Then this \
+                 agent takes what you write to them as an order: give it another name.\n",
+                self.username
+            ),
+            None => String::new(),
+        };
         let mut told = format!(
             "{} (@{}) on {}\n\
              Works in: {}\n\
              Takes orders from: {} (@{}, {owner})\n\
+             {hears}\
              Listens and speaks in: channel {channel}, where everybody reads what it says\n\
              Runs without asking: {runs}\n\
              Claude Code {}: {}",

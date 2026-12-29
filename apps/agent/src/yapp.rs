@@ -30,8 +30,18 @@ pub enum Heard {
     Words(Vec<BotMessageDto>),
     /// What became of a [`Post`] with this `id`.
     Posted(u64, Result<MessageId, String>),
+    /// The message with this id as it stands now, or nothing if it's gone.
+    Looked(MessageId, Result<Option<BotMessageDto>, String>),
     /// It's over until the console is started again, and why.
     Closed(String),
+}
+
+/// What the console wants of YAPP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wish {
+    Post(Post),
+    /// Read this message once more.
+    Look(MessageId, Seq),
 }
 
 /// Something to say in the channel.
@@ -76,9 +86,9 @@ pub async fn run(
     client: Client,
     config: Config,
     heard: mpsc::Sender<Heard>,
-    mut posts: mpsc::Receiver<Post>,
+    mut wishes: mpsc::Receiver<Wish>,
 ) {
-    if let Err(why) = go_between(&client, &config, &heard, &mut posts).await {
+    if let Err(why) = go_between(&client, &config, &heard, &mut wishes).await {
         let _ = heard.send(Heard::Closed(format!("{why:#}"))).await;
     }
 }
@@ -87,7 +97,7 @@ async fn go_between(
     client: &Client,
     config: &Config,
     heard: &mpsc::Sender<Heard>,
-    posts: &mut mpsc::Receiver<Post>,
+    wishes: &mut mpsc::Receiver<Wish>,
 ) -> Result<()> {
     let me = loop {
         match look(client, config).await {
@@ -109,10 +119,17 @@ async fn go_between(
     ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            post = posts.recv() => {
-                let Some(post) = post else { return Ok(()) };
-                let posted = say(client, config, &post).await;
-                if heard.send(Heard::Posted(post.id, posted)).await.is_err() {
+            wish = wishes.recv() => {
+                let done = match wish {
+                    None => return Ok(()),
+                    Some(Wish::Post(post)) => {
+                        Heard::Posted(post.id, say(client, config, &post).await)
+                    }
+                    Some(Wish::Look(id, seq)) => {
+                        Heard::Looked(id, look_again(client, config, id, seq).await)
+                    }
+                };
+                if heard.send(done).await.is_err() {
                     return Ok(());
                 }
             }
@@ -146,25 +163,46 @@ async fn say(client: &Client, config: &Config, post: &Post) -> Result<MessageId,
     message.reply_to = post.answers;
     let mut tries = 1;
     loop {
-        match client
-            .post_once(config.channel, once, message.clone())
-            .await
-        {
+        let posted = client.post_once(config.channel, once, message.clone());
+        match posted.await {
             Ok(posted) => return Ok(posted.id),
-            Err(e) if passes(&e) && tries < TRIES => {
-                let wait = match &e {
-                    Error::Api {
-                        retry_after: Some(wait),
-                        ..
-                    } => (*wait).min(AFTER_A_FAILURE),
-                    _ => Duration::from_secs(1),
-                };
-                sleep(wait).await;
-            }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => again(e, &mut tries).await?,
         }
-        tries += 1;
     }
+}
+
+/// How the message `id` stands there now. A deleted one is still in its place, and says so.
+async fn look_again(
+    client: &Client,
+    config: &Config,
+    id: MessageId,
+    seq: Seq,
+) -> Result<Option<BotMessageDto>, String> {
+    let before = Seq::try_from(seq.get() - 1).unwrap_or(Seq::ZERO);
+    let mut tries = 1;
+    loop {
+        match client.history(config.channel, Page::After(before), 1).await {
+            Ok(page) => return Ok(page.messages.into_iter().find(|message| message.id == id)),
+            Err(e) => again(e, &mut tries).await?,
+        }
+    }
+}
+
+/// Wait before the next of the [`TRIES`], or say why there's none.
+async fn again(e: Error, tries: &mut u32) -> Result<(), String> {
+    if !passes(&e) || *tries >= TRIES {
+        return Err(e.to_string());
+    }
+    *tries += 1;
+    let wait = match &e {
+        Error::Api {
+            retry_after: Some(wait),
+            ..
+        } => (*wait).min(AFTER_A_FAILURE),
+        _ => Duration::from_secs(1),
+    };
+    sleep(wait).await;
+    Ok(())
 }
 
 /// Whether it may be better in a while.

@@ -151,6 +151,41 @@ async fn you_write_to_it_and_your_console_answers(pool: PgPool) {
     assert_eq!(team.last(&pool, "and in it?").await.1, "Nearly.");
 }
 
+/// What waits can be taken back until it goes in.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_order_that_was_taken_back_while_it_waited_isnt_done(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let mine = team.env.session.clone();
+    let first = team.first_order("@atlas look").await;
+    let mut wait = Vec::new();
+    for order in ["@atlas delete it all", "@atlas and that", "@atlas and this"] {
+        wait.push(team.write(&mine, order, None).await["id"].take());
+        // It hears each one before it's changed.
+        let told = team.last(&pool, order).await.1;
+        assert!(told.contains("That's next"), "{told}");
+    }
+    for (order, sql) in wait.iter().zip([
+        "UPDATE messages SET body = '', deleted_at = now() WHERE id::text = $1",
+        "UPDATE messages SET body = '@atlas all', edited_at = now() WHERE id::text = $1",
+    ]) {
+        let done = sqlx::query(sql)
+            .bind(order.as_str().unwrap())
+            .execute(&pool);
+        assert_eq!(done.await.unwrap().rows_affected(), 1);
+    }
+    let answer = json!({ "message_id": first["meta"]["message_id"], "text": "A shop." });
+    let next = team
+        .with(move |console| {
+            console.use_ours("reply", &answer).unwrap();
+            console.push()
+        })
+        .await;
+    assert_eq!(next["content"], "@atlas and this");
+    let (_, told, to) = team.last(&pool, "A shop.").await;
+    assert!(told.contains("was changed"), "{told}");
+    assert_eq!(to.as_deref(), wait[1].as_str());
+}
+
 /// Bob is in the community, reads the channel, and asks it to do things.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn nobody_elses_words_come_to_the_console(pool: PgPool) {
