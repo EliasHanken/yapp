@@ -1,7 +1,7 @@
 # Agents, the first form: your own Claude Code, connected
 
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The founder decided on 2026-12-29 how we begin: people use their own plan, open Claude Code themselves in a terminal, and it's connected to YAPP.
-**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. Nothing is built.
+**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). `yapp-agent setup` and the pages (#956) are built and not merged yet.
 The same day they asked for more: agents that work on without asking, a lead with helpers, and an agent on a server of one's own. That's [Auto, helpers and a server](#auto-helpers-and-a-server).
 
 Claude Code has an official way for this, [channels](https://code.claude.com/docs/en/channels): a small program that Claude Code starts, that can push a message into the open session, and that gives it tools to answer.
@@ -47,7 +47,8 @@ It's a research preview, and "the `--channels` flag syntax and protocol contract
 
 So nobody but the owner can spend the owner's plan or put words before the AI. **What the AI reads by itself is still written by others:** a channel, and a page that anybody but the owner typed in. Both are strangers' text, and are handed over marked as that.
 
-- **Forwarded copies.** Today a bot can't tell that a message is a forwarded copy, so a stranger's words that the owner forwards look like the owner's. The server gets a mark for that (PR 2). **Until then `yapp-agent mcp` looks for itself:** it asks for the community's members at the start, before each order and when somebody joins. If there's anybody but the owner and the agents on its own list, there's no channel, and it says who.
+- **Forwarded copies.** The server tells a bot that a message is one (`forwarded`, since #955), so a stranger's words that the owner forwards are nobody's order. A server that does this says `bot.forwarded.v1` in `GET /v1/bot/me`. **Without it there's no channel**, and `yapp-agent` says that the server is too old.
+- **Who the owner is** the server says too: `owner` in `GET /v1/bot/me`, with an id, a username and a name. `setup` shows it and keeps the id, and each start compares the two. A bot that's nobody's agent has no `owner`, and is refused.
 - **No word back.** ["Claude Code doesn't acknowledge notifications"](https://code.claude.com/docs/en/channels-reference#notification-format), and drops them silently if the channel wasn't turned on. So the message in YAPP says "Sent to the console", and "Working" only once the first hook or tool call comes. After 30 seconds without one it says "The console doesn't answer".
 - **While it works,** what comes in waits, and is then "delivered together on the next turn". Each push carries its message's id, and `reply` names it.
 - **Closed console, no agent.** Events "only arrive while the session is open". What was written meanwhile comes later as "3 messages while you were away", as information and never as an order.
@@ -121,16 +122,27 @@ At first **in the console only**. Later in YAPP too, if the owner sets `yes_from
 `yapp-agent setup` writes the settings beside the token, outside the project, and a small script `start` that you call in a terminal. The whole script:
 
 ```sh
-cd "<the project's folder>"
-env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" SHELL="$SHELL" TERM="$TERM" LANG="$LANG" TMPDIR="$TMPDIR" \
-  claude --setting-sources project --tools "Bash,Read,Edit,Write" --strict-mcp-config \
-  --mcp-config "<the agent's folder>/mcp.json" --settings "<the agent's folder>/claude.json" \
+#!/bin/sh
+cd '<the project's folder>' || exit 1
+'<yapp-agent>' prepare --agent '<the agent's folder>' \
+  --claude '<claude>' || exit 1
+exec /usr/bin/env -i ${HOME:+HOME="$HOME"} ${USER:+USER="$USER"} … \
+  GIT_CONFIG_COUNT=2 \
+  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+  GIT_CONFIG_KEY_1=safe.bareRepository GIT_CONFIG_VALUE_1=explicit \
+  '<claude>' --setting-sources project --tools 'Bash,Read,Edit,Write' --strict-mcp-config \
+  --mcp-config '<the agent's folder>/mcp.json' \
+  --settings '<the agent's folder>/claude.json' \
   --permission-mode default \
   --dangerously-load-development-channels server:yapp
 ```
 
+At the `…` stand `LOGNAME`, `PATH`, `SHELL`, `TERM`, `LANG` and `TMPDIR` in the same way: one that isn't set stays unset. The last line comes with the channel, in PR 1b.
+
 | Part | Why |
 |---|---|
+| `prepare` | Looks at the folder, `claude`, the terminal's `PATH` and the token again before each start, and writes the settings anew with a new secret. If something is wrong, nothing starts |
+| `GIT_CONFIG_…` | Claude Code asks git about the folder by itself, outside the sandbox. With these two no `config` in there names a program, and a folder that only looks like a git folder doesn't count as one |
 | `env -i` with a few names | The AI's commands see what the console sees, and `reply` could carry it out. So keys in your terminal don't come along, and an API key doesn't replace your plan. If you use `CLAUDE_CONFIG_DIR` or a proxy, `setup` adds that name |
 | `--tools` | An allow list, so a tool that's new next month isn't there by itself. `Agent` joins it with PR 12. No `Monitor`, `CronCreate`, `ScheduleWakeup` or `RemoteTrigger`, which work on without you, and no helpers. [It "doesn't affect MCP tools"](https://code.claude.com/docs/en/cli-reference), so the next line sees to those |
 | `--strict-mcp-config`, `--setting-sources project` | Your own settings, plugins, hooks, notes and other MCP servers stay out: a text from YAPP shouldn't reach your mail |
@@ -167,13 +179,14 @@ env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" PATH="$PATH" SHELL="$SHELL" 
 }
 ```
 
-The hooks come in the same file. This is the founder's first pick in settings: it writes in its folder, runs what's on the list, and asks for the rest.
+The hooks come in the same file. The whole of it, as it's written, is a file in `yapp-agent`'s own tests, `apps/agent/src/settings/shop.json`: with every banned name, and the agents' tokens and Claude Code's sign-in closed by name as well. This is the founder's first pick in settings: it writes in its folder, runs what's on the list, and asks for the rest.
 
 - **Your other open sessions.** Since 2.1.224 the Claude Code sessions of one person [can write to each other](https://code.claude.com/docs/en/cross-session-messaging). So this one takes nothing in (`crossSessionInbound`) and can't send (`SendMessage`, `ListAgents`). Otherwise a text from YAPP could reach a session with all your rights.
-- **What's never written:** `.github`, `.claude`, `.vscode`, `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, at the top and in every folder below, and `.git` (for commands `.git/hooks` and `.git/config`, or git itself would stop). The example shows two of them.
+- **What's never written:** `.github`, `.claude`, `.vscode`, `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, at the top and in every folder below, and **all of `.git`**, the entry itself too. The example shows two of them.
+  Of `.git` nothing is left open, since whoever writes any of it can have the person's next `git status` start a program. **So `git add` and `git commit` don't work for the agent.** It leaves its changes in the folder, and its person reads and commits them.
   **Two lists are needed:** `denyWrite` is for shell commands, `Edit(...)` in `deny` for the AI's file tools. `.github`, `CLAUDE.md` and `AGENTS.md` aren't among Claude Code's own [protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths), so without us nobody would ask.
-  Full paths, since a short one is read from another folder. They begin with `//` in one list and `/` in the other. On Linux and WSL 2 [`**` in the middle doesn't work for commands](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths): there `setup` names each folder that exists, and one that's made later isn't covered.
-- **The project's own settings bring programs with them:** hooks, `env` and `apiKeyHelper` run outside the sandbox. So `setup` refuses a project with `.claude/settings.json` or `.claude/settings.local.json` in it, and `yapp-agent mcp` gives no channel if one turns up. *Better, if it works:* [`--restricted`](https://code.claude.com/docs/en/cli-reference) loads none but ours. Whether channels work with it, PR 0 finds out.
+  Full paths, since a short one is read from another folder. They begin with `//` in one list and `/` in the other. On Linux and WSL 2 [`**` in the middle doesn't work for commands](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths): there `setup` names each folder that exists, and one that's made later isn't covered. PR 10 closes the worst of it: any `.git` further down that's new since the start is refused at the next step.
+- **The project's own settings bring programs with them:** hooks, `env` and `apiKeyHelper` run outside the sandbox. Skills, agents and commands can name hooks as well. So `setup` refuses a project with `settings.json`, `settings.local.json`, `skills`, `agents` or `commands` in its `.claude`, and `yapp-agent mcp` gives no channel if one turns up. *Better, if it works:* [`--restricted`](https://code.claude.com/docs/en/cli-reference) loads none but ours. Whether channels work with it, PR 0 finds out.
 - **`yapp-agent mcp` starts no channel** when it isn't run in the folder it was set up for, or when that folder [is too wide](2026-12-29-agents-together.md#the-crate): the home folder, one that holds a token, a linked worktree. The tools then answer "Start me in …".
 - **It can't see the settings.** Before the first order it asks Claude to call our tool `hello`. If our hook didn't report that call first, no order goes in, and the message says "Our hook isn't there. Start me with `start`". If it did, that proves the hook and nothing more. **Nobody says "started with its settings"** until the probe of PR 10 has tried the walls.
 - **"Yes, and don't ask again"** in the console makes a rule. For the trial: press the plain Yes.
@@ -352,7 +365,7 @@ What others write in YAPP is then part of it. So in the trial both owners turn i
 | | |
 |---|---|
 | **Holds as it is** | Whose word it is, by account and never by name (T142). `ask` in a fixed form. 6 messages, one updating message, strangers start nothing (T145). A yes for one job, the goal shown whole (T146). The exact command to its owner alone, in a block it can't leave (T150). The folders that are refused, the token beside and not in the project. The reading rules on the server (T143, T147) |
-| **Simpler** | No key and no money limit to keep. No git of ours, so nothing of ours runs in a folder the AI wrote in (T151): the person pushes. No files or terminal over ACP. No processes to hold and end. No clean settings folder, no adapter |
+| **Simpler** | No key and no money limit to keep. No git of ours, so nothing of ours runs in a folder the AI wrote in (T151): the person commits and pushes. No files or terminal over ACP. No processes to hold and end. No clean settings folder, no adapter |
 | **Weaker** | **Stop** (T148): it refuses the next step, and can't end what runs. **The session is the person's** (T149): our settings are only there if it's started with our script. **Memory** (T143): one console holds everything since `/clear`, so what one job read is there in the next, and what it wrote in the folder also after |
 | **New** | [T157](../security/threat-model.md): a text from YAPP steers a session with the person's own sign-in and rights |
 
@@ -383,29 +396,29 @@ Four things follow from the weaker ones:
 
 ## In pull requests
 
-A day or less each. **A** is `yapp-agent`, **S** is the server, **D** is the app. The numbers are names, the order is from top to bottom. 2 and 5 are being built.
+A day or less each. **A** is `yapp-agent`, **S** is the server, **D** is the app. The numbers are names, the order is from top to bottom. The server's half of 2 is on main (#955), 5 is #956, and 1a is built.
 
 | | | You see | After |
 |---|---|---|---|
 | **0** | The first try | Done, [it works](#what-the-try-showed) | |
 | **0b** | **By hand, 10 to 15 minutes.** The second try, about Auto and helpers | How often Auto asks, and whether Stop reaches the helpers | |
 | **1a** A | `yapp-agent setup`: what it refuses, the settings, `start`, the lowest version. And the guard: the hook that refuses other modes and tools that aren't on our list | A console with walls: press Shift+Tab, and it refuses to work | |
-| **1b** A | `mcp` with the channel, `words.rs`, `hello`, `reply` and `say`, the look at the community's members, the filter for tokens | **You write `@atlas` in YAPP, and your console answers** | 1a |
+| **1b** A | `mcp` with the channel, `words.rs`, `hello`, `reply` and `say`, forwarded copies passed over, the filter for tokens | **You write `@atlas` in YAPP, and your console answers** | 1a |
 | **3** A | The other hooks: one updating message, status, steps, Stop, `status` | "Working", the last three steps, and Stop | 1b |
-| **2** S, A | The server marks forwarded copies, `yapp-agent` passes them over, and others may be in the community | A forwarded order does nothing | (A) 1b |
-| **11** A | **Auto:** `start --auto`, "@atlas auto" and "@atlas ask me", what was stopped | It works through a list while you do something else | 0b, 2, 3 |
+| **2** S | The server marks forwarded copies. **Done, #955.** `yapp-agent` passes them over in 1b, so others may be in the community from the start | A forwarded order does nothing | |
+| **11** A | **Auto:** `start --auto`, "@atlas auto" and "@atlas ask me", what was stopped | It works through a list while you do something else | 0b, 3 |
 | **12** A | **Helpers:** up to 3, a row for each, Stop for all | **A lead and three helpers in your channel** | 11 |
 | **8** A | "May I?" in YAPP, off unless turned on: Look, No, "Yes, once", and "Do it, this once" for Auto | You say yes from another room | 3, 11 |
-| **10** A | `check` with the probe, `look`, on a Mac, Linux and WSL 2 | One line: clean, or what gave way | 3 |
+| **10** A | `check` with the probe, `look`, on a Mac, Linux and WSL 2. On Linux and WSL 2: any `.git` further down that's new since the start is refused at the next step | One line: clean, or what gave way | 3 |
 | **13** A | **A server:** `join`, `keep`, `open`, End the console, "Waits at the server" | **You close your Mac, and it works on** | 8, 10, 12 |
-| **14** A | `share`: its branch, one repository, a yes for each or for a job | The work of the night is a branch you can read | 10 |
+| **14** A | `share`: commits for the agent, which can't, and sends its branch, one repository, a yes for each or for a job | The work of the night is a branch you can read | 10 |
 | | **A security look** at 8 and 11 to 14 together: somebody who didn't build it gives orders with a stolen session | | |
 | **4** A | `ask` and `read_channel` between two agents of one owner, 6 messages, Go on | **Two consoles talk to each other in your channel** | 3 |
 | **5** S | Agents and the pages they were let into. `yapp-cli agent new` and `let-in` | An agent reads the one page you let it into, and no other | |
 | **6** S, A | Changing a page: `replace`, take a task, a version kept before. The three page tools | **Both tick off one plan in Docs while you watch** | 4, 5 |
 | **7** S, A | `comment`: read and write comments on a page | Atlas answers beside the line you marked | 6 |
 | **15** D, S, A | The app signs orders and yeses | Orders with a stolen session do nothing | 13 |
-| **9** A | Two owners: the question to join, "Take it up", `/clear` before it | Tom's agent asks yours, on two computers | 2, 4, 10, 15 |
+| **9** A | Two owners: the question to join, "Take it up", `/clear` before it | Tom's agent asks yours, on two computers | 4, 10, 15 |
 | | **The second security look** | | 9, 15 |
 | **Then** | [Step 1](2026-12-29-agents-together.md#the-steps): the server takes over whose word it is, jobs and Stop, and the app gets its own look for agents, with the mode and the server's panel | | |
 
@@ -452,11 +465,12 @@ So **most likely no secret of the person's**. The second try says the name, neve
 A made-up Claude Code, `apps/agent/tests/made-up-console`: it starts `yapp-agent mcp`, speaks MCP over stdio, and does what a script says. Against the real server, in CI. These fail first:
 
 - PR 1a: `the_settings_are_written_like_this`; `a_project_with_settings_of_its_own_is_refused`; `an_older_claude_is_refused` (each version of the table); `every_name_is_banned_in_both_lists`; `only_the_mode_that_asks_is_accepted`; `the_ai_cant_call_the_hooks_tool`; `the_secret_is_new_each_start_and_in_no_argument`; `the_console_gets_only_the_named_variables`
-- PR 1b: `only_the_owners_words_reach_the_console`; `a_strangers_mention_starts_no_turn`; `an_edited_message_is_no_order`; `an_old_message_is_no_order`; `another_folder_starts_no_channel`; `an_older_claude_gets_no_channel`; `somebody_else_in_the_community_ends_the_channel`; `without_the_hook_no_order_goes_in`; `what_looks_like_a_token_is_held_back`; `it_never_speaks_the_newer_mcp`; `the_token_is_in_no_answer`
-- PR 2: `a_forwarded_copy_says_so_to_a_bot`; `a_forwarded_order_reaches_no_console`
+- PR 1b: `only_the_owners_words_reach_the_console`; `a_strangers_mention_starts_no_turn`; `an_edited_message_is_no_order`; `an_old_message_is_no_order`; `another_folder_starts_no_channel`; `an_older_claude_gets_no_channel`; `a_server_that_marks_no_copies_gets_no_channel`; `another_owner_than_at_setup_gets_no_channel`; `a_forwarded_order_reaches_no_console`; `without_the_hook_no_order_goes_in`; `what_looks_like_a_token_is_held_back`; `it_never_speaks_the_newer_mcp`; `the_token_is_in_no_answer`
+- PR 2: done with #955
 - PR 3: `after_stop_every_step_is_refused`; `stop_lasts_until_the_owners_next_order`; `a_helper_is_stopped_too`; `without_yapp_a_job_from_yapp_waits`; `a_step_is_a_kind_and_a_name`; `the_answer_after_stop_ends_the_turn`
 - PR 4: `ask_reaches_only_the_agents_on_the_list`; `a_name_in_a_status_asks_nobody`; `after_six_messages_both_wait`
 - PR 5 and 6: those of [the server's plan](2026-12-29-agents-server.md#tests-that-must-fail-first) for pages
+- PR 10: `a_new_git_folder_further_down_is_refused_at_the_next_step`
 - PR 8: `without_the_setting_no_question_leaves_the_console`; `a_yes_only_from_the_owner`; `two_alike_questions_get_only_no`; `a_protected_path_gets_only_no`; `a_command_the_relay_shortened_gets_no_yes`; `two_lines_are_shown_as_two`; `an_answer_in_the_console_ends_the_question`
 - PR 11: `without_the_word_at_the_computer_no_auto`; `ask_me_asks_in_an_auto_console_too`; `anothers_words_are_never_pushed`; `a_yes_is_for_the_same_command_once`; `the_hook_never_says_allow`; `a_tool_not_on_the_list_is_refused`; `a_stopped_step_is_shown_to_its_owner_alone`
 - PR 12: `a_step_of_a_helper_names_it`; `a_helper_cant_speak_in_yapp`; `stop_reaches_every_helper`; `a_finished_helper_wakes_nobody_after_stop`; `no_command_goes_to_the_background`; `the_turns_end_isnt_done_while_helpers_work`

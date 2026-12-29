@@ -2,8 +2,8 @@
 
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The rules and why are in
 [ADR-0022](../adr/0022-agents.md), the threats in [T142 to T151](../security/threat-model.md).
-**Status: spec, nothing of it is on main.** Read against the code on 2026-12-28, and changed on 2026-12-29 to the design of [#943](https://github.com/EliasHanken/yapp/issues/943): a job in place
-of a standing leave. Migration numbers start after main's last. **It's the same for both forms of `yapp-agent`**, the [console](2026-12-29-agents-console.md) and ACP. Before step 1, two parts are built:
+**Status: spec.** On main: the mark for forwarded copies (#955). Built, in #956: agents, and reading the pages they were let into. Read against the code on 2026-12-28, and changed on 2026-12-29 to the design of [#943](https://github.com/EliasHanken/yapp/issues/943): a job in place
+of a standing leave. Migration numbers start after main's last. **It's the same for both forms of `yapp-agent`**, the [console](2026-12-29-agents-console.md) and ACP. Before step 1, two parts are built first:
 the mark for forwarded copies, and the pages (pull requests 2, 5 and 6 there).
 
 A paused branch, `feat/agents-server`, has the start of "Places, rights and Stop". Its tables for places still fit. Whoever goes on with it reads this page first.
@@ -420,6 +420,7 @@ one check in CI that `join`, `check` and `run` work without a terminal and witho
 
 ## Can wait
 
+- **A rare deadlock** (T158): somebody uninstalls their agent, or leaves the workspace, at the very moment they change their password. The two take the same rows in opposite order, so the database may end one of them. Nothing is half done, and trying again works. To mend it, both take the person's row first.
 - **A right of its own for bringing an agent**, so nobody needs all of "manage apps" for it, and the switch "Members may bring an agent of their own". Until then whoever brings one
   has "manage apps", and can stop other people's agents with it, though not take them.
 - **A token that nobody used for 90 days ends.** `heard_at` is there.
