@@ -387,6 +387,29 @@ fn holding_an_arrow_down_ends_at_the_version_the_keys_are_on(cx: &mut TestAppCon
     f.sees("Paragraph", "Text 10.");
 }
 
+/// It has less under it than the room the keys want: asking for that again at every draw, the
+/// window drew for ever and this test had no end.
+#[gpui::test]
+fn the_oldest_version_comes_into_sight_and_the_window_rests(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        for n in 2..=40 {
+            kept.save(0, "Tom", "House rules".into(), format!("Text {n}."));
+        }
+    }
+    f.click("open-docs");
+    f.sees("TreeItem", "House rules. Tom, just now");
+    f.click("doc-House rules");
+    f.sees("Paragraph", "Text 40.");
+    f.click("docs-history");
+    f.sees_version(40, "Tom, ");
+    f.keys("end");
+    let oldest = f.o.cx.debug_bounds("doc-version-1").expect("it's drawn");
+    let height = f.o.cx.update(|window, _| window.viewport_size().height);
+    assert!(oldest.bottom() <= height, "{oldest:?} of {height}");
+}
+
 #[gpui::test]
 fn what_its_compared_with_can_be_tried_again(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
