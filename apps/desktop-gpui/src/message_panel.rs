@@ -623,6 +623,8 @@ pub(crate) mod tests {
             };
             async move { (200, answer.unwrap()) }
         });
+        // The threads you follow are read on a thread of the client's.
+        cx.executor().allow_parking();
         let (mut o, list) = Opened::with(cx, served, |_| {
             two_workspaces(|ws| channel(ws, "plans", yapp_domain::ChannelKind::Public))
         });
