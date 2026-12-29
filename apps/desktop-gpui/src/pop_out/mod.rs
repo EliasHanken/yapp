@@ -307,7 +307,9 @@ impl Shell {
             Target::Person(user) if self.enlarged_camera == Some(user) => {
                 self.enlarged_camera = None
             }
-            Target::Share(user) if self.enlarged_share == Some(user) => self.enlarged_share = None,
+            Target::Share(share) if self.enlarged_share == Some(share) => {
+                self.enlarged_share = None
+            }
             _ => {}
         }
         let prefs = self.pop_out_prefs();
@@ -420,7 +422,7 @@ impl Shell {
         // share that stands still sends no new one for a long time.
         match target {
             Target::Person(user) => self.camera_frame_came(user, cx),
-            Target::Share(user) => self.share_frame_came(user, cx),
+            Target::Share(share) => self.share_frame_came(share, cx),
         }
         self.pop_outs_ask(cx);
         self.pop_outs_arrange(cx);
@@ -449,7 +451,7 @@ impl Shell {
                 self.pop_out_frame(Target::Person(*user_id), cx)
             }
             Some(ClientEvent::ShareFrame { share }) => {
-                self.pop_out_frame(Target::Share(share.user), cx)
+                self.pop_out_frame(Target::Share(*share), cx)
             }
             Some(ClientEvent::SpeakingChanged) => {
                 for out in &self.pop_outs.out {
@@ -494,9 +496,9 @@ impl Shell {
                     self.camera_videos.put(user, frame, cx);
                 }
             }
-            Target::Share(_) => {
-                if let Some(frame) = self.client.share_frame(user) {
-                    self.share_videos.put(user, frame, cx);
+            Target::Share(share) => {
+                if let Some(frame) = self.client.share_frame(share) {
+                    self.share_videos.put(share, frame, cx);
                 }
             }
         }
@@ -510,7 +512,7 @@ impl Shell {
     fn pop_out_is_enlarged(&self, target: Target) -> bool {
         match target {
             Target::Person(user) => self.enlarged_camera == Some(user),
-            Target::Share(user) => self.enlarged_share == Some(user),
+            Target::Share(share) => self.enlarged_share == Some(share),
         }
     }
 
@@ -554,7 +556,7 @@ impl Shell {
                 self.camera_videos.forget(user, cx);
                 (None, self.speaking_level(user, cx))
             }
-            Target::Share(_) => (self.share_videos.draw(user, Fit::Whole, cx), None),
+            Target::Share(share) => (self.share_videos.draw(share, Fit::Whole, cx), None),
         };
         let aside = match target {
             Target::Person(_) => self.aside_on_tile(user),
@@ -601,7 +603,9 @@ impl Shell {
             TileEvent::PutBack => self.put_tile_back(target, cx),
             TileEvent::StopWatching => {
                 // No longer watched, it goes back by the rules.
-                self.client.unwatch_share(target.user());
+                if let Target::Share(share) = target {
+                    self.client.unwatch_share(share);
+                }
                 self.pop_outs_follow(cx);
                 cx.notify();
             }
@@ -792,11 +796,11 @@ impl Shell {
         let detail = size.detail();
         let id = match target {
             Target::Person(user) => format!("popped-out-{user}"),
-            Target::Share(user) => format!("popped-out-share-{user}"),
+            Target::Share(share) => TileId::Share(share).part("popped-out").to_string(),
         };
         let tile = match target {
             Target::Person(user) => TileId::Person(user),
-            Target::Share(user) => TileId::Share(user),
+            Target::Share(share) => TileId::Share(share),
         };
         let put_back = cx.listener(move |shell, _: &ClickEvent, _, cx| {
             cx.stop_propagation();

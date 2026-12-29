@@ -36,6 +36,7 @@ use crate::thread_also::AlsoSend;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
@@ -276,11 +277,7 @@ impl Shell {
                 .state
                 .set_scroll_handler(crate::list_scroll::after_scroll(
                     cx.entity().downgrade(),
-                    move |s: &mut Self, _, cx| {
-                        if s.followed.of(root_id) > 0 {
-                            s.read_thread_if_watching(cx);
-                        }
-                    },
+                    |s: &mut Self, _, cx| s.replies_moved(cx),
                 ));
         }
         self.restore_thread_draft(cx);
@@ -291,6 +288,14 @@ impl Shell {
         self.read_thread_if_watching(cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
+    }
+
+    /// The open thread was scrolled, by the wheel or by its bar.
+    fn replies_moved(&mut self, cx: &mut Context<Self>) {
+        let root = self.thread.as_ref().map(|panel| panel.root);
+        if root.is_some_and(|root| self.followed.of(root) > 0) {
+            self.read_thread_if_watching(cx);
+        }
     }
 
     /// Open the thread under `root` in `channel` (the channel just opened) at its reply
@@ -632,13 +637,15 @@ impl Shell {
                     .flex_col()
                     .child(
                         list(
-                            state,
+                            state.clone(),
                             cx.processor(|this, ix, window, cx| {
                                 this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2)),
+                        .pb(Theme::space(2))
+                        .scrollbar("replies-bar", &state, &t)
+                        .on_moved(cx, Self::replies_moved),
                     ),
                 )
                 .child(composer)
@@ -720,7 +727,6 @@ impl Shell {
             .aria_label(label)
             .flex_none()
             .max_h(px(240.0))
-            .overflow_y_scroll()
             .flex()
             .gap(Theme::space(3))
             .px(Theme::space(4))
@@ -796,6 +802,7 @@ impl Shell {
                     .children(files)
                     .children(gif),
             )
+            .scrolls(&t)
             .into_any_element()
     }
 

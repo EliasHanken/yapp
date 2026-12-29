@@ -423,6 +423,20 @@ pub enum ClientEvent {
     /// There's more on a live sheet you follow, somebody came or left, or how it goes changed:
     /// read it from its [`Following`](crate::live_lines::Following).
     LiveLinesChanged(Box<crate::live_lines::LinesPlace>),
+    /// A page you have open changed: what's written, who's there, where their cursors are, or
+    /// how it goes. Read it from its [`LiveDoc`](crate::live_docs::LiveDoc).
+    LiveDocChanged(yapp_domain::DocId),
+    /// Who has which docs of a workspace open changed
+    /// ([`WatchingDocs::now`](crate::live_docs::WatchingDocs::now)).
+    DocsOpenChanged(WorkspaceId),
+    /// There's another "Your copy", of this doc, or for `None` one less: ask again
+    /// ([`ClientHandle::doc_copies`]). It comes for docs that aren't open here too.
+    DocCopiesChanged(Option<yapp_domain::DocId>),
+    /// Where you were mentioned in docs may have changed: ask again
+    /// ([`ClientHandle::doc_mentions`]).
+    DocMentionsChanged,
+    /// The list of a workspace's docs changed: fetch it again if it's shown.
+    DocsChanged(WorkspaceId),
     /// The answer to your press on `panel` is this message in its channel: show it to
     /// someone still on the panel. It may still be on its way here.
     TakeThere {
@@ -478,7 +492,7 @@ pub enum ClientEvent {
     /// The server refused to finish these (`done`), or to put them back: they're in
     /// Activity again as it has them. Say so where it's shown.
     InboxChangeRefused {
-        messages: Vec<MessageId>,
+        rows: Vec<crate::inbox::InboxKey>,
         done: bool,
     },
     /// Your export (`account.v1`) is ready, or failed: read it with
@@ -621,6 +635,9 @@ pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
         &config.features,
     )
 }
+
+/// How long signing out waits until what's written in docs is sent.
+const DOCS_SENT_WITHIN: Duration = Duration::from_secs(2);
 
 impl ClientHandle {
     /// Log in with a password, save the session, and start syncing. An account with
@@ -1042,7 +1059,13 @@ impl ClientHandle {
             server_profile_extras: Default::default(),
             extras,
             server_welcome: Default::default(),
+            server_docs: Default::default(),
+            server_doc_trees: Default::default(),
+            server_doc_access: Default::default(),
+            server_live_docs: Default::default(),
+            server_doc_comments: Default::default(),
             server_two_factor: Default::default(),
+            server_doc_pictures: Default::default(),
             passkeys,
             server_webhooks: Default::default(),
             server_roles: Default::default(),
@@ -1079,6 +1102,8 @@ impl ClientHandle {
             interactions: Default::default(),
             polls: Default::default(),
             live_lines: Default::default(),
+            live_docs: Default::default(),
+            live_docs_jobs: Default::default(),
             channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),
@@ -2468,7 +2493,9 @@ impl ClientHandle {
     }
 
     /// Revoke the session on the server (best effort), then delete all local data for
-    /// this account: its cache, its files and the saved session. What another client still
+    /// this account: its cache, its files and the saved session. What's written in docs is
+    /// sent first, for two seconds at the most; what isn't by then is deleted as well, so
+    /// ask [`Self::unsent_docs`] before calling this. What another client still
     /// uses stays for now, and the answer says so. On an error not all of it is gone, and
     /// after [`ClientError::NotAllDeleted`] the next start tries again. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
@@ -2486,6 +2513,7 @@ impl ClientHandle {
             self.shutdown().await;
             return Ok(LeftHere::Nothing);
         }
+        crate::live_docs::all_sent(&self.shared, DOCS_SENT_WITHIN).await;
         self.end_session().await;
         self.delete_saved(true).await
     }
@@ -2553,6 +2581,7 @@ impl ClientHandle {
         for t in tasks {
             let _ = t.await;
         }
+        self.shared.live_docs_jobs.end().await;
         self.shared.games.end().await;
     }
 }

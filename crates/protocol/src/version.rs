@@ -386,6 +386,42 @@ pub const VOICE_LISTEN: &str = "voice.listen.v1";
 /// it goes on seeing the first; a server without it has no such routes.
 pub const SHARE_SECOND: &str = "share.second.v1";
 
+/// A workspace's docs ([`crate::docs`]): their routes under `/v1/workspaces/{id}/docs` and
+/// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
+pub const DOCS: &str = "docs.v1";
+
+/// Docs in a tree ([`crate::docs`], docs/plans/2026-12-27-docs.md): folders, pages in pages, and
+/// `PUT /v1/docs/{id}/place`. An app without it is sent every page and no folders, and can't
+/// delete a page that holds others; to a server without it nothing says what's in what.
+pub const DOCS_TREE: &str = "docs.tree.v1";
+
+/// Who sees and who changes a doc ([`crate::docs`], docs/plans/2026-12-27-docs.md):
+/// `GET`/`PUT /v1/docs/{id}/access`, and `closed` and `may_change` on a doc. An app without it
+/// is sent only the docs its person sees all the same, and is refused what they can't change.
+pub const DOCS_ACCESS: &str = "docs.access.v1";
+
+/// Pictures in docs ([`crate::docs`], docs/plans/2026-12-27-docs.md): sending one, and
+/// `yapp:<id>` in a text. An app without it shows that as the text it is.
+pub const DOCS_PICTURES: &str = "docs.pictures.v1";
+/// Typing together in a doc ([`crate::docs_live`], docs/plans/2026-12-27-docs.md): opening a page,
+/// its edits and cursors, who has it open, and the frames `doc.*` and `docs.*`, which reach only
+/// connections that name this. An app without it saves whole pages as before: the server makes an
+/// edit of what differs.
+pub const DOCS_LIVE: &str = "docs.live.v1";
+/// Comments on docs, and mentions in both ([`crate::docs_comments`],
+/// docs/plans/2026-12-27-docs.md). The frames `doc.comments` and `doc.mentions` go to connections
+/// that name [`DOCS_LIVE`]; one that doesn't know them passes over them.
+pub const DOCS_COMMENTS: &str = "docs.comments.v1";
+/// Everything of docs. Listed only by a server its operator started with `--docs`.
+pub const DOCS_FEATURES: &[&str] = &[
+    DOCS,
+    DOCS_TREE,
+    DOCS_ACCESS,
+    DOCS_PICTURES,
+    DOCS_LIVE,
+    DOCS_COMMENTS,
+];
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -456,6 +492,12 @@ pub const FEATURES: &[&str] = &[
     GAMES_TABLE,
     GAMES_PROGRAM,
     SHARE_SECOND,
+    DOCS,
+    DOCS_TREE,
+    DOCS_ACCESS,
+    DOCS_PICTURES,
+    DOCS_LIVE,
+    DOCS_COMMENTS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

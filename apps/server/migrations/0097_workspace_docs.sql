@@ -1,19 +1,28 @@
--- A channel's repository on GitHub (docs/plans/2026-12-22-github-cards.md, "Numbers"): what
--- `#123` in its messages means. Chosen by whoever may manage webhooks there; one a channel, so
--- a number never means two things.
-CREATE TABLE channel_repositories (
-    channel_id uuid PRIMARY KEY REFERENCES channels (id) ON DELETE CASCADE,
-    -- As it was written, for showing it. GitHub compares them in lower case.
-    owner      text NOT NULL CHECK (owner ~ '^[A-Za-z0-9-]{1,39}$'),
-    repo       text NOT NULL CHECK (repo ~ '^[A-Za-z0-9._-]{1,100}$')
+-- Docs (docs/plans/2026-12-27-docs.md): pages of Markdown a workspace keeps.
+-- `yapp_domain::doc` bounds the texts; the checks here are the backstop.
+CREATE TABLE workspace_docs (
+    id           uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    -- The newest of its versions below. Goes up with every save, so that nobody saves over
+    -- one they haven't seen.
+    version      integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    created_at   timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX workspace_docs_workspace ON workspace_docs (workspace_id);
 
--- An item can also be looked at because someone's pointer rests on its number.
-ALTER TABLE github_items DROP CONSTRAINT github_items_wanted_for_check;
-ALTER TABLE github_items ADD CONSTRAINT github_items_wanted_for_check
-    CHECK (wanted_for IN ('link', 'number', 'visit'));
+-- A doc as each save left it. Fewer are kept the older they get.
+CREATE TABLE workspace_doc_versions (
+    doc_id     uuid NOT NULL REFERENCES workspace_docs (id) ON DELETE CASCADE,
+    version    integer NOT NULL CHECK (version > 0),
+    title      text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 80),
+    body       text NOT NULL CHECK (char_length(body) <= 50000),
+    changed_by uuid REFERENCES users (id) ON DELETE SET NULL,
+    changed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (doc_id, version)
+);
+CREATE INDEX workspace_doc_versions_changed_by ON workspace_doc_versions (changed_by);
 
--- Choosing one is audited: the list from 0094_live_lines.sql, plus one.
+-- The list from 0094_live_lines.sql, plus three.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -40,4 +49,4 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'panel_added', 'panel_shown', 'panel_removed',
     'games_enabled', 'games_disabled',
     'panel_lines_opened', 'panel_lines_closed',
-    'channel_repository_changed'));
+    'doc_added', 'doc_changed', 'doc_deleted'));

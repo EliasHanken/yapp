@@ -8,7 +8,6 @@ pub fn normalize_pasted(text: &str, multiline: bool) -> String {
     if multiline { lf } else { lf.replace('\n', " ") }
 }
 
-/// Byte offset where each hard (`\n`-separated) line starts. Always starts with 0.
 /// `text` with `range` (byte offsets) replaced by `new`, and the offset just after it;
 /// `None` for a range that isn't in the text or cuts a character.
 pub fn splice(text: &str, range: std::ops::Range<usize>, new: &str) -> Option<(String, usize)> {
@@ -19,6 +18,20 @@ pub fn splice(text: &str, range: std::ops::Range<usize>, new: &str) -> Option<(S
     Some((format!("{before}{new}{after}"), range.start + new.len()))
 }
 
+/// The least of `from` to replace, and what with, to make it `to`.
+pub fn difference<'a>(from: &str, to: &'a str) -> (std::ops::Range<usize>, &'a str) {
+    let same = |a: &[u8], b: &[u8]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let start = same(from.as_bytes(), to.as_bytes());
+    let start = from.floor_char_boundary(start);
+    let same_at_end = (from[start..].bytes().rev())
+        .zip(to[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = from.ceil_char_boundary(from.len() - same_at_end);
+    (start..end, &to[start..to.len() - (from.len() - end)])
+}
+
+/// Byte offset where each hard (`\n`-separated) line starts. Always starts with 0.
 pub fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
@@ -127,6 +140,26 @@ mod tests {
         let backwards = 2..1;
         assert_eq!(splice("ab", backwards, "x"), None, "backwards");
         assert_eq!(splice("ab", 1..9, "x"), None, "past the end");
+    }
+
+    #[test]
+    fn the_difference_between_two_texts_is_one_replacement_that_cuts_no_character() {
+        // é and è share their first byte, è and ਨ their last.
+        for (from, to) in [
+            ("make it big", "make it **big**"),
+            ("aa", "aaa"),
+            ("aé", "aè"),
+            ("\u{e8}", "\u{a28}"),
+            ("", "x"),
+            ("same", "same"),
+            ("aba", "a"),
+        ] {
+            let (range, new) = difference(from, to);
+            let (made, _) = splice(from, range, new).expect("whole characters");
+            assert_eq!(made, to);
+        }
+        assert_eq!(difference("same", "same"), (4..4, ""));
+        assert_eq!(difference("run ls", "run `ls`"), (4..6, "`ls`"));
     }
 
     #[test]

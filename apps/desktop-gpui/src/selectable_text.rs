@@ -41,6 +41,8 @@ pub enum SelectEvent {
 
 type Handler = Rc<dyn Fn(SelectEvent, &mut Window, &mut App)>;
 /// A mention was pressed: its text (`@alice`) and the bottom left of the pill pressed.
+type RightHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+
 type MentionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
 /// A link was pressed: its text and its address.
 type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>;
@@ -48,9 +50,9 @@ type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>
 type NumberHint = Rc<dyn Fn(u32, &mut Window, &mut App) -> AnyView>;
 
 /// A link in the text.
-struct Link {
-    range: Range<usize>,
-    address: SharedString,
+pub(crate) struct Link {
+    pub(crate) range: Range<usize>,
+    pub(crate) address: SharedString,
     /// The number it is, if that alone makes it a link ([`Style::number`]).
     ///
     /// [`Style::number`]: yapp_client_core::format::Style::number
@@ -65,7 +67,7 @@ fn pill_hit(rows: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<(usize
 /// The links among `segments`. A link's runs
 /// (`[**a**b](…)` is two) are one link, so pressing any part of it goes with all of
 /// its text.
-fn links_in(segments: &[Segment]) -> Vec<Link> {
+pub(crate) fn links_in(segments: &[Segment]) -> Vec<Link> {
     let mut links: Vec<Link> = Vec::new();
     for s in segments {
         let Some(url) = &s.style.link else { continue };
@@ -97,6 +99,8 @@ pub struct SelectableText {
     drag_active: bool,
     /// Where pointer events go; none for text that's only read.
     on_select: Option<Handler>,
+    /// Where the right button goes: with the letter it's on, if it's on one.
+    on_right: Option<RightHandler>,
     /// Where a press on a person's mention goes; none and mentions are only drawn.
     on_mention: Option<MentionHandler>,
     /// How each run looks, when the text is formatted.
@@ -106,6 +110,8 @@ pub struct SelectableText {
     on_link: Option<LinkHandler>,
     /// What tells this text's numbers from others', and their hints.
     number_hints: Option<(SharedString, NumberHint)>,
+    /// Only as wide as its words, instead of all the width there is.
+    hugs: bool,
 }
 
 impl SelectableText {
@@ -121,12 +127,21 @@ impl SelectableText {
             pills: Vec::new(),
             drag_active: false,
             on_select: Some(Rc::new(on_select)),
+            on_right: None,
             on_mention: None,
             styles: None,
             links: Vec::new(),
             on_link: None,
             number_hints: None,
+            hugs: false,
         }
+    }
+
+    /// Only as wide as its words need, as in a table's cell. Otherwise it takes all the width
+    /// there is.
+    pub fn hugging(mut self) -> Self {
+        self.hugs = true;
+        self
     }
 
     /// The same text, drawn alike (mentions included), but not for selecting.
@@ -151,6 +166,13 @@ impl SelectableText {
                 (p.range, PillColors::of(p.named, t), person)
             })
             .collect();
+        self
+    }
+
+    /// The right button on this text calls `on` with where the letter under it starts, if it's
+    /// on one. Whoever is around the text hears it after that.
+    pub fn on_right(mut self, on: impl Fn(Option<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_right = Some(Rc::new(on));
         self
     }
 
@@ -303,8 +325,11 @@ impl Element for SelectableText {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, ()) {
+        let hugs = self.hugs;
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
+        if !hugs {
+            style.size.width = relative(1.).into();
+        }
         let text = self.text.clone();
         let runs = self.runs(window);
         let key = MeasureKey::new(text.clone(), usize::MAX, window);
@@ -315,9 +340,18 @@ impl Element for SelectableText {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (_, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let (lines, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let words = || {
+                    let widths = lines.iter().map(|l| l.line.size(metrics.line_height).width);
+                    // A whole pixel, so that rounding doesn't break the last word off.
+                    widths.fold(px(0.), Pixels::max).ceil()
+                };
                 Size {
-                    width: width.unwrap_or_default(),
+                    width: match (known.width, width) {
+                        (None, Some(room)) if hugs => words().min(room),
+                        (None, None) if hugs => words(),
+                        _ => width.unwrap_or_default(),
+                    },
                     height,
                 }
             });
@@ -484,6 +518,22 @@ impl Element for SelectableText {
             line_height: prepaint.layout.line_height,
             height: prepaint.layout.height,
         });
+        if let Some(on_right) = self.on_right.clone() {
+            let (layout, hitbox) = (layout.clone(), prepaint.hitbox.clone());
+            let text = self.text.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                let is_here = e.button == MouseButton::Right && hitbox.is_hovered(window);
+                if phase != DispatchPhase::Bubble || !is_here {
+                    return;
+                }
+                let from = layout.character_at(e.position - bounds.origin);
+                let long = text[from..].chars().next().map_or(0, char::len_utf8);
+                let (width, none) = (bounds.size.width, gpui::transparent_black());
+                let rows = selection_quads(&layout, from..from + long, bounds.origin, width, none);
+                let is_on_it = rows.iter().any(|row| row.bounds.contains(&e.position));
+                on_right(is_on_it.then_some(from), window, cx);
+            });
+        }
         let len = self.text.len();
         // The place in the text at a point, as `within` finds it in the layout.
         let place_at = {

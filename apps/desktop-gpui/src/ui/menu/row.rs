@@ -10,6 +10,7 @@ use gpui::{
 use super::{Entry, MenuItem};
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::focus::set_disabled;
 use crate::ui::shortcut;
 
 /// Between two rows.
@@ -102,11 +103,11 @@ pub(super) fn item<A>(
         // The pointer moves the highlight, so there's no hover style of its own: one row is
         // ever drawn lit, the one Enter takes.
         .when(enabled, |d| d.cursor_pointer())
-        // GPUI has no disabled state for an element, nor a word for one that opens a menu;
-        // AccessKit's let screen readers say them.
+        // GPUI has no word for an element that opens a menu; AccessKit's lets screen readers
+        // say it.
         .a11y_synthetic_children(move |b| {
             if !enabled {
-                b.parent_node().set_disabled();
+                set_disabled(b.parent_node());
             }
             if submenu {
                 b.parent_node().set_has_popup(accesskit::HasPopup::Menu);

@@ -128,7 +128,7 @@ impl Shell {
 
 /// A code block's box: `text` (its code, `code` as words) on a quiet fill, its
 /// `language` above it, and a Copy button for its code while the box is hovered.
-fn code_box(
+pub(crate) fn code_box(
     text: SelectableText,
     code: String,
     language: Option<String>,

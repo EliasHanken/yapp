@@ -1574,6 +1574,20 @@ pub enum AuditAction {
     /// (`games.together.v1`).
     GamesEnabled,
     GamesDisabled,
+    /// A doc was made, changed or deleted (`docs.v1`); `detail` is its title, or both after a
+    /// new one ("Rules to House rules"). Never its text.
+    DocAdded,
+    DocChanged,
+    DocDeleted,
+    /// A doc was put into another, or to the top (`docs.tree.v1`); `detail` is its title. Not
+    /// from where to where: those may be closed to whoever reads the log.
+    DocMoved,
+    /// Who sees or changes a doc was set (`docs.access.v1`); `detail` says the doc and what holds
+    /// now ("Plans: seen by Raiders; changed by everyone who sees it").
+    DocAccessChanged,
+    /// A deleted doc was restored, with what was deleted with it (`docs.v1`); `detail` is its
+    /// title.
+    DocRestored,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

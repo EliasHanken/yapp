@@ -161,6 +161,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     if !state.config.mcp {
         features.retain(|f| f != version::MCP);
     }
+    // Nor docs, with everything that goes with them (`--docs`).
+    if !state.config.docs {
+        features.retain(|f| !version::DOCS_FEATURES.contains(&f.as_str()));
+    }
     // Not listed when the operator switched them off (`--no-official-bots`).
     if !state.config.official_bots.on {
         features.retain(|f| f != version::OFFICIAL_APPS);
@@ -202,6 +206,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
+    let speaks_docs = features.iter().any(|f| f == version::DOCS_LIVE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -256,6 +261,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_games_together,
         wants_live_lines,
     });
+    if speaks_docs {
+        hub.speaks_docs(conn);
+    }
     let result = async {
         // Everything sent before the live pump.
         let greet = async {

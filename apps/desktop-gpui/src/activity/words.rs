@@ -62,6 +62,9 @@ impl Words {
         let place = match &row.about {
             InboxAbout::Conversation { .. } => None,
             InboxAbout::Reports { name, .. } => Some(format!("in {name}")),
+            InboxAbout::DocMention { mention, workspace } => {
+                Some(format!("in {}, {workspace}", mention.title))
+            }
             _ => row
                 .place
                 .as_deref()
@@ -174,6 +177,16 @@ fn about(about: &InboxAbout, now: OffsetDateTime) -> (Face, String, String) {
                 Some(root) => format!("{}: {}", shown_name(&root.author), held_words(root)),
             };
             (Face::Icon(Icon::Thread), title, text)
+        }
+        InboxAbout::DocMention { mention, .. } => {
+            let by = mention.by.as_ref();
+            let who = by.map_or("Someone", |by| shown_name(by));
+            let title = match mention.thread {
+                Some(_) => format!("{who} mentioned you in a comment"),
+                None => format!("{who} mentioned you"),
+            };
+            let face = by.map_or(Face::Icon(Icon::Book), person);
+            (face, title, first_words(&mention.line, &[], false))
         }
     }
 }
