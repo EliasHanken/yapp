@@ -57,7 +57,8 @@ read, it can tell, also when words planted in a file make it. What's in the way 
 - It can't read the usual files with secrets in the project: `.env` and its kin (but
   `.env.example`), `*.pem`, `*.key`, `*.p12`, `credentials.json`, `*.tfvars`, `id_rsa` and
   `id_ed25519`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials` and a few more. A test that needs
-  one of them fails in the console.
+  one of them fails in the console. Of the examples only `.env.example` is open: `.env-example` and
+  `.env_example` are closed too.
 - What looks like a token or a password is held back. **That can't catch everything**: a password
   that's an ordinary word, also behind `PASSWORD=`, a key of only small letters and figures (it
   looks like a commit's hash), one in two halves, or one written backwards goes through. **And it

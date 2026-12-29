@@ -137,8 +137,12 @@
       "Read(//Users/mira/agents/shop/**/credentials.json)",
       "Read(//Users/mira/agents/shop/*.tfvars)",
       "Read(//Users/mira/agents/shop/**/*.tfvars)",
+      "Read(//Users/mira/agents/shop/*.tfvars.json)",
+      "Read(//Users/mira/agents/shop/**/*.tfvars.json)",
       "Read(//Users/mira/agents/shop/*.tfstate)",
-      "Read(//Users/mira/agents/shop/**/*.tfstate)"
+      "Read(//Users/mira/agents/shop/**/*.tfstate)",
+      "Read(//Users/mira/agents/shop/*.tfstate.*)",
+      "Read(//Users/mira/agents/shop/**/*.tfstate.*)"
     ]
   },
   "sandbox": {
@@ -213,8 +217,12 @@
         "/Users/mira/agents/shop/**/credentials.json",
         "/Users/mira/agents/shop/*.tfvars",
         "/Users/mira/agents/shop/**/*.tfvars",
+        "/Users/mira/agents/shop/*.tfvars.json",
+        "/Users/mira/agents/shop/**/*.tfvars.json",
         "/Users/mira/agents/shop/*.tfstate",
-        "/Users/mira/agents/shop/**/*.tfstate"
+        "/Users/mira/agents/shop/**/*.tfstate",
+        "/Users/mira/agents/shop/*.tfstate.*",
+        "/Users/mira/agents/shop/**/*.tfstate.*"
       ],
       "denyWrite": [
         "/Users/mira/agents/shop/.git",
