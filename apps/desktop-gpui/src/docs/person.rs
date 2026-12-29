@@ -28,6 +28,8 @@ pub(crate) enum Wants {
     /// Their card, under there. Where the mouse went down for it: that may just have closed it.
     Card(Point<Pixels>, Option<Point<Pixels>>),
     Menu(Point<Pixels>),
+    /// The same over a name in the text, which has a menu of its own: it's in there.
+    MenuInText(Point<Pixels>),
 }
 
 /// `shown` is `user`'s picture or name: pressing it asks for what they have. Where the keys
@@ -75,6 +77,7 @@ impl Shell {
         match someone.wants {
             Wants::Card(under, pressed) => self.toggle_card_under(user, under, pressed, window, cx),
             Wants::Menu(at) => self.open_person_menu_at(user, at, window, cx),
+            Wants::MenuInText(at) => self.open_person_menu_over_text(user, at, window, cx),
         }
     }
 }

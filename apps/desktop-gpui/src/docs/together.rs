@@ -192,7 +192,7 @@ impl Together {
             _minutes: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(MINUTE).await;
-                    let said = this.update(cx, |_, cx| cx.emit(TogetherEvent::Changed));
+                    let said = this.update(cx, |this, cx| this.a_minute_passed(cx));
                     if said.is_err() {
                         break;
                     }

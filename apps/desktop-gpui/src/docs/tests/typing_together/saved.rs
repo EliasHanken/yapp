@@ -116,6 +116,40 @@ fn what_was_written_since_before_you_came_is_said_without_pointing(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_new_version_is_heard_of_without_pointing(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let tom = person("Tom");
+    f.knows(&[&tom]);
+    f.writes(1, &tom);
+    f.sees(
+        "Button",
+        "Saved just now by Tom. Version 1, with changes since.",
+    );
+    f.was_saved(2, 0);
+    let a_minute = |f: &mut Fx<'_>| {
+        f.o.cx.executor().advance_clock(Duration::from_secs(61));
+        f.o.cx.run_until_parked();
+    };
+    a_minute(&mut f);
+    f.sees("Button", "Saved just now by Tom. Version 2.");
+    // Nothing's left to hear of: nobody asks each minute.
+    let asked = f.kept.lock().unwrap().versions_asked;
+    a_minute(&mut f);
+    a_minute(&mut f);
+    f.sees("Button", "Saved just now by Tom. Version 2.");
+    assert_eq!(f.kept.lock().unwrap().versions_asked, asked);
+}
+
+#[gpui::test]
+fn you_are_you_among_those_who_wrote_it(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let (me, tom) = (f.client().user(), person("Tom"));
+    f.kept.lock().unwrap().docs[0][0].summary.authors = vec![tom, me];
+    f.opened(true, 1, RULES);
+    f.sees("Button", "Saved just now by Tom, you. Version 1.");
+}
+
+#[gpui::test]
 fn what_you_wrote_was_saved_by_you(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     let me = f.shell(|s, _, _| s.client.user());
