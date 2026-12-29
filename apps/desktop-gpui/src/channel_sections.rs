@@ -83,6 +83,11 @@ struct Held {
 }
 
 impl ChannelList {
+    /// The menu of a section closes.
+    pub(crate) fn dismiss_menu(&mut self) {
+        self.menu.dismiss();
+    }
+
     pub(crate) fn new(client: &ClientHandle, cx: &mut App) -> Self {
         ChannelList {
             held: HashMap::new(),

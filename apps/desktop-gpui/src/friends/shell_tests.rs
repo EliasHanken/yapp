@@ -192,7 +192,7 @@ fn the_page_covers_the_channel_so_nothing_there_counts_as_seen(cx: &mut TestAppC
     });
     assert!(covered);
     assert_eq!(open, None, "the channel under the page isn't on screen");
-    o.cx.update(|_, cx| o.shell.update(cx, |s, _| s.close_pages()));
+    o.cx.update(|_, cx| o.shell.update(cx, |s, cx| s.close_pages(cx)));
     let open =
         o.cx.update(|_, cx| o.shell.read(cx).notice_situation().open);
     assert_eq!(open, Some(channel), "back on screen once the page goes");
