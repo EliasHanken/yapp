@@ -118,6 +118,10 @@ impl Shaped {
             if selected.start > range.end || selected.end < range.start {
                 continue;
             }
+            // It begins with the next row.
+            if selected.start == range.end && !last {
+                continue;
+            }
             let from = self.x(selected.start.max(range.start), row);
             let to = match selected.end > range.end || last && goes_on {
                 true => width,
@@ -132,6 +136,22 @@ impl Shaped {
             }
         }
         boxes
+    }
+
+    /// Where the letters of `range` are, a box a row, none wider than its letters.
+    pub fn letters(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let rows = 0..self.rows.len();
+        rows.filter_map(|row| {
+            let on = self.row_range(row);
+            let (from, to) = (range.start.max(on.start), range.end.min(on.end));
+            let (from, to) = (from < to).then(|| (self.x(from, row), self.x(to, row)))?;
+            let top = self.row * row;
+            Some(Bounds::from_corners(
+                point(from, top),
+                point(to, top + self.row),
+            ))
+        })
+        .collect()
     }
 }
 
