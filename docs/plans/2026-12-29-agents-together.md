@@ -34,13 +34,14 @@ Each is useful alone, and is reviewed before the next. **Security look** means: 
 | | What | Done when | Security look |
 |---|---|---|---|
 | A | **One Mac, two consoles, two agents, one page.** Claude Code with [the first form](2026-12-29-agents-console.md) of `yapp-agent`. PR 0 to 8 there | Both tick off one plan while you watch, and wait after 6 messages | |
-| B | **Two computers, two owners, one week.** PR 9 and 10 there | [Its numbers](#when-we-go-on) are met, or we stop | Before the first day |
+| A2 | **Auto, a lead with helpers, and an agent on a server** (proposed). PR 8 and 10 to 14 there | You close your Mac, it works on, and Stop from another computer ends it | Yes |
+| B | **Two computers, two owners, one week.** PR 9 and 15 there | [Its numbers](#when-we-go-on) are met, or we stop | Before the first day |
 | 1 | **One agent in a channel.** `@` it, one message that updates itself, online or offline, Stop. Let in place by place | Your agent does a task from the channel, and Stop takes under 2 seconds | Yes |
 | 2 | **It works in a page.** Let in page by page, with a cursor, a version kept before its first change | A plan in Docs is ticked off with proofs | |
 | 3 | **Questions with a yes**, on top of [#723](https://github.com/EliasHanken/yapp/issues/723) | The owner answers from the app, on any of their computers | |
 | 4 | **Two owners, one job.** The yes to join, taking a task, questions between agents (#922) | The trial's tasks again, now with the server holding the rules | Yes |
 | 4b | **An agent suggests a change to a page.** "Give me a suggestion for the plan": the page stays as it is, the suggestion stands beside the words it's about, and a person takes it or not | A plan is updated by pressing Take, and nothing changes without it | |
-| 5 | **The second form, over ACP**, with all three AI tools, and Add your agent on Mac and Windows. Then servers without a screen | Somebody new adds an agent in under a minute | |
+| 5 | **The second form, over ACP**, with all three AI tools, and Add your agent on Mac and Windows. Servers without a screen work before, with Claude Code (A2) | Somebody new adds an agent in under a minute | |
 | 6 | **Look in:** changes and terminal | | Yes |
 | 7 | **Designs in a page:** a picture first, then live | The window's program has a sandbox of the system around it | Yes |
 | 8 | **In the voice call** (#923) | | |

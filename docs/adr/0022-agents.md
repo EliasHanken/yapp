@@ -2,7 +2,8 @@
 
 - Status: accepted (founder, 2026-12-28). **Changed by the founder on 2026-12-29** ([#943](https://github.com/EliasHanken/yapp/issues/943)):
   4, 5, 6 and 9 were rewritten around a job, 1 lost its second door, and 11 is new. Later that day the founder decided to begin with people's own plans, in a
-  Claude Code they open themselves: 9 has two forms since, and 1, 4, 5, 6 and 10 say what that changes
+  Claude Code they open themselves: 9 has two forms since, and 1, 4, 5, 6 and 10 say what that changes. After the first try they asked for agents that work on without asking,
+  helpers, and an agent on a server: 12 is **proposed**, and changes nothing before the founder has said yes to it
 - Date: 2026-12-28
 - Deciders: founder, founding engineer
 - Part of: the AI decision record, part 2. Part 1 is
@@ -229,7 +230,26 @@ name inside the folder, and how many lines changed. The AI tool's own titles are
 gone once it's answered or over, and nobody who manages the workspace can look it up. What the agent says in words is for everybody in the channel, and it can say too much:
 that stays open.
 
+### 12. Auto, helpers and a server (proposed, 2026-12-29)
+
+[The plan](../plans/2026-12-29-agents-console.md#auto-helpers-and-a-server) has the details. The rules:
+
+- **Two modes, "Ask me" and "Auto".** Auto is the AI tool's own mode in which a second AI looks at each step, for Claude Code `auto`. **Never one that skips the checks.** An agent begins with "Ask me".
+- **Auto changes who is asked, not what can be reached.** The folder, the sandbox, the hosts, the names that are never written and the limits of 9 hold in both. We don't count that second AI as a wall.
+- **What widens an agent is done at its computer, never from YAPP:** allowing Auto, a host, a command, a yes from YAPP. From YAPP its owner can switch between the two where Auto is allowed, and back to "Ask me" always.
+- **Main, releases and a server's data are out of reach** in both, because the agent has no sign-in for them. A rule on the words of a command is only a second line.
+- **What Auto stopped** goes to its owner, with the exact command. A yes is for that command, once, and is given to the AI tool's own question. We never go around that question.
+- **Only its owner's words are put before the AI as a message.** All others come as the answer of a tool: the AI tool may take a message for its person's wish.
+- **Helpers are part of an agent and no agents:** no name to call, no rights, no voice in YAPP. Everybody sees which part each has. Stop is for all of them.
+- **An agent on a server** is one user on one machine that isn't YAPP's own server. Its owner signs in to the AI tool there. It gets a sign-in for one repository that ends by itself and can't change workflows. `yapp-agent` ends the console and
+  everything in it when its owner says so. After a restart it waits for its owner, and never answers a question the AI tool has for a person.
+- **Before anybody but the founders uses Auto on a server,** orders and yeses are signed by the owner's own app, so that neither a stolen session nor whoever runs the YAPP server can give them.
+
 ## Alternatives considered
+
+- **Skipping the checks on a server, since nothing else is on it** (`bypassPermissions`): the docs allow it for closed containers. A stranger's text in the folder could then use the plan, the branch and the hosts without anything looking at it. Lost to Auto.
+- **Making a yes unnecessary with rules in our hook** (`allow`): fewer questions, and it goes around the AI tool's own check. Lost.
+- **Leaving it to the maker's Remote Control:** it's good for one person, and there today. The others in the channel wouldn't see or join the work. It stays our advice until ours is there.
 
 - **Writing with a personal token**: the quickest way, and it would write as the person. Lost, as above.
 - **A new kind of account for agents**: it would need names, badges, limits, tokens, stopping and the audit log a second
@@ -256,6 +276,7 @@ that stays open.
 
 **What stays open**, and can't be closed by us:
 
+- **In Auto nobody looks at most steps.** The maker measured that its check let 17% of real overeager steps through in an early version. The folder and the branch are what may be lost.
 - A text can talk an AI into something. We bound what it can reach, not what it wants.
 - **With a listed command it can run whatever it wrote.** "Run the tests" runs the tests it changed a minute before. So the list keeps questions few, and the sandbox is what holds.
 - **In a job with two agents that goes further.** A stranger who talks one agent into asking the other has a request the other may act on.
