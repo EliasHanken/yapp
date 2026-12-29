@@ -74,7 +74,12 @@ impl Shell {
             .flex()
             .justify_center()
             .debug_selector(|| "toast-place".into())
-            .child(toast::toast(text, on_undo, &self.theme));
+            .child(toast::toast(
+                text,
+                cx.has_active_drag(),
+                on_undo,
+                &self.theme,
+            ));
         Some(
             self.floats_under_bars(self.theme.layout.header_height + UNDER_HEADER, toast)
                 .left_0()
