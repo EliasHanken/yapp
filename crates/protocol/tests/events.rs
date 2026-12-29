@@ -59,6 +59,7 @@ fn message() -> BotMessageDto {
         created_at: datetime!(2026-12-16 10:15:30.123 UTC),
         edited_at: None,
         deleted: false,
+        forwarded: false,
     }
 }
 

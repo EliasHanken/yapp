@@ -805,7 +805,7 @@ fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
         c.o.shell(|s, _, cx| {
             s.stage_folded = None;
             s.client.watch_share(ada);
-            s.enlarged_share = Some(ada);
+            s.enlarged_share = Some(ada.into());
             cx.notify();
         });
         c.o.cx.run_until_parked();
@@ -1012,4 +1012,109 @@ fn whoever_leaves_goes_from_the_open_search(cx: &mut TestAppContext) {
     c.o.cx.simulate_keystrokes("enter");
     c.follows();
     assert!(c.to().is_empty());
+}
+
+/// Its button isn't there any more to be let go of.
+#[gpui::test]
+fn the_chip_is_let_go_of_as_the_sidebar_goes(cx: &mut TestAppContext) {
+    for narrow in [false, true] {
+        let mut c = in_a_call(cx);
+        c.o.cx
+            .simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(800.0)));
+        c.picks("Bo", "Talk aside to Bo");
+        c.presses_the_chip();
+        assert!(c.is_held());
+        match narrow {
+            true => {
+                c.o.cx
+                    .simulate_resize(gpui::size(gpui::px(600.0), gpui::px(800.0)))
+            }
+            false => c.o.press("cmd-shift-b"),
+        }
+        c.o.cx.run_until_parked();
+        assert!(!c.is_held(), "only Bo hears you: narrow {narrow}");
+        c.lets_go_of_the_chip();
+        assert!(!c.is_held());
+    }
+}
+
+/// Only Bo hears you, for as long as you like: the rail says so and leads to what ends it.
+#[gpui::test]
+fn a_locked_aside_is_in_the_rail_while_the_sidebar_is_away(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.locks();
+    c.o.press("cmd-shift-b");
+    assert!(c.is_held(), "it stays locked");
+    let now = tree(c.o.cx);
+    let status = now.with_role("Status").into_iter();
+    let mut said = status.filter_map(|n| n.label.clone());
+    let says = said.find(|l| l.starts_with("Aside: Bo. "));
+    assert!(says.is_some(), "read out");
+    let room = now.labelled("Your aside is held. Show the call in the sidebar");
+    let hint = room.description.clone().expect("the whole of it");
+    assert!(
+        hint.starts_with("In voice: lounge") && hint.contains("Aside: Bo"),
+        "{hint}"
+    );
+
+    let at = c.o.cx.debug_bounds("rail-call-room").expect("the room");
+    c.o.cx.simulate_click(at.center(), Modifiers::default());
+    c.o.cx.run_until_parked();
+    assert!(c.o.cx.debug_bounds("aside-hold").is_some(), "the chip");
+    assert!(c.is_held());
+}
+
+#[gpui::test]
+fn who_talks_aside_to_you_is_in_the_rail_too(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.o.press("cmd-shift-b");
+    let me = c.o.shell(|s, _, _| s.client.user_id());
+    let talks = AsideDto {
+        to: [me].into_iter().collect(),
+        talking: true,
+    };
+    let bo = VoiceStateDto {
+        aside: Some(talks),
+        ..seat(c.id("Bo"), c.rooms[0])
+    };
+    c.sits(c.rooms[0], vec![bo]);
+    let now = tree(c.o.cx);
+    assert!(now.has("Status", "Bo talks aside to you"));
+    assert!(
+        now.has("Button", "Back to the call in lounge"),
+        "nothing of yours"
+    );
+}
+
+/// Who hears you is seen even with only a picture in the window.
+#[gpui::test]
+fn a_locked_aside_shows_on_a_picture_alone(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let (room, bo) = (c.rooms[0], c.id("Bo"));
+    c.picks("Bo", "Talk aside to Bo");
+    c.locks();
+    let shares = VoiceStateDto {
+        sharing: Some(ShareDto {
+            kind: Some(ShareKind::Screen),
+            since: time::OffsetDateTime::UNIX_EPOCH,
+        }),
+        ..seat(bo, room)
+    };
+    c.sits(room, vec![shares]);
+    c.o.shell(|s, _, cx| {
+        s.client.watch_share(bo);
+        s.select_channel(room, cx);
+        s.enlarged_share = Some(bo.into());
+        cx.notify();
+    });
+    let shows = |c: &mut Call<'_>| c.o.cx.debug_bounds("picture-your-aside").is_some();
+    assert!(!shows(&mut c), "your bar has it");
+    c.o.press("cmd-shift-f");
+    assert!(c.o.shell(|s, _, _| s.picture_alone()));
+    assert!(c.is_held() && shows(&mut c));
+    let now = tree(c.o.cx);
+    let said = now.with_role("Status").into_iter();
+    let mut said = said.filter_map(|n| n.label.clone());
+    assert!(said.any(|says| says.starts_with("Aside: Bo. ")));
 }

@@ -29,6 +29,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::grid::Grid;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
 
 pub(crate) use keyboard::{SendGif, StarGif};
@@ -553,8 +554,6 @@ impl Render for GifShelf {
                     .id("gif-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|this, _, _, cx| this.load_more_if_near_end(cx)))
                     .px(Theme::space(2))
                     .py(Theme::space(2))
@@ -581,7 +580,9 @@ impl Render for GifShelf {
                                     .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                             ),
                         )
-                    }),
+                    })
+                    .scrolls_with(&self.scroll, &t)
+                    .on_moved(cx, Self::load_more_if_near_end),
             )
             .children(provider.map(|p| {
                 div()

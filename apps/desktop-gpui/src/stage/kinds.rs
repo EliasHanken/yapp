@@ -7,7 +7,7 @@
 //! A new kind is one more [`Kind`] and [`TileId`], its [`Brings`] and its picture.
 
 use gpui::SharedString;
-use yapp_client_core::call::{ChatPlace, ShareVolume};
+use yapp_client_core::call::{ChatPlace, ShareId, ShareVolume};
 use yapp_domain::UserId;
 
 use super::arrange::Way;
@@ -20,7 +20,8 @@ use crate::watchers::{Watchers, YOUR_NAME_SHOWS};
 /// and not by whose it is alone, as one person can have several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TileId {
-    Share(UserId),
+    /// One of the two they may share.
+    Share(ShareId),
     Terminal(UserId),
     /// Someone in the call, or being called: they keep their place when they pick up.
     Person(UserId),
@@ -31,17 +32,16 @@ pub(crate) enum TileId {
 impl TileId {
     pub(crate) fn whose(self) -> UserId {
         match self {
-            TileId::Share(user)
-            | TileId::Terminal(user)
-            | TileId::Person(user)
-            | TileId::Game(user) => user,
+            TileId::Share(share) => share.user,
+            TileId::Terminal(user) | TileId::Person(user) | TileId::Game(user) => user,
         }
     }
 
     /// `part` of this tile, as an element's name.
     pub(crate) fn part(self, part: &str) -> SharedString {
         let (kind, user) = match self {
-            TileId::Share(user) => ("share", user),
+            TileId::Share(share) if share.slot.is_second() => ("second-share", share.user),
+            TileId::Share(share) => ("share", share.user),
             TileId::Terminal(user) => ("terminal", user),
             TileId::Person(user) => ("person", user),
             TileId::Game(user) => ("game", user),
@@ -347,7 +347,7 @@ mod tests {
         let user = UserId::new();
         Brings {
             id: match kind {
-                Kind::Share => TileId::Share(user),
+                Kind::Share => TileId::Share(user.into()),
                 Kind::Terminal => TileId::Terminal(user),
                 Kind::Face | Kind::Camera => TileId::Person(user),
                 Kind::Game => TileId::Game(user),

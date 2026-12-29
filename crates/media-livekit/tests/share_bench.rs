@@ -305,7 +305,7 @@ async fn bench(pool: PgPool, size: FrameSize, fps: u32) {
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Ok(ClientEvent::ShareFrame { user_id }) if user_id == sharer => {
+                    Ok(ClientEvent::ShareFrame { share }) if share.user == sharer => {
                         let Some(frame) = client.share_frame(sharer) else {
                             continue;
                         };

@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), a request being read, an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), the sidebar over the page, a request being read, an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -32,6 +32,8 @@ pub(crate) enum Layer {
     CallDetails,
     /// The call's sounds (`soundboard.rs`).
     Sounds,
+    /// The sidebar, lying over the page (`sidebar.rs`).
+    Sidebar,
     /// A request being read: back to the list, or to Activity.
     Request,
     /// A share or a camera filling the main area, the messages out of sight.
@@ -64,7 +66,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 29] = [
+    const TOP_FIRST: [Layer; 30] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -76,6 +78,7 @@ impl Layer {
         Layer::FormatMenu,
         Layer::CallDetails,
         Layer::Sounds,
+        Layer::Sidebar,
         Layer::Request,
         Layer::EnlargedShare,
         Layer::AppPanel,
@@ -326,6 +329,7 @@ impl Shell {
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.close_call_details(window, cx),
             Layer::Sounds => self.close_sounds(window, cx),
+            Layer::Sidebar => self.put_sidebar_back(window, cx),
             Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => {
                 let on_window = self.focus.is_focused(window) || self.game_inside.has_keys(window);

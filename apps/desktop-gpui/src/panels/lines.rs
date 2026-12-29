@@ -42,6 +42,7 @@ use crate::ui::grid::Step;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
 use crate::ui::menu::{ContextMenu, Opener, ShowMenu};
+use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::tabs::Tabs;
 
 /// Go to another line, and mark what's between.
@@ -484,7 +485,8 @@ impl LinesBox {
         .h(px(
             ROW * if sheet.live { ROWS } else { count.min(ROWS) } as f32
         ))
-        .w_full();
+        .w_full()
+        .scrollbar("lines-bar", &sheet.scroll, t);
         let of = match count {
             1 => format!("{}, 1 line", sheet.title),
             n => format!("{}, {n} lines", sheet.title),

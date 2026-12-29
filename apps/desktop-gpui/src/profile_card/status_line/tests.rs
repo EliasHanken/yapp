@@ -180,7 +180,11 @@ fn the_icon_counts_towards_the_80_characters(cx: &mut TestAppContext) {
     assert!(says(&mut o, "80/80"));
     write(&mut o, 79);
     assert!(says(&mut o, "81/80, too long"));
+    assert!(!a11y_tree::tree(o.cx).labelled("Set").disabled);
     click(&mut o, "status-set");
+    let why = StatusText::parse(&planned(&mut o, &status).text).expect_err("too long");
+    let why = errors::sentence(&why.to_string());
+    assert!(a11y_tree::tree(o.cx).has("Alert", &why), "{why}");
     assert!(
         !o.cx.update(|_, cx| status.read(cx).busy),
         "nothing is sent"
