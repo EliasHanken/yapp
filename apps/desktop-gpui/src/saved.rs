@@ -74,7 +74,7 @@ impl Shell {
         if self.modal_is(ModalKind::Saved) {
             return self.close_modal(window, cx);
         }
-        let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
+        let (client, entries, tz) = (self.client.clone(), self.entries_across(), self.tz.clone());
         let job = self.rt.spawn(async move { client.saved().await });
         let load = async move {
             match job.await {

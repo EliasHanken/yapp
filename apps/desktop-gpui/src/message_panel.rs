@@ -36,7 +36,7 @@ pub struct PanelRow {
     pub target: Target,
     /// The server's id, when known (needed to unsave).
     pub message: Option<MessageId>,
-    /// "Alice in # general".
+    /// "Alice in #general", or "Alice in #general, Acme" in a list from several communities.
     pub title: String,
     pub text: String,
     pub when: String,
@@ -257,13 +257,17 @@ impl Render for MessagePanel {
                                     div()
                                         .text_size(px(t.size.small))
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .min_w_0()
+                                        .truncate()
                                         .child(row.title.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(t.size.caption))
                                         .text_color(c.muted)
-                                        .flex_1()
+                                        .debug_selector(|| "panel-when".to_owned())
+                                        .flex_grow(1.0)
+                                        .flex_shrink_0()
                                         .child(row.when.clone()),
                                 )
                                 .children(remove.map(|message| {
@@ -273,6 +277,7 @@ impl Render for MessagePanel {
                                         self.kind.remove_label,
                                         &t,
                                     )
+                                    .debug_selector(|| "panel-remove".to_owned())
                                     .aria_label(SharedString::from(format!(
                                         "{} {}",
                                         self.kind.remove_label, row.title
@@ -304,6 +309,7 @@ impl Render for MessagePanel {
         form::trap_focus(div().id("mentions"), &self.focus)
             .role(Role::Dialog)
             .aria_label(self.kind.title)
+            .debug_selector(|| "message-panel".to_owned())
             .w(px(560.0))
             .max_h(px(520.0))
             .flex()
@@ -405,7 +411,14 @@ impl Shell {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::a11y_tree;
+    use crate::form::testing::{client_served, run_jobs_until};
+    use crate::rooms::shell_tests::{Opened, channel, two_workspaces};
     use yapp_client_core::cache::{DeliveryState, MessageView};
     use yapp_domain::UserId;
     use yapp_protocol::http::UserDto;
@@ -580,5 +593,99 @@ pub(crate) mod tests {
             server_row(&lost, None, &TimeZone::UTC).is_none(),
             "nowhere to open it"
         );
+    }
+
+    /// The only row of the list open in `o`, once it came.
+    fn its_row(o: &mut Opened<'_>) -> String {
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let list = tree.children_of(tree.one("Dialog")).into_iter();
+            let mut list = list.filter(|n| n.role == "List");
+            let row = tree.children_of(list.next()?).into_iter().next()?;
+            row.label.clone().filter(|_| row.role == "ListItem")
+        };
+        let came = run_jobs_until(&o.rt, o.cx, |cx| row(cx).is_some());
+        assert!(came, "nothing is listed");
+        row(o.cx).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_list_from_everywhere_says_which_community_once_there_are_two(cx: &mut TestAppContext) {
+        let saved = Arc::<Mutex<Vec<MessageDto>>>::default();
+        let kept = saved.clone();
+        let served = client_served(move |asked| {
+            let messages = kept.lock().unwrap().clone();
+            let answer = match asked.path.as_str() {
+                "/v1/account/saved" => {
+                    serde_json::to_string(&yapp_protocol::http::SavedResponse { messages })
+                }
+                _ => Ok(String::new()),
+            };
+            async move { (200, answer.unwrap()) }
+        });
+        let (mut o, list) = Opened::with(cx, served, |_| {
+            two_workspaces(|ws| channel(ws, "plans", yapp_domain::ChannelKind::Public))
+        });
+        let plans = list.workspaces[1].channels[1].id;
+        let said = MessageDto {
+            channel_id: plans,
+            ..message()
+        };
+        *saved.lock().unwrap() = vec![said.clone()];
+        let reminder = yapp_protocol::reminders::ReminderDto {
+            message: said.clone(),
+            remind_at: time::OffsetDateTime::UNIX_EPOCH,
+            only_if_no_reply: false,
+            due_since: Some(time::OffsetDateTime::UNIX_EPOCH),
+        };
+        let cache = (o.shell).read_with(o.cx, |s, _| s.client.cache_for_tests());
+        let follows = yapp_protocol::http::ThreadStateDto {
+            channel_id: plans,
+            root_id: said.id,
+            following: true,
+            read_seq: yapp_domain::Seq::ZERO,
+        };
+        o.rt.block_on(cache.apply_thread_state(follows)).unwrap();
+        let shell = o.shell.clone();
+        type Opens = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+        let lists: [(Opens, &str, &str); 3] = [
+            (Shell::open_saved, "Alice in #plans", ", 1 Jan"),
+            (Shell::open_reminders, "Alice in #plans", ", Due now"),
+            (Shell::open_threads, "A thread in #plans", ", : "),
+        ];
+        o.cx.update(|_, cx| {
+            shell.update(cx, |s, _| s.client.pretend_reminders(vec![reminder]));
+        });
+        o.cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.workspaces[1].name = "The long name of a community ".repeat(4);
+                s.open_saved(window, cx);
+            })
+        });
+        its_row(&mut o);
+        let mut at = |what| o.cx.debug_bounds(what).expect(what);
+        let (panel, when, unsave) = (at("message-panel"), at("panel-when"), at("panel-remove"));
+        assert!(when.size.width > px(40.0) && when.right() <= unsave.left());
+        assert!(unsave.right() <= panel.right(), "{unsave:?} in {panel:?}");
+        o.cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.workspaces[1].name = "Gamers".into();
+                s.open_saved(window, cx);
+            })
+        });
+
+        for in_two in [true, false] {
+            if !in_two {
+                // In one alone it goes without saying.
+                o.cx.update(|_, cx| shell.update(cx, |s, _| drop(s.workspaces.remove(0))));
+            }
+            for (opens, title, when) in lists {
+                o.cx.update(|window, cx| shell.update(cx, |s, cx| opens(s, window, cx)));
+                o.cx.run_until_parked();
+                let community = if in_two { ", Gamers" } else { "" };
+                let (row, starts) = (its_row(&mut o), format!("{title}{community}{when}"));
+                assert!(row.starts_with(&starts), "{row:?} isn't {starts:?}");
+            }
+        }
     }
 }
