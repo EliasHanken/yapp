@@ -1711,6 +1711,12 @@ impl ClientHandle {
         self.shared.cache.holds_unread(channel, self.shared.user.id)
     }
 
+    /// The channels whose newest messages are still on their way here, as just after
+    /// connecting: there may be more unread than [`Self::unread`] says.
+    pub fn still_catching_up(&self) -> Result<HashSet<ChannelId>> {
+        self.shared.cache.still_catching_up()
+    }
+
     /// Others' messages in `channel` after `after` that this device holds, newest
     /// first, at most `limit` (to tell what arrived since then).
     pub fn others_messages_after(

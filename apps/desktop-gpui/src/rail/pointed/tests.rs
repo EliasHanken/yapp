@@ -4,7 +4,7 @@ use gpui::{Bounds, Modifiers, MouseButton, MouseExitEvent, Pixels, TestAppContex
 use serde_json::json;
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, ChannelMedium, Presence, Role, Status, UserId};
-use yapp_protocol::http::{VoiceStateDto, WorkspaceDto};
+use yapp_protocol::http::{MessageDto, VoiceStateDto, WorkspaceDto};
 
 use super::*;
 use crate::a11y_tree;
@@ -116,6 +116,16 @@ impl Here<'_> {
         });
     }
 
+    /// These messages came.
+    fn arrived(&mut self, messages: Vec<MessageDto>) {
+        let cache = self.o.cache.clone();
+        (self.o.rt.block_on(cache.apply_messages(messages))).expect("kept");
+        self.o.shell(|s, _, cx| {
+            s.reload_workspaces();
+            cx.notify();
+        });
+    }
+
     fn me(&mut self) -> UserDto {
         self.o.shell(|s, _, _| s.client.user())
     }
@@ -210,11 +220,12 @@ fn a_room_names_a_few_and_counts_the_rest() {
 
 #[test]
 fn unread_is_said_as_the_sidebar_counts_it() {
-    let says = |channels, mentions, or_more| {
+    let says = |channels, mentions, more_mentions| {
         let unread = Unread {
             channels,
             mentions,
-            or_more,
+            more_mentions,
+            ..Unread::default()
         };
         unread.says()
     };
@@ -393,8 +404,10 @@ fn what_couldnt_be_had_is_left_out(cx: &mut TestAppContext) {
 fn what_isnt_known_yet_isnt_shown_as_nobody(cx: &mut TestAppContext) {
     let ida = person("Ida");
     let mut work = workspace("Work", Role::Member, &["general"]);
-    work.channels[0].latest_seq = seq(3);
+    work.channels[0].latest_seq = seq(1);
+    let hello = message(work.channels[0].id, 1, &ida, "hello");
     let mut h = here(cx, vec![work]);
+    h.arrived(vec![hello]);
     h.there(0, &[ida]);
     // Connected, and neither statuses nor seats are in.
     h.o.shell(|s, _, cx| {
@@ -405,6 +418,32 @@ fn what_isnt_known_yet_isnt_shown_as_nobody(cx: &mut TestAppContext) {
     h.point_at(0);
     assert_eq!(h.lines(), ["Unread in 1 channel"]);
     assert_eq!(h.server.asked(), [""; 0], "it would say nothing");
+}
+
+/// Just after connecting, the server has more than has come.
+#[gpui::test]
+fn while_messages_are_on_their_way_there_may_be_more(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut work = workspace("Work", Role::Member, &["general", "news"]);
+    for channel in &mut work.channels {
+        channel.latest_seq = seq(1);
+    }
+    let ids: Vec<_> = work.channels.iter().map(|c| c.id).collect();
+    let mut h = here(cx, vec![work]);
+    let hello = format!("hello @{}", h.me().username);
+    h.point_at(0);
+    let unread = |h: &mut Here<'_>| h.lines().pop();
+    assert_eq!(unread(&mut h), None, "nothing it could say");
+    h.arrived(vec![message(ids[0], 1, &mira, &hello)]);
+    assert_eq!(
+        unread(&mut h).as_deref(),
+        Some("1+ mentions, unread in 1+ channels")
+    );
+    h.arrived(vec![message(ids[1], 1, &mira, "news")]);
+    assert_eq!(
+        unread(&mut h).as_deref(),
+        Some("1 mention, unread in 2 channels")
+    );
 }
 
 #[gpui::test]

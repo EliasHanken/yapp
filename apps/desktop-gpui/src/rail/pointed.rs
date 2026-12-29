@@ -241,12 +241,19 @@ impl Shell {
         if self.client.connection() != ConnectionState::Online {
             return Unread::default();
         }
+        let behind = match self.client.still_catching_up() {
+            Ok(behind) => behind,
+            Err(e) => {
+                log::warn!("reading what's still on its way: {e}");
+                return Unread::default();
+            }
+        };
         // Mentions are counted in the messages this device has.
         let has_all = |c: &ChannelSummary| {
             badge(c.unread).is_none_or(|n| !n.ends_with('+'))
                 && self.client.holds_unread(c.id).unwrap_or(false)
         };
-        Unread::of(&workspace.channels, has_all)
+        Unread::of(&workspace.channels, |c| behind.contains(&c.id), has_all)
     }
 }
 
@@ -301,30 +308,39 @@ impl Room {
 struct Unread {
     channels: usize,
     mentions: u32,
-    /// There may be more mentions than those.
-    or_more: bool,
+    /// There may be more of either than those.
+    more_channels: bool,
+    more_mentions: bool,
 }
 
 impl Unread {
-    fn of(channels: &[ChannelSummary], has_all: impl Fn(&ChannelSummary) -> bool) -> Self {
+    /// `is_behind`: messages there are still on their way. `has_all`: this device has all of
+    /// a channel's unread ones that aren't.
+    fn of(
+        channels: &[ChannelSummary],
+        is_behind: impl Fn(&ChannelSummary) -> bool,
+        has_all: impl Fn(&ChannelSummary) -> bool,
+    ) -> Self {
         let waits = |c: &&ChannelSummary| row_badge(c.unread, c.mentions, c.muted).is_some();
         Unread {
             channels: channels.iter().filter(waits).count(),
             mentions: channels.iter().map(|c| c.mentions).sum(),
-            or_more: channels.iter().any(|c| c.unread > 0 && !has_all(c)),
+            more_channels: channels.iter().any(|c| !waits(&c) && is_behind(c)),
+            more_mentions: (channels.iter()).any(|c| is_behind(c) || c.unread > 0 && !has_all(c)),
         }
     }
 
     fn says(self) -> Option<String> {
-        let channels = match self.channels {
-            0 => return None,
-            1 => "1 channel".to_owned(),
-            n => format!("{n} channels"),
+        let channels = match (self.channels, self.more_channels) {
+            (0, _) => return None,
+            (1, false) => "1 channel".to_owned(),
+            (n, false) => format!("{n} channels"),
+            (n, true) => format!("{n}+ channels"),
         };
         let Some(count) = badge(self.mentions) else {
             return Some(format!("Unread in {channels}"));
         };
-        let mentions = match (self.mentions, self.or_more) {
+        let mentions = match (self.mentions, self.more_mentions) {
             (1, false) => "1 mention".to_owned(),
             (_, true) => format!("{}+ mentions", count.trim_end_matches('+')),
             (_, false) => format!("{count} mentions"),
