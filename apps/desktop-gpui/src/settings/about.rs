@@ -4,7 +4,7 @@
 //! 9), and which server it talks to, so a bug report can say both.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
@@ -19,10 +19,11 @@ use crate::form;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::secondary_button;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
-use crate::updates::{self, UpdateAction};
+use crate::update_notice::{meant, restart_button};
+use crate::updates::{self, RestartOffer, RestartPress, TAKE_BACK, UpdateAction};
 
 /// This app's release: its version, and its commit when the build named one; on macOS,
 /// "unsigned build" when it isn't a signed release.
@@ -133,20 +134,22 @@ impl SettingsPanel {
                 .text_color(c.muted)
                 .child(text)
         };
-        let blocked = updates::restart_waits_for(&self.client);
+        let restart = (line.action == Some(UpdateAction::Restart))
+            .then_some(updates)
+            .flatten()
+            .map(|u| u.restart_offer(updates::restart_has_to_wait(&self.client)));
         let action = line.action.map(|action| {
             let button = match action {
                 UpdateAction::CheckNow => secondary_button("update-check", "Check now", &t),
                 UpdateAction::Download => secondary_button("update-download", "Download", &t),
                 UpdateAction::Restart => {
-                    primary_button("update-restart", "Restart to update", blocked.is_none(), &t)
+                    return restart.map(|o| self.render_restart(o, cx).into_any_element());
                 }
             };
-            button.on_click(cx.listener(move |this, _, _, cx| this.update_action(action, cx)))
+            let pressed = cx.listener(move |this, _, _, cx| this.update_action(action, cx));
+            Some(button.on_click(pressed).into_any_element())
         });
-        let restart_note = (line.action == Some(UpdateAction::Restart))
-            .then_some(blocked)
-            .flatten();
+        let restart_detail = restart.and_then(|o| o.detail);
         let channels = channel.map(|chosen| {
             let choices =
                 [(Channel::Stable, "Stable"), (Channel::Beta, "Beta")].map(|(ch, label)| {
@@ -198,9 +201,14 @@ impl SettingsPanel {
                             .text_color(c.text)
                             .child(line.text),
                     )
-                    .children(action),
+                    .children(action.flatten()),
             )
-            .children(restart_note.map(|note| quiet(note.into())))
+            .children(restart_detail.map(|detail| {
+                quiet(detail.into())
+                    .id("update-restart-detail")
+                    .role(Role::Status)
+                    .aria_label(detail)
+            }))
             .children(restart_failed.map(|e| problem(e, &t).text_size(px(t.size.small))))
             .children(
                 checked.map(|checked| {
@@ -218,13 +226,34 @@ impl SettingsPanel {
                 }
             }
             UpdateAction::Download => cx.open_url(updates::DOWNLOAD_PAGE),
-            UpdateAction::Restart => {
-                let blocked = updates::restart_waits_for(&self.client);
-                if blocked.is_none() {
-                    cx.emit(SettingsEvent::RestartToUpdate);
-                }
-            }
+            // Its button says what it asks for (`render_restart`).
+            UpdateAction::Restart => {}
         }
+    }
+
+    /// The restart's button, and the way back where there's one beside it.
+    fn render_restart(&self, offer: RestartOffer, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let take_back = offer.may_take_back.then(|| {
+            secondary_button("update-cancel", TAKE_BACK, &t)
+                .debug_selector(|| "update-cancel".to_owned())
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SettingsEvent::Restart(RestartPress::TakeBack));
+                }))
+        });
+        let button =
+            restart_button("update-restart", offer, &t).when_some(offer.press, |button, press| {
+                button.on_click(cx.listener(move |_, click, _, cx| {
+                    if meant(press, click) {
+                        cx.emit(SettingsEvent::Restart(press));
+                    }
+                }))
+            });
+        div()
+            .flex()
+            .gap(Theme::space(2))
+            .child(button)
+            .children(take_back)
     }
 
     fn choose_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {

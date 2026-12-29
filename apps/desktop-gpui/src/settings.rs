@@ -218,8 +218,9 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
-    /// Restart into the update that's in place (the shell keeps the drafts first).
-    RestartToUpdate,
+    /// The button of the restart into the update that's in place was pressed (the shell
+    /// restarts, and keeps the drafts first).
+    Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Play a game from a file (development builds, `play.rs`).
