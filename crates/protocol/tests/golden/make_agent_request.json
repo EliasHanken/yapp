@@ -1,0 +1,8 @@
+{
+  "computer_label": "The one in the attic",
+  "name": "Claude",
+  "scopes": [
+    "docs:read",
+    "messages:write"
+  ]
+}

@@ -335,6 +335,7 @@ pub(crate) fn pretend_access(s: &mut Shell, window: &mut Window, cx: &mut Contex
             changers: DocChangers::Some,
             change_roles: Vec::new(),
             change_people: vec![person("Ola")],
+            agents: Vec::new(),
         },
         roles: built_ins(),
         people: vec![a_member("Tom", Role::Member, &[])],

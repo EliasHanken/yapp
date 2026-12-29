@@ -54,11 +54,13 @@ async fn blocked(tx: &mut PgConnection, user: UserId) -> Result<Option<&'static 
             "you own a workspace: delete it first, or ask to have it handed over",
         ));
     }
-    let develops: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1)")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+    // Their agents go with them.
+    let develops: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1 AND NOT agent)",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
     if develops {
         return Ok(Some("you registered apps: delete them first"));
     }

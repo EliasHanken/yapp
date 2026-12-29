@@ -417,6 +417,10 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_COMMENTS,
 ];
 
+/// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
+/// operator started with both `--docs` and `--mcp`; one without it has none of their routes.
+pub const AGENTS: &str = "agents.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -492,6 +496,7 @@ pub const FEATURES: &[&str] = &[
     DOCS_PICTURES,
     DOCS_LIVE,
     DOCS_COMMENTS,
+    AGENTS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

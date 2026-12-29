@@ -6,13 +6,15 @@ use std::collections::BTreeSet;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
     ANSWER_LATER, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS, PANELS, PANELS_2,
 };
 
+use crate::app::AppState;
+use crate::apps::agents;
 use crate::apps::limits::Asked;
 use crate::apps::live::installation_live;
 use crate::apps::rules;
@@ -23,6 +25,8 @@ use crate::profiles::user_dto;
 /// A bot whose token checked out, and whose installation may act: enabled, and its app
 /// neither killed nor paused. What it may do is still each request's own check, by scope **and**
 /// by the read rule in [`crate::authz`].
+///
+/// A handler that takes one refuses agents: one for them too takes [`AgentOrBot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotPrincipal {
     pub user: UserDto,
@@ -35,7 +39,14 @@ pub struct BotPrincipal {
     pub scopes: BTreeSet<Scope>,
     /// The lower limits that version asks for.
     pub asked: Asked,
+    /// Whose agent it is ([`crate::apps::agents`]), if it's one.
+    pub owner: Option<UserId>,
 }
+
+/// A [`BotPrincipal`] that may be an agent. Only the routes that are for agents take it, so a new
+/// one refuses them until somebody says otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOrBot(pub BotPrincipal);
 
 impl BotPrincipal {
     /// What `GET /v1/bot/me` says.
@@ -81,6 +92,10 @@ struct TokenRow {
     username: String,
     display_name: String,
     avatar_id: Option<Uuid>,
+    /// Its app was made for an agent.
+    agent: bool,
+    /// Of an agent's own row, if that's there.
+    owner_id: Option<Uuid>,
 }
 
 /// The token in `headers`' `Authorization: Bearer …`, if there is one.
@@ -95,19 +110,35 @@ pub fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 /// uninstalled app's, a session's); `AppDisabled` while its installation is disabled or
 /// its app killed or paused.
 ///
+/// An agent's is `AppDisabled` here, whatever it wants: it gets in only where somebody thought of
+/// it, by [`authenticate_any`].
+pub async fn authenticate(state: &AppState, token: &str) -> Result<BotPrincipal, AppError> {
+    let bot = authenticate_any(state, token).await?;
+    match bot.owner {
+        None => Ok(bot),
+        Some(_) => Err(AppError::AppDisabled),
+    }
+}
+
+/// [`authenticate`], also for an agent, while its owner may have it there
+/// ([`agents::ensure_may_run`]).
+///
 /// Every call of a bot's comes here, and its open gateway again and again, so this is where
 /// it's noted that it was heard, once a minute.
-pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, AppError> {
+pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrincipal, AppError> {
+    let pool = &state.pool;
     let row: Option<TokenRow> = sqlx::query_as(concat!(
         "SELECT i.id AS installation_id, i.app_id, i.workspace_id, ",
         installation_live!(),
         " AS live, coalesce(i.heard_at > now() - interval '1 minute', false) AS heard_lately, \
          v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
-         u.id AS bot_id, u.username, u.display_name, u.avatar_id \
+         u.id AS bot_id, u.username, u.display_name, u.avatar_id, \
+         a.agent, g.owner_id \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
-         JOIN users u ON u.id = i.bot_id WHERE t.token_hash = $1",
+         JOIN users u ON u.id = i.bot_id LEFT JOIN agents g ON g.installation_id = i.id \
+         WHERE t.token_hash = $1",
     ))
     .bind(token_hash(token))
     .fetch_optional(pool)
@@ -115,6 +146,13 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
     let row = row.ok_or(AppError::Unauthorized)?;
     if !row.live {
         return Err(AppError::AppDisabled);
+    }
+    let owner = row.owner_id.map(UserId::from_uuid);
+    if row.agent {
+        // Without its row nobody answers for it: it's not another kind of bot then.
+        let owner = owner.ok_or(AppError::AppDisabled)?;
+        let workspace = WorkspaceId::from_uuid(row.workspace_id);
+        agents::ensure_may_run(state, owner, workspace).await?;
     }
     if !row.heard_lately
         && let Err(e) = note_heard(pool, row.installation_id).await
@@ -139,6 +177,7 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<BotPrincipal, Ap
             reads_per_minute: row.reads_per_minute.and_then(|n| u32::try_from(n).ok()),
             writes_per_day: row.writes_per_day.and_then(|n| u32::try_from(n).ok()),
         },
+        owner,
     })
 }
 

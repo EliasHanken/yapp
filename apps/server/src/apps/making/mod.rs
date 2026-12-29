@@ -9,15 +9,17 @@
 
 mod code;
 pub mod http;
-mod manifest;
+pub(super) mod manifest;
 
 use std::time::{Duration, Instant};
 
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_manifest::Scope;
-use yapp_domain::{AppId, ChannelId, InstallationId, Power, UserId, has_hidden_characters};
+use yapp_app_manifest::{Manifest, Scope};
+use yapp_domain::{
+    AppId, ChannelId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
+};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::{
@@ -27,7 +29,7 @@ use yapp_protocol::making::{
 use yapp_protocol::panels::{AddPanelRequest, PanelState};
 
 use self::code::Code;
-use crate::app::AppState;
+use crate::app::{AppState, Config};
 use crate::apps::developers::{self, Action, Developer};
 use crate::apps::installs::{self, Given};
 use crate::apps::panels::{self, Whose};
@@ -69,21 +71,11 @@ async fn make(
     let name = read(req.bot.as_deref().unwrap_or(&req.name))?;
     registry::ensure_room(&mut tx, &maker).await?;
 
-    let mut enrolled = None;
-    for id in manifest::ids(&name, &maker, &config.official_bots).take(ID_ATTEMPTS) {
-        let manifest = manifest::write(&id, &name, &tab, req.writes)?;
-        let key = &config.two_factor_key;
-        // Its webhook secret stays here: a made app is told of things over its connection.
-        let app = registry::enroll(&mut tx, key, &maker, &manifest, Origin::Made).await?;
-        if let Some((app, _secret)) = app {
-            enrolled = Some((app, manifest));
-            break;
-        }
-    }
-    let (app, manifest) = enrolled.ok_or(AppError::AppIdTaken)?;
-    let latest = installs::latest_version(&mut tx, app).await?;
-    let (installation, bot) =
-        installs::place(&mut tx, actor, workspace, app, &latest, &manifest).await?;
+    let ids = manifest::ids(&name, manifest::PANEL, &maker, &config.official_bots);
+    let write = |id: &str| manifest::write(id, &name, &tab, req.writes);
+    let made = (Origin::Made, AuditAction::AppInstalled);
+    let (app, installation, bot) =
+        put_in(&mut tx, config, &maker, workspace, (ids, write), made).await?;
     let let_in = !authz::can_read(&mut tx, bot, channel).await?;
     if let_in {
         channel_members::add_in(&mut tx, actor, channel, bot).await?;
@@ -112,8 +104,38 @@ async fn make(
     })
 }
 
+/// Register an app the server makes for `maker`, who is locked and may have one more, and put it
+/// in `workspace`. Under the first of `ids` that's free, with the manifest `write` has for it.
+pub(super) async fn put_in(
+    tx: &mut PgConnection,
+    config: &Config,
+    maker: &Developer,
+    workspace: WorkspaceId,
+    (ids, write): (
+        impl Iterator<Item = String>,
+        impl Fn(&str) -> Result<Manifest, AppError>,
+    ),
+    (origin, installed): (Origin, AuditAction),
+) -> Result<(AppId, InstallationId, UserId), AppError> {
+    for id in ids.take(ID_ATTEMPTS) {
+        let manifest = write(&id)?;
+        let key = &config.two_factor_key;
+        // Its webhook secret stays here: a made app is told of things over its connection.
+        let app = registry::enroll(&mut *tx, key, maker, &manifest, origin).await?;
+        let Some((app, _secret)) = app else {
+            continue;
+        };
+        let latest = installs::latest_version(&mut *tx, app).await?;
+        let by = maker.id;
+        let (installation, bot) =
+            installs::place(tx, by, workspace, app, &latest, &manifest, installed).await?;
+        return Ok((app, installation, bot));
+    }
+    Err(AppError::AppIdTaken)
+}
+
 /// A code for `installation`, in place of the one before. `maker` is locked and may have one.
-async fn code_for(
+pub(super) async fn code_for(
     tx: &mut PgConnection,
     key: &Key,
     maker: &Developer,
@@ -322,6 +344,11 @@ async fn let_write(
     let mut tx = state.pool.begin().await?;
     let app = registry::lock_app_of(&mut tx, installation).await?;
     let row = installs::managed(&mut tx, actor, installation).await?;
+    if app.agent {
+        return Err(AppError::Conflict(
+            "where an agent writes is for its owner to say, a channel at a time",
+        ));
+    }
     if !app.made {
         return Err(AppError::Conflict(
             "what this app may do is for its developer to ask for",

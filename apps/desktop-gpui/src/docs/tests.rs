@@ -117,6 +117,7 @@ fn told_access(set: Option<&SetDocAccessRequest>) -> DocAccessResponse {
         changers: set.map_or(DocChangers::AsAbove, |s| s.changers),
         change_roles: set.map_or(Vec::new(), |s| s.change_roles.clone()),
         change_people: Vec::new(),
+        agents: Vec::new(),
     }
 }
 

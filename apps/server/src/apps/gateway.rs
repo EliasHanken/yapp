@@ -18,7 +18,8 @@
 //!   at the start ([`super::panels::looked_at`]): only how it is now, so nothing is queued,
 //!   acked or kept.
 //! - **Out.** The token is checked again at each poll: once it stops working (disabled,
-//!   removed, rotated, the app switched off) the connection closes with `REVOKED`.
+//!   removed, rotated, the app switched off) the connection closes with `REVOKED`. An agent's is
+//!   checked as soon as its owner may do less, too ([`BotGateways::agents_look_again`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,7 +34,7 @@ use sqlx::FromRow;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, InstallationId};
+use yapp_domain::{ChannelId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, MAX_BOT_FRAME_BYTES, close};
 
 use crate::app::AppState;
@@ -58,17 +59,25 @@ struct Open {
     replaced: CancellationToken,
     /// Who looks at its live sheets may have changed.
     watching: Arc<Notify>,
+    /// Whose agent it is, and where, if it's one.
+    agent: Option<(UserId, WorkspaceId)>,
+    /// Its token may not work any more.
+    look: Arc<Notify>,
 }
 
 impl BotGateways {
     /// Make a new connection the installation's one, ending the one open before.
-    fn take_over(self: &Arc<Self>, installation: Uuid) -> Held {
+    fn take_over(self: &Arc<Self>, principal: &BotPrincipal) -> Held {
+        let installation = principal.installation.as_uuid();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (replaced, watching) = (CancellationToken::new(), Arc::new(Notify::new()));
+        let look = Arc::new(Notify::new());
         let open = Open {
             id,
             replaced: replaced.clone(),
             watching: Arc::clone(&watching),
+            agent: principal.owner.map(|owner| (owner, principal.workspace)),
+            look: Arc::clone(&look),
         };
         let before = self
             .open
@@ -84,6 +93,18 @@ impl BotGateways {
             id,
             replaced,
             watching,
+            look,
+        }
+    }
+
+    /// The owners of the agents that `whose` picks may not have them any more: the connections
+    /// open for those look at their token now, and not at the next poll.
+    pub(crate) fn agents_look_again(&self, whose: impl Fn(UserId, WorkspaceId) -> bool) {
+        let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        for open in open.values() {
+            if open.agent.is_some_and(|(owner, place)| whose(owner, place)) {
+                open.look.notify_one();
+            }
         }
     }
 
@@ -105,6 +126,7 @@ struct Held {
     /// Cancelled when another connection takes over.
     replaced: CancellationToken,
     watching: Arc<Notify>,
+    look: Arc<Notify>,
 }
 
 impl Drop for Held {
@@ -128,7 +150,7 @@ pub async fn upgrade(
     let token = bot::bearer(&headers)
         .ok_or(AppError::Unauthorized)?
         .to_owned();
-    let principal = bot::authenticate(&state.pool, &token).await?;
+    let principal = bot::authenticate_any(&state, &token).await?;
     Ok(ws
         .max_message_size(MAX_BOT_FRAME_BYTES)
         .max_frame_size(MAX_BOT_FRAME_BYTES)
@@ -175,7 +197,7 @@ async fn run(
     principal: &BotPrincipal,
 ) -> u16 {
     let installation = principal.installation.as_uuid();
-    let held = state.bot_gateways.take_over(installation);
+    let held = state.bot_gateways.take_over(principal);
     let ready = BotServerFrame::Ready {
         installation_id: principal.installation,
         app_id: principal.app,
@@ -213,11 +235,14 @@ async fn run(
                     return close::SERVER_RESTART;
                 }
             }
+            () = held.look.notified() => {
+                if !still_works(state, token).await {
+                    return close::REVOKED;
+                }
+            }
             _ = tick.tick() => {
-                match bot::authenticate(&state.pool, token).await {
-                    Ok(_) => {}
-                    Err(AppError::Unauthorized | AppError::AppDisabled) => return close::REVOKED,
-                    Err(e) => tracing::warn!(error = %e, "bot gateway: token check failed"),
+                if !still_works(state, token).await {
+                    return close::REVOKED;
                 }
                 if let Err(e) = expire(state, &mut unacked).await {
                     tracing::warn!(error = %e, "bot gateway: recording a missed ack failed");
@@ -242,6 +267,18 @@ async fn run(
             },
             // More to look at: go round again (the other branches are as likely to win).
             () = std::future::ready(()), if look => {}
+        }
+    }
+}
+
+/// `token` works. Not known counts as yes: it's asked again soon, and by each call.
+async fn still_works(state: &AppState, token: &str) -> bool {
+    match bot::authenticate_any(state, token).await {
+        Ok(_) => true,
+        Err(AppError::Unauthorized | AppError::AppDisabled) => false,
+        Err(e) => {
+            tracing::warn!(error = %e, "bot gateway: token check failed");
+            true
         }
     }
 }
