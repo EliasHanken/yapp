@@ -75,6 +75,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, AccentPill, Need::Words),
         // A poll's bars, under its options' words and counts.
         (Soft, AccentPill, Need::Words),
+        // A dot in a list, on the row the keys are on.
+        (AccentText, Selected, Need::Mark),
         // The icon of what you've cut off (`ui/look.rs`).
         (Danger, DangerPill, Need::Mark),
         (Text, MentionMe, Need::Words),
