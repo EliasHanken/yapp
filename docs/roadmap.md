@@ -35,7 +35,7 @@ on 2026-12-29, both as pre-releases. What was tried on which system is in the
 ## Now
 
 **0.0.12** is a small one ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)): pages one can drag, a sidebar
-one can hide, and the people you wrote with last at the bottom left.
+one can hide, and the people you wrote with last at the bottom left (taken out again after it).
 
 Then, in this order (founder 2026-12-29):
 

@@ -1,7 +1,6 @@
 //! The rail: your workspaces' icons down the window's left edge, and a button for a new
 //! one. The open one has a ring around it, and what's unread or mentions you sits on an
-//! icon's corner. The people you talk with are under them (`faces.rs`), and your call while
-//! the sidebar is away (`sidebar.rs`).
+//! icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
     App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
@@ -105,6 +104,7 @@ impl Shell {
             .collect();
         let icons = div()
             .id("rail")
+            .debug_selector(|| "rail".into())
             .role(Role::Navigation)
             .aria_label("Workspaces")
             .flex_1()
@@ -132,17 +132,7 @@ impl Shell {
             })
             .scrolls_with(&self.rail.scroll, &t)
             .slim();
-        let on_nothing = self.focus.clone();
         div()
-            .id("the-rail")
-            .track_focus(&self.faces.around)
-            // A press on nothing in it gives the window the keys, as everywhere.
-            .on_any_mouse_down(move |_, window, cx| {
-                if !window.default_prevented() {
-                    window.focus(&on_nothing, cx);
-                    window.prevent_default();
-                }
-            })
             .flex_none()
             .w(px(t.layout.rail_width))
             .h_full()
@@ -153,7 +143,7 @@ impl Shell {
             .flex_col()
             .items_center()
             .child(icons)
-            .children(self.render_foot_of_rail(cx))
+            .children(self.render_call_in_rail(cx))
     }
 
     /// Start fetching the pictures on icons, so they show.
