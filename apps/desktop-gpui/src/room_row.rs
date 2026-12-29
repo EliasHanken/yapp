@@ -7,9 +7,9 @@
 
 use gpui::{
     AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
@@ -227,6 +227,25 @@ impl Shell {
         if let Some(then) = first.and_then(|first| first.joins)
             && joins.is_some_and(|now| then.is_still(&now))
         {
+            self.join_voice(channel, cx);
+        }
+    }
+
+    /// The second `press` of a double-click whose first was on a row of the sidebar over the
+    /// page, which went away with that one: it joins as on the row itself.
+    pub(crate) fn double_click_on_what_went(
+        &mut self,
+        press: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if press.click_count != 2 || press.button != MouseButton::Left {
+            return;
+        }
+        let Some((channel, then)) = self.first_click.take_row() else {
+            return;
+        };
+        let now = self.double_click_joins(channel);
+        if now.is_some_and(|now| then.is_still(&now)) {
             self.join_voice(channel, cx);
         }
     }

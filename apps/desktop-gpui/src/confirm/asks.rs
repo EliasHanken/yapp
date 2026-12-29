@@ -101,6 +101,15 @@ pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> As
     }
 }
 
+/// Before a doc goes where others see it than now: `sees` says who.
+pub fn move_doc(title: &str, to: &str, sees: String) -> Ask {
+    Ask {
+        title: format!("Move {title} to {to}?"),
+        detail: sees,
+        action: "Move",
+    }
+}
+
 /// Before a comment on a doc is deleted, with the `answers` to it.
 pub fn delete_doc_comment(answers: usize) -> Ask {
     let detail = match answers {

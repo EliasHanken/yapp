@@ -45,6 +45,12 @@ impl Heights {
         self.before(range.end) - self.before(range.start)
     }
 
+    /// The row that's `down` from the top.
+    pub(crate) fn at(&self, down: f32) -> Option<usize> {
+        let row = self.ends.partition_point(|end| *end <= down);
+        (down >= 0.0 && row < self.ends.len()).then_some(row)
+    }
+
     /// The rows to draw in a list that's `seen` high and scrolled down by `down`.
     pub(crate) fn in_sight(&self, down: f32, seen: f32) -> Range<usize> {
         // What was longer a moment ago may be scrolled further than it is now.

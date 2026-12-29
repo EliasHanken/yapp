@@ -82,6 +82,15 @@ impl FirstClick {
         }
     }
 
+    /// The first click, for a second that came where its row was until just now.
+    pub(crate) fn take_row(&mut self) -> Option<(ChannelId, Joins)> {
+        let First { on, joins } = self.0.take()?;
+        match on {
+            On::Row(channel) => Some((channel, joins?)),
+            On::Person(_) => None,
+        }
+    }
+
     pub(crate) fn forget(&mut self) {
         self.0 = None;
     }
@@ -111,14 +120,26 @@ impl Shell {
                             scrolls.update(cx, |shell, _| shell.game_inside.you_did_something());
                     }
                 });
-                window.on_mouse_event(move |press: &MouseDownEvent, phase, _, cx| {
+                window.on_mouse_event(move |press: &MouseDownEvent, phase, window, cx| {
                     if phase.capture() {
-                        let _ = shell.update(cx, |shell, _| {
+                        let went = shell.update(cx, |shell, cx| {
                             shell.game_inside.you_did_something();
                             if press.click_count == 1 {
                                 shell.first_click.forget();
+                                shell.sidebar.pressed_anew();
+                                return false;
                             }
+                            let went = shell.sidebar.went_under_the_press();
+                            if went {
+                                shell.double_click_on_what_went(press, cx);
+                            }
+                            went
                         });
+                        if went.unwrap_or_default() {
+                            // It was meant for the sidebar, not for the page that's there now.
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
                     }
                 });
             },
