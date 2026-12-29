@@ -30,7 +30,6 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::shortcut;
-use crate::ui::tooltip::keys_hint;
 use crate::unread::{badge, row_badge};
 
 #[cfg(test)]
@@ -508,6 +507,22 @@ impl Card {
     }
 }
 
+/// The shortcut, framed as on a tooltip, in the colours of a panel: a tooltip's are the other
+/// way round, and couldn't be read here.
+fn shortcut_hint(keys: SharedString, t: &Theme) -> Div {
+    let shown = keys.clone();
+    div()
+        .debug_selector(move || format!("keys: {shown}"))
+        .flex_none()
+        .px(px(4.0))
+        .rounded(px(t.radius.xs))
+        .border_1()
+        .border_color(t.colors.line)
+        .text_size(px(t.size.caption))
+        .text_color(t.colors.muted)
+        .child(keys)
+}
+
 /// `text`, on one line.
 fn said(text: String, t: &Theme) -> Div {
     let selector = text.clone();
@@ -561,7 +576,7 @@ impl Render for Card {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.name.clone()),
             )
-            .children(self.keys.clone().map(|keys| keys_hint(keys, &t)));
+            .children(self.keys.clone().map(|keys| shortcut_hint(keys, &t)));
         let card = div()
             .debug_selector(|| "pointed-card".into())
             .w(px(WIDTH))
