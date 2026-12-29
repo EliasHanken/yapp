@@ -209,7 +209,7 @@ impl Shell {
                 t,
             ))
             .on_click(cx.listener(move |this, press, window, cx| {
-                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                     this.switch_workspace(i, cx)
                 })
             }))
