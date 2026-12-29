@@ -143,6 +143,25 @@ fn a_thread_has_the_messages_place_until_its_channel_is_opened(cx: &mut TestAppC
     assert!(o.writing());
 }
 
+/// The channel is behind the thread, in a wide window too: what comes there is news.
+#[gpui::test]
+fn a_channel_behind_its_thread_isnt_looked_at(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let open_now = |o: &mut Opened<'_>| o.read(|s| s.notice_situation().open);
+    // In the smaller one there's no list beside it, and the thread has no room beside the chat.
+    for width in [WIDE, 620.0] {
+        o.is_wide(width);
+        o.shell(|s, window, cx| s.open_activity(window, cx));
+        o.press("home enter");
+        assert!(o.read(|s| s.thread.is_some()));
+        assert_eq!(open_now(&mut o), None, "{width}");
+    }
+    o.is_wide(WIDE);
+    o.shell(|s, window, cx| s.open_activity(window, cx));
+    o.press("down enter");
+    assert_eq!(open_now(&mut o), Some(o.design), "its messages are there");
+}
+
 #[gpui::test]
 fn opened_whole_its_in_its_community_with_the_way_back(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
