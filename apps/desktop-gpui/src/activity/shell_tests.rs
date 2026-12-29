@@ -11,7 +11,9 @@ use gpui::{
     VisualTestContext,
 };
 use yapp_client_core::{ClientEvent, InboxKey};
-use yapp_domain::{ChannelId, DocCommentId, DocId, DocMentionId, MessageId, Role, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelMedium, DocCommentId, DocId, DocMentionId, MessageId, Role, WorkspaceId,
+};
 use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::http::{MessageDto, WorkspaceDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
@@ -662,6 +664,8 @@ fn the_page_stays_when_the_first_channels_come(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_channel_that_goes_after_you_opened_it_leaves_the_way_back(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
+    // Where there's room for both, the list is there still (`your_place/tests/went.rs`).
+    (o.cx).simulate_resize(gpui::size(gpui::px(900.0), gpui::px(800.0)));
     o.click("open-activity");
     o.press("down enter");
     let design = o.design;
@@ -672,4 +676,30 @@ fn a_channel_that_goes_after_you_opened_it_leaves_the_way_back(cx: &mut TestAppC
     assert!(o.read(|s| s.gone.is_some()));
     o.click("back-to-activity");
     assert!(o.read(|s| s.activity_open()));
+}
+
+/// A forum with one of its threads open from the list has its posts behind that: they aren't
+/// read until you see them.
+#[gpui::test]
+fn a_forum_isnt_read_by_opening_one_of_its_threads(cx: &mut TestAppContext) {
+    let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
+    let messages = mentions(acme.channels[1].id);
+    acme.channels[1].latest_seq = seq(2);
+    acme.channels[1].medium = ChannelMedium::Forum;
+    let listed = listing(&messages);
+    let mut o = open_with(cx, acme, messages.clone(), messages, Some(listed));
+    (o.cx).simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    o.shell(|s, _, cx| {
+        s.window_active = true;
+        cx.notify();
+    });
+    o.click("open-activity");
+    o.press("home enter");
+    assert!(o.read(|s| s.thread.is_some()));
+    o.wait();
+    assert_eq!(o.unread(), 2);
+    // Its thread closed, the posts are there.
+    o.shell(|s, window, cx| s.close_thread(window, cx));
+    o.wait();
+    assert_eq!(o.unread(), 0);
 }

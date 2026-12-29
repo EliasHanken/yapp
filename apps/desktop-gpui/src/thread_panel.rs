@@ -376,6 +376,7 @@ impl Shell {
     /// channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
+        self.catching_up.stays_for_all();
         self.writing_in = ComposeTarget::Channel;
         let summary_at = |root| {
             let l = self.list.as_mut()?;

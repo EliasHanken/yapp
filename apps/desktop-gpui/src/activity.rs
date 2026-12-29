@@ -49,6 +49,9 @@ use crate::ui::way_back::back_to;
 
 const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
 
+/// Said of a row whose channel or conversation went.
+const NOT_THERE: &str = "You're no longer where that is.";
+
 /// What the list is called, everywhere.
 pub(crate) const FOR_YOU: &str = "For you";
 
@@ -67,6 +70,8 @@ pub(crate) struct Activity {
 struct OpenActivity {
     page: Entity<ActivityPage>,
     stand: Stand,
+    /// The list has the keys, or had them before what's open over it.
+    has_keys: bool,
     _sub: Subscription,
 }
 
@@ -218,6 +223,7 @@ impl Shell {
                 self.activity.open = Some(OpenActivity {
                     page: page.clone(),
                     stand: Stand::Here,
+                    has_keys: true,
                     _sub: sub,
                 });
                 page
@@ -296,7 +302,9 @@ impl Shell {
             }
             InboxAbout::Conversation { channel, .. } => {
                 self.open_channel_beside(row.key(), *channel, cx);
-                self.focus_composer(window, cx);
+                if self.channel == Some(*channel) {
+                    self.focus_composer(window, cx);
+                }
             }
             InboxAbout::Thread { root, .. } => {
                 let Some(channel) = row.place.as_ref().map(|place| place.channel) else {
@@ -358,8 +366,20 @@ impl Shell {
         }
     }
 
+    /// Whether `channel` is there for you to open; if it isn't, you're told.
+    fn may_open(&mut self, channel: ChannelId, cx: &mut Context<Self>) -> bool {
+        let there = self.known_channels().any(|known| known == channel);
+        if !there {
+            self.show_toast(NOT_THERE, None, cx);
+        }
+        there
+    }
+
     /// Open `channel` beside the list, to be read.
     fn open_channel_beside(&mut self, row: InboxKey, channel: ChannelId, cx: &mut Context<Self>) {
+        if !self.may_open(channel, cx) {
+            return;
+        }
         self.open_beside(row, cx, |this, cx| this.select_channel(channel, cx));
         // Only now is it known how much room it has: an open thread may be over the messages.
         self.bring_chat_back(cx);
@@ -373,6 +393,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.may_open(channel, cx) {
+            return;
+        }
         self.open_beside(row, cx, |this, cx| this.select_channel(channel, cx));
         // The thread takes the keys itself.
         if !target.in_thread() {

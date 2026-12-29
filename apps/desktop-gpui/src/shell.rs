@@ -3842,6 +3842,7 @@ impl Shell {
             return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
         }
         if let Some(forum) = self.render_forum(cx) {
+            self.watch_forum(cx);
             return forum;
         }
         match &self.list {
@@ -4299,10 +4300,6 @@ impl Render for Shell {
                                     let welcome = self.render_welcome(cx).into_any_element();
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(welcome, cx))
-                                } else if let Some(gone) = gone {
-                                    d.children(banner)
-                                        .children(self.render_back_bar(cx))
-                                        .child(self.with_way_to_sidebar(gone, cx))
                                 } else if let Some((page, wide)) = for_you {
                                     let list = div()
                                         .debug_selector(|| "for-you-list".into())
@@ -4318,14 +4315,24 @@ impl Render for Shell {
                                         .border_l_1()
                                         .border_color(c.line)
                                         .flex()
-                                        .flex_col()
-                                        .children(self.render_beside_header(cx))
-                                        .children(panel_tabs)
-                                        .children(catch_up)
-                                        .children(stage)
-                                        .children(chat.map(under_stage));
+                                        .flex_col();
+                                    let opened = match gone {
+                                        Some(gone) => {
+                                            opened.child(self.render_beside_gone(cx)).child(gone)
+                                        }
+                                        None => opened
+                                            .children(self.render_beside_header(cx))
+                                            .children(panel_tabs)
+                                            .children(catch_up)
+                                            .children(stage)
+                                            .children(chat.map(under_stage)),
+                                    };
                                     let both = div().flex_1().min_h_0().flex();
                                     d.children(banner).child(both.child(list).child(opened))
+                                } else if let Some(gone) = gone {
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(self.with_way_to_sidebar(gone, cx))
                                 } else if let Some(large) = enlarged {
                                     let d = d
                                         .children((!alone).then_some(header))

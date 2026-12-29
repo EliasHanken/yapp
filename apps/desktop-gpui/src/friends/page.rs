@@ -7,19 +7,21 @@
 //! menu, with Call and Remove friend), shows on the row under the pointer or with the keys.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, container_query, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_client_core::waves::Wave;
 use yapp_client_core::{ClientHandle, ConnectionState};
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, Status, UserId};
 use yapp_protocol::friends::FriendsResponse;
 use yapp_protocol::http::UserDto;
+use yapp_protocol::profile::StatusTextDto;
 
 use super::people::{Does, Has, People, settle};
 use super::top::{self, Counts, Fit, Tab};
@@ -110,9 +112,26 @@ pub struct FriendsPage {
     sentences_end: EndTimer,
     focus: FocusHandle,
     _subs: [Subscription; 3],
+    link: Link,
+    /// How everybody who isn't offline showed at the last draw with a connection.
+    last_seen: HashMap<UserId, (Status, Option<StatusTextDto>)>,
+    /// The rooms as the shell last said, while those drawn are from before the connection went.
+    newer_rooms: Option<Vec<Together>>,
     /// Statuses to show instead of client-core's, which an offline client can't be told.
     #[cfg(test)]
-    pub(super) statuses: HashMap<UserId, yapp_domain::Status>,
+    pub(super) statuses: HashMap<UserId, Status>,
+}
+
+/// How long the page is as it was after the connection went: most are back by then, and the
+/// lists would jump twice for nothing.
+const BLINK: Duration = Duration::from_secs(5);
+
+/// The connection, as the page goes by it.
+enum Link {
+    Up,
+    /// It just went.
+    Blinks(#[expect(dead_code, reason = "dropped with it")] Task<()>),
+    Down,
 }
 
 impl FriendsPage {
@@ -145,7 +164,14 @@ impl FriendsPage {
             }),
         ];
         let scroll = ScrollHandle::new();
+        let link = match client.connection() {
+            ConnectionState::Online => Link::Up,
+            _ => Link::Down,
+        };
         let mut page = FriendsPage {
+            link,
+            last_seen: HashMap::new(),
+            newer_rooms: None,
             theme,
             rt,
             client,
@@ -188,6 +214,10 @@ impl FriendsPage {
 
     /// Show who is in which voice room.
     pub(crate) fn set_rooms(&mut self, rooms: Vec<Together>, cx: &mut Context<Self>) {
+        if matches!(self.link, Link::Blinks(_)) {
+            self.newer_rooms = Some(rooms);
+            return;
+        }
         // One that goes comes back as something new.
         let joinable = |room: ChannelId| rooms.iter().any(|r| r.room == room && r.join.is_some());
         self.joins.retain(|room, _| joinable(*room));
@@ -254,12 +284,45 @@ impl FriendsPage {
     }
 
     /// What `user` shows as.
-    fn status_of(&self, user: UserId) -> yapp_domain::Status {
+    fn status_of(&self, user: UserId) -> Status {
         #[cfg(test)]
         if let Some(status) = self.statuses.get(&user) {
             return *status;
         }
-        self.client.status_of(user)
+        match self.link {
+            Link::Blinks(_) => (self.last_seen.get(&user)).map_or(Status::Offline, |seen| seen.0),
+            Link::Up | Link::Down => self.client.status_of(user),
+        }
+    }
+
+    fn sentence_of(&self, user: UserId) -> Option<StatusTextDto> {
+        match self.link {
+            Link::Blinks(_) => self.last_seen.get(&user)?.1.clone(),
+            Link::Up | Link::Down => self.client.status_text_of(user),
+        }
+    }
+
+    /// Before each draw: how the connection is, and with one, how everybody shows.
+    fn follow_link(&mut self, cx: &mut Context<Self>) {
+        if self.client.connection() == ConnectionState::Online {
+            self.link = Link::Up;
+            let friends = self.lists.friends.iter().map(|f| f.user.id);
+            let shown = friends.map(|id| (id, (self.status_of(id), self.sentence_of(id))));
+            self.last_seen = (shown.filter(|(_, seen)| seen.0 != Status::Offline)).collect();
+        } else if matches!(self.link, Link::Up) {
+            self.link = Link::Blinks(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BLINK).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.link = Link::Down;
+                    cx.notify();
+                });
+            }));
+        }
+        if !matches!(self.link, Link::Blinks(_))
+            && let Some(rooms) = self.newer_rooms.take()
+        {
+            self.set_rooms(rooms, cx);
+        }
     }
 
     fn waves(&self, user: UserId) -> bool {
@@ -268,7 +331,7 @@ impl FriendsPage {
 
     /// Whether it's known who's online: without a connection everyone shows as offline.
     fn knows_whos_online(&self) -> bool {
-        self.client.connection() == ConnectionState::Online
+        !matches!(self.link, Link::Down)
     }
 
     fn counts(&self) -> Counts {
@@ -567,8 +630,8 @@ impl FriendsPage {
         let (t, c) = (self.theme, self.theme.colors);
         let (id, name) = (user.id, shown_name(user).to_owned());
         let status = self.status_of(id);
-        let sentence = (self.client.status_text_of(id))
-            .map(|s| Sentence::line_of(&s, OffsetDateTime::now_utc()));
+        let sentence =
+            (self.sentence_of(id)).map(|s| Sentence::line_of(&s, OffsetDateTime::now_utc()));
         let detail = match room_of(&self.rooms, id) {
             _ if self.waves(id) => "Waves at you".to_owned(),
             Some(there) => format!("In {}", there.name),
@@ -855,8 +918,9 @@ impl Focusable for FriendsPage {
 impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
+        self.follow_link(cx);
         let friends = self.lists.friends.iter();
-        let ends = friends.filter_map(|f| self.client.status_text_of(f.user.id)?.clear_at);
+        let ends = friends.filter_map(|f| self.sentence_of(f.user.id)?.clear_at);
         self.sentences_end.follow(ends.min(), cx);
         let (now, away) = self.listed();
         settle(&mut self.people, now, &self.focus, window, cx);
@@ -1085,9 +1149,28 @@ mod tests {
     #[gpui::test]
     fn offline_it_doesnt_say_who_is_online(cx: &mut TestAppContext) {
         let mut o = open(cx, everyone());
-        let client = o.cx.update(|_, cx| o.view.read(cx).client.clone());
+        let client = o.cx.update(|_, cx| {
+            o.view.update(cx, |p, cx| {
+                let ida = p.lists.friends.iter().find(|f| f.user.username == "ida");
+                let ida = ida.expect("a friend").user.id;
+                p.statuses.insert(ida, Status::Online);
+                cx.notify();
+                p.client.clone()
+            })
+        });
+        o.cx.run_until_parked();
         client.pretend_connection(ConnectionState::Connecting);
         o.cx.update(|_, cx| o.view.update(cx, |_, cx| cx.notify()));
+        o.cx.run_until_parked();
+        // Not at once: it's often back in a moment.
+        let before = a11y_tree::tree(o.cx);
+        assert!(
+            labels(&before, "List")
+                .iter()
+                .any(|list| list.starts_with("Online"))
+        );
+        assert_eq!(tabs(&mut o)[0], "Online, 1");
+        o.cx.executor().advance_clock(BLINK);
         o.cx.run_until_parked();
         let tree = a11y_tree::tree(o.cx);
         let said = "You're offline. This is your list from when you were last connected.";

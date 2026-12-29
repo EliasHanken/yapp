@@ -1,6 +1,8 @@
 //! Your place in the window: the way to it and out of it, what's in its sidebar, and what the
 //! keys and a screen reader find there.
 
+mod went;
+
 use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, px, size};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientEvent;

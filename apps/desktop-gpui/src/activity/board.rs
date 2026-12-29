@@ -128,6 +128,23 @@ impl Board {
         self.rows.get(&key)?.as_ref()
     }
 
+    /// The rows that are over and still say what they did.
+    pub(super) fn over(&self) -> impl Iterator<Item = &InboxRow> {
+        let listed = self.rows.values().flatten();
+        listed
+            .filter(|listed| listed.over)
+            .map(|listed| &listed.row)
+    }
+
+    /// Those of `keys` keep only their places.
+    pub(super) fn blank(&mut self, keys: &[InboxKey]) {
+        for key in keys {
+            if let Some(held) = self.rows.get_mut(key) {
+                *held = None;
+            }
+        }
+    }
+
     /// You opened `key`. If that's all it needs, it doesn't lose its words under your eyes.
     pub(super) fn open(&mut self, key: InboxKey) {
         self.opened.insert(key);

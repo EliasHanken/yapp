@@ -390,6 +390,10 @@ impl Shell {
             window.focus(&page.focus_handle(cx), cx);
             return true;
         }
+        if let Some(list) = self.list_that_had_the_keys() {
+            window.focus(&list.focus_handle(cx), cx);
+            return true;
+        }
         let scope = match (self.activity_page(), &self.friends, &self.requests) {
             (Some(page), ..) => page.focus_handle(cx),
             (None, Some(open), _) => open.page.focus_handle(cx),

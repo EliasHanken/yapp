@@ -6,15 +6,21 @@
 //! Where there's no room for both ([`split`]) it has the list's place, and Back leads to the
 //! list as you left it. Something large in it, or a page over it, has all the room too.
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
-use yapp_client_core::InboxKey;
+use yapp_client_core::cache::MessageView;
+use yapp_client_core::{InboxAbout, InboxKey, InboxRow};
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::MessageDto;
 
 use super::{ActivityPage, Stand};
 use crate::composer::ComposeTarget;
+use crate::escape::topmost;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::shell::Shell;
@@ -45,7 +51,7 @@ impl Shell {
     pub(crate) fn beside_for_you(&self, room: f32) -> Option<f32> {
         let opened = (self.activity.open.as_ref())
             .is_some_and(|open| matches!(open.stand, Stand::Beside(_)));
-        let covered = || self.page_open() || self.gone.is_some() || self.watching_large();
+        let covered = || self.page_open() || self.watching_large();
         split(room).filter(|_| opened && !covered())
     }
 
@@ -72,8 +78,100 @@ impl Shell {
         self.putting_activity(Stand::Beside(row), cx, go);
     }
 
+    /// The list, while it's beside something, if it has the keys or had them before what's open
+    /// over it.
+    pub(crate) fn list_that_had_the_keys(&self) -> Option<&Entity<ActivityPage>> {
+        let open = self.activity.open.as_ref()?;
+        (open.has_keys && self.for_you_is_beside()).then_some(&open.page)
+    }
+
+    /// The keys go to the list, if it's drawn beside something. Says whether it is.
+    pub(crate) fn keys_to_the_list(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let beside = self.for_you_is_beside();
+        let list = self.activity.open.as_ref().filter(|_| beside);
+        if let Some(open) = list {
+            window.focus(&open.page.focus_handle(cx), cx);
+        }
+        list.is_some()
+    }
+
+    /// Note whether the list has the keys, unless something is over the page: then what had them
+    /// before is what matters.
+    fn note_the_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let over = topmost(|l| self.is_open(l, cx)).is_some_and(|l| l.is_over_the_page());
+        if self.window_covered() || over {
+            return;
+        }
+        if let Some(open) = &mut self.activity.open {
+            open.has_keys = open.page.read(cx).has_keys(window, cx);
+        }
+    }
+
+    /// Whether `row`, which you opened and which needs you no more, may keep its words: you've
+    /// read what it's about, and that is there still. If you were blocked from it, or it was
+    /// deleted, its words go too.
+    fn keeps_its_words(&self, row: &InboxRow) -> bool {
+        let known = |channel: ChannelId| self.known_channels().any(|known| known == channel);
+        let blocked = |user: UserId| self.client.is_blocked(user);
+        let held = |id| matches!(self.client.message(id), Ok(Some(m)) if !m.deleted);
+        let there = |m: &MessageDto| known(m.channel_id) && !blocked(m.author.id) && held(m.id);
+        match &row.about {
+            // What became of an event is told by the server, once it's gone too.
+            InboxAbout::Message(item) if item.event_at.is_some() => {
+                known(item.message.channel_id) && !blocked(item.message.author.id)
+            }
+            InboxAbout::Message(item) => there(&item.message),
+            InboxAbout::Reminder { reminder, .. } => there(&reminder.message),
+            InboxAbout::Event { event, .. } => {
+                known(event.channel_id) && !blocked(event.made_by.id)
+            }
+            InboxAbout::Conversation {
+                channel,
+                with,
+                latest,
+                ..
+            } => {
+                let latest = latest.as_ref().and_then(|m| m.id);
+                known(*channel)
+                    && !blocked(with.id)
+                    && self.unread_of(*channel) == 0
+                    && latest.is_none_or(held)
+            }
+            InboxAbout::Thread { about, .. } => {
+                let place = row.place.as_ref().is_some_and(|p| known(p.channel));
+                let root = |m: &Arc<MessageView>| !blocked(m.author.id) && m.id.is_none_or(held);
+                place && about.as_ref().is_none_or(root)
+            }
+            InboxAbout::MessageRequest { .. }
+            | InboxAbout::FriendRequest { .. }
+            | InboxAbout::Requests { .. }
+            | InboxAbout::Reports { .. }
+            | InboxAbout::DocMention { .. } => false,
+        }
+    }
+
+    /// The rows that no longer need you say so, but for those you've just read.
+    fn blank_what_went(&self, cx: &mut Context<Self>) {
+        let Some(open) = &self.activity.open else {
+            return;
+        };
+        let over = open.page.read(cx).board.over();
+        let went: Vec<InboxKey> = over
+            .filter(|row| !self.keeps_its_words(row))
+            .map(InboxRow::key)
+            .collect();
+        if !went.is_empty() {
+            open.page.update(cx, |page, cx| {
+                page.board.blank(&went);
+                cx.notify();
+            });
+        }
+    }
+
     /// Before each draw: once the list gives its place to what was beside it, so do its keys.
     pub(crate) fn settle_for_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blank_what_went(cx);
+        self.note_the_keys(window, cx);
         let room = self.room_of_the_page();
         let list = room - self.beside_for_you(room).unwrap_or_default();
         if let Some(open) = &self.activity.open {
@@ -105,6 +203,31 @@ impl Shell {
         }
         self.keys_to_what_you_opened(window, cx);
         cx.notify();
+    }
+
+    /// The same where what was beside the list went: only Close.
+    pub(crate) fn render_beside_gone(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .debug_selector(|| "beside-gone".into())
+            .flex_none()
+            .h(px(t.layout.header_height))
+            .pr(Theme::space(2))
+            .flex()
+            .items_center()
+            .justify_end()
+            .border_b_1()
+            .border_color(t.colors.line)
+            .child(self.close_beside(cx))
+            .into_any_element()
+    }
+
+    fn close_beside(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        IconButton::new("beside-close", Icon::Close, "Close")
+            .shortcut(keys::BACK.shown())
+            .build(&self.theme)
+            .debug_selector(|| "beside-close".into())
+            .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
     }
 
     /// Across the top of what's beside the list: what it is and where, the way there, and Close.
@@ -169,13 +292,7 @@ impl Shell {
                     .debug_selector(|| "beside-whole".into())
                     .on_click(cx.listener(|this, _, window, cx| this.open_whole(window, cx))),
             )
-            .child(
-                IconButton::new("beside-close", Icon::Close, "Close")
-                    .shortcut(keys::BACK.shown())
-                    .build(&t)
-                    .debug_selector(|| "beside-close".into())
-                    .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx))),
-            );
+            .child(self.close_beside(cx));
         Some(header.into_any_element())
     }
 }
