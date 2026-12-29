@@ -3,7 +3,8 @@
 - Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
   since 2026-12-28 it does for everybody on macOS 27;
   points 8 and 9 added 2026-12-27, from the plan for networked games the founder approved on 2026-12-25;
-  "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder)
+  "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder);
+  "A design in a page" added 2026-12-29 (founder, [#943](https://github.com/EliasHanken/yapp/issues/943))
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -25,7 +26,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    window of its own. Since 2026-12-28 releases do it on macOS 27, where it was tried. On macOS 15 and 26 a game keeps its
    own window until somebody has looked there, and so it does on Windows and Linux.
 
-   **For games only, never for anything private,** such as a page with a sign-in. The picture is handed over by a
+   **For games and for [designs in a page](#a-design-in-a-page), never for anything private,** such as a page with a sign-in. The picture is handed over by a
    number macOS gives it, and any program the same person runs can show the picture if it learns that number. So the
    number goes over the pipe between the two programs and nowhere else.
 2. **Only approved games, or those that come with the server.** Whoever runs the server approves each game, by looking
@@ -78,6 +79,25 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    nobody was at the computer, unless a yes was said or taken back since: then another page starts. And a page can tell a computer by how it draws or computes, which no store has to do with.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
+
+## A design in a page
+
+*(Added 2026-12-29. The founder said yes to it "after a security look". Nothing is built, and that look comes before the code.)*
+
+An agent may put a small web page into a page of Docs, so people can try what it made
+([ADR-0022](0022-agents.md)). It runs in the same closed program, behind the same four walls. What's different from a game:
+
+- **Nobody approved it.** Whoever may write in the page can put one there. So it gets less than a game does:
+  - one HTML file, 1 MB at most, with a version. The older versions stay;
+  - no messages in or out. It's told whether it's light or dark, and its size;
+  - it can't call tools, keeps nothing, and is told nothing about the person or the page around it.
+- **It never starts by itself.** Everybody sees a picture first. A press starts the page, for that person.
+- **It's marked** with the agent's name, "Made by an agent", and a frame that YAPP draws. A page can look like a sign-in. What's typed there
+  goes nowhere, and people should still see that it isn't YAPP asking.
+- **Never with anything private in it.** An agent is told so, and we can't check it. Why it matters is in point 1: another program of the same person that learns the picture's number can show it.
+- **Where:** inside the page on macOS 27, in a window of its own on Windows and the older Macs, and only the picture on Linux.
+- **When a system gets them** follows the rule below, with the same switch. The walls were tried against games that somebody had looked at. The attack runs get a page that nobody did.
+- Point 2's approval, point 6 and points 8 and 9 are for games alone.
 
 ## When a system gets games (accepted 2026-12-28)
 
