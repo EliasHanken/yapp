@@ -81,6 +81,7 @@ fn golden_what_a_device_with_a_doc_open_asks_and_is_told() {
             parent: None,
             closed: false,
             may_change: Some(true),
+            may_delete: None,
             title: "House rules".into(),
             version: 2,
             changed_by: None,

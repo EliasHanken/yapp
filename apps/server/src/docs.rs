@@ -126,6 +126,7 @@ impl From<DocRow> for DocSummaryDto {
             more_authors: 0,
             closed: false,
             may_change: None,
+            may_delete: None,
         }
     }
 }
@@ -155,6 +156,7 @@ impl View {
         DocSummaryDto {
             closed: item.is_ok_and(|item| item.seen_by.is_some()),
             may_change: Some(self.may_change(Some(doc.id)).is_ok()),
+            may_delete: Some(self.may_delete_it(doc.id).is_ok()),
             ..doc
         }
     }
@@ -185,6 +187,7 @@ pub async fn docs(
             .map(|doc| view.told(doc))
             .collect(),
         may_write: view.may_change(None).is_ok(),
+        may_set_access: Some(view.manages()),
     })
 }
 
@@ -301,6 +304,17 @@ fn ensure_fits(kind: DocKind, text: &DocText) -> Result<(), AppError> {
     }
 }
 
+/// There's room for `more` docs in `place` among those that `view`'s person made: everyone may
+/// make some, and nobody fills the workspace's.
+fn ensure_share(view: &View, place: Option<DocId>, more: usize) -> Result<(), AppError> {
+    match view.share_left(place) {
+        Some(left) if left < more => Err(AppError::InvalidRequest(
+            "you've made a lot of docs here: delete one first".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Make a doc in `workspace`, or in one of its docs, as `actor`.
 pub async fn add(
     state: &AppState,
@@ -330,14 +344,17 @@ pub async fn add(
             "there's no room for more docs here".into(),
         ));
     }
+    ensure_share(&view, req.parent, 1)?;
     let doc = DocId::new();
     sqlx::query(
-        "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id, made_by) \
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(doc.as_uuid())
     .bind(workspace.as_uuid())
     .bind(req.kind.as_str())
     .bind(req.parent.map(|p| p.as_uuid()))
+    .bind(actor.as_uuid())
     .execute(&mut *tx)
     .await?;
     versions::add(&mut tx, doc, 0, (&title, text.as_str()), Some(actor)).await?;

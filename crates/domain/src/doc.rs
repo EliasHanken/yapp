@@ -15,6 +15,9 @@ pub const MAX_DOC_CHARS: usize = 50_000;
 pub const MAX_DOC_LINES: usize = 2_000;
 /// Most docs somebody sees in a workspace and still makes another.
 pub const MAX_DOCS: usize = 200;
+/// How many of them one person may have made who doesn't manage the workspace, where everyone
+/// may.
+pub const MAX_DOCS_EACH: usize = MAX_DOCS / 4;
 /// Most docs a workspace has, whoever sees them.
 pub const MAX_DOCS_IN_ALL: usize = 1_000;
 /// Most people named on a doc for one thing: seeing it, or changing it.
@@ -73,7 +76,7 @@ impl DocKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DocChangers {
-    /// As what it's in says; at the top of the tree, [`DocChangers::Managers`].
+    /// As what it's in says; at the top of the tree, [`DocChangers::Everyone`].
     #[default]
     AsAbove,
     /// Those who may change the workspace's settings.

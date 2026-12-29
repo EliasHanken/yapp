@@ -385,6 +385,7 @@ fn about() -> DocSummaryDto {
         parent: None,
         closed: false,
         may_change: Some(true),
+        may_delete: None,
         title: "Plan".into(),
         version: 1,
         changed_by: None,

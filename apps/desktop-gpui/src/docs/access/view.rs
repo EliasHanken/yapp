@@ -180,16 +180,16 @@ impl DocAccess {
         use DocChangers::{AsAbove, Everyone, Managers, Unknown};
         const SOME: DocChangers = DocChangers::Some;
         let t = self.theme;
-        // At the top, what goes without saying is that managers do.
+        // At the top, what goes without saying is that everyone does.
         let at_top = self.target.over.is_none();
         let now = match draft.changers {
-            Managers if at_top => AsAbove,
+            Everyone if at_top => AsAbove,
             now => now,
         };
         let choices: &[(DocChangers, &'static str)] = match at_top {
             true => &[
-                (AsAbove, "Managers"),
-                (Everyone, "All who see it"),
+                (AsAbove, "All who see it"),
+                (Managers, "Managers"),
                 (SOME, "Only some"),
             ],
             false => &[
@@ -208,15 +208,15 @@ impl DocAccess {
                     cx.listener(move |this, _, _, cx| this.change(|d| d.set_changers(who), cx)),
                 )
         }));
-        let managers = "Those who may change the workspace’s settings.";
+        let everyone = "Whoever can read it can write in it. History keeps who did.";
         let says = match now {
-            AsAbove if at_top => managers.to_owned(),
+            AsAbove if at_top => everyone.to_owned(),
             AsAbove => format!(
                 "Whoever sees it and can change {} can change it too.",
                 self.over()
             ),
-            Managers => managers.to_owned(),
-            Everyone => "Whoever can read it can write in it. History keeps who did.".to_owned(),
+            Managers => "Those who may change the workspace’s settings.".to_owned(),
+            Everyone => everyone.to_owned(),
             SOME => "Of those who see it, only these:".to_owned(),
             Unknown => "Something newer. Update YAPP to change it.".to_owned(),
         };

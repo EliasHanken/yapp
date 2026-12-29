@@ -157,6 +157,14 @@ impl DocsPage {
         over && self.may_change(doc) && (self.inside_of(doc).iter()).all(|d| self.may_change(d))
     }
 
+    /// You may delete `doc`, with what's in it: also taking it out isn't enough, where everyone
+    /// writes. Whoever made it does, or manages the workspace.
+    pub(super) fn may_delete(&self, doc: &DocSummaryDto) -> bool {
+        // An older server doesn't tell it apart.
+        let may = |doc: &DocSummaryDto| doc.may_delete.unwrap_or(true);
+        self.may_take_out(doc) && may(doc) && self.inside_of(doc).into_iter().all(may)
+    }
+
     /// What you can do with `doc` from the list; `None` if that's nothing.
     pub(super) fn menu_for(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
         use DocAction::*;
@@ -180,7 +188,7 @@ impl DocsPage {
                 MenuItem::new(Access, "Who can see and change it…").icon(Icon::PrivateChannel);
             menu = menu.item(access);
         }
-        if take_out {
+        if self.may_delete(doc) {
             let delete = MenuItem::new(Delete, "Delete").icon(Icon::Delete).danger();
             menu = menu.separator().item(delete);
         }
@@ -220,9 +228,11 @@ impl DocsPage {
     }
 
     /// You may say who sees and changes `doc`: whoever may change the workspace's settings,
-    /// which goes for the top of its docs, and the doc.
+    /// and the doc.
     pub(super) fn may_set_access(&self, doc: &DocSummaryDto) -> bool {
-        let runs = self.may_write_in(doc.workspace_id);
+        let runs = self
+            .place(doc.workspace_id)
+            .is_some_and(Place::may_set_access);
         self.client.server_has_doc_access() && runs && self.may_change(doc)
     }
 

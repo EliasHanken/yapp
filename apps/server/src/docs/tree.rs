@@ -5,7 +5,9 @@
 //! - **Seeing narrows on the way in:** a doc is seen by those who see everything it's in and
 //!   whom its own setting lets in. So whoever sees a doc sees where it stands.
 //! - **Changing goes by the nearest setting** on the way out, among those who see the doc.
-//!   Without one it's for those who may [`Power::ManageSettings`].
+//!   Without one everyone who sees it does.
+//! - **Deleting** is for who made it, and for those who may [`Power::ManageSettings`]: everyone
+//!   may write, and nobody empties the place.
 //! - **The owner and admins** always see and change every doc, so nobody can lock them all out.
 //!
 //! A doc somebody doesn't see is never counted or named to them, here or in an error.
@@ -21,7 +23,9 @@ use std::sync::Arc;
 
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
-use yapp_domain::{DocChangers, DocId, DocKind, Level, MAX_DOC_DEPTH, Power, UserId, WorkspaceId};
+use yapp_domain::{
+    DocChangers, DocId, DocKind, Level, MAX_DOC_DEPTH, MAX_DOCS_EACH, Power, UserId, WorkspaceId,
+};
 
 use crate::app::AppState;
 use crate::error::AppError;
@@ -45,8 +49,12 @@ pub(super) struct Item {
     pub(super) changers: DocChangers,
     /// Whom [`DocChangers::Some`] means.
     pub(super) changed_by: Named,
+    /// Who made it, if that's known.
+    made_by: Option<Uuid>,
     /// It's in the bin, where this was deleted: itself, or what it stood in.
     pub(super) deleted_with: Option<DocId>,
+    /// Who did that.
+    deleted_by: Option<Uuid>,
 }
 
 impl Item {
@@ -101,7 +109,9 @@ impl Tree {
             kind: String,
             seen_by_some: bool,
             changers: Option<String>,
+            made_by: Option<Uuid>,
             deleted_with: Option<Uuid>,
+            deleted_by: Option<Uuid>,
         }
         #[derive(FromRow)]
         struct NamedRow {
@@ -111,7 +121,7 @@ impl Tree {
             user_id: Option<Uuid>,
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, parent_id, kind, seen_by_some, changers, deleted_with \
+            "SELECT id, parent_id, kind, seen_by_some, changers, made_by, deleted_with, deleted_by \
              FROM workspace_docs WHERE workspace_id = $1 AND ($2 OR deleted_with IS NULL)",
         )
         .bind(workspace.as_uuid())
@@ -129,7 +139,9 @@ impl Tree {
                     None => DocChangers::AsAbove,
                 },
                 changed_by: Named::default(),
+                made_by: r.made_by,
                 deleted_with: r.deleted_with.map(DocId::from_uuid),
+                deleted_by: r.deleted_by,
             };
             (DocId::from_uuid(r.id), item)
         };
@@ -182,7 +194,7 @@ impl Tree {
     /// Who changes what's in `place` (`None`: the top) and says nothing itself.
     fn changers_in(&self, place: Option<DocId>) -> (DocChangers, Named) {
         let nearest = place.and_then(|place| self.changers(place));
-        nearest.map_or((DocChangers::Managers, Named::default()), |item| {
+        nearest.map_or((DocChangers::Everyone, Named::default()), |item| {
             (item.changers, item.changed_by.clone())
         })
     }
@@ -403,7 +415,7 @@ impl View {
             }
             None => None,
         };
-        let changers = nearest.map_or(DocChangers::Managers, |item| item.changers);
+        let changers = nearest.map_or(DocChangers::Everyone, |item| item.changers);
         match (changers, nearest) {
             // Whatever is said there.
             _ if self.runs_it() => self.standing.may_act(),
@@ -460,11 +472,42 @@ impl View {
         self.may_put(to, deepest.max().unwrap_or(here) - here + 1)
     }
 
+    /// They made `doc`, or manage the workspace: what it takes to delete it, besides changing it.
+    /// Its place is no way around it.
+    fn is_theirs(&self, doc: DocId) -> bool {
+        let made_by = self.tree.items.get(&doc).and_then(|item| item.made_by);
+        self.manages() || made_by == Some(self.who.id)
+    }
+
+    /// They may delete `doc` itself, as far as it's about that and not its place or what's in it.
+    pub(super) fn may_delete_it(&self, doc: DocId) -> Result<(), AppError> {
+        self.may_change(Some(doc))?;
+        match self.is_theirs(doc) {
+            true => Ok(()),
+            false => Err(AppError::Forbidden),
+        }
+    }
+
+    /// How many more docs they may make in `place` before theirs are a lot; `None` if nothing
+    /// counts: they manage the workspace, or were named to change what's there.
+    pub(super) fn share_left(&self, place: Option<DocId>) -> Option<usize> {
+        let is_everyones = |place| self.tree.changers_in(place).0 == DocChangers::Everyone;
+        if self.manages() || !is_everyones(place) {
+            return None;
+        }
+        let items = self.tree.items.iter();
+        let made = items.filter(|(doc, item)| {
+            let is_theirs = item.made_by == Some(self.who.id) && item.deleted_with.is_none();
+            is_theirs && is_everyones(Some(**doc))
+        });
+        Some(MAX_DOCS_EACH.saturating_sub(made.count()))
+    }
+
     /// They may delete `doc`: what goes then, itself first and then everything in it.
     pub(super) fn may_delete(&self, doc: DocId) -> Result<Vec<DocId>, AppError> {
         self.may_change(self.parent(doc))?;
         let going: Vec<DocId> = std::iter::once(doc).chain(self.inside(doc)).collect();
-        going.iter().try_for_each(|d| self.may_change(Some(*d)))?;
+        going.iter().try_for_each(|d| self.may_delete_it(*d))?;
         Ok(going)
     }
 
@@ -482,10 +525,19 @@ impl View {
         deleted
     }
 
-    /// They may restore `docs`, one of [`Self::deleted`]: whoever may delete them there now.
+    /// They may restore `docs`, one of [`Self::deleted`]: whoever may delete them there now, and
+    /// did. What somebody else took down stays down until one who manages the workspace says so.
     pub(super) fn may_restore(&self, docs: &[DocId]) -> Result<(), AppError> {
         self.may_change(docs.first().and_then(|doc| self.parent(*doc)))?;
-        docs.iter().try_for_each(|doc| self.may_change(Some(*doc)))
+        docs.iter().try_for_each(|doc| self.may_delete_it(*doc))?;
+        let by_them = |doc: &DocId| {
+            let item = self.tree.items.get(doc);
+            item.is_some_and(|item| item.deleted_by == Some(self.who.id))
+        };
+        match self.manages() || docs.iter().all(by_them) {
+            true => Ok(()),
+            false => Err(AppError::Forbidden),
+        }
     }
 
     /// Everything that was deleted with `doc`, itself among it, whoever sees it.
@@ -581,7 +633,9 @@ mod tests {
                 seen_by: None,
                 changers: DocChangers::AsAbove,
                 changed_by: Named::default(),
+                made_by: None,
                 deleted_with: None,
+                deleted_by: None,
             };
             (doc(*id), item)
         };

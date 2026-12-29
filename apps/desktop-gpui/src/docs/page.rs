@@ -131,6 +131,13 @@ impl Place {
         self.open.clear();
     }
 
+    /// You may say who sees and changes its docs. A server that doesn't say so has those who may
+    /// write at the top do it.
+    fn may_set_access(&self) -> bool {
+        let all = self.docs.loaded();
+        all.is_some_and(|all| all.may_set_access.unwrap_or(all.may_write))
+    }
+
     fn may_write(&self) -> bool {
         self.docs.loaded().is_some_and(|all| all.may_write)
     }
@@ -176,6 +183,7 @@ fn not_listed(workspace: WorkspaceId, doc: DocId) -> DocSummaryDto {
         parent: None,
         closed: false,
         may_change: Some(false),
+        may_delete: None,
         title: "Page".into(),
         version: NOT_LISTED,
         changed_by: None,
@@ -199,7 +207,8 @@ impl Inside {
             _ => None,
         };
         for doc in std::iter::once(&mut self.about).chain(text) {
-            (doc.closed, doc.may_change, doc.parent) = (now.closed, now.may_change, now.parent);
+            (doc.closed, doc.parent) = (now.closed, now.parent);
+            (doc.may_change, doc.may_delete) = (now.may_change, now.may_delete);
         }
     }
 

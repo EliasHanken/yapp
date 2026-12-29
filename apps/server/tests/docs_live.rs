@@ -403,6 +403,7 @@ async fn only_so_much_of_docs_is_held_in_memory(pool: PgPool) {
 async fn only_who_has_it_open_and_may_change_it_writes(pool: PgPool) {
     let f = Fx::new(pool, "Rules").await;
     let c = &f.c;
+    c.for_managers(f.doc).await;
     let body = |on: u64, edit: DocEdit| json!({ "id": DocEditId::new(), "on": on, "edit": edit });
     let hi = || DocEdit::replacing(0, 0, "hi");
     let closed = c.send(&f.alice, f.doc, body(0, hi())).await;
@@ -842,6 +843,7 @@ async fn whoever_loses_a_doc_is_out_of_it_and_hears_no_more(pool: PgPool) {
 async fn whoever_may_only_read_from_now_on_stays_and_reads(pool: PgPool) {
     let f = Fx::new(pool, "Notes").await;
     let c = &f.c;
+    c.for_managers(f.doc).await;
     c.open(&f.mo.1, f.doc, None).await;
     c.types(&f.mo.1, f.doc, 0, 0, "a").await;
     let path = format!("/v1/workspaces/{}/members/{}/role", f.ws, f.mo.0);
@@ -864,6 +866,7 @@ async fn whoever_may_only_read_from_now_on_stays_and_reads(pool: PgPool) {
 async fn whoever_only_reads_isnt_told_what_was_taken_out_before_they_came(pool: PgPool) {
     let f = Fx::new(pool, "Notes").await;
     let c = &f.c;
+    c.for_managers(f.doc).await;
     let edits = async |who: &str, after: u64| {
         let path = format!("/v1/docs/{}/edits?after={after}", f.doc);
         c.get(who, &path).await
