@@ -59,11 +59,20 @@ impl Shell {
 
     /// "Restart to update" from ⌘K. What comes of it has to be seen somewhere.
     pub(crate) fn restart_from_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The notice is in the sidebar, and over settings their list is there instead.
-        if self.sidebar_is() == Sits::Away || self.settings_page().is_some() {
-            self.open_setting(Found::on(SettingsTab::About, "Updates"), window, cx);
+        // The notice is in the sidebar, and a full page's list is there instead.
+        let unseen = self.sidebar_is() == Sits::Away || self.has_full_page();
+        let restart = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if unseen {
+                this.open_setting(Found::on(SettingsTab::About, "Updates"), window, cx);
+            }
+            this.ask_to_restart(window, cx);
+        };
+        match self.settings_page() {
+            // They ask by themselves.
+            Some(_) => restart(self, window, cx),
+            // What isn't copied would go with the page, and with YAPP.
+            None => self.once_nothing_is_lost(window, cx, restart),
         }
-        self.ask_to_restart(window, cx);
     }
 
     /// Restart, or once the call is over. It asks first if something would be lost.

@@ -10,7 +10,9 @@ use yapp_domain::{ChannelId, UserId};
 
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
+use crate::confirm::Answer;
 use crate::form::testing::Asked;
+use crate::running::RunPage;
 use crate::settings::SettingsTab;
 use crate::settings::find::Found;
 use crate::shell_fixture::{Opened, open_signed_in};
@@ -364,6 +366,29 @@ fn over_settings_the_actions_list_shows_it_on_their_page(cx: &mut TestAppContext
     assert!(!o.shows_notice());
     o.disk_hangs();
     o.shell(|s, window, cx| s.restart_from_search(window, cx));
+    assert!(o.is_disabled("Restarting…"));
+}
+
+/// The page that runs a community is there likewise. An address you haven't copied is asked
+/// about first: it would go with YAPP.
+#[gpui::test]
+fn over_the_page_that_runs_a_community_it_asks_and_goes_to_settings(cx: &mut TestAppContext) {
+    let (mut o, _) = waiting(cx);
+    o.disk_hangs();
+    o.shell(|s, window, cx| {
+        let yours = yapp_domain::Standing::built_in(yapp_domain::Role::Owner);
+        s.workspaces[0].standing = yours;
+        s.client.pretend_all_to_run(s.workspaces[0].id, yours);
+        s.show_run(0, RunPage::Webhooks, window, cx);
+        let run = s.run_panel().expect("open");
+        run.update(cx, |run, cx| run.pretend_new_url(cx));
+    });
+    assert!(!o.shows_notice());
+    o.shell(|s, window, cx| s.restart_from_search(window, cx));
+    assert!(o.has("AlertDialog", "You haven't copied this"));
+    assert!(o.shell(|s, _, _| s.run_panel().is_some()));
+    o.shell(|s, window, cx| s.answered(Answer::Yes, window, cx));
+    o.cx.run_until_parked();
     assert!(o.is_disabled("Restarting…"));
 }
 
