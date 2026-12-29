@@ -18,7 +18,7 @@ use yapp_domain::{DOC_BIN_DAYS, DocId, WorkspaceId};
 use yapp_protocol::docs::{DocInBinDto, DocsResponse};
 
 use super::super::{is_folder, tree};
-use super::{DocsAsk, DocsPage, Place, WORDS_FROM};
+use super::{DocsAsk, DocsPage, Place};
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -31,6 +31,9 @@ use crate::ui::in_view::follow;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
 use crate::ui::way_back::{self, back_to};
+
+/// In a narrower window than this there's no room for the button beside the words.
+const BESIDE_FROM: f32 = 760.0;
 
 const KEYS: &str = "Up and Down move through the list. Enter restores.";
 
@@ -498,8 +501,7 @@ impl DocsPage {
             false => ("Page", Icon::File),
         };
         let says = format!("{title}. {kind}. {who}. {to}. {until}");
-        // A narrow window has no room for the button beside the words.
-        let narrow = window.viewport_size().width < px(WORDS_FROM);
+        let narrow = window.viewport_size().width < px(BESIDE_FROM);
         let last = match narrow {
             true => vec![to, until],
             false => vec![format!("{to} · {until}")],
