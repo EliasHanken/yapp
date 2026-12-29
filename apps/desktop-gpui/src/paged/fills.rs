@@ -173,6 +173,9 @@ pub(super) fn title<V: Paged>(view: &V) -> Div {
         )
         .child(
             div()
+                .id(SharedString::from(format!("{}-title-says", V::NAME)))
+                .role(Role::Note)
+                .aria_label(tab.description())
                 .text_size(px(t.size.body))
                 .text_color(t.colors.muted)
                 .child(tab.description()),

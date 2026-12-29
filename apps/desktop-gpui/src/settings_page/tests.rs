@@ -11,7 +11,7 @@ use yapp_domain::Role;
 use crate::a11y_tree::{self, A11yTree};
 use crate::call_controls::shell_tests::in_call;
 use crate::escape::Layer;
-use crate::settings::show_a_secret;
+use crate::settings::{SettingsTab, show_a_secret};
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -101,6 +101,11 @@ fn they_have_the_place_of_the_sidebar_and_the_page(cx: &mut TestAppContext) {
         "what's said as they open"
     );
     assert_eq!(tree.labelled("Back to #general").role, "Button");
+    let says = SettingsTab::Profile.description();
+    assert!(
+        tree.has("Note", says),
+        "what the page is for isn't only drawn"
+    );
 }
 
 #[gpui::test]
