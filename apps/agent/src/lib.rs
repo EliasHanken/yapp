@@ -4,10 +4,13 @@
 //! its steps.
 //!
 //! What's here: [`setup`], what a [`start`] does each time, and the [`guard`] behind the tool
-//! that Claude Code's hook calls ([`mcp`]). Nothing comes from YAPP or goes there yet.
+//! that Claude Code's hook calls ([`mcp`]). What's said in YAPP comes in over [`yapp`],
+//! [`words`] says whose of it is an order, and the [`channel`] brings those to the AI and its
+//! answers back.
 //!
 //! **What holds is Claude Code's own sandbox and settings.** The guard proves only itself.
 
+pub mod channel;
 pub mod claude;
 pub mod config;
 pub mod folder;
@@ -18,3 +21,6 @@ pub mod own;
 pub mod settings;
 pub mod setup;
 pub mod start;
+pub mod tokens;
+pub mod words;
+pub mod yapp;

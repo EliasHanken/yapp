@@ -13,6 +13,12 @@ use serde_json::{Value, json};
 pub const SERVER: &str = "yapp";
 /// The tool for Claude Code's own hooks.
 pub const HOOK: &str = "hook";
+/// Our tools for the AI: to show that the hook is there, to answer an order, and to say
+/// something in between.
+pub const HELLO: &str = "hello";
+pub const REPLY: &str = "reply";
+pub const SAY: &str = "say";
+pub const OURS: [&str; 3] = [HELLO, REPLY, SAY];
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
@@ -146,6 +152,7 @@ pub struct Places<'a> {
 pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> Result<Value> {
     let project = text(at.project)?;
     let mut allow = vec!["Edit(*)".to_owned()];
+    allow.extend(OURS.map(ours));
     allow.extend(runs.iter().map(|command| format!("Bash({command})")));
     let agents = text(at.agents)?;
     let sign_ins = at.sign_ins.iter().map(|file| text(file));
@@ -206,6 +213,11 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
             }],
         }] },
     }))
+}
+
+/// What Claude Code calls our `tool`.
+pub fn ours(tool: &str) -> String {
+    format!("mcp__{SERVER}__{tool}")
 }
 
 /// `mcp.json`: Claude Code starts `program`, which is us, for the agent in `own`.

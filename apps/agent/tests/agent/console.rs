@@ -32,10 +32,21 @@ fn start_opens_claude_code_in_its_folder_with_our_settings() {
         settings.to_str().unwrap(),
         "--permission-mode",
         "default",
+        "--dangerously-load-development-channels",
+        "server:yapp",
     ];
     assert_eq!(args, like_this);
     let allow = &read(&atlas.settings())["permissions"]["allow"];
-    assert_eq!(*allow, json!(["Edit(*)", "Bash(cargo test *)"]));
+    assert_eq!(
+        *allow,
+        json!([
+            "Edit(*)",
+            "mcp__yapp__hello",
+            "mcp__yapp__reply",
+            "mcp__yapp__say",
+            "Bash(cargo test *)"
+        ])
+    );
 }
 
 #[test]

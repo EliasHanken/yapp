@@ -31,6 +31,9 @@ enum Todo {
         /// The file with the bot's token, that only you can read.
         #[arg(long, value_name = "FILE")]
         token_file: Option<PathBuf>,
+        /// The channel it listens and speaks in: its link, from a right click in YAPP.
+        #[arg(long)]
+        channel: Option<String>,
         /// A command it may run without asking, such as "cargo test *". Can be given again.
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
@@ -58,12 +61,14 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             folder,
             server,
             token_file,
+            channel,
             runs,
         } => {
             let said = setup::Said {
                 folder,
                 server,
                 token_file,
+                channel,
                 runs,
             };
             let mut talk = setup::Talk {

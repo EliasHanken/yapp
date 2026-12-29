@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow, bail};
 use panel_helper::{shown, terminal_safe};
 use url::Url;
+use yapp_bot::types::ErrorCode::NotFound;
 use yapp_bot::{BotToken, Client};
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
 
 use crate::claude::{self, Version};
 use crate::config::{Config, List};
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
-use crate::{list, start};
+use crate::{list, start, yapp};
 
 /// What was said on the command line. The rest is asked.
 #[derive(Debug, Clone, Default)]
@@ -22,6 +23,8 @@ pub struct Said {
     pub folder: Option<PathBuf>,
     pub server: Option<String>,
     pub token_file: Option<PathBuf>,
+    /// The channel's link, or its id.
+    pub channel: Option<String>,
     pub runs: Vec<String>,
 }
 
@@ -111,8 +114,12 @@ pub async fn run(
     let file = PathBuf::from(talk.or_ask(file, "Which file has the bot's token?")?);
     folder::is_outside(&file, &folder)?;
     let token = BotToken::from_file(&file)?;
-    let found = look_up(&Client::new(server.as_str(), token.clone())?).await?;
+    let client = Client::new(server.as_str(), token.clone())?;
+    let found = look_up(&client).await?;
     let own = Own::named(agents, &found.agent)?;
+    let channel = "Which channel shall it listen and speak in? Right-click it in YAPP, and \
+        paste its link:";
+    let channel = channel_of(&talk.or_ask(said.channel, channel)?)?;
 
     for command in &said.runs {
         list::check(command)?;
@@ -125,17 +132,28 @@ pub async fn run(
     let also = also
         .into_iter()
         .filter(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+    let config = Config {
+        server,
+        owner: found.owner,
+        channel,
+        folder,
+        list: List { runs },
+    };
+    yapp::look(&client, &config).await.map_err(|e| {
+        let not_there = e
+            .downcast_ref()
+            .is_some_and(|e: &yapp_bot::Error| e.is(NotFound));
+        match not_there {
+            true => anyhow!("There's no such channel that this agent can read."),
+            false => e,
+        }
+    })?;
     let agent = Agent {
         name: found.name,
         username: found.agent,
         owner_name: found.owner_name,
         owner_username: found.owner_username,
-        config: Config {
-            server,
-            owner: found.owner,
-            folder,
-            list: List { runs },
-        },
+        config,
         token,
         claude,
         version,
@@ -153,6 +171,13 @@ pub async fn run(
         own.path().display(),
         file.display()
     ))
+}
+
+/// The channel in its link, `yapp://channel/<host>/<id>`, or the id alone.
+fn channel_of(said: &str) -> Result<ChannelId> {
+    let last = said.trim_end_matches('/').rsplit('/').next();
+    let id = last.and_then(|id| id.parse().ok());
+    id.context("That isn't a channel's link. Right-click the channel and copy it from there.")
 }
 
 fn may_carry_a_secret(server: &Url) -> Result<()> {
@@ -212,6 +237,7 @@ impl Agent {
         let Config {
             server,
             owner,
+            channel,
             folder,
             list,
         } = &self.config;
@@ -223,6 +249,7 @@ impl Agent {
             "{} (@{}) on {}\n\
              Works in: {}\n\
              Takes orders from: {} (@{}, {owner})\n\
+             Listens and speaks in: channel {channel}, where everybody reads what it says\n\
              Runs without asking: {runs}\n\
              Claude Code {}: {}",
             self.name,

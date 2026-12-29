@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::claude::Version;
 use crate::folder::no_settings_of_its_own;
-use crate::settings::{HOOK, MODE, SERVER, TOOLS};
+use crate::settings::{HOOK, MODE, OURS, TOOLS, ours};
 
 /// What the guard knows of the console it's in.
 #[derive(Debug, Clone)]
@@ -61,6 +61,29 @@ impl Guard {
         }
     }
 
+    /// Why this console does nothing at all, if that's so.
+    pub fn wrong_from_the_start(&self) -> Option<String> {
+        if let Some(wrong) = &self.wrong {
+            return Some(wrong.clone());
+        }
+        match self.version.map(Version::check) {
+            Some(Ok(())) => None,
+            Some(Err(why)) => Some(why.to_string()),
+            None => Some("This Claude Code didn't say its version.".to_owned()),
+        }
+    }
+
+    /// Whether an order may go in now: settings can have turned up since.
+    pub fn is_right(&self) -> bool {
+        self.wrong_from_the_start().is_none()
+            && no_settings_of_its_own(&self.folder, &self.home).is_ok()
+    }
+
+    /// Whether `asked` is of the step to our own `tool`.
+    pub fn is_step_to(&self, asked: &Value, tool: &str) -> bool {
+        asked["tool"] == ours(tool)
+    }
+
     fn why_not(&self, step: &Step<'_>) -> Option<String> {
         let Step {
             event,
@@ -71,17 +94,11 @@ impl Guard {
         if event != "PreToolUse" {
             return Some("yapp-agent doesn't know this hook.".to_owned());
         }
-        if tool == format!("mcp__{SERVER}__{HOOK}") {
+        if tool == ours(HOOK) {
             return Some("This tool is for Claude Code itself, not for you.".to_owned());
         }
-        if let Some(wrong) = &self.wrong {
-            return Some(wrong.clone());
-        }
-        let version = self.version.map(Version::check);
-        if !matches!(version, Some(Ok(()))) {
-            let why = version.and_then(Result::err).map(|why| why.to_string());
-            let unknown = || "This Claude Code didn't say its version.".to_owned();
-            return Some(why.unwrap_or_else(unknown));
+        if let Some(why) = self.wrong_from_the_start() {
+            return Some(why);
         }
         // The person can move the console, and it takes the settings from there.
         let cwd = Path::new(cwd);
@@ -104,7 +121,7 @@ impl Guard {
                     .to_owned(),
             );
         }
-        if !TOOLS.contains(&tool) {
+        if !TOOLS.contains(&tool) && !OURS.iter().any(|name| tool == ours(name)) {
             return Some("This tool isn't on the agent's list. Do without it.".to_owned());
         }
         None
@@ -191,7 +208,8 @@ mod tests {
     #[test]
     fn a_tool_that_isnt_on_the_list_is_refused() {
         let (_home, guard) = guard();
-        for tool in TOOLS {
+        let own = OURS.map(ours);
+        for tool in TOOLS.into_iter().chain(own.iter().map(String::as_str)) {
             assert_eq!(
                 guard.look(&step(&guard, tool, "default")),
                 Verdict::GoesOn,

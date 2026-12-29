@@ -1,0 +1,222 @@
+//! The way to YAPP: reads the agent's one channel, and posts there. It decides nothing.
+//!
+//! It asks every two seconds. The server tells an agent's connection of no messages, and a
+//! third of the reads it may do a minute is enough for this.
+
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use tokio::sync::mpsc;
+use tokio::time::{MissedTickBehavior, interval, sleep};
+use yapp_bot::types::{BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId};
+use yapp_bot::{Client, Error, Message, Page};
+use yapp_domain::{MessageId, Seq};
+
+use crate::config::Config;
+use crate::words::Me;
+
+const EVERY: Duration = Duration::from_secs(2);
+/// After a failure, so that a server that comes back isn't met by all at once.
+const AFTER_A_FAILURE: Duration = Duration::from_secs(5);
+const AT_ONCE: u16 = 50;
+/// How often a post is tried while the server can't be reached.
+const TRIES: u32 = 3;
+
+/// What comes from YAPP.
+#[derive(Debug)]
+pub enum Heard {
+    /// The way is open. What's said from now on counts; these were there before, oldest first.
+    Open(Me, Vec<BotMessageDto>),
+    Words(Vec<BotMessageDto>),
+    /// What became of a [`Post`] with this `id`.
+    Posted(u64, Result<MessageId, String>),
+    /// It's over until the console is started again, and why.
+    Closed(String),
+}
+
+/// Something to say in the channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Post {
+    pub id: u64,
+    pub answers: Option<MessageId>,
+    pub text: String,
+}
+
+/// Ask the server who the agent is, and refuse what doesn't fit what its owner set up.
+pub async fn look(client: &Client, config: &Config) -> Result<Me> {
+    let me = fits(client.me().await?, config)?;
+    client.history(config.channel, Page::Latest, 1).await?;
+    Ok(me)
+}
+
+/// Whether the server says enough to tell whose word is an order: whose agent it is, by the
+/// account that was set up, and that it marks what's passed on. If not, there's no way in.
+fn fits(me: BotSelfDto, config: &Config) -> Result<Me> {
+    let Some(owner) = me.owner.filter(|owner| owner.id == config.owner) else {
+        bail!("The server names another owner for this agent than the one it was set up for.");
+    };
+    // Without it a message that the owner only passed on looks like their own.
+    if !me.features.iter().any(|f| f == BOT_FORWARDED) {
+        bail!(
+            "This YAPP server is too old for an agent: it doesn't say which messages were passed \
+             on. It has to be updated first."
+        );
+    }
+    Ok(Me {
+        agent: me.user.id,
+        username: me.user.username,
+        owner: owner.id,
+        owner_name: owner.display_name,
+        channel: config.channel,
+    })
+}
+
+/// Go between YAPP and the console, until one of the two ends.
+pub async fn run(
+    client: Client,
+    config: Config,
+    heard: mpsc::Sender<Heard>,
+    mut posts: mpsc::Receiver<Post>,
+) {
+    if let Err(why) = go_between(&client, &config, &heard, &mut posts).await {
+        let _ = heard.send(Heard::Closed(format!("{why:#}"))).await;
+    }
+}
+
+async fn go_between(
+    client: &Client,
+    config: &Config,
+    heard: &mpsc::Sender<Heard>,
+    posts: &mut mpsc::Receiver<Post>,
+) -> Result<()> {
+    let me = loop {
+        match look(client, config).await {
+            Err(e) if e.downcast_ref().is_some_and(passes) => sleep(AFTER_A_FAILURE).await,
+            looked => break looked?,
+        }
+    };
+    let before = loop {
+        match client.history(config.channel, Page::Latest, AT_ONCE).await {
+            Err(e) if passes(&e) => sleep(AFTER_A_FAILURE).await,
+            page => break page?.messages,
+        }
+    };
+    let mut last = newest(&before);
+    if heard.send(Heard::Open(me, before)).await.is_err() {
+        return Ok(());
+    }
+    let mut ask = interval(EVERY);
+    ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            post = posts.recv() => {
+                let Some(post) = post else { return Ok(()) };
+                let posted = say(client, config, &post).await;
+                if heard.send(Heard::Posted(post.id, posted)).await.is_err() {
+                    return Ok(());
+                }
+            }
+            _ = ask.tick() => {
+                // Of an empty channel the first message is the newest.
+                let from = last.map_or(Page::Latest, Page::After);
+                let page = match client.history(config.channel, from, AT_ONCE).await {
+                    Err(e) if passes(&e) => {
+                        ask.reset_after(AFTER_A_FAILURE);
+                        continue;
+                    }
+                    page => page?.messages,
+                };
+                last = newest(&page).or(last);
+                if !page.is_empty() && heard.send(Heard::Words(page)).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+fn newest(page: &[BotMessageDto]) -> Option<Seq> {
+    page.iter().filter_map(|message| message.seq).max()
+}
+
+/// Say it once, however often it takes.
+async fn say(client: &Client, config: &Config, post: &Post) -> Result<MessageId, String> {
+    let once = ClientMessageId::new();
+    let mut message = Message::text(&*post.text);
+    message.reply_to = post.answers;
+    let mut tries = 1;
+    loop {
+        match client
+            .post_once(config.channel, once, message.clone())
+            .await
+        {
+            Ok(posted) => return Ok(posted.id),
+            Err(e) if passes(&e) && tries < TRIES => {
+                let wait = match &e {
+                    Error::Api {
+                        retry_after: Some(wait),
+                        ..
+                    } => (*wait).min(AFTER_A_FAILURE),
+                    _ => Duration::from_secs(1),
+                };
+                sleep(wait).await;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        tries += 1;
+    }
+}
+
+/// Whether it may be better in a while.
+fn passes(e: &Error) -> bool {
+    match e {
+        Error::Network(_) => true,
+        Error::Api { status, .. } => *status == 429 || *status >= 500,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::List;
+    use serde_json::json;
+    use yapp_domain::{ChannelId, UserId, WorkspaceId};
+
+    #[test]
+    fn a_server_that_says_too_little_gets_no_order_through() {
+        let config = Config {
+            server: "https://yapp.example".parse().unwrap(),
+            owner: UserId::new(),
+            channel: ChannelId::new(),
+            folder: "/shop".into(),
+            list: List::default(),
+        };
+        let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });
+        let me = |owner: serde_json::Value, features: &[&str]| {
+            let mut me = json!({ "user": person(UserId::new()), "app_id": yapp_bot::types::AppId::new(),
+                "workspace_id": WorkspaceId::new(),
+                "installation_id": yapp_bot::types::InstallationId::new(), "version": "1.0.0", "scopes": [],
+                "features": features });
+            if !owner.is_null() {
+                me["owner"] = owner;
+            }
+            fits(serde_json::from_value(me).unwrap(), &config)
+        };
+        let marks = ["other.v1", BOT_FORWARDED];
+        assert_eq!(
+            me(person(config.owner), &marks).unwrap().owner,
+            config.owner
+        );
+        // The same name is another account.
+        for (owner, features, why) in [
+            (person(config.owner), &["other.v1"][..], "too old"),
+            (person(config.owner), &[], "too old"),
+            (person(UserId::new()), &marks, "another owner"),
+            (serde_json::Value::Null, &marks, "another owner"),
+        ] {
+            let refused = me(owner, features).unwrap_err().to_string();
+            assert!(refused.contains(why), "{refused}");
+        }
+    }
+}

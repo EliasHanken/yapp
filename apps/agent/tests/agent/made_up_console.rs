@@ -1,6 +1,7 @@
 //! A made-up Claude Code, so no test starts the real one or costs anything: a `claude` that
 //! only writes down how it was started, and a console that asks our hook as Claude Code does.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use yapp_agent::config::{Config, List};
 use yapp_agent::own::{Kind, Own};
 use yapp_agent::start;
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
 
 pub const OURS: &str = env!("CARGO_BIN_EXE_yapp-agent");
 /// Token-shaped and never real.
@@ -81,8 +82,10 @@ impl Home {
         own.make().unwrap();
         own.put(&own.token(), TOKEN, Kind::Kept).unwrap();
         let config = Config {
-            server: "https://yapp.example".parse().unwrap(),
+            // Nobody answers there.
+            server: "http://127.0.0.1:9".parse().unwrap(),
             owner: UserId::new(),
+            channel: ChannelId::new(),
             folder: self.shop(),
             list: List {
                 runs: vec!["cargo test *".into()],
@@ -123,6 +126,10 @@ pub struct Console {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     asked: u32,
+    /// What came by the channel, and nobody took yet.
+    pushed: VecDeque<Value>,
+    /// What it said of itself at the start.
+    pub hello: Value,
     /// The folder it's in now.
     pub folder: PathBuf,
 }
@@ -148,11 +155,15 @@ impl Console {
             input,
             output,
             asked: 0,
+            pushed: VecDeque::new(),
+            hello: Value::Null,
             folder: folder.to_owned(),
         };
         let hello = json!({ "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": { "name": "claude-code", "version": version } });
-        console.ask("initialize", &hello).unwrap();
+        console.hello = console.ask("initialize", &hello).unwrap()["result"].take();
+        let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        writeln!(console.input.as_mut().unwrap(), "{ready}").unwrap();
         console
     }
 
@@ -161,12 +172,51 @@ impl Console {
         self.asked += 1;
         let ask = json!({ "jsonrpc": "2.0", "id": self.asked, "method": method, "params": params });
         writeln!(self.input.as_mut()?, "{ask}").ok()?;
+        loop {
+            let said = self.next()?;
+            if said["id"] == self.asked {
+                return Some(said);
+            }
+            self.pushed.push_back(said);
+        }
+    }
+
+    fn next(&mut self) -> Option<Value> {
         let mut line = String::new();
-        self.output
-            .read_line(&mut line)
-            .ok()
-            .filter(|read| *read > 0)?;
-        Some(serde_json::from_str(&line).unwrap())
+        let read = self.output.read_line(&mut line).ok()?;
+        (read > 0).then(|| serde_json::from_str(&line).unwrap())
+    }
+
+    /// The next message that comes by the channel, however long that takes.
+    pub fn push(&mut self) -> Value {
+        let mut said = self.pushed.pop_front().or_else(|| self.next()).unwrap();
+        assert_eq!(said["method"], "notifications/claude/channel", "{said}");
+        assert_eq!(said.get("id"), None);
+        said["params"].take()
+    }
+
+    /// Nothing came by the channel up to now.
+    pub fn nothing_came(&mut self) {
+        self.ask("ping", &json!({})).unwrap();
+        assert!(self.pushed.is_empty(), "{:?}", self.pushed);
+    }
+
+    /// The AI calls our `tool`: the hook first, as Claude Code does. What it's told.
+    pub fn use_ours(&mut self, tool: &str, with: &Value) -> Result<String, String> {
+        self.step(&format!("mcp__yapp__{tool}"), "default")?;
+        self.call_ours(tool, with)
+    }
+
+    /// The same, where no hook is.
+    pub fn call_ours(&mut self, tool: &str, with: &Value) -> Result<String, String> {
+        let call = json!({ "name": tool, "arguments": with });
+        let answer = self.ask("tools/call", &call).unwrap();
+        let result = &answer["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        match result["isError"] == false {
+            true => Ok(text),
+            false => Err(text),
+        }
     }
 
     /// The server dies.

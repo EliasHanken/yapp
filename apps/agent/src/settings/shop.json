@@ -16,6 +16,9 @@
     "blockWritesOutsideWorkingDirectories": true,
     "allow": [
       "Edit(*)",
+      "mcp__yapp__hello",
+      "mcp__yapp__reply",
+      "mcp__yapp__say",
       "Bash(cargo test *)",
       "Bash(cargo fmt)"
     ],

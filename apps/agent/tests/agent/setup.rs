@@ -19,18 +19,21 @@ use yapp_server::testing::{seed_basic_with_hash, server_pool};
 const PW: &str = "pw-agent-setup-123";
 
 /// A server with an agent of Alice's, and Alice's own computer.
-struct Env {
+pub struct Env {
     server: RunningServer,
-    alice: String,
+    pub alice: String,
     /// Alice's session, and the workspace.
-    session: String,
-    ws: String,
-    home: Home,
+    pub session: String,
+    pub ws: String,
+    /// Its two channels, one that everybody reads and one of Alice's.
+    pub general: String,
+    pub private: String,
+    pub home: Home,
     token: PathBuf,
 }
 
 impl Env {
-    async fn new(pool: &PgPool) -> Env {
+    pub async fn new(pool: &PgPool) -> Env {
         let seeded = seed_basic_with_hash(pool, &hash_password(PW).unwrap()).await;
         let settings = Settings {
             docs: true,
@@ -54,6 +57,8 @@ impl Env {
             alice: seeded.alice.to_string(),
             session: session["token"].as_str().unwrap().to_owned(),
             ws: seeded.ws_a.to_string(),
+            general: seeded.a_general.to_string(),
+            private: seeded.a_private.to_string(),
             token: home.path.join("token.txt"),
             home,
         };
@@ -67,14 +72,20 @@ impl Env {
         env
     }
 
-    async fn ask(&self, path: &str, body: &Value) -> Value {
-        ask(
-            &format!("http://{}", self.server.addr),
-            &self.session,
-            path,
-            body,
-        )
-        .await
+    pub async fn ask(&self, path: &str, body: &Value) -> Value {
+        self.ask_as(&self.session, path, body).await
+    }
+
+    pub async fn ask_as(&self, session: &str, path: &str, body: &Value) -> Value {
+        let at = format!("http://{}", self.server.addr);
+        ask(&at, session, path, body).await
+    }
+
+    /// Somebody's session.
+    pub async fn sign_in(&self, name: &str) -> String {
+        let login = json!({ "username": name, "password": PW });
+        let session = self.ask_as("", "/v1/sessions", &login).await;
+        session["token"].as_str().unwrap().to_owned()
     }
 
     /// Put `token` in the file that `setup` is told of.
@@ -95,7 +106,7 @@ impl Env {
     }
 
     /// `setup` in `folder`, with `typed_in` on the keyboard.
-    async fn setup(&self, folder: &Path, typed_in: &str) -> Output {
+    pub async fn setup(&self, folder: &Path, typed_in: &str) -> Output {
         let mut run = self.home.terminal(OURS);
         run.args(["setup", "--runs", "cargo test *"]);
         run.arg("--server")
@@ -103,7 +114,9 @@ impl Env {
         run.arg("--folder")
             .arg(folder)
             .arg("--token-file")
-            .arg(&self.token);
+            .arg(&self.token)
+            .arg("--channel")
+            .arg(format!("yapp://channel/127.0.0.1/{}", self.general));
         typed(run, typed_in.to_owned()).await
     }
 
@@ -159,6 +172,7 @@ async fn after_a_typed_yes_the_agent_can_be_started(pool: PgPool) {
         shop.to_str().unwrap(),
         "@alice",
         &env.alice,
+        &env.general,
         "cargo test *",
         "2.1.358",
     ] {
@@ -250,6 +264,19 @@ async fn what_setup_refuses_leaves_nothing_behind(pool: PgPool) {
     assert_eq!(env.written(), Vec::<PathBuf>::new());
 }
 
+/// One it can't read is one it would never hear in.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_channel_that_it_cant_read_is_refused(pool: PgPool) {
+    let mut env = Env::new(&pool).await;
+    env.general = env.private.clone();
+    let said = words(&env.setup(&env.home.shop(), "yes\n").await);
+    assert!(said.contains("no such channel"), "{said}");
+    env.general = "general".into();
+    let said = words(&env.setup(&env.home.shop(), "yes\n").await);
+    assert!(said.contains("isn't a channel's link"), "{said}");
+    assert_eq!(env.written(), Vec::<PathBuf>::new());
+}
+
 /// Whose orders would it take? The server names an owner for an agent alone.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_bot_that_is_nobodys_agent_is_refused(pool: PgPool) {
@@ -272,6 +299,7 @@ async fn what_isnt_given_is_asked(pool: PgPool) {
         &shop.display().to_string(),
         &format!("http://{}", env.server.addr),
         &token.display().to_string(),
+        &env.general,
         "cargo fmt",
         "cargo test && rm x",
         "cargo test *",

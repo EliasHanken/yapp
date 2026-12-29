@@ -11,7 +11,7 @@ use yapp_bot::BotToken;
 use crate::config::Config;
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
-use crate::settings::{self, Below, MODE, TOOLS};
+use crate::settings::{self, Below, MODE, SERVER, TOOLS};
 
 /// What the console gets of the terminal's variables. The AI's commands see what it sees, so
 /// keys stay out, also an API key that would be used in place of the person's plan.
@@ -39,6 +39,11 @@ const GIT: [&str; 3] = [
     "GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false",
     "GIT_CONFIG_KEY_1=safe.bareRepository GIT_CONFIG_VALUE_1=explicit",
 ];
+
+/// How Claude Code is told to let our own server, and no other, put words before the AI. Its
+/// maker's name for it is that loud because it goes round their list of looked-at channels. It
+/// opens nothing else, and Claude Code asks its person about it at each start.
+const CHANNEL: &str = "--dangerously-load-development-channels";
 
 /// `text` as one word for a shell, whatever is in it.
 pub fn word(text: &str) -> String {
@@ -75,7 +80,8 @@ pub fn script(line: &Line<'_>, own: &Own) -> String {
            {claude} --setting-sources project --tools {tools} --strict-mcp-config \\\n  \
            --mcp-config {servers} \\\n  \
            --settings {settings} \\\n  \
-           --permission-mode {MODE}\n",
+           --permission-mode {MODE} \\\n  \
+           {CHANNEL} server:{SERVER}\n",
         folder = path(line.folder),
         ours = path(line.ours),
         own = path(own.path()),
@@ -167,7 +173,8 @@ mod tests {
              --tools 'Bash,Read,Edit,Write' --strict-mcp-config \\",
             &format!("  --mcp-config '{own_folder}/mcp.json' \\"),
             &format!("  --settings '{own_folder}/claude.json' \\"),
-            "  --permission-mode default",
+            r"  --permission-mode default \",
+            "  --dangerously-load-development-channels server:yapp",
             "",
         ];
         assert_eq!(script(&line, &own), whole.join("\n"));

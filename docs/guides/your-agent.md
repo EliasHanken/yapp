@@ -4,7 +4,7 @@
 **It's the first part, and in no release yet:** the console opens and is guarded, and nothing goes
 to YAPP or comes from there. The design is
 [docs/plans/2026-12-29-agents-console.md](../plans/2026-12-29-agents-console.md), the risks are
-rows T142 to T160 of the [threat model](../security/threat-model.md).
+rows T142 to T161 of the [threat model](../security/threat-model.md).
 
 You need a Mac, Linux or WSL 2, Claude Code 2.1.341 or newer with your own plan, and an agent on
 your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-part)).

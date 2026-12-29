@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use url::Url;
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
 
 use crate::own::{Kind, Own};
 
@@ -18,6 +18,8 @@ pub struct Config {
     pub server: Url,
     /// Whose word is an order: an account, never a name.
     pub owner: UserId,
+    /// The one channel it listens and speaks in.
+    pub channel: ChannelId,
     /// The one folder it works in, by its real path.
     pub folder: PathBuf,
     #[serde(default)]
@@ -56,6 +58,7 @@ mod tests {
 
     const ATLAS: &str = "server = \"https://yapp.example/\"\n\
         owner = \"0193b700-0000-7000-8000-000000000001\"\n\
+        channel = \"0193b700-0000-7000-8000-000000000002\"\n\
         folder = \"/Users/mira/agents/shop\"\n\n[list]\nruns = [\"cargo test *\"]\n";
 
     fn read(text: &str) -> Result<Config> {
@@ -82,7 +85,8 @@ mod tests {
             ("[list]", "[lists]"),
             ("runs =", "run ="),
             ("cargo test *", "cargo test; rm -r x"),
-            ("0193b700", "mira"),
+            ("0193b700-0000-7000-8000-000000000001", "mira"),
+            ("channel =", "chanel ="),
         ] {
             assert!(read(&ATLAS.replace(from, to)).is_err(), "{to}");
         }
