@@ -262,32 +262,33 @@ mod tests {
         ReactionEmoji::parse(text).unwrap()
     }
 
-    fn reaction(text: &str, count: u32, me: bool) -> ReactionDto {
-        ReactionDto {
+    /// Each as its emoji, how many, and whether you're one of them.
+    fn reactions(of: &[(&str, u32, bool)]) -> Vec<ReactionDto> {
+        let one = |&(text, count, me): &(&str, u32, bool)| ReactionDto {
             emoji: emoji(text),
             count,
             me,
-        }
+        };
+        of.iter().map(one).collect()
     }
 
     #[test]
     fn your_reaction_counts_once_whether_the_server_has_said_so_or_not() {
-        let with = |held: &[ReactionDto], text, yours| {
-            let mut held = held.to_vec();
+        let with = |held: &[(&str, u32, bool)], text, yours| {
+            let mut held = reactions(held);
             with_yours(&mut held, &emoji(text), yours);
             held
         };
-        let (theirs, both) = (reaction("👍", 1, false), reaction("👍", 2, true));
-        let mine = reaction("🍕", 1, true);
+        let (theirs, both, mine) = (("👍", 1, false), ("👍", 2, true), ("🍕", 1, true));
         assert_eq!(
-            with(&[theirs.clone()], "🍕", true),
-            [theirs.clone(), mine.clone()],
+            with(&[theirs], "🍕", true),
+            reactions(&[theirs, mine]),
             "a new one comes last"
         );
-        assert_eq!(with(&[theirs.clone()], "👍", true), [both.clone()]);
-        assert_eq!(with(&[both.clone()], "👍", true), [both.clone()], "said");
-        assert_eq!(with(&[both], "👍", false), [theirs.clone()]);
-        assert_eq!(with(&[theirs.clone()], "👍", false), [theirs], "said");
+        assert_eq!(with(&[theirs], "👍", true), reactions(&[both]));
+        assert_eq!(with(&[both], "👍", true), reactions(&[both]), "said");
+        assert_eq!(with(&[both], "👍", false), reactions(&[theirs]));
+        assert_eq!(with(&[theirs], "👍", false), reactions(&[theirs]), "said");
         assert_eq!(with(&[mine], "🍕", false), [], "nobody's any more");
         assert_eq!(with(&[], "🍕", false), []);
     }
