@@ -168,9 +168,14 @@ fn manual_text(version: &Version, why: &ManualWhy) -> String {
     }
 }
 
-/// The line for a build that has no update source compiled in (a dev build).
+/// The line for a build that has no update source compiled in: one somebody made from the source
+/// code. The released one is a press away.
 pub(crate) fn no_updates_line() -> UpdateLine {
-    line("This build doesn't check for updates.", None)
+    line(
+        "This YAPP was built from the source code, so it doesn't update itself. The one you \
+         download does.",
+        Some(UpdateAction::Download),
+    )
 }
 
 /// "Unsigned build" on macOS when this build doesn't require our team's signature of
@@ -586,6 +591,13 @@ mod tests {
 
     fn v(text: &str) -> Version {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_build_of_ones_own_says_why_it_stays_as_it_is_and_offers_the_released_one() {
+        let own = no_updates_line();
+        assert!(own.text.contains("built from the source code"));
+        assert_eq!(own.action, Some(UpdateAction::Download));
     }
 
     /// Every state, refusals included.

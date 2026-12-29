@@ -4263,7 +4263,8 @@ pub fn centered(t: &Theme, text: String) -> impl IntoElement {
         .p(Theme::space(6))
         .text_size(px(t.size.body))
         .text_color(t.colors.muted)
-        .child(text)
+        // Without a box of its own the text would be as wide as it is on one line.
+        .child(div().min_w_0().max_w(px(480.)).text_center().child(text))
 }
 
 /// Print a mark for a moment in the past (e.g. when a frame finished painting).
