@@ -23,12 +23,7 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let names = authors(version).iter().enumerate().map(|(ix, author)| {
-            let shown = self.name_to_press(format!("doc-by-{ix}"), author, cx);
-            let says = format!("{}’s profile", shown_name(author));
-            let shown = reachable(shown)
-                .role(Role::Button)
-                .aria_label(SharedString::from(says))
-                .focus_visible(|s| s.underline());
+            let shown = self.name_for_keys(format!("doc-by-{ix}"), author, cx);
             div()
                 .min_w_0()
                 .flex()
@@ -53,13 +48,22 @@ impl DocsPage {
         )
     }
 
-    /// `user`'s name, which has their card and their menu.
-    pub(super) fn name_to_press(
+    /// `user`'s name, which has their card and their menu, for the mouse and the keys.
+    pub(super) fn name_for_keys(
         &self,
         id: String,
         user: &UserDto,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let says = format!("{}’s profile", shown_name(user));
+        reachable(self.name_to_press(id, user, cx))
+            .role(Role::Button)
+            .aria_label(SharedString::from(says))
+            .focus_visible(|s| s.underline())
+    }
+
+    /// `user`'s name, which has their card and their menu.
+    fn name_to_press(&self, id: String, user: &UserDto, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = shown_name(user).to_owned();
         let selector = format!("doc-by: {name}");
         let shown = div()

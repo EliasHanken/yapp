@@ -5,6 +5,7 @@
 //! What's shown and what's kept of it is only of versions the server just gave: it does so for
 //! those who may change the page. When you no longer may, all of it goes ([`DocsPage::leave_history`]).
 
+mod list;
 mod row;
 mod view;
 mod when;
@@ -52,6 +53,10 @@ pub(super) struct History {
     /// The window has no room for the list and the version.
     is_narrow: bool,
     list_scroll: ScrollHandle,
+    /// The row that was brought into sight last, and in how high a list.
+    shown_at: Option<(Which, usize, f32)>,
+    /// The list was asked for, and there's no answer yet.
+    is_asked: bool,
     _list: Option<Task<()>>,
     load: Option<Task<()>>,
 }
@@ -310,6 +315,7 @@ impl DocsPage {
             return;
         };
         history.failed = None;
+        history.is_asked = true;
         if history.listed().is_none() {
             history.versions = Some(Remote::Loading);
         }
@@ -322,6 +328,7 @@ impl DocsPage {
             let _ = this.update(cx, |this, cx| {
                 if let Some(history) = this.history_mut() {
                     let had_list = history.is_listed();
+                    history.is_asked = false;
                     history.list_is(versions, now);
                     // From then on they stay where they are.
                     this.refocus |= !had_list;
@@ -329,6 +336,16 @@ impl DocsPage {
                 }
             });
         }));
+    }
+
+    /// The connection is back: what couldn't be had before is asked for again, and what was asked
+    /// for just then, as that may still fail.
+    pub(super) fn ask_again_for_versions(&mut self, cx: &mut Context<Self>) {
+        let asks = |h: &History| !h.is_listed() || h.is_asked || h.failed.is_some();
+        if self.history().is_some_and(asks) {
+            self.load_versions(cx);
+            cx.notify();
+        }
     }
 
     /// Back to the page as it is now. Nothing of its older versions is kept.

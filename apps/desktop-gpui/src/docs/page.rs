@@ -19,14 +19,11 @@ mod view;
 mod who;
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    actions,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -269,8 +266,6 @@ pub(crate) struct DocsPage {
     scope: FocusHandle,
     /// The list, also of versions.
     rows: FocusHandle,
-    /// Where the version the keys are on is drawn: its menu opens there.
-    version_at: Rc<Cell<Bounds<Pixels>>>,
     /// The text, which scrolls with the keys.
     reading: FocusHandle,
     back: FocusHandle,
@@ -338,7 +333,6 @@ impl DocsPage {
             went_wrong: None,
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
-            version_at: Rc::default(),
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             refocus: false,
@@ -548,6 +542,7 @@ impl DocsPage {
             self.load_places(cx);
         } else if let Some(workspace) = self.in_history() {
             self.reload(workspace, cx);
+            self.ask_again_for_versions(cx);
         }
     }
 
