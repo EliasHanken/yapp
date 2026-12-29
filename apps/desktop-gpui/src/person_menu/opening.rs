@@ -293,6 +293,7 @@ impl Shell {
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Call => self.call_person(&user, cx),
+            PersonAction::RingAgain(_) => self.ring_again(&user, cx),
             PersonAction::Tile(tile) => self.tile_does(TileId::Person(user.id), tile, window, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
@@ -581,7 +582,8 @@ impl Shell {
                 let tile = self.brings(TileId::Person(user.id));
                 let rows = tile.into_iter().flat_map(|tile| tile.rows()).flatten();
                 let tile = rows.map(PersonAction::Tile).chain(pop_out);
-                actions.splice(0..0, tile);
+                let again = self.may_ring_again(user.id).map(PersonAction::RingAgain);
+                actions.splice(0..0, tile.chain(again));
             }
             _ => actions.extend(pop_out),
         }
