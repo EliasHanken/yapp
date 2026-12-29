@@ -52,7 +52,7 @@ const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
 pub(crate) struct Activity {
     open: Option<OpenActivity>,
     /// How many rows are new, for the sidebar.
-    number: u32,
+    pub(crate) number: u32,
     /// The messages listed, by where they are: a channel whose set changed counts its
     /// mentions of you again.
     listed: HashSet<(ChannelId, MessageId)>,
