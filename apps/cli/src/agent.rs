@@ -95,20 +95,13 @@ pub async fn run(c: &ClientHandle, server: &Url, cmd: &AgentCmd) -> Result<Strin
             write,
             workspace,
         } => {
-            if *write && !c.server_agents_write() {
-                bail!(
-                    "this server is too old for agents that write: whoever runs it has to update \
-                     it. Without --write your agent can read the page"
-                );
+            if *write {
+                server_knows_writing(c.server_agents_write())?;
             }
             let (agent, page) = both(c, agent, page, workspace.as_deref()).await?;
             let name = &agent.bot.display_name;
-            if *write && !agent.scopes.iter().any(|s| s == WRITES) {
-                bail!(
-                    "{name} was made before agents could write, and can't get that right later. \
-                     Nothing was changed. Make a new one in a folder of its own, and let that in: \
-                     yapp-cli agent new \"{name} 2\" <workspace> --dir <folder>"
-                );
+            if *write {
+                made_to_write(name, &agent.scopes)?;
             }
             let (may, does) = match write {
                 true => (AgentMay::Write, "reads and changes"),
@@ -311,6 +304,28 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.trim().to_lowercase()
 }
 
+fn server_knows_writing(writes: bool) -> Result<()> {
+    if !writes {
+        bail!(
+            "this server is too old for agents that write: whoever runs it has to update it. \
+             Nothing was changed. Without --write your agent can read the page"
+        );
+    }
+    Ok(())
+}
+
+/// What an agent may do at all is said when it's made.
+fn made_to_write(name: &str, scopes: &[String]) -> Result<()> {
+    if !scopes.iter().any(|s| s == WRITES) {
+        bail!(
+            "{name} was made without the right to write, and can't get it later. Nothing was \
+             changed. Make a new one in a folder of its own, and let that in: \
+             yapp-cli agent new \"{name} 2\" \"<workspace>\" --dir <folder>"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +344,16 @@ mod tests {
         for title in ["Checkout", "Plan/B", "", "/"] {
             assert_eq!(id_in(title), None, "{title}");
         }
+    }
+
+    #[test]
+    fn letting_in_to_write_says_what_stands_in_its_way() {
+        assert!(server_knows_writing(true).is_ok());
+        let old = server_knows_writing(false).unwrap_err().to_string();
+        assert!(old.contains("server is too old"), "{old}");
+        let made = made_to_write("Atlas", &SCOPES.map(str::to_owned));
+        let made = made.unwrap_err().to_string();
+        assert!(made.contains("yapp-cli agent new \"Atlas 2\""), "{made}");
+        assert!(made_to_write("Atlas", &[WRITES.to_owned()]).is_ok());
     }
 }

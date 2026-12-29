@@ -50,7 +50,7 @@ async fn an_agent_is_made_and_let_into_a_page_by_its_owner_alone(pool: PgPool) {
     };
     let made = alice.make_agent(ws, atlas).await.unwrap();
     let request = LinkAgentRequest {
-        password,
+        password: password.clone(),
         code: None,
     };
     let agent = made.agent.bot.id;
@@ -82,6 +82,23 @@ async fn an_agent_is_made_and_let_into_a_page_by_its_owner_alone(pool: PgPool) {
     assert_eq!((here[0].bot.id, here[0].may), (atlas, AgentMay::Read));
     assert_eq!(here[0].owner.id, alice.user().id);
 
+    // It was made to read.
+    assert!(alice.server_agents_write());
+    assert_eq!(agent.scopes, ["docs:read"]);
+    let refused = alice.let_agent_in(atlas, page, AgentMay::Write).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let writer = MakeAgentRequest {
+        name: "Forge".into(),
+        computer_label: None,
+        scopes: vec!["docs:read".into(), "docs:write".into()],
+        password,
+        code: None,
+    };
+    let forge = alice.make_agent(ws, writer).await.unwrap().agent.bot.id;
+    let agent = alice.let_agent_in(forge, page, AgentMay::Write).await;
+    assert_eq!(agent.unwrap().places[0].may, AgentMay::Write);
+    alice.take_agent_out(forge, page).await.unwrap();
+
     let agent = alice.take_agent_out(atlas, page).await.unwrap();
     assert!(agent.places.is_empty());
     assert!(alice.doc_access(page).await.unwrap().agents.is_empty());
@@ -95,7 +112,7 @@ async fn a_server_without_agents_says_so(pool: PgPool) {
         alice.connection() == ConnectionState::Online
     });
     assert!(up.await);
-    assert!(!alice.server_has_agents());
+    assert!(!alice.server_has_agents() && !alice.server_agents_write());
     let none = alice.agents(env.s.ws_a).await;
     assert!(matches!(none, Err(ClientError::ServerOutdated)), "{none:?}");
 }
