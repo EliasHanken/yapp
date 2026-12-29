@@ -390,7 +390,10 @@ fn current(sh: &Shared) -> Option<VoiceDelays> {
         .filter(|user| *user != sh.user.id)
         .collect();
     let mut held = sh.calls.delays.lock();
-    held.keep(&others);
+    // Without our server nobody's seat is known, and they may all be there still.
+    if sh.voice.seats_known() {
+        held.keep(&others);
+    }
     if held.room != Some(room) {
         held.theirs.clear();
     }

@@ -2997,6 +2997,37 @@ async fn someones_bad_connection_is_known_and_that_they_are_gone(pool: PgPool) {
     assert!(eventually(T, || async { bobs() == Some((None, false)) }).await);
 }
 
+/// The media server tells only what changed: what it said before has to be there still, and so
+/// that someone was just gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someones_bad_connection_is_still_known_once_our_server_is_back(pool: PgPool) {
+    let env = env_with_pings(pool, ms(100)).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device_via(&env, origin, "alice", "alice", &engine).await;
+    let bob = env.client("bob").await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    bob.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let identity = env.s.bob.to_string();
+    let quality = CallQuality::Poor;
+    let theirs = vec![HeardConnection { identity, quality }];
+    engine.report(0, CallEvent::Connections(theirs));
+    let poor = || async {
+        let bobs = delay_for(&alice, env.s.bob);
+        bobs.and_then(|bob| bob.connection) == Some(quality)
+    };
+    assert!(eventually(T, poor).await);
+
+    support::cut_off(&proxy, &alice).await;
+    let nobody = || async { delay_for(&alice, env.s.bob).is_none() };
+    assert!(eventually(T, nobody).await, "nobody is known meanwhile");
+    proxy.set_accepting(true);
+    assert!(eventually(BACK_ONLINE, poor).await);
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn your_round_trip_is_reported_only_while_a_call_is_up(pool: PgPool) {
     let env = env_with_pings(pool, ms(100)).await;
