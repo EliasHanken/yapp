@@ -241,7 +241,7 @@ impl Client {
         let req = BotPostRequest {
             client_message_id: id,
             body: message.body,
-            reply_to: None,
+            reply_to: message.reply_to,
             thread_root: None,
             components: message.components,
         };
