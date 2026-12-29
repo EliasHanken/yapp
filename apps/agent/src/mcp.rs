@@ -20,13 +20,14 @@ use yapp_bot::{BotToken, Client};
 use yapp_domain::MessageId;
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
-use crate::channel::{self, Called, Channel, Do};
+use crate::board::Show;
+use crate::channel::{self, Called, Channel, Do, End, May, Tells};
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
-use crate::own::Own;
-use crate::settings::{HELLO, HOOK, OURS, REPLY, SAY, SERVER};
+use crate::own::{Kind, Own};
+use crate::settings::{ASKS, FILE, HELLO, HOOK, OURS, REPLY, SAY, SERVER};
 use crate::yapp::{self, Heard, Post, Wish};
 
 /// The revision with channels. A server on the newer one can't have any.
@@ -81,6 +82,17 @@ fn way(own: &Own, guard: &Guard) -> Way {
         heard,
         wishes,
         secrets,
+        own: guard.wrong.is_none().then(|| own.clone()),
+    }
+}
+
+/// For whoever starts the console: why their words won't get through now, if that's so.
+pub async fn word_at_the_start(own: &Own) -> Option<String> {
+    match reach(own) {
+        Ok((client, config, _)) => yapp::word_at_the_start(&client, &config).await,
+        Err(why) => Some(format!(
+            "Note: this console won't hear you from YAPP. {why:#}"
+        )),
     }
 }
 
@@ -111,6 +123,25 @@ pub struct Way {
     pub wishes: mpsc::Sender<Wish>,
     /// What never leaves this computer.
     pub secrets: Vec<String>,
+    /// Where it's kept that its person said stop, if that's to be kept.
+    pub own: Option<Own>,
+}
+
+impl Way {
+    fn is_stopped(&self) -> bool {
+        // What can't be told counts as stopped.
+        let there = |own: &Own| own.stopped().try_exists().unwrap_or(true);
+        self.own.as_ref().is_some_and(there)
+    }
+
+    fn keep(&self, stopped: bool) {
+        let Some(own) = &self.own else { return };
+        // It holds here either way. This is for the next one, should Claude Code start us again.
+        let _ = match stopped {
+            true => own.put(&own.stopped(), "", Kind::Kept),
+            false => std::fs::remove_file(own.stopped()).map_err(Into::into),
+        };
+    }
 }
 
 /// Answer each line of `input` on `out`, and bring in what comes by `way`, until `input` ends.
@@ -154,7 +185,8 @@ pub async fn serve(
         }
         out.flush().await?;
     }
-    // Its last words were taken already, so they still go out.
+    // Its last words were taken already, so they still go out, and what became of its work.
+    console.closes();
     let _ = timeout(LAST_WORDS, console.last_words()).await;
     Ok(())
 }
@@ -164,6 +196,8 @@ struct Said {
     /// The id of its call, or nothing if we said it ourselves.
     call: Option<Value>,
     answers: Option<MessageId>,
+    /// It's a word about the work, which changes.
+    shows: bool,
 }
 
 struct Console {
@@ -176,12 +210,15 @@ struct Console {
     closed: Option<String>,
     said: HashMap<u64, Said>,
     posts: u64,
+    /// Its person said stop to the `yapp-agent` before this one.
+    stopped: bool,
 }
 
 impl Console {
     fn new(guard: Guard, way: Way) -> Console {
         Console {
             guard,
+            stopped: way.is_stopped(),
             way,
             channel: None,
             ready: false,
@@ -221,7 +258,12 @@ impl Console {
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools() }),
             "tools/call" => match params["name"].as_str() {
-                Some(HOOK) => self.asked_by_hook(&params["arguments"]),
+                Some(HOOK) => {
+                    let (told, then) = self.asked_by_hook(&params["arguments"]);
+                    let mut out = vec![answer(id, &told)];
+                    out.extend(self.all(then));
+                    return out;
+                }
                 Some(tool) if OURS.contains(&tool) => {
                     return self.called(id, tool, &params["arguments"]);
                 }
@@ -245,17 +287,81 @@ impl Console {
         hello
     }
 
-    fn asked_by_hook(&mut self, asked: &Value) -> Value {
-        let verdict = self.guard.look(asked);
-        if verdict == Verdict::GoesOn
-            && let Some(channel) = &mut self.channel
-        {
-            channel.step(self.guard.is_step_to(asked, HELLO), Instant::now());
+    /// The hook asks about a step, or tells of something. The answer, and what comes of it.
+    fn asked_by_hook(&mut self, asked: &Value) -> (Value, Vec<Do>) {
+        let now = Instant::now();
+        let word = |name: &str| asked[name].as_str().unwrap_or_default();
+        let tells = match word("event") {
+            _ if !self.guard.is_the_hook(asked) => None,
+            "UserPromptSubmit" => Some(Tells::TurnBegan),
+            FILE => Some(Tells::About(word("id"), word("file"))),
+            "PostToolUse" => Some(Tells::Ended(word("id"), true)),
+            "PostToolUseFailure" => Some(Tells::Ended(word("id"), false)),
+            ASKS => Some(Tells::Asks(word("tool"))),
+            "PostToolBatch" => Some(Tells::AllEnded),
+            "Stop" => Some(Tells::TurnEnded(End::Done)),
+            "StopFailure" => Some(Tells::TurnEnded(match word("error") {
+                "rate_limit" | "billing_error" => End::Limit,
+                _ => End::Failed,
+            })),
+            "Interrupt" => Some(Tells::TurnEnded(End::Interrupted)),
+            _ => None,
+        };
+        let Some(tells) = tells else {
+            let (verdict, then) = self.wants_to(asked, now);
+            let not_the_hook = verdict == Verdict::NotTheHook;
+            return (told(&verdict.answer().to_string(), not_the_hook), then);
+        };
+        let nothing = || told("{}", false);
+        let Some(channel) = &mut self.channel else {
+            return (nothing(), Vec::new());
+        };
+        let (ends, then) = channel.told(tells, now);
+        if !ends {
+            return (nothing(), then);
         }
-        told(
-            &verdict.answer().to_string(),
-            verdict == Verdict::NotTheHook,
-        )
+        let why = channel.stopped();
+        let mut end = json!({ "continue": false, "stopReason": why });
+        if word("event") == ASKS {
+            end["hookSpecificOutput"] = json!({ "hookEventName": ASKS,
+                "decision": { "behavior": "deny", "message": why, "interrupt": true } });
+        }
+        (told(&end.to_string(), false), then)
+    }
+
+    /// Whether the step that `asked` tells of may go on.
+    fn wants_to(&mut self, asked: &Value, now: Instant) -> (Verdict, Vec<Do>) {
+        let word = |name: &str| asked[name].as_str().unwrap_or_default();
+        let verdict = self.guard.look(asked);
+        if verdict == Verdict::NotTheHook {
+            return (verdict, Vec::new());
+        }
+        match &mut self.channel {
+            Some(channel) if verdict == Verdict::GoesOn || channel.is_stopped() => {
+                let (may, then) = channel.wants_to(word("id"), word("tool"), now);
+                let verdict = match may {
+                    May::GoOn => verdict,
+                    May::Wait(why) => Verdict::No(why),
+                    May::End(why) => Verdict::End(why),
+                };
+                (verdict, then)
+            }
+            None if self.stopped => {
+                let why = channel::stopped("the agent's name");
+                (Verdict::End(why), Vec::new())
+            }
+            Some(channel) => {
+                let then = match verdict {
+                    Verdict::Shut(_, why) => channel.shut(why, now),
+                    _ => {
+                        channel.works(now);
+                        Vec::new()
+                    }
+                };
+                (verdict, then)
+            }
+            None => (verdict, Vec::new()),
+        }
     }
 
     /// The AI calls a tool of ours.
@@ -265,7 +371,8 @@ impl Console {
         if let Some(wrong) = self.guard.wrong_from_the_start() {
             return vec![answer(id, &told(&wrong, true))];
         }
-        let Some(channel) = &mut self.channel else {
+        let channel = self.channel.as_mut().filter(|_| self.closed.is_none());
+        let Some(channel) = channel else {
             let why = self.closed.as_deref();
             let why = why.unwrap_or("There's no way to YAPP yet.");
             return vec![answer(id, &told(why, true))];
@@ -282,8 +389,9 @@ impl Console {
                 let said = Said {
                     call: Some(id.clone()),
                     answers,
+                    shows: false,
                 };
-                self.post(said, text)
+                self.post(said, None, text)
             }
         };
         out.extend(self.all(then));
@@ -294,7 +402,8 @@ impl Console {
         let now = Instant::now();
         match heard {
             Heard::Open(me, before) => {
-                self.channel = Some(Channel::new(me, &before, self.way.secrets.clone()));
+                let secrets = self.way.secrets.clone();
+                self.channel = Some(Channel::new(me, &before, secrets, self.stopped));
                 self.open()
             }
             Heard::Words(words) => {
@@ -302,15 +411,25 @@ impl Console {
                 let Some(channel) = &mut self.channel else {
                     return Vec::new();
                 };
+                channel.is_alive(now);
                 let heard = words.iter().map(|word| channel.heard(word, right, now));
                 let then = heard.collect::<Vec<_>>().concat();
                 self.all(then)
             }
             Heard::Looked(id, looked) => self.looked(id, &looked),
             Heard::Posted(post, posted) => {
-                let Some(Said { call, answers }) = self.said.remove(&post) else {
+                let Some(said) = self.said.remove(&post) else {
                     return Vec::new();
                 };
+                let Said {
+                    call,
+                    answers,
+                    shows,
+                } = said;
+                if let (true, Some(answers), Some(channel)) = (shows, answers, &mut self.channel) {
+                    let then = channel.showed(answers, posted.ok(), now);
+                    return self.all(then);
+                }
                 let result = match &posted {
                     Ok(_) => told("It's in the channel.", false),
                     Err(why) => told(&format!("It wasn't sent: {why}"), true),
@@ -335,7 +454,7 @@ impl Console {
                 out
             }
             Heard::Closed(why) => {
-                self.channel = None;
+                // What it knows of a Stop holds on.
                 let why = format!("There's no way to YAPP any more: {why}");
                 self.closed = Some(why.clone());
                 let waits = self.said.drain().filter_map(|(_, said)| said.call);
@@ -386,6 +505,12 @@ impl Console {
     }
 
     fn all(&mut self, todo: Vec<Do>) -> Vec<Value> {
+        if let Some(channel) = &mut self.channel
+            && channel.types(Instant::now())
+        {
+            // Full: there's more to say than this.
+            let _ = self.way.wishes.try_send(Wish::Typing);
+        }
         let mut out = Vec::new();
         for one in todo {
             match one {
@@ -394,9 +519,19 @@ impl Console {
                     let said = Said {
                         call: None,
                         answers: Some(answers),
+                        shows: false,
                     };
-                    out.extend(self.post(said, text));
+                    out.extend(self.post(said, None, text));
                 }
+                Do::Show(Show { answers, at, text }) => {
+                    let said = Said {
+                        call: None,
+                        answers: Some(answers),
+                        shows: true,
+                    };
+                    out.extend(self.post(said, at, text));
+                }
+                Do::Stopped(stopped) => self.way.keep(stopped),
                 Do::Look(id, seq) => {
                     if self.way.wishes.try_send(Wish::Look(id, seq)).is_err() {
                         let why = "too much waits to be sent already".to_owned();
@@ -408,11 +543,13 @@ impl Console {
         out
     }
 
-    fn post(&mut self, said: Said, text: String) -> Vec<Value> {
+    /// Say `text`, or put it in place of `changes`.
+    fn post(&mut self, said: Said, changes: Option<MessageId>, text: String) -> Vec<Value> {
         self.posts += 1;
         let post = Post {
             id: self.posts,
             answers: said.answers,
+            changes,
             text,
         };
         // Full, or its other end is gone. It never waits here: the hook's answer would too.
@@ -420,22 +557,35 @@ impl Console {
             self.said.insert(self.posts, said);
             return Vec::new();
         }
-        if let (Some(channel), Some(answers), Some(_)) =
-            (&mut self.channel, said.answers, &said.call)
-        {
-            channel.not_posted(answers);
+        if let (Some(channel), Some(answers)) = (&mut self.channel, said.answers) {
+            if said.shows {
+                // It's tried again as time goes by.
+                let then = channel.showed(answers, None, Instant::now());
+                return self.all(then);
+            }
+            if said.call.is_some() {
+                channel.not_posted(answers);
+            }
         }
         let why = told("It wasn't sent: too much waits to be sent already.", true);
         said.call.iter().map(|id| answer(id, &why)).collect()
     }
 
+    fn closes(&mut self) {
+        if let Some(channel) = &mut self.channel {
+            let then = channel.closes(Instant::now());
+            self.all(then);
+        }
+    }
+
     async fn last_words(&mut self) {
         while !self.said.is_empty() {
             match self.way.heard.recv().await {
-                Some(Heard::Posted(post, _)) => self.said.remove(&post),
+                // A word about the work may have a last one behind it.
+                Some(posted @ Heard::Posted(..)) => drop(self.heard(posted)),
                 Some(Heard::Closed(_)) | None => return,
-                Some(_) => None,
-            };
+                Some(_) => {}
+            }
         }
     }
 }
@@ -493,8 +643,8 @@ fn the_hooks_tool() -> Value {
         "_meta": { "anthropic/alwaysLoad": false },
         "inputSchema": {
             "type": "object",
-            "properties": { "secret": word, "event": word, "tool": word, "mode": word,
-                "cwd": word },
+            "properties": { "secret": word, "event": word, "id": word, "tool": word,
+                "mode": word, "cwd": word, "file": word, "error": word },
             "required": ["secret", "event"],
         },
     })
@@ -514,6 +664,7 @@ mod tests {
             heard: mpsc::channel(1).1,
             wishes: mpsc::channel(1).0,
             secrets: Vec::new(),
+            own: None,
         }
     }
 
@@ -590,6 +741,7 @@ mod tests {
             heard,
             wishes,
             secrets: Vec::new(),
+            own: None,
         };
         let (mut typed, input) = duplex(1 << 16);
         let (out, shown) = duplex(1 << 16);
@@ -598,6 +750,12 @@ mod tests {
         let mut next = async || {
             let line = shown.next_line().await.unwrap().unwrap();
             serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let mut wish = async || loop {
+            match to_yapp.recv().await {
+                Some(Wish::Typing) => {}
+                wish => return wish,
+            }
         };
         let mut ask = async |line: String| typed.write_all(line.as_bytes()).await.unwrap();
 
@@ -623,8 +781,11 @@ mod tests {
         next().await;
         ask(call(3, "tools/call", json!({ "name": "hello" }))).await;
         next().await;
+        let stop = json!({ "name": "hook", "arguments": { "secret": "s3cret", "event": "Stop" } });
+        ask(call(6, "tools/call", stop)).await;
+        assert_eq!(next().await["result"]["content"][0]["text"], "{}");
         let look = Wish::Look(id, same.seq.unwrap());
-        assert_eq!(to_yapp.recv().await, Some(look));
+        assert_eq!(wish().await, Some(look));
         let looked = Heard::Looked(id, Ok(Some(same)));
         from_yapp.send(looked).await.unwrap();
         assert_eq!(next().await["params"]["content"], "@atlas look");
@@ -636,7 +797,7 @@ mod tests {
             (5, Ok(MessageId::new()), false),
         ] {
             ask(call(call_id, "tools/call", reply.clone())).await;
-            let Some(Wish::Post(post)) = to_yapp.recv().await else {
+            let Some(Wish::Post(post)) = wish().await else {
                 panic!("no answer");
             };
             assert_eq!((post.answers, &*post.text), (Some(id), "Done."));
@@ -680,6 +841,7 @@ mod tests {
                 heard,
                 wishes,
                 secrets: Vec::new(),
+                own: None,
             };
             let hello = json!({ "clientInfo": { "version": "2.1.340" } });
             let ready = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";

@@ -46,12 +46,18 @@ folder is somewhere else. The start looks at all of it again.
   more than ten minutes, doesn't.
 - At the first message the console shows a "hello": it proves that our hook is there. Without it no
   order goes in.
-- After half a minute without an answer it says how it stands. If it's quiet for long, look at the
-  console: it may be asking you something there.
+- **While it works it shows as typing**, and one message says how far it is: its last three steps,
+  then "Done". A quick answer gets none.
+- **When the console asks for a yes**, or when it refuses every step because something is wrong
+  there, the channel says so at once.
 
 **Everybody in the channel reads what it says**, and it speaks without asking you. So what it can
 read, it can tell, also when words planted in a file make it. What's in the way of that:
 
+- Of a step the channel sees only of what kind it is, and a file's name, without its folder. Never a
+  command, what's in a file, or what came out. A name that's long, odd or like a token becomes "a
+  file", and so does each new one after 40 for a message of yours. **Still, a name can tell
+  something**: `layoffs-january.md` does.
 - One answer for each message of yours, of 4,000 characters, and five short words in between. With
   no message of yours open it can't speak at all.
 - It can't read the usual files with secrets in the project: `.env` and its kin (but
@@ -65,6 +71,22 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   can read `.git/config`:** a token in the address of a remote stands there. So keep
   secrets out of the agent's folder and that address, and pick a channel whose readers may see the
   project.
+
+## Stop it
+
+Write `@atlas stop`, or answer one of its messages with `stop`. While it works, any order that
+begins with "stop" counts. Only yours does.
+
+- **Every step after that is refused**, also in a new turn, and also what's typed in the console. It
+  holds until you write to it what to do next, or close the console and start it again. What waited
+  is dropped, and it says how many.
+- **It can't end what runs already.** It says "Stopping" while a step is open, and "Stopped" once
+  none is. If a command runs for long, press Esc in the console, or close it. If the console asks
+  for a yes at that moment, say no there.
+- What a command left running on the computer, it doesn't see. Claude Code's own background commands
+  are switched off for that reason.
+- **If YAPP can't be reached for 20 seconds**, your Stop couldn't come through. So a job that came
+  from YAPP gets no further step until YAPP is back.
 
 ## What it may do
 

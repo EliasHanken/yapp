@@ -29,6 +29,11 @@ pub enum Verdict {
     GoesOn,
     /// The step is refused, and why.
     No(String),
+    /// Refused as every step is by now, until the person does something: why, and what the
+    /// channel hears.
+    Shut(String, &'static str),
+    /// It's refused, and the turn ends with it.
+    End(String),
     /// It wasn't the hook that asked.
     NotTheHook,
 }
@@ -46,7 +51,7 @@ impl Guard {
     /// Look at the step that `asked` tells of. What's missing or unknown is a no.
     pub fn look(&self, asked: &Value) -> Verdict {
         let word = |name: &str| asked[name].as_str().unwrap_or_default();
-        if self.secret.is_empty() || word("secret") != self.secret {
+        if !self.is_the_hook(asked) {
             return Verdict::NotTheHook;
         }
         let step = Step {
@@ -56,9 +61,14 @@ impl Guard {
             cwd: word("cwd"),
         };
         match self.why_not(&step) {
-            Some(why) => Verdict::No(why),
+            Some(verdict) => verdict,
             None => Verdict::GoesOn,
         }
+    }
+
+    /// Whether Claude Code's own hook says this, and not the AI.
+    pub fn is_the_hook(&self, asked: &Value) -> bool {
+        !self.secret.is_empty() && asked["secret"] == *self.secret
     }
 
     /// Why this console does nothing at all, if that's so.
@@ -79,12 +89,9 @@ impl Guard {
             && no_settings_of_its_own(&self.folder, &self.home).is_ok()
     }
 
-    /// Whether `asked` is of the step to our own `tool`.
-    pub fn is_step_to(&self, asked: &Value, tool: &str) -> bool {
-        asked["tool"] == ours(tool)
-    }
-
-    fn why_not(&self, step: &Step<'_>) -> Option<String> {
+    fn why_not(&self, step: &Step<'_>) -> Option<Verdict> {
+        let no = |why: &str| Some(Verdict::No(why.to_owned()));
+        let shut = |why: String, told| Some(Verdict::Shut(why, told));
         let Step {
             event,
             tool,
@@ -92,37 +99,36 @@ impl Guard {
             cwd,
         } = *step;
         if event != "PreToolUse" {
-            return Some("yapp-agent doesn't know this hook.".to_owned());
+            return no("yapp-agent doesn't know this hook.");
         }
         if tool == ours(HOOK) {
-            return Some("This tool is for Claude Code itself, not for you.".to_owned());
+            return no("This tool is for Claude Code itself, not for you.");
         }
         if let Some(why) = self.wrong_from_the_start() {
-            return Some(why);
+            return shut(why, NOT_RIGHT);
         }
         // The person can move the console, and it takes the settings from there.
         let cwd = Path::new(cwd);
         let real = cwd.is_absolute().then(|| cwd.canonicalize().ok()).flatten();
         let Some(cwd) = real.filter(|cwd| cwd.starts_with(&self.folder)) else {
-            return Some(format!(
+            let why = format!(
                 "This agent works in {}, and the console is somewhere else. Tell your person: \
                  close it and start it again.",
                 self.folder.display()
-            ));
+            );
+            return shut(why, ELSEWHERE);
         };
         // They can turn up while it works, and count at once.
         if let Err(why) = no_settings_of_its_own(&cwd, &self.home) {
-            return Some(why.to_string());
+            return shut(why.to_string(), SETTINGS);
         }
         if mode != MODE {
-            return Some(
-                "This agent works only in the mode that asks its person. Tell them: press \
-                 Shift+Tab until the bar says manual mode."
-                    .to_owned(),
-            );
+            let why = "This agent works only in the mode that asks its person. Tell them: press \
+                       Shift+Tab until the bar says manual mode.";
+            return shut(why.to_owned(), MODE_IS_ANOTHER);
         }
         if !TOOLS.contains(&tool) && !OURS.iter().any(|name| tool == ours(name)) {
-            return Some("This tool isn't on the agent's list. Do without it.".to_owned());
+            return no("This tool isn't on the agent's list. Do without it.");
         }
         None
     }
@@ -134,11 +140,27 @@ impl Verdict {
     pub fn answer(&self) -> Value {
         match self {
             Verdict::GoesOn => json!({}),
-            Verdict::No(why) => no(why),
+            Verdict::No(why) | Verdict::Shut(why, _) => no(why),
+            Verdict::End(why) => {
+                let mut answer = no(why);
+                answer["continue"] = false.into();
+                answer["stopReason"] = why.as_str().into();
+                answer
+            }
             Verdict::NotTheHook => no("This tool is for Claude Code itself, not for you."),
         }
     }
 }
+
+// What the channel hears of it. No path and no name: everybody there reads it.
+const NOT_RIGHT: &str = "My console isn't set up right, so it refuses each of my steps. It says \
+    there why.";
+const ELSEWHERE: &str = "My console is in another folder now, so it refuses each of my steps. \
+    Close it and start it again.";
+const SETTINGS: &str = "Settings for Claude Code turned up in my folder, so my console refuses each \
+    of my steps. It says there which. Take them away.";
+const MODE_IS_ANOTHER: &str = "My console is in another mode, so it refuses each of my steps. Press \
+    Shift+Tab there until the bar says the mode it had at the start, and write again.";
 
 fn no(why: &str) -> Value {
     json!({ "hookSpecificOutput": {
@@ -175,7 +197,9 @@ mod tests {
 
     fn refused(guard: &Guard, asked: &Value, why: &str) {
         match guard.look(asked) {
-            Verdict::No(said) => assert!(said.contains(why), "{asked}: {said}"),
+            Verdict::No(said) | Verdict::Shut(said, _) => {
+                assert!(said.contains(why), "{asked}: {said}");
+            }
             other => panic!("{asked}: {other:?}"),
         }
     }

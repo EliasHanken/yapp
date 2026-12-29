@@ -392,3 +392,35 @@ fn a_second_console_of_the_same_agent_doesnt_start() {
     drop((first, second));
     assert!(home.prepare(&atlas).status.success());
 }
+
+/// Without a way to YAPP it opens all the same, and says that it won't hear anybody.
+#[test]
+fn the_start_says_when_yapp_isnt_there() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    let out = home.terminal(atlas.start()).output().unwrap();
+    assert!(out.status.success());
+    let said = words(&out);
+    assert!(
+        said.contains("YAPP can't be reached right now, at http://127.0.0.1:9"),
+        "{said}"
+    );
+    assert!(home.claude_saw("args").is_some());
+}
+
+/// Whoever starts it by hand sits there, so a Stop from before is over.
+#[test]
+fn a_new_start_ends_a_stop() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    home.prepare(&atlas);
+    let shop = home.shop();
+    fs::write(atlas.stopped(), "").unwrap();
+    let mut console = Console::open(&home, &atlas, &shop, "2.1.358");
+    let why = console.step("Read", "default").unwrap_err();
+    assert!(why.contains("stopped you from YAPP"), "{why}");
+    drop(console);
+    assert!(home.prepare(&atlas).status.success());
+    let mut console = Console::open(&home, &atlas, &shop, "2.1.358");
+    console.step("Read", "default").unwrap();
+}
