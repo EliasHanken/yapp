@@ -177,6 +177,8 @@ impl Shell {
         if !self.client.server_has_events() {
             return;
         }
+        self.sidebar.chose();
+        cx.notify();
         if self.events.open.is_none() {
             // Menus belong to what's being covered; the other pages give way.
             self.person_menu.dismiss();

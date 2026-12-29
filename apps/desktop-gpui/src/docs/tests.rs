@@ -5,6 +5,7 @@
 mod history;
 mod list;
 mod mentioned;
+mod one_community;
 mod typing_together;
 
 use std::sync::{Arc, Mutex};
@@ -124,6 +125,7 @@ fn told_access(set: Option<&SetDocAccessRequest>) -> DocAccessResponse {
         changers: set.map_or(DocChangers::AsAbove, |s| s.changers),
         change_roles: set.map_or(Vec::new(), |s| s.change_roles.clone()),
         change_people: Vec::new(),
+        agents: Vec::new(),
     }
 }
 
@@ -542,7 +544,7 @@ fn a_doc_is_opened_read_and_left_with_the_keys(cx: &mut TestAppContext) {
     let ws = f.ws;
     f.kept.lock().unwrap().add(ws, "Join", "`mc.example:25565`");
     f.at_docs();
-    assert!(f.has("Group", "Work") && f.has("Group", "Gamers"));
+    assert!(f.has("Group", "Gamers") && !f.has("Group", "Work"));
     f.keys("down enter");
     f.sees("Paragraph", "mc.example:25565");
     f.keys("escape up enter");
@@ -592,6 +594,7 @@ fn in_the_narrowest_window_every_button_is_inside_it(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     (f.o.cx).simulate_resize(gpui::size(wide, gpui::px(400.0)));
+    f.o.lay_sidebar_over();
     f.at_rules();
     for button in ["docs-copy", "docs-history", "docs-edit", "docs-delete"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
@@ -956,6 +959,7 @@ fn the_deepest_row_fits_the_narrowest_window(cx: &mut TestAppContext) {
     }
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     (f.o.cx).simulate_resize(gpui::size(wide, gpui::px(600.0)));
+    f.o.lay_sidebar_over();
     f.at_docs();
     f.keys("down right right right right right right right right right right");
     let last = f.o.cx.debug_bounds("doc-Level 6").expect("shown");

@@ -73,6 +73,13 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
   pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+- The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
+  `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
+  something, press `Esc` or press beside it. The rail always stays, and has your call
+  meanwhile: the room, the microphone and Leave (`sidebar.rs`).
+- The people you talk with are at the bottom of the rail: at most four pictures of 28, with a dot for new messages and never a
+  number (`faces.rs`). Nothing in the rail moves under a pointer or the keys there: what goes
+  leaves its place empty until they've left. A face only opens, a double-click too.
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
@@ -179,6 +186,11 @@ height and one way to use them. Docs is the first; the others follow a few at a 
   two actions show with either, at the right end, and all of them are in the row's right-click menu.
 - Where the chosen one is shown beside the list, its row stays `selected` as the keys go elsewhere,
   as in the history of a page.
+- Something is dragged *into* a row, never between two, where the order isn't yours. As a person over
+  the voice rooms: the row under the pointer is `selected` with a frame and says "Move here", what
+  can't take it is dimmed and says why in a few words. Held over a closed one it opens, held at the
+  top or bottom the list scrolls, `Esc` or another button lets go. It lands in what had the frame, or
+  nowhere. The menu has the same move, for the keys.
 - The list is one Tab stop: ↑ ↓ Home End move, Enter opens, → and ← show and hide what's inside.
   A row says all of itself to a screen reader, as it has no columns to walk.
 - A dot is `accent_text`, which reads on `hover` and `selected` in both themes; `accent` doesn't.
@@ -246,6 +258,9 @@ mockup's colour keeps its other jobs:
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
   then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
   arrow are always whole.
+- The message you're brought to (a reply's quote, search, a pin, a mention, Activity) has a wash
+  in the accent and a mark at its left edge that gets wider twice, and both are gone after 2.4
+  seconds (`small_moves/found.rs`). With less motion they stand still that long.
 - A thread stands beside the chat while both are at least 300 points wide; with less room
   it takes the chat's place until it's closed. The window is at least 560 wide.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day

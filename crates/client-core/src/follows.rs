@@ -127,6 +127,12 @@ impl ClientHandle {
         self.shared.server_thread_follows.load(Ordering::Relaxed)
     }
 
+    /// Pretend the server has followed threads, until it says what it has.
+    #[cfg(feature = "testing")]
+    pub fn pretend_thread_follows(&self) {
+        (self.shared.server_thread_follows).store(true, Ordering::Relaxed);
+    }
+
     /// Your state in the thread under `root`, as held here; `None` until you've
     /// followed or read it.
     pub fn thread_follow(&self, root: MessageId) -> Result<Option<ThreadFollow>> {

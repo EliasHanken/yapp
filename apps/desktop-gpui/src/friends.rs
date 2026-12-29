@@ -269,6 +269,8 @@ impl Shell {
 
     /// Show the Friends page in the main area.
     pub(crate) fn open_friends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.chose();
+        cx.notify();
         if self.friends.is_some() || !self.friends_shown {
             return;
         }

@@ -1,5 +1,6 @@
 //! The list of pages: in folders, by day and by name, what's new in it, and New.
 
+mod carrying;
 mod meanwhile;
 
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
@@ -7,7 +8,8 @@ use time::{Duration, OffsetDateTime};
 
 use super::{Fx, RULES, gamers, with_raids};
 use crate::a11y_tree;
-use crate::shell_fixture::person;
+use crate::form::testing::run_jobs_until;
+use crate::shell_fixture::{TIGHT, person};
 
 impl Fx<'_> {
     /// `title` was changed by `who`, so long ago.
@@ -24,6 +26,12 @@ impl Fx<'_> {
         let (ws, asked) = (self.ws, self.kept.lock().unwrap().lists_asked);
         self.shell(|s, _, cx| s.doc_list_changed(ws, cx));
         self.did(|kept| kept.lists_asked > asked);
+        // Asked for isn't here yet: the answer may take a moment.
+        let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
+        let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            cx.update(|_, cx| page.read(cx).has_its_list())
+        });
+        assert!(came, "the list never came");
     }
 
     /// What's under each name of a group, by the start of its rows.
@@ -64,14 +72,14 @@ fn latest_has_all_pages_by_day_and_says_where_each_is(cx: &mut TestAppContext) {
         .position(|n| n.starts_with("ListItem The first"));
     let second = named.iter().position(|n| n.starts_with("ListItem Bosses"));
     assert!(first < second, "{named:#?}");
-    assert!(f.has(
-        "ListItem",
-        "The first. Ada, just now, in Gamers › Raids › Bosses"
-    ));
+    assert!(f.has("ListItem", "The first. Ada, just now, in Raids › Bosses"));
     assert!(!named.iter().any(|n| n.starts_with("ListItem Raids")));
     // The keys go through it as it stands, and it's remembered.
     f.keys("home enter");
-    f.shell(|s, _, _| assert!(s.client.docs_by_day()));
+    let client = f.shell(|s, _, _| s.client.clone());
+    let ws = f.ws;
+    let kept = run_jobs_until(&f.o.rt, f.o.cx, |_| client.docs_by_day(ws));
+    assert!(kept, "it's written a moment later");
 }
 
 #[gpui::test]
@@ -80,10 +88,7 @@ fn the_list_gets_shorter_as_a_name_is_typed(cx: &mut TestAppContext) {
     f.at_docs();
     f.keys("cmd-f");
     f.types("bos");
-    assert_eq!(
-        f.under("1 page"),
-        ["Bosses. Ada, just now, in Gamers › Raids"]
-    );
+    assert_eq!(f.under("1 page"), ["Bosses. Ada, just now, in Raids"]);
     f.keys("backspace backspace backspace");
     assert!(f.has("Group", "Gamers"), "all of it again");
     f.types("the z");
@@ -144,7 +149,7 @@ fn a_dot_says_that_someone_changed_it_since_you_read_it(cx: &mut TestAppContext)
     // It goes on while you're in it.
     f.changed("The first", "Tom", Duration::ZERO);
     f.keys("escape");
-    f.did(|kept| kept.lists_asked >= 4);
+    f.did(|kept| kept.lists_asked >= 3);
     f.sees("TreeItem", "The first. Tom, just now");
     assert!(!f.is_new("The first"));
     // Your own changes aren't news.
@@ -206,7 +211,7 @@ fn with_no_pages_at_all_the_list_offers_a_blank_one(cx: &mut TestAppContext) {
     f.click("open-docs");
     f.sees("Heading", "Nothing written yet");
     f.click("docs-blank");
-    assert!(f.has("Heading", "New page in Work"), "{:#?}", f.named());
+    assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
 }
 
 #[gpui::test]
@@ -214,7 +219,7 @@ fn someone_who_only_reads_is_told_who_writes(cx: &mut TestAppContext) {
     let mut f = gamers(cx, false);
     f.kept.lock().unwrap().docs.clear();
     f.click("open-docs");
-    let came = crate::form::testing::run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+    let came = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
         cx.debug_bounds("docs-blank").is_none() && !a11y_tree::tree(cx).has("Group", "Gamers")
     });
     assert!(came, "{:#?}", f.named());
@@ -258,8 +263,9 @@ fn two_hundred_pages_draw_only_whats_in_sight(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_list_keeps_the_name_who_is_there_and_when(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
-    let wide = px(crate::NARROWEST_WINDOW);
+    let wide = px(TIGHT);
     f.o.cx.simulate_resize(size(wide, px(500.0)));
+    f.o.lay_sidebar_over();
     f.at_docs();
     for button in ["docs-new", "docs-find-button", "docs-latest-button"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
@@ -272,7 +278,7 @@ fn a_narrow_list_keeps_the_name_who_is_there_and_when(cx: &mut TestAppContext) {
     f.keys("escape");
     assert!(f.o.cx.debug_bounds("docs-find").is_none());
     f.click("docs-latest-button");
-    assert!(f.has("ListItem", "Bosses. Ada, just now, in Gamers › Raids"));
+    assert!(f.has("ListItem", "Bosses. Ada, just now, in Raids"));
 }
 
 #[gpui::test]
@@ -312,4 +318,32 @@ fn a_closed_folder_says_the_newest_change_in_it(cx: &mut TestAppContext) {
         raids.description.as_deref(),
         Some("Last changed in it: The first, by Mo, 3 min ago.")
     );
+}
+
+#[gpui::test]
+fn the_keys_bring_back_the_page_they_go_to_after_scrolling_away(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let ws = f.ws;
+    for n in 0..100 {
+        f.kept.lock().unwrap().add(ws, &format!("Page {n}"), RULES);
+    }
+    f.at_docs();
+    f.keys("home");
+    let wheel = |f: &mut Fx| {
+        f.o.cx.simulate_event(ScrollEvent {
+            position: point(px(900.0), px(550.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
+            ..ScrollEvent::default()
+        });
+        f.o.cx.run_until_parked();
+        assert!(f.o.cx.debug_bounds("doc-House rules").is_none());
+    };
+    wheel(&mut f);
+    f.keys("home");
+    assert!(f.o.cx.debug_bounds("doc-House rules").is_some(), "home");
+    wheel(&mut f);
+    f.keys("tab");
+    assert!(f.o.cx.debug_bounds("doc-House rules").is_none());
+    f.keys("shift-tab");
+    assert!(f.o.cx.debug_bounds("doc-House rules").is_some(), "tab");
 }

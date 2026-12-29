@@ -47,18 +47,21 @@ pub enum Command {
     AddPanel,
     ToggleMuted,
     MarkWorkspaceRead,
+    Sidebar,
     Details,
     ToggleMute,
     ToggleDeafen,
     Sounds,
     LeaveVoice,
     ShareScreen,
+    ShareAnotherScreen,
     ShareTerminal,
     /// Of a program, without a picture; the other while one is shared.
     ShareOnlySound,
     ShareAnotherSound,
     Games,
     StopSharing,
+    StopSecondShare,
     /// Leave only the share or camera you watch, or bring the rest back.
     OnlyPicture,
     CaptureScreen,
@@ -99,7 +102,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 64] = [
+    pub(crate) const ALL: [Command; 67] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -124,17 +127,20 @@ impl Command {
         Command::AddPanel,
         Command::ToggleMuted,
         Command::MarkWorkspaceRead,
+        Command::Sidebar,
         Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::Sounds,
         Command::LeaveVoice,
         Command::ShareScreen,
+        Command::ShareAnotherScreen,
         Command::ShareTerminal,
         Command::ShareOnlySound,
         Command::ShareAnotherSound,
         Command::Games,
         Command::StopSharing,
+        Command::StopSecondShare,
         Command::OnlyPicture,
         Command::CaptureScreen,
         Command::TurnCameraOn,
@@ -193,17 +199,20 @@ impl Command {
             Command::AddPanel => "Add a panel to this channel",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::MarkWorkspaceRead => "Mark this workspace as read",
+            Command::Sidebar => "Show or hide the sidebar",
             Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::Sounds => "Play a sound to your call",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
+            Command::ShareAnotherScreen => crate::share::ANOTHER,
             Command::ShareTerminal => crate::terminal_start::LABEL,
             Command::ShareOnlySound => crate::only_sound::LABEL,
             Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
             Command::StopSharing => "Stop sharing your screen",
+            Command::StopSecondShare => "Stop sharing your second screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
@@ -265,18 +274,20 @@ impl Command {
             Command::AddPanel => "app bot page tab",
             Command::ToggleMuted => "quiet silence notifications unsubscribe",
             Command::MarkWorkspaceRead => "clear unread all seen",
+            Command::Sidebar => "left side bar channels list focus room",
             Command::Details => "sidebar right side about",
             Command::ToggleMute => "mic talk silence",
             Command::ToggleDeafen => "sound headphones speakers silence hear",
             Command::Sounds => "soundboard sounds effect joke airhorn",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
+            Command::ShareAnotherScreen => "present stream show second two",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
             Command::ShareOnlySound | Command::ShareAnotherSound => {
                 "music song audio program app spotify listen together stream"
             }
             Command::Games => "games fun arcade puzzle",
-            Command::StopSharing => "present stream end",
+            Command::StopSharing | Command::StopSecondShare => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
             Command::Camera => "video webcam blur background",
@@ -319,6 +330,7 @@ impl Command {
     pub fn keys(self) -> Option<&'static str> {
         match self {
             Command::Settings => Some(keys::SETTINGS.shown()),
+            Command::Sidebar => Some(keys::SIDEBAR.shown()),
             Command::Details => Some(keys::DETAILS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
@@ -356,6 +368,8 @@ impl Command {
             | Command::ShareTerminal
             | Command::ShareOnlySound
             | Command::ShareAnotherSound
+            | Command::ShareAnotherScreen
+            | Command::StopSecondShare
             | Command::StopOnlySound
             | Command::Games
             | Command::StopTerminal
@@ -402,16 +416,17 @@ impl Command {
             Command::AddPanel => Icon::Apps,
             Command::ToggleMuted => Icon::BellOff,
             Command::MarkWorkspaceRead => Icon::Check,
+            Command::Sidebar => Icon::Sidebar,
             Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
             Command::Sounds => Icon::Sounds,
             Command::LeaveVoice => Icon::LeaveVoice,
-            Command::ShareScreen => Icon::Share,
+            Command::ShareScreen | Command::ShareAnotherScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
             Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
-            Command::StopSharing => Icon::StopSharing,
+            Command::StopSharing | Command::StopSecondShare => Icon::StopSharing,
             Command::OnlyPicture => Icon::FullScreen,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera | Command::TurnCameraOn => Icon::Camera,
@@ -444,6 +459,7 @@ impl Command {
             self,
             Command::TurnCameraOff
                 | Command::StopSharing
+                | Command::StopSecondShare
                 | Command::StopTerminal
                 | Command::StopOnlySound
         )
@@ -460,6 +476,7 @@ impl Command {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
             Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
+            Command::ShareAnotherScreen => here.may_share_another,
             Command::ShareTerminal => here.terminal,
             Command::ShareOnlySound => here.only_sound && !here.sharing_only_sound,
             Command::ShareAnotherSound => here.only_sound && here.sharing_only_sound,
@@ -469,6 +486,7 @@ impl Command {
             Command::Games => here.games,
             Command::AddPanel => here.panels,
             Command::StopSharing => here.sharing,
+            Command::StopSecondShare => here.sharing_second,
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
             Command::Camera => here.camera,
@@ -477,6 +495,7 @@ impl Command {
             Command::StopTerminal => here.terminal_runs,
             Command::StopEverything => {
                 here.sharing
+                    || here.sharing_second
                     || here.terminal_runs
                     || here.sharing_only_sound
                     || Command::TurnCameraOff.fits(here)

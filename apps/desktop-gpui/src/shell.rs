@@ -45,6 +45,7 @@ use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
 use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
+use crate::sidebar::Sits;
 use crate::small_moves::sliding;
 use crate::status;
 use crate::text_input::{
@@ -248,6 +249,7 @@ pub struct Shell {
     /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
     pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
     pub(crate) rail: crate::rail::Rail,
+    pub(crate) faces: crate::faces::Faces,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -331,8 +333,9 @@ pub struct Shell {
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
-    /// Message jumped to from search, highlighted until the next click.
-    pub(crate) highlighted: Option<i64>,
+    /// The message you were brought to, marked for a moment, and how many there were.
+    pub(crate) found: Option<crate::small_moves::Found>,
+    pub(crate) times_found: usize,
     /// Messages from people you blocked that you chose to see anyway (local ids).
     pub(crate) shown_anyway: HashSet<i64>,
     /// Text selected by mouse, possibly across several messages.
@@ -514,6 +517,8 @@ pub struct Shell {
     pub(crate) notifications: Option<crate::notifications::Notices>,
     /// Your screen share, as the sign that you share follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
+    /// The second one, beside it.
+    pub(crate) your_second_share: crate::share::YourShare,
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
@@ -544,6 +549,8 @@ pub struct Shell {
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
+    /// The sidebar beside the page, away or over it (`sidebar.rs`).
+    pub(crate) sidebar: crate::sidebar::Sidebar,
     /// The card of your call (`live_call.rs`) shows only its faces, and when its picture
     /// was last a new one.
     pub(crate) call_card_folded: bool,
@@ -757,6 +764,7 @@ impl Shell {
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: Default::default(),
+            faces: crate::faces::Faces::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
@@ -799,7 +807,8 @@ impl Shell {
             channel: None,
             list: None,
             list_error: None,
-            highlighted: None,
+            found: None,
+            times_found: 0,
             shown_anyway: HashSet::new(),
             text_selection: None,
             composer: crate::composer::ComposerState::new(composer),
@@ -898,6 +907,7 @@ impl Shell {
             // Never in tests or a fixture.
             notifications: (!cfg!(test) && !fixture).then(Default::default),
             your_share: Default::default(),
+            your_second_share: crate::share::YourShare::second(),
             your_sound: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
@@ -914,6 +924,7 @@ impl Shell {
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             stepped_in: Default::default(),
             side_panel: Default::default(),
+            sidebar: crate::sidebar::Sidebar::new(cx),
             call_card_folded: false,
             call_card_pictured: None,
             update_notice: cx.focus_handle(),
@@ -1150,6 +1161,9 @@ impl Shell {
             Some(ClientEvent::MessagesChanged { channel_id }) => {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
+                if self.directs.iter().any(|d| d.id == channel_id) {
+                    self.read_who_talked_lately();
+                }
                 self.message_sound(channel_id, unread_before);
                 self.notify_messages(channel_id, cx);
                 if self.channel == Some(channel_id) {
@@ -1208,6 +1222,7 @@ impl Shell {
             // Whose messages are hidden is read while rendering. An open card shows less, or
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
+                self.look_who_may_have_a_face();
                 self.card_may_have_changed(None, cx);
                 // A share of theirs you had open has closed.
                 self.forget_unwatched_videos(cx);
@@ -1551,6 +1566,7 @@ impl Shell {
                 self.workspaces = ws;
                 self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
+                self.read_who_talked_lately();
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
                 let there: HashSet<_> = self.known_channels().collect();
@@ -1580,6 +1596,7 @@ impl Shell {
     }
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.sidebar.chose();
         // A channel takes the main area back from Activity, the requests or Friends page.
         self.close_pages(cx);
         self.show_channel(channel, cx);
@@ -1630,7 +1647,7 @@ impl Shell {
         self.channel = Some(channel);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-        self.highlighted = None;
+        self.found = None;
         self.loading_older = false;
         match crate::views::take_or_open(
             &mut self.views,
@@ -1669,6 +1686,7 @@ impl Shell {
 
     /// Going somewhere else: the menus open belong to what's left or covered.
     pub(crate) fn close_menus(&mut self) {
+        self.sidebar.chose();
         self.row_menu.dismiss();
         self.person_menu.dismiss();
         self.channel_menu.dismiss();
@@ -1818,11 +1836,29 @@ impl Shell {
     pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
-            if let Some(channel) = self.channel_left_in(index) {
-                self.select_channel(channel, cx);
+            match self.channel_left_in(index) {
+                Some(channel) => self.select_channel(channel, cx),
+                // Without a channel to show there, the other one's docs still go.
+                None => self.close_docs(cx),
             }
+            // Now you want to see the channels there.
+            self.sidebar.stays();
             self.load_roles_in_voice(cx);
         }
+    }
+
+    /// Be in `workspace`, with its channel under the page that's open.
+    pub(crate) fn be_in_workspace(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let index = self.workspaces.iter().position(|w| w.id == workspace);
+        let Some(index) = index.filter(|index| *index != self.ws_ix) else {
+            return;
+        };
+        self.ws_ix = index;
+        if let Some(channel) = self.channel_left_in(index) {
+            self.show_channel(channel, cx);
+        }
+        self.load_roles_in_voice(cx);
+        cx.notify();
     }
 
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1841,7 +1877,10 @@ impl Shell {
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
             Layer::Carried => {
-                self.carries_someone() || self.carries_from_list() || self.stage_look.carries_tile()
+                self.carries_someone()
+                    || self.carries_from_list()
+                    || self.stage_look.carries_tile()
+                    || self.docs_page().is_some_and(|p| p.read(cx).carries())
             }
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::Request => self.reading_request(cx),
@@ -1849,6 +1888,7 @@ impl Shell {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
             Layer::Sounds => self.sounds_open(),
+            Layer::Sidebar => self.sidebar.is_over(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_in_sight(),
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_in_sight(),
             Layer::AppPanel => self.open_panel().is_some(),
@@ -1872,7 +1912,7 @@ impl Shell {
                 .is_some_and(|c| c.replying_to().is_some()),
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
-            Layer::Highlight => self.highlighted.is_some(),
+            Layer::Highlight => self.found.is_some(),
             Layer::TryingOut => self.trying_out.is_some(),
             Layer::AnswerCard => {
                 self.composer.input.read(cx).text().is_empty() && self.has_answer_cards()
@@ -1885,7 +1925,7 @@ impl Shell {
     }
 
     pub(crate) fn clear_highlight(&mut self) {
-        self.highlighted = None;
+        self.found = None;
     }
 
     /// You close the open modal: at once, unless it asks about something first.
@@ -2737,9 +2777,14 @@ impl Shell {
             Command::Requests => self.open_requests(window, cx),
             Command::Threads => self.open_threads(window, cx),
             Command::Reminders => self.open_reminders(window, cx),
+            Command::Sidebar => self.toggle_sidebar(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen => self.turn_share(false, window, cx),
-            Command::StopSharing => self.turn_share(true, window, cx),
+            Command::ShareScreen => self.start_sharing(window, cx),
+            Command::ShareAnotherScreen => self.share_another(window, cx),
+            Command::StopSharing => self.stop_share(yapp_protocol::share::ShareSlot::First, cx),
+            Command::StopSecondShare => {
+                self.stop_share(yapp_protocol::share::ShareSlot::Second, cx)
+            }
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::ShareOnlySound | Command::ShareAnotherSound => {
                 self.open_sound_picker(window, cx)
@@ -2769,7 +2814,7 @@ impl Shell {
         self.catching_up.opened_for_one();
     }
 
-    /// Scroll to the cached message `local_id` and highlight it.
+    /// Scroll to the cached message `local_id` and mark it.
     pub(crate) fn reveal_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         // In the open thread if it's a reply there, else in the channel.
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
@@ -2778,17 +2823,17 @@ impl Shell {
             Some(_) => self.end_picture_alone(),
             None => self.bring_chat_for_one(cx),
         }
-        self.scroll_to_row(local_id);
+        self.scroll_to_row(local_id, cx);
     }
 
-    /// Scroll to the cached message `local_id` where it's shown, and highlight it.
-    fn scroll_to_row(&mut self, local_id: i64) {
+    /// Scroll to the cached message `local_id` where it's shown, and mark it.
+    fn scroll_to_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
         let mut lists = (self.thread.iter().map(|t| &t.list)).chain(&self.list);
         let found = lists.find_map(|list| Some((list, at(list)?)));
         if let Some((list, ix)) = found {
             crate::list_scroll::reveal(&list.state, ix);
-            self.highlighted = Some(local_id);
+            self.mark_found(local_id, cx);
         }
     }
 
@@ -2825,7 +2870,7 @@ impl Shell {
                         // The chat came back when you asked. A thread you opened over it
                         // since stays: you may be writing there.
                         if s.thread.is_some() && !s.chat_in_sight() {
-                            s.scroll_to_row(local_id);
+                            s.scroll_to_row(local_id, cx);
                         } else {
                             s.reveal_row(local_id, cx);
                         }
@@ -2866,7 +2911,7 @@ impl Shell {
         match (event, &mut self.text_selection) {
             (SelectEvent::Start(offset), _) => {
                 self.text_selection = Some(TextSelection::start(TextPoint { row, offset }));
-                self.highlighted = None;
+                self.found = None;
             }
             (SelectEvent::Select(range), _) => {
                 self.text_selection = Some(TextSelection::range(row, range));
@@ -3014,7 +3059,7 @@ impl Shell {
                                 }),
                             )
                             .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                                this.channel_keyed(channel, window, cx)
+                                this.channel_keyed(channel, Place::Sidebar, window, cx)
                             }))
                             .child(row)
                             .children(self.render_room_join(channel, cx))
@@ -3086,7 +3131,15 @@ impl Shell {
                     .px(Theme::space(2))
                     .border_b_1()
                     .border_color(c.line)
-                    .children(self.render_workspace_name(cx)),
+                    .gap(Theme::space(1))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .children(self.render_workspace_name(cx)),
+                    )
+                    .child(self.render_sidebar_button(cx)),
             )
             .child(
                 div()
@@ -3238,7 +3291,21 @@ impl Shell {
             .when(self.offers_reminders(), |d| {
                 d.child(self.render_reminders_place(cx))
             })
-            .when(self.offers_docs(), |d| d.child(self.render_docs_place(cx)))
+            .when(self.offers_docs(), |d| {
+                // Chosen also when it's open already.
+                let chosen = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                    this.sidebar.chose();
+                    cx.notify();
+                });
+                let by_key = cx.listener(|this, up: &gpui::KeyUpEvent, _, cx| {
+                    if matches!(up.keystroke.key.as_str(), "enter" | "space") {
+                        this.sidebar.chose();
+                        cx.notify();
+                    }
+                });
+                let docs = div().id("to-docs").on_click(chosen).on_key_up(by_key);
+                d.child(docs.child(self.render_docs_place(cx)))
+            })
     }
 
     /// One channel or conversation in the sidebar list.
@@ -3397,7 +3464,7 @@ impl Shell {
                     }))
                     .children(self.render_person_menu(MenuPlace::Conversation(channel), cx))
             })
-            .map(|row| self.with_group_menu(row, channel, cx))
+            .map(|row| self.with_group_menu(row, channel, Place::Sidebar, cx))
     }
 
     /// The open channel's name, or a conversation's people. A channel's heading puts
@@ -3487,6 +3554,10 @@ impl Shell {
             .gap(Theme::space(2))
             .border_b_1()
             .border_color(c.line)
+            .children(self.render_way_to_sidebar(cx).map(|way| {
+                // As far from the edge as the sidebar's own things.
+                div().flex_none().ml(-Theme::space(2)).child(way)
+            }))
             .children(back.map(|back| {
                 div()
                     .flex_none()
@@ -3697,6 +3768,8 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
+        self.settle_sidebar(window, cx);
+        self.settle_faces(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
@@ -3793,6 +3866,11 @@ impl Render for Shell {
                 this.go_and_write(window, cx, |this, cx| this.switch_workspace(a.index, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_details(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::sidebar::ToggleSidebar, window, cx| {
+                    this.toggle_sidebar(window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &crate::catching_up::MarkOpenRead, _, cx| {
                     this.mark_open_channel_read(cx)
@@ -3895,16 +3973,18 @@ impl Render for Shell {
                 self.settle_sign_menu(window, cx);
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
                 let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
-                let share_note = self.render_share_note(cx);
+                let share_notes = self.render_share_notes(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
+                let alone_bar = self.render_alone_bar(cx);
                 let bars = (terminal_question.into_iter())
+                    .chain(alone_bar)
                     .chain(ended_unseen)
                     .chain(sign.flatten())
-                    .chain(share_note)
+                    .chain(share_notes)
                     .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)
@@ -4006,14 +4086,19 @@ impl Render for Shell {
                     true => (beside, None),
                     false => (None, beside),
                 };
-                let around = (!alone).then(|| {
+                let sidebar = self.sidebar_is();
+                let rail =
+                    (!alone).then(|| place(&sections.rail, column(t.layout.rail_width), window));
+                let beside_the_page = (!alone && sidebar == Sits::Beside).then(|| {
                     [
-                        place(&sections.rail, column(t.layout.rail_width), window),
-                        place(&sections.sidebar, column(t.layout.sidebar_width), window),
+                        self.render_sidebar_section(window, cx),
                         self.lit_faces.light.clone().into_any_element(),
                     ]
                 });
-                root.children(around.into_iter().flatten())
+                let over_the_page =
+                    (!alone && sidebar == Sits::Over).then(|| self.render_sidebar_over(window, cx));
+                root.children(rail)
+                    .children(beside_the_page.into_iter().flatten())
                     .child(
                         div()
                             .id("main")
@@ -4039,32 +4124,36 @@ impl Render for Shell {
                             .child(self.render_bars(bars, cx))
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
-                                    d.children(banner).child(page.clone())
+                                    d.children(banner)
+                                        .child(self.with_way_to_sidebar(page.clone(), cx))
                                 } else if let Some(page) = self.events_page() {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
-                                        .child(page.clone())
+                                        .child(self.with_way_to_sidebar(page.clone(), cx))
                                 } else if let Some(page) = self.docs_page() {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
-                                        .child(page.clone())
+                                        .child(self.with_way_to_sidebar(page.clone(), cx))
                                 } else if let Some(end) = self.render_caught_up(cx) {
-                                    d.children(banner).child(end)
+                                    d.children(banner).child(self.with_way_to_sidebar(end, cx))
                                 } else if let Some(open) = &self.requests {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
-                                        .child(open.page.clone())
+                                        .child(self.with_way_to_sidebar(open.page.clone(), cx))
                                 } else if let Some(open) = &self.friends {
-                                    d.children(banner).child(open.page.clone())
+                                    d.children(banner)
+                                        .child(self.with_way_to_sidebar(open.page.clone(), cx))
                                 } else if crate::welcome::welcome_shown(
                                     self.workspaces.len(),
                                     self.channel.is_some(),
                                 ) {
-                                    d.children(banner).child(self.render_welcome(cx))
+                                    let welcome = self.render_welcome(cx).into_any_element();
+                                    d.children(banner)
+                                        .child(self.with_way_to_sidebar(welcome, cx))
                                 } else if let Some(gone) = gone {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
-                                        .child(gone)
+                                        .child(self.with_way_to_sidebar(gone, cx))
                                 } else if let Some(large) = enlarged {
                                     let d = d
                                         .children((!alone).then_some(header))
@@ -4125,6 +4214,7 @@ impl Render for Shell {
                         });
                         d.children(panel.map(|p| sliding(p, self.side_panel.just_opened())))
                     })
+                    .children(over_the_page)
             }
         };
         self.settle_listen_menu(window, cx);
@@ -4178,6 +4268,7 @@ impl Render for Shell {
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
         .children(self.render_lost_call(cx))
+        .child(self.watch_pointer_on_rail(cx))
         .child(self.watch_first_clicks(cx))
     }
 }
@@ -4191,7 +4282,8 @@ pub fn centered(t: &Theme, text: String) -> impl IntoElement {
         .p(Theme::space(6))
         .text_size(px(t.size.body))
         .text_color(t.colors.muted)
-        .child(text)
+        // Without a box of its own the text would be as wide as it is on one line.
+        .child(div().min_w_0().max_w(px(480.)).text_center().child(text))
 }
 
 /// Print a mark for a moment in the past (e.g. when a frame finished painting).
