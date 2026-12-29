@@ -17,7 +17,7 @@ use support::{Env, back_online, cut_off, eventually, server_config};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientHandle, ConnectionState};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, Repository};
 use yapp_protocol::link_cards::LinkCardState;
 use yapp_server::app::Config;
 use yapp_server::link_cards::{LinkCards, LinkCardsConfig};
@@ -192,4 +192,35 @@ async fn a_server_without_link_cards_offers_none(pool: PgPool) {
     assert!(!alice.server_has_link_cards());
     assert!(!alice.link_cards_show_in(ws));
     alice.look_again_at_links(ws, ch).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_channels_repository_shows_at_once_and_its_numbers_are_asked_about_once(pool: PgPool) {
+    let (env, github) = linked(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let (ch, private) = (env.s.a_general, env.s.a_private);
+    assert!(bob.server_has_repositories());
+    assert_eq!(bob.channel_repository(ch), None);
+    let app = Repository::parse("acme/app").unwrap();
+    assert!(bob.choose_repository(ch, Some(&app)).await.is_err());
+    alice.choose_repository(ch, Some(&app)).await.unwrap();
+    assert_eq!(alice.channel_repository(ch), Some(app.clone()));
+    assert!(
+        eventually(PATIENCE, || async {
+            bob.channel_repository(ch).as_ref() == Some(&app)
+        })
+        .await
+    );
+    assert_eq!(alice.channel_repository(private), None);
+
+    let card = bob.number_leads_to(ch, 412).await.unwrap().unwrap();
+    assert_eq!(card.title, "Make the login faster");
+    assert_eq!(bob.number_leads_to(ch, 412).await.unwrap(), Some(card));
+    assert_eq!(github.asked(), 1);
+
+    alice.choose_repository(ch, None).await.unwrap();
+    assert!(eventually(PATIENCE, || async { bob.channel_repository(ch).is_none() }).await);
+    assert_eq!(bob.number_leads_to(ch, 412).await.unwrap(), None);
 }

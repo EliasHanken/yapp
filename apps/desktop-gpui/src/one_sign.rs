@@ -80,16 +80,16 @@ impl YappSeen {
         }
     }
 
-    /// In the line.
-    pub(crate) fn short(self) -> &'static str {
+    /// In the line, whole at any width: cut, one could be taken for another.
+    fn short(self) -> &'static str {
         match self {
-            YappSeen::Yes => "Others can see YAPP",
-            YappSeen::Maybe => "Others may see YAPP",
-            YappSeen::No => "Others can't see YAPP",
+            YappSeen::Yes => "YAPP visible",
+            YappSeen::Maybe => "YAPP may be visible",
+            YappSeen::No => "YAPP hidden",
         }
     }
 
-    /// In the menu, with what that covers.
+    /// In the menu and for a screen reader, with what that covers.
     fn whole(self) -> &'static str {
         match self {
             YappSeen::Yes => {
@@ -511,9 +511,8 @@ impl Shell {
                     .id("sharing-yapp")
                     .debug_selector(|| "sharing-yapp".into())
                     .role(Role::Status)
-                    .aria_label(seen.short())
-                    .min_w_0()
-                    .truncate()
+                    .aria_label(seen.whole())
+                    .flex_none()
                     .text_color(match seen {
                         YappSeen::Yes | YappSeen::Maybe => c.warning,
                         YappSeen::No => c.soft,
@@ -697,7 +696,7 @@ impl Shell {
             None => c.accent,
         };
         let trouble = sign.trouble.map(|trouble| format!(". {}", trouble.short()));
-        let yapp = sign.yapp.map(|seen| format!(". {}", seen.short()));
+        let yapp = sign.yapp.map(|seen| format!(". {}", seen.whole()));
         let line = [Some(sign.line), yapp, trouble].into_iter().flatten();
         let line = SharedString::from(line.collect::<String>());
         Some(
@@ -808,6 +807,12 @@ mod tests {
         };
         let silent = only(silent).expect("a sign").line;
         assert_eq!(silent, "Sharing a window in lounge", "a screen has a sound");
+    }
+
+    #[test]
+    fn what_the_line_says_of_yapp_is_short() {
+        let said = [YappSeen::Yes, YappSeen::Maybe, YappSeen::No].map(YappSeen::short);
+        assert_eq!(said, ["YAPP visible", "YAPP may be visible", "YAPP hidden"]);
     }
 
     #[test]

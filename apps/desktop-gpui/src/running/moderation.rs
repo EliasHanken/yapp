@@ -448,6 +448,10 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        // Which channel and which repository, "#dev to acme/app".
+        AuditAction::ChannelRepositoryChanged => {
+            format!("{actor} set the GitHub repository of {}", entry.detail)
+        }
         AuditAction::GamesEnabled => format!("{actor} turned games in channels on"),
         AuditAction::GamesDisabled => format!("{actor} turned games in channels off"),
         // The soundboard: the detail is the sound's name, or on or off.
