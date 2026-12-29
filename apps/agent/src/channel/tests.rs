@@ -782,6 +782,9 @@ fn a_refusal_of_our_own_is_told_at_once_and_once() {
     );
     assert_eq!(channel.shut("Another mode.", now), []);
     assert!(!channel.types(now));
+    // And needn't hear besides that nothing came of it.
+    assert_eq!(ends(&mut channel, End::Done, now), []);
+    assert!(channel.open.is_none());
     let mut idle = greeted(&me);
     assert_eq!(idle.shut("Another mode.", now), []);
 }

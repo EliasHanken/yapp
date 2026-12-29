@@ -686,7 +686,11 @@ impl Channel {
             End::Interrupted => "**Stopped at the computer**",
             End::Closed => "**The console was closed**",
         };
-        self.close_and_say(why);
+        // Why it did nothing, the channel heard already.
+        match open.shut.is_some() && how == End::Done {
+            true => self.close(why),
+            false => self.close_and_say(why),
+        }
     }
 
     /// The console closes. What's to be said of it still.
