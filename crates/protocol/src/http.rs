@@ -1276,6 +1276,9 @@ pub struct ErrorDetail {
     /// With `invalid_page`: all that's wrong with it, 20 at most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<PageProblem>,
+    /// With `words_changed`: the lines of the page that come nearest to the words, 3 at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1396,6 +1399,11 @@ pub enum ErrorCode {
     /// its widget or panel by someone who may look but not use commands, or whoever used it
     /// was timed out or left since. Answer them alone (`ephemeral`). `403`.
     PrivateOnly,
+    /// An agent named words of a page that don't stand there, or more than once: `near` says what
+    /// comes nearest. Read it again. `409`.
+    WordsChanged,
+    /// An agent wants a task of a page that somebody else has: the message says who. `409`.
+    TaskTaken,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

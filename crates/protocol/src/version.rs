@@ -426,6 +426,10 @@ pub const DOCS_FEATURES: &[&str] = &[
 /// operator started with both `--docs` and `--mcp`; one without it has none of their routes.
 pub const AGENTS: &str = "agents.v1";
 
+/// Agents that change pages ([`crate::agents::ChangeDocRequest`]), where their owner lets them in to
+/// write. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`.
+pub const AGENTS_WRITE: &str = "agents.write.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -508,6 +512,7 @@ pub const FEATURES: &[&str] = &[
     DOCS_LIVE,
     DOCS_COMMENTS,
     AGENTS,
+    AGENTS_WRITE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
