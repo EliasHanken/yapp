@@ -42,6 +42,8 @@ pub(super) struct Listed<'a> {
     pub doc: &'a DocSummaryDto,
     /// Where it is in the tree; `None` in the other lists.
     pub line: Option<Line<'a>>,
+    /// Which one it is from 1, of how many: of those next to it in the tree, and else of all.
+    pub nth: (usize, usize),
     /// What's in it, while that isn't shown.
     pub within: Option<Within<'a>>,
 }
@@ -74,7 +76,7 @@ impl DocsPage {
                 .map(|ix| self.place_section(ix))
                 .collect(),
             Shows::ByDay => self.by_day(now),
-            Shows::Found => self.found().into_iter().collect(),
+            Shows::Found => self.found(),
         }
     }
 
@@ -97,6 +99,7 @@ impl DocsPage {
                 let rows = lines.map(|line| {
                     Entry::Doc(Listed {
                         doc: line.doc,
+                        nth: (line.nth, line.of),
                         within: (within.get(&line.doc.id).copied()).filter(|_| !line.open),
                         line: Some(line),
                     })
@@ -123,10 +126,11 @@ impl DocsPage {
         (!path.is_empty()).then(|| path.join(" › "))
     }
 
-    fn no_tree(doc: &DocSummaryDto) -> Listed<'_> {
+    fn no_tree(doc: &DocSummaryDto, nth: (usize, usize)) -> Listed<'_> {
         Listed {
             doc,
             line: None,
+            nth,
             within: None,
         }
     }
@@ -139,7 +143,8 @@ impl DocsPage {
         let mut pages: Vec<_> = self.all_docs().filter(|d| !is_folder(d)).collect();
         pages.sort_by_key(|d| std::cmp::Reverse(d.changed_at));
         let mut sections: Vec<Section> = Vec::new();
-        for page in pages {
+        let all = pages.len();
+        for (ix, page) in pages.into_iter().enumerate() {
             let name = when::day_group(page.changed_at, now, &self.tz);
             if sections.last().is_none_or(|last| last.name != name) {
                 sections.push(Section {
@@ -150,12 +155,20 @@ impl DocsPage {
                 });
             }
             if let Some(section) = sections.last_mut() {
-                section.entries.push(Entry::Doc(Self::no_tree(page)));
+                section
+                    .entries
+                    .push(Entry::Doc(Self::no_tree(page, (ix + 1, all))));
                 section.count = Some(section.entries.len());
             }
         }
-        // What isn't there yet, or couldn't be had, isn't by any day.
-        let waiting = self.places.iter().enumerate().filter_map(|(ix, place)| {
+        sections.extend(self.not_there());
+        sections
+    }
+
+    /// The workspaces whose list isn't there yet, or couldn't be had: what they have is neither by
+    /// any day nor found.
+    fn not_there(&self) -> impl Iterator<Item = Section<'_>> {
+        self.places.iter().enumerate().filter_map(|(ix, place)| {
             let entry = match &place.docs {
                 Remote::Loading => Entry::Quiet("Loading…"),
                 Remote::Failed(why) => Entry::Failed(ix, why),
@@ -167,13 +180,11 @@ impl DocsPage {
                 place: Some(ix),
                 entries: vec![entry],
             })
-        });
-        sections.extend(waiting);
-        sections
+        })
     }
 
-    /// Those with every typed word in their name, the best first; `None` if there are none.
-    fn found(&self) -> Option<Section<'_>> {
+    /// Those with every typed word in their name, the best first; nothing if there are none.
+    fn found(&self) -> Vec<Section<'_>> {
         let words = find::words(&self.overview.typed);
         let ranked = self.all_docs();
         let ranked = ranked.filter_map(|d| Some((find::rank(&d.title, &words)?, d)));
@@ -181,20 +192,21 @@ impl DocsPage {
         ranked.sort_by_key(|(rank, _)| *rank);
         let folders = ranked.iter().filter(|(_, d)| is_folder(d)).count();
         let name = match (folders, ranked.len() - folders) {
-            (0, 0) => return None,
+            (0, 0) => return self.not_there().collect(),
             (0, pages) => many(pages, "page"),
             (folders, 0) => many(folders, "folder"),
             (folders, pages) => format!("{} and {}", many(pages, "page"), many(folders, "folder")),
         };
-        let entries = ranked
-            .into_iter()
-            .map(|(_, d)| Entry::Doc(Self::no_tree(d)));
-        Some(Section {
+        let all = ranked.len();
+        let entries = ranked.into_iter().enumerate();
+        let entries = entries.map(|(ix, (_, d))| Entry::Doc(Self::no_tree(d, (ix + 1, all))));
+        let found = Section {
             name: name.into(),
             count: None,
             place: None,
             entries: entries.collect(),
-        })
+        };
+        std::iter::once(found).chain(self.not_there()).collect()
     }
 
     /// Who else is in `listed`, or in what's in it while that isn't shown.

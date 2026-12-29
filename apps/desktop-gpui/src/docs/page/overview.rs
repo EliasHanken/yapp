@@ -82,7 +82,9 @@ pub(super) struct Overview {
     /// The page that was open at the last draw.
     was_in: Option<(WorkspaceId, DocId)>,
     /// Those you left: the next list says how they were by then.
-    left: HashSet<DocId>,
+    left: HashSet<(WorkspaceId, DocId)>,
+    /// Something else is shown, and what changes in the lists isn't told.
+    pub(super) missed: bool,
     /// The row that was brought into sight last, and in which list.
     shown_at: Option<(DocId, Shows)>,
     /// Draws the times again now and then, while the list is what's shown.
@@ -130,6 +132,7 @@ impl Overview {
             reads: client.doc_reads(),
             was_in: None,
             left: HashSet::new(),
+            missed: false,
             shown_at: None,
             ticks: None,
             _subs: subs,
@@ -140,6 +143,12 @@ impl Overview {
         let colors = input_colors(theme);
         self.find
             .update(cx, |input, cx| input.set_colors(colors, cx));
+    }
+
+    /// The list that was to say how pages of `workspace` were when you left them didn't come. A
+    /// later one doesn't say that: more may have changed since.
+    pub(super) fn forget_left(&mut self, workspace: WorkspaceId) {
+        self.left.retain(|(of, _)| *of != workspace);
     }
 
     fn is_finding(&self) -> bool {
@@ -169,7 +178,23 @@ impl DocsPage {
         true
     }
 
+    /// Before a key of the list does what it's for: a menu that's open would stay over it.
+    fn close_list_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu.close(window, cx);
+        self.overview.new_menu.close(window, cx);
+        self.overview.new_in = None;
+    }
+
+    /// The list stands in folders, all of it: only there is a folder in its place.
+    pub(super) fn show_folders(&mut self, cx: &mut Context<Self>) {
+        self.stop_finding(cx);
+        if self.overview.by_day {
+            self.show_by_day(false, cx);
+        }
+    }
+
     fn start_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_list_menus(window, cx);
         self.overview.shows_field = true;
         let find = self.overview.find.clone();
         window.focus(&find.focus_handle(cx), cx);
@@ -193,10 +218,11 @@ impl DocsPage {
         let overview = &mut self.overview;
         let mut changed = overview.reads.meet(place.id, place.docs());
         for doc in place.docs() {
-            if overview.left.remove(&doc.id) || Some(doc.id) == open {
+            if overview.left.contains(&(place.id, doc.id)) || Some(doc.id) == open {
                 changed |= overview.reads.read(doc);
             }
         }
+        overview.forget_left(place.id);
         if changed {
             self.keep_reads();
         }
@@ -208,14 +234,14 @@ impl DocsPage {
         }
     }
 
-    /// See which page is open now. One that was left may have changed while you were in it, so its
-    /// list is asked for again.
-    pub(super) fn follow_reading(&mut self, cx: &mut Context<Self>) {
+    /// See which page is open now. The workspace of one that was left: it may have changed while
+    /// you were in it, so that list is to be asked for again.
+    pub(super) fn follow_reading(&mut self) -> Option<WorkspaceId> {
         let now = self.inside.as_ref();
         let now = now.map(|inside| (inside.about.workspace_id, inside.about.id));
         let before = std::mem::replace(&mut self.overview.was_in, now);
         if before == now {
-            return;
+            return None;
         }
         if let Some((_, doc)) = now
             && let Some(about) = self.find(doc).cloned()
@@ -223,10 +249,9 @@ impl DocsPage {
         {
             self.keep_reads();
         }
-        if let Some((workspace, doc)) = before {
-            self.overview.left.insert(doc);
-            self.reload(workspace, cx);
-        }
+        let left = before?;
+        self.overview.left.insert(left);
+        Some(left.0)
     }
 
     /// Draw it again now and then, as "3 min" doesn't stay right.
@@ -311,9 +336,15 @@ impl DocsPage {
             .flex_col()
             .key_context(OVERVIEW_CONTEXT)
             .on_action(cx.listener(|this, _: &FindDoc, window, cx| this.start_finding(window, cx)))
-            .on_action(cx.listener(|this, _: &NewDoc, window, cx| this.new_page(window, cx)))
-            .on_action(cx.listener(|this, _: &NewDocFolder, _, cx| this.new_folder(cx)))
-            .on_action(cx.listener(|this, _: &RenameDoc, _, cx| this.rename_at_keys(cx)))
+            .on_action(cx.listener(|this, _: &NewDoc, window, cx| {
+                this.new_by_key(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewDocFolder, window, cx| {
+                this.new_by_key(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameDoc, window, cx| {
+                this.rename_at_keys(window, cx);
+            }))
             .child(self.render_top(room, window, cx))
             .children(self.render_copies(cx))
             .children(names.flatten())
@@ -450,8 +481,12 @@ impl DocsPage {
         if is_loaded && self.places.iter().all(|p| p.docs().is_empty()) {
             return self.render_nothing_yet(cx);
         }
-        if self.shows() == Shows::Found && self.walked_docs().is_empty() {
-            let says = SharedString::from(format!("No page is called “{}”.", self.overview.typed));
+        // One that's still to come, or couldn't be had, is in it too.
+        if self.sections(OffsetDateTime::now_utc()).is_empty() {
+            let says = SharedString::from(match self.shows() {
+                Shows::Found => format!("No page is called “{}”.", self.overview.typed),
+                _ => "No pages yet, only folders.".to_owned(),
+            });
             return div()
                 .id("docs-none-found")
                 .role(Role::Status)
@@ -536,6 +571,11 @@ impl DocsPage {
             .child(div().flex_none().h(px(UNDER_ALL)))
             .scrolls_with(&self.list_scroll, &t)
             .into_any_element()
+    }
+
+    /// The row the keys are on is scrolled to at the next draw, also if they were there before.
+    pub(super) fn bring_into_sight(&mut self) {
+        self.overview.shown_at = None;
     }
 
     /// Scroll to the row the keys went to.
@@ -629,7 +669,7 @@ impl DocsPage {
         ));
         let blank = button_row("docs-blank", &t)
             .aria_label("Blank page, start from nothing")
-            .on_click(cx.listener(|this, _, window, cx| this.new_page(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.new_page(None, window, cx)))
             .child(icon(Icon::File, t.layout.icon, c.muted).flex_none())
             .child(div().font_weight(FontWeight::MEDIUM).child("Blank page"))
             .child(
@@ -676,7 +716,8 @@ impl DocsPage {
     }
 
     /// F2: another name for what the keys are on.
-    fn rename_at_keys(&mut self, cx: &mut Context<Self>) {
+    fn rename_at_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_list_menus(window, cx);
         let doc = self.cursor.and_then(|at| self.find(at));
         if let Some(doc) = doc.filter(|d| self.may_change(d)).cloned() {
             self.ask_for_name(doc, cx);

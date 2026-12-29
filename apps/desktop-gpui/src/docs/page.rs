@@ -348,8 +348,11 @@ impl DocsPage {
             self.was_in = Some(inside.about);
             cx.notify();
         }
-        self.follow_reading(cx);
+        if let Some(left) = self.follow_reading() {
+            self.reload(left, cx);
+        }
         self.keep_time(false, cx);
+        self.stop_finding(cx);
         // Coming back starts at the list, unless something is being written.
         if self.writing.is_none() {
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
@@ -368,9 +371,7 @@ impl DocsPage {
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
         }
-        for ix in 0..self.places.len() {
-            self.load_place(ix, cx);
-        }
+        self.load_places(cx);
         cx.notify();
     }
 
@@ -398,9 +399,7 @@ impl DocsPage {
         if let (Some(live), Some(thread)) = (live, thread) {
             live.update(cx, |live, cx| live.show_thread(thread, cx));
         }
-        for ix in 0..self.places.len() {
-            self.load_place(ix, cx);
-        }
+        self.load_places(cx);
     }
 
     /// Whether `doc` is what's open, also while it's on its way.
@@ -501,10 +500,27 @@ impl DocsPage {
         live.is_some_and(|live| live.update(cx, |live, cx| live.comment(window, cx)))
     }
 
+    fn shows_list(&self) -> bool {
+        self.writing.is_none() && self.inside.is_none()
+    }
+
+    /// The connection is back, or another one: what was to be heard in between wasn't.
+    pub(crate) fn connected_again(&mut self, cx: &mut Context<Self>) {
+        if self.shows_list() {
+            self.load_places(cx);
+        }
+    }
+
     /// Hear who has which docs open while the list is what's shown, and only then.
     fn mind_the_list(&mut self, cx: &mut Context<Self>) {
-        let shows_list = self.writing.is_none() && self.inside.is_none();
+        let shows_list = self.shows_list();
         self.keep_time(shows_list, cx);
+        if !shows_list {
+            self.overview.missed = true;
+        } else if self.overview.missed {
+            // Nobody said what changed in them while something else was shown.
+            self.load_places(cx);
+        }
         let watches = shows_list && self.client.server_has_live_docs();
         for place in &mut self.places {
             if !watches {
@@ -658,6 +674,13 @@ impl DocsPage {
         cx.notify();
     }
 
+    fn load_places(&mut self, cx: &mut Context<Self>) {
+        self.overview.missed = false;
+        for ix in 0..self.places.len() {
+            self.load_place(ix, cx);
+        }
+    }
+
     fn load_place(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(place) = self.places.get_mut(ix) else {
             return;
@@ -677,6 +700,9 @@ impl DocsPage {
                     let asked = std::mem::replace(&mut place.asked, Asked::Answered);
                     if asked == Asked::Overtaken && matches!(docs, Remote::Failed(_)) {
                         return this.load_place(ix, cx);
+                    }
+                    if matches!(docs, Remote::Failed(_)) {
+                        this.overview.forget_left(id);
                     }
                     let said = place.old.take();
                     match docs {
@@ -707,6 +733,7 @@ impl DocsPage {
                     }
                     this.keep_cursor();
                     this.heard_list(ix);
+                    this.ask_who_its_for(id, cx);
                     cx.notify();
                 }
             });
@@ -716,7 +743,6 @@ impl DocsPage {
     /// Which docs there are in `workspace`, or who sees them, changed for someone.
     pub(crate) fn list_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         self.reload(workspace, cx);
-        self.ask_who_its_for(workspace, cx);
     }
 
     pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {

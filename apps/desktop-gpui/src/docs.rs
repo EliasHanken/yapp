@@ -245,6 +245,13 @@ impl Shell {
         self.tell_docs_where(cx);
     }
 
+    /// The connection is back: what the list missed is fetched.
+    pub(crate) fn docs_connected(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.connected_again(cx));
+        }
+    }
+
     fn tell_docs_where(&self, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
             let places = self.workspaces.iter().map(|w| (w.id, w.name.clone()));

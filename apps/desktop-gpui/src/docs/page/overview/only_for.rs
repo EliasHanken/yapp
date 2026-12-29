@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use gpui::Context;
+use gpui::{Context, Task};
 use yapp_domain::{DocId, RoleId, WorkspaceId};
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::roles::RoleDto;
@@ -16,19 +16,33 @@ use crate::remote::Remote;
 
 #[derive(Default)]
 pub(in crate::docs::page) struct OnlyFor {
-    names: HashMap<DocId, (WorkspaceId, String)>,
+    names: HashMap<DocId, Known>,
     roles: HashMap<RoleId, String>,
+}
+
+struct Known {
+    workspace: WorkspaceId,
+    names: String,
+    /// Asked again. What's learned meanwhile ends it: its answer would be the older one.
+    _ask: Option<Task<()>>,
 }
 
 impl OnlyFor {
     /// "Moderators, 4 people", if it's known.
     pub(super) fn of(&self, doc: DocId) -> Option<&str> {
-        self.names.get(&doc).map(|(_, names)| names.as_str())
+        self.names.get(&doc).map(|known| known.names.as_str())
     }
 
     fn learn(&mut self, workspace: WorkspaceId, doc: DocId, access: &DocAccessResponse) {
         match names(access, &self.roles) {
-            Some(names) => self.names.insert(doc, (workspace, names)),
+            Some(names) => {
+                let known = Known {
+                    workspace,
+                    names,
+                    _ask: None,
+                };
+                self.names.insert(doc, known)
+            }
             None => self.names.remove(&doc),
         };
     }
@@ -66,19 +80,23 @@ impl DocsPage {
         cx.notify();
     }
 
-    /// Someone may have changed who sees what in `workspace`: ask again about the few whose names
-    /// are shown.
+    /// The list of `workspace` came, and who sees what in it may be new with it: ask again about
+    /// the few whose names are shown. Of those you can't ask about any more there are none.
     pub(in crate::docs::page) fn ask_who_its_for(
         &mut self,
         workspace: WorkspaceId,
         cx: &mut Context<Self>,
     ) {
         let known = self.overview.only_for.names.iter();
-        let known = known.filter(|(_, (of, _))| *of == workspace);
+        let known = known.filter(|(_, known)| known.workspace == workspace);
         for doc in known.map(|(doc, _)| *doc).collect::<Vec<_>>() {
+            if !self.find(doc).is_some_and(|d| self.may_set_access(d)) {
+                self.overview.only_for.names.remove(&doc);
+                continue;
+            }
             let client = self.client.clone();
             let job = (self.rt).spawn(async move { client.doc_access(doc).await });
-            cx.spawn(async move |this, cx| {
+            let ask = cx.spawn(async move |this, cx| {
                 let now = Remote::from_result(job.await);
                 let _ = this.update(cx, |this, cx| {
                     let known = &mut this.overview.only_for;
@@ -89,8 +107,10 @@ impl DocsPage {
                     }
                     cx.notify();
                 });
-            })
-            .detach();
+            });
+            if let Some(known) = self.overview.only_for.names.get_mut(&doc) {
+                known._ask = Some(ask);
+            }
         }
     }
 }

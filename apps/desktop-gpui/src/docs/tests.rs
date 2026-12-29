@@ -42,6 +42,8 @@ struct Kept {
     bin: Vec<Vec<DocDto>>,
     /// You may write them, in every workspace.
     may_write: bool,
+    /// But not in this one.
+    only_read: Option<WorkspaceId>,
     /// It doesn't answer as it should.
     broken: bool,
     /// Only when asked for a picture.
@@ -183,7 +185,7 @@ impl Kept {
             }
             let newest = self.docs.iter().map(|d| d.last().unwrap().summary.clone());
             let docs = newest.filter(|d| d.workspace_id == ws).collect();
-            let may_write = self.may_write;
+            let may_write = self.may_write && self.only_read != Some(ws);
             return json(200, &DocsResponse { docs, may_write });
         }
         if let ["workspaces", _, listed] = parts[..] {

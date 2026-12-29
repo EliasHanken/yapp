@@ -83,15 +83,9 @@ impl DocsPage {
 
     /// `doc`'s row was pressed: a page is read, a folder shows what's in it.
     pub(super) fn press(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
-        match is_folder(&doc) {
-            // Where there's no tree, its place in the tree is what there is to see.
-            true if self.shows() != Shows::Folders => {
-                self.stop_finding(cx);
-                self.show_by_day(false, cx);
-                self.go_to(Some(doc), cx)
-            }
+        match is_folder(&doc) && self.shows() == Shows::Folders {
             true => self.toggle(doc.id, cx),
-            false => self.open(doc, cx),
+            false => self.go_to(Some(doc), cx),
         }
     }
 
@@ -141,6 +135,7 @@ impl DocsPage {
         match doc {
             Some(doc) if !is_folder(&doc) => return self.open(doc, cx),
             Some(folder) => {
+                self.show_folders(cx);
                 self.reveal(folder.id);
                 self.opened.insert(folder.id);
             }
@@ -234,7 +229,7 @@ impl DocsPage {
                 name: doc.title.clone(),
             };
             match action {
-                DocAction::Open => self.press(doc, cx),
+                DocAction::Open => self.go_to(Some(doc), cx),
                 DocAction::NewPage => self.write(Subject::New(inside), window, cx),
                 DocAction::NewFolder => cx.emit(DocsAsk::Name(Naming::Folder(inside))),
                 DocAction::Rename => self.ask_for_name(doc, cx),
@@ -308,6 +303,10 @@ impl DocsPage {
 
     /// `doc` was made, or is called something else now: show where it is.
     pub(crate) fn named(&mut self, doc: &DocSummaryDto, cx: &mut Context<Self>) {
+        let is_made = self.find(doc.id).is_none();
+        if is_made && is_folder(doc) {
+            self.show_folders(cx);
+        }
         self.opened.extend(doc.parent);
         self.cursor = Some(doc.id);
         self.reload(doc.workspace_id, cx);

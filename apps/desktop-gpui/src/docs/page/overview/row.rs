@@ -179,10 +179,10 @@ impl DocsPage {
         let pressed = doc.clone();
         row.build(SharedString::from(format!("doc-{id}")), &t)
             .debug_selector(move || format!("doc-{title}"))
+            .aria_position_in_set(listed.nth.0)
+            .aria_size_of_set(listed.nth.1)
             .when_some(listed.line, |d, line| {
                 d.aria_level(line.level)
-                    .aria_position_in_set(line.nth)
-                    .aria_size_of_set(line.of)
                     .when(line.holds > 0, |d| d.aria_expanded(line.open))
             })
             .when_some(self.says_more(listed, is_new, now), |d, more| {

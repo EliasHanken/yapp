@@ -38,7 +38,8 @@ impl DocsPage {
     /// Where something new goes: what was chosen, or in the folder the keys are on, or beside the
     /// page they are on. `None` if you can't make any.
     pub(super) fn new_goes(&self) -> Option<Spot> {
-        if let Some(spot) = &self.overview.new_in {
+        let is_open = self.overview.new_menu.target().is_some();
+        if let Some(spot) = self.overview.new_in.as_ref().filter(|_| is_open) {
             return Some(spot.clone());
         }
         let at = self.cursor.and_then(|at| self.find(at));
@@ -68,19 +69,52 @@ impl DocsPage {
         self.places.iter().flat_map(of).collect()
     }
 
-    pub(super) fn new_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(spot) = self.new_goes() {
+    /// ⌘N, or with ⇧ for a folder. It goes where New says, but never unasked into another
+    /// workspace than the keys are in.
+    pub(super) fn new_by_key(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if folder && !self.client.server_has_doc_trees() {
+            return;
+        }
+        let says_where = self.overview.new_menu.target().is_some();
+        let here = self.cursor.and_then(|at| self.find(at));
+        let here = here.map(|doc| doc.workspace_id).filter(|_| !says_where);
+        let spot = self.new_goes();
+        let is_here = |spot: &Spot| here.is_none_or(|here| here == spot.workspace);
+        let Some(spot) = spot.filter(is_here) else {
+            let place = self.places.iter().find(|p| Some(p.id) == here);
+            let place = place.map_or("here".to_owned(), |p| format!("in {}", p.name));
+            let what = if folder { "folders" } else { "pages" };
+            cx.emit(DocsAsk::Say(
+                format!("You can’t make {what} {place}.").into(),
+            ));
+            return;
+        };
+        match folder {
+            true => self.new_folder(spot, window, cx),
+            false => self.new_page(Some(spot), window, cx),
+        }
+    }
+
+    /// Write a page that goes to `spot`, or where New says.
+    pub(super) fn new_page(
+        &mut self,
+        spot: Option<Spot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(spot) = spot.or_else(|| self.new_goes()) {
+            self.close_list_menus(window, cx);
+            self.stop_finding(cx);
             self.write(Subject::New(spot), window, cx);
         }
     }
 
-    pub(super) fn new_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(spot) = self
-            .new_goes()
-            .filter(|_| self.client.server_has_doc_trees())
-        {
-            cx.emit(DocsAsk::Name(Naming::Folder(spot)));
-        }
+    fn new_folder(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_list_menus(window, cx);
+        self.stop_finding(cx);
+        // They come back there when the question is answered: the field may be gone.
+        window.focus(&self.rows, cx);
+        cx.emit(DocsAsk::Name(Naming::Folder(spot)));
     }
 
     fn workspace_of(&self, spot: &Spot) -> &str {
@@ -126,20 +160,19 @@ impl DocsPage {
         if matches!(event, MenuEvent::Opened(_)) {
             return;
         }
-        self.overview.new_menu.close(window, cx);
-        match event {
-            MenuEvent::Chose(New::Page) => self.new_page(window, cx),
-            MenuEvent::Chose(New::Folder) => self.new_folder(cx),
-            MenuEvent::Chose(New::In(spot)) => {
+        // While it's open: a place chosen in it counts for no longer.
+        let goes = self.new_goes();
+        self.close_list_menus(window, cx);
+        match (event, goes) {
+            (MenuEvent::Chose(New::Page), goes) => self.new_page(goes, window, cx),
+            (MenuEvent::Chose(New::Folder), Some(goes)) => self.new_folder(goes, window, cx),
+            (MenuEvent::Chose(New::In(spot)), _) => {
                 self.overview.new_in = Some(spot);
                 // What goes there is still to be said.
                 self.overview.new_menu.keyed((), window, cx);
-                return cx.notify();
             }
             _ => {}
         }
-        // It was for this once, and what's next goes where the keys are again.
-        self.overview.new_in = None;
         cx.notify();
     }
 

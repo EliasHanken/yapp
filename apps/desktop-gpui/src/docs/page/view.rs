@@ -348,6 +348,7 @@ impl DocsPage {
                 d.on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
                     let at = this.cursor.and_then(|at| this.find(at));
                     if let Some(id) = at.filter(|d| this.menu_for(d).is_some()).map(|d| d.id) {
+                        this.bring_into_sight();
                         this.menu.keyed(id, window, cx);
                         cx.notify();
                     }
@@ -669,7 +670,10 @@ impl Render for DocsPage {
         self.menu.settle(window, cx);
         self.text_menu.settle(window, cx);
         self.overview_settles(window, cx);
-        self.follow_reading(cx);
+        // Back in the list all of them are asked for.
+        if let Some(left) = self.follow_reading().filter(|_| !self.shows_list()) {
+            self.reload(left, cx);
+        }
         self.mind_the_list(cx);
         self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.

@@ -102,6 +102,7 @@ impl Shell {
         tests::came_online(cx);
         self.crash_reports_online(cx);
         self.stickers_changed(None, cx);
+        self.docs_connected(cx);
         self.load_saved_ids(cx);
         self.profile_images.retry_pictures();
         self.look_banners.retry();
