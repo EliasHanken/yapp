@@ -15,7 +15,7 @@
     "blockReadsOutsideWorkingDirectories": true,
     "blockWritesOutsideWorkingDirectories": true,
     "allow": [
-      "Edit(*)",
+      "Edit(//Users/mira/agents/shop/**)",
       "mcp__yapp__hello",
       "mcp__yapp__reply",
       "mcp__yapp__say",

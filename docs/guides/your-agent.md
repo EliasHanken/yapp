@@ -67,9 +67,13 @@ read, it can tell, also when words planted in a file make it. What's in the way 
 
 ## What it may do
 
-- Read and write in its folder, and run what's on the list. For the rest it asks you, in the
-  console. **Press the plain Yes.** "Yes, and don't ask again" may write a settings file into the
-  project, and then the agent refuses every step until you take that file away.
+- Read and write in its folder, new files too, and run what's on the list. For the rest it asks
+  you, in the console. **Press the plain Yes.** The second answer says yes to more: "and don't ask
+  again" may write a settings file into the project, and then the agent refuses every step until you
+  take that file away. "Accept edits" switches to another mode, and there every step is refused:
+  Shift+Tab until the bar says the mode it had at the start brings it back.
+- Some files Claude Code always asks about, whatever we allow, since other tools start programs by
+  them: `.husky`, `.cargo`, `.zshrc`, `.pre-commit-config.yaml` and the like.
 - It never writes in `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`,
   `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. So **it doesn't commit**: you
   do, after you've read the changes.
