@@ -371,7 +371,7 @@ impl DocsPage {
     }
 
     /// A list the keys walk: the docs, or the versions of one.
-    fn walked(
+    pub(super) fn walked(
         &self,
         role: Role,
         label: String,
@@ -741,8 +741,12 @@ impl Render for DocsPage {
                 let copies = self.render_copies(cx);
                 [header].into_iter().chain(copies).chain([body]).collect()
             }
+            (None, None) if let Some(bin) = &self.bin => {
+                self.render_bin(bin, window, cx).into_iter().collect()
+            }
             (None, None) => {
                 let header = self.header().child(self.heading("Docs".into()));
+                let header = header.children(self.render_way_to_bin(cx));
                 let list = self.render_list(window, cx);
                 let label = format!("Docs of your workspaces. {TREE_KEYS}");
                 let list = self.walked(Role::Tree, label, list, window, cx);

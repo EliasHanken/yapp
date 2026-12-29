@@ -4269,6 +4269,7 @@ fn golden_docs() {
             docs: vec![DocInBinDto {
                 doc: folder.clone(),
                 inside: 2,
+                place_gone: true,
                 deleted_at: datetime!(2026-12-27 11:00:00 UTC),
                 deleted_by: Some(user()),
             }],

@@ -62,6 +62,11 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
     assert!(untold.is_err(), "one is inside");
     alice.delete_doc(raids, 1).await.unwrap();
     assert!(bob.docs(ws).await.unwrap().docs.is_empty());
+    let bin = alice.docs_in_bin(ws).await.unwrap();
+    let bin: Vec<_> = bin.iter().map(|b| (b.doc.id, b.inside)).collect();
+    assert_eq!(bin, [(raids, 1)]);
+    let his = bob.docs_in_bin(ws).await.unwrap();
+    assert!(his.is_empty(), "he couldn't restore it");
     let refused = bob.take_out_of_bin(raids).await;
     assert!(
         matches!(refused, Err(ClientError::Forbidden)),

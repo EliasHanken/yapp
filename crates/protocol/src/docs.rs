@@ -85,6 +85,10 @@ pub struct DocInBinDto {
     pub doc: DocSummaryDto,
     /// How many others that you see come back with it.
     pub inside: usize,
+    /// It can't go back to where it was: that isn't there any more, or is too deep by now. It
+    /// would stand at the top then, for the owner and admins only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_gone: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub deleted_at: OffsetDateTime,
     /// Missing if their account is gone.

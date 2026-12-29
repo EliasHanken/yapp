@@ -288,6 +288,48 @@ async fn three_who_type_while_answers_get_lost_end_with_the_same_text(pool: PgPo
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_list_thats_shown_ends_up_right_when_changes_come_close_together(pool: PgPool) {
+    let t = Two::new(pool, "").await;
+    let ws = t.env.s.ws_a;
+    let bob = t.env.client("bob").await;
+    back_online(&[&bob]).await;
+    let mut told = t.alice.events();
+    let list = t.alice.watch_docs(ws);
+    let doc = t.alice.open_doc(t.doc);
+    let is_heard = || async { list.now().contains_key(&t.doc) };
+    assert!(eventually(T, is_heard).await, "the server knows it's shown");
+
+    let first = bob.new_doc(ws, None, "First", "").await.unwrap();
+    // The app fetches the list each time it's told, and at no other time.
+    let mut shown = Vec::new();
+    let ends_right = async {
+        let mut second = None;
+        loop {
+            if told.recv().await.unwrap() != ClientEvent::DocsChanged(ws) {
+                continue;
+            }
+            shown = t.alice.docs(ws).await.unwrap().docs;
+            let has = |id: DocId| shown.iter().any(|d| d.id == id);
+            match second {
+                None if has(first.summary.id) => {
+                    // Before the server was told that it's still shown.
+                    let new = bob.new_doc(ws, None, "Second", "").await.unwrap();
+                    second = Some(new.summary.id);
+                }
+                Some(id) if has(id) => return,
+                _ => {}
+            }
+        }
+    };
+    let ended = tokio::time::timeout(T, ends_right).await;
+    let titles: Vec<&str> = shown.iter().map(|d| d.title.as_str()).collect();
+    assert!(ended.is_ok(), "{titles:?}");
+    drop((doc, list));
+    bob.shutdown().await;
+    t.alice.shutdown().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn what_you_write_offline_waits_through_a_restart_and_joins(pool: PgPool) {
     let t = Two::new(pool, "one\ntwo").await;
     let proxy = FaultProxy::start(t.env.addr).await;

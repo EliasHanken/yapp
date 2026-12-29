@@ -33,7 +33,7 @@ const STEP_IN: f32 = 18.0;
 
 impl DocsPage {
     /// One line of a list, chosen by the keys or not. `says` is all of it for a screen reader.
-    fn row(
+    pub(super) fn row(
         &self,
         id: SharedString,
         role: Role,
@@ -88,7 +88,12 @@ impl DocsPage {
     }
 
     /// A row the keys are on stays in sight.
-    fn kept_in_sight(&self, row: Stateful<Div>, chosen: bool, window: &Window) -> AnyElement {
+    pub(super) fn kept_in_sight(
+        &self,
+        row: Stateful<Div>,
+        chosen: bool,
+        window: &Window,
+    ) -> AnyElement {
         if !chosen || !self.rows.is_focused(window) || !window.last_input_was_keyboard() {
             return row.into_any_element();
         }

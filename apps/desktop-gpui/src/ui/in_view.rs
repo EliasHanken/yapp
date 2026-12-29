@@ -268,8 +268,13 @@ fn bring_into_view(
     let (seen, part) = (area.top()..area.bottom(), part.top()..part.bottom());
     if let Some(by) = into_view(part, seen) {
         let offset = scroll.offset();
-        scroll.set_offset(point(offset.x, offset.y + by));
-        window.defer(cx, |window, _| window.refresh());
+        // No further than it goes. The last row has less room under it than is asked for, and one
+        // that asks at every draw would have the window drawn without end.
+        let to = (offset.y + by).clamp(-scroll.max_offset().y, px(0.0));
+        if to != offset.y {
+            scroll.set_offset(point(offset.x, to));
+            window.defer(cx, |window, _| window.refresh());
+        }
     }
 }
 

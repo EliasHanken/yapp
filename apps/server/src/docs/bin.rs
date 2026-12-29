@@ -143,13 +143,13 @@ async fn list(
         let id = DocId::from_uuid(row.id);
         let with = deleted.remove(&id).unwrap_or_default();
         let mut doc = view.told(read(&mut conn, id, None).await?.summary);
-        doc.parent = doc
-            .parent
-            .filter(|_| view.fits_back(id, &view.deleted_with(id)));
+        let place_gone = !view.fits_back(id, &view.deleted_with(id));
+        doc.parent = doc.parent.filter(|_| !place_gone);
         let by = (row.by_id, row.username, row.display_name);
         docs.push(DocInBinDto {
             doc,
             inside: with.len().saturating_sub(1),
+            place_gone,
             deleted_at: row.deleted_at,
             deleted_by: match by {
                 (Some(id), Some(username), Some(name)) => {

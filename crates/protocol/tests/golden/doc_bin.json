@@ -17,7 +17,8 @@
         "version": 1,
         "workspace_id": "01900000-0000-7000-8000-000000000002"
       },
-      "inside": 2
+      "inside": 2,
+      "place_gone": true
     }
   ]
 }

@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{DocId, DocKind, WorkspaceId};
 use yapp_protocol::docs::{
-    DocAccessResponse, DocDto, DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest,
-    SaveDocRequest, SetDocAccessRequest,
+    DocAccessResponse, DocBinResponse, DocDto, DocInBinDto, DocVersionsResponse, DocsResponse,
+    MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest,
 };
 use yapp_protocol::http::ErrorCode;
 
@@ -165,6 +165,17 @@ impl ClientHandle {
         let told = [("inside", inside.to_string())];
         let sent = self.shared.api.send_query(Method::DELETE, &path, &told);
         Ok(sent.await?)
+    }
+
+    /// The deleted docs of `workspace` you may restore, deleted last first; none if you may
+    /// delete nothing there.
+    pub async fn docs_in_bin(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<DocInBinDto>, ClientError> {
+        let path = format!("/v1/workspaces/{workspace}/docs/bin");
+        let bin: DocBinResponse = self.shared.api.get_json(&path).await?;
+        Ok(bin.docs)
     }
 
     /// Restore `doc`, which was deleted, with everything that was deleted with it: where it was if

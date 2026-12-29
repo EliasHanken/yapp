@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod in_the_bin;
 mod mentioned;
 mod typing_together;
 
@@ -12,8 +13,9 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelKind, DocChangers, DocId, DocKind, DocPictureId, WorkspaceId};
 use yapp_protocol::docs::{
-    DocAccessResponse, DocDto, DocPictureDto, DocSummaryDto, DocVersionsResponse, DocsResponse,
-    MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest, picture_address,
+    DocAccessResponse, DocBinResponse, DocDto, DocInBinDto, DocPictureDto, DocSummaryDto,
+    DocVersionsResponse, DocsResponse, MoveDocRequest, NewDocRequest, SaveDocRequest,
+    SetDocAccessRequest, picture_address,
 };
 use yapp_protocol::docs_comments::{
     CantSeeResponse, DocCommentDto, DocCommentsResponse, DocMentionDto, DocMentionsResponse,
@@ -37,8 +39,10 @@ mod slow_answers;
 #[derive(Default)]
 struct Kept {
     docs: Vec<Vec<DocDto>>,
-    /// Those that were deleted last.
-    bin: Vec<Vec<DocDto>>,
+    /// What was deleted, each with what went with it, last first.
+    bin: Vec<(DocInBinDto, Vec<Vec<DocDto>>)>,
+    /// Only when asked what's in the bin.
+    bin_broken: bool,
     /// You may write them, in every workspace.
     may_write: bool,
     /// It doesn't answer as it should.
@@ -148,6 +152,36 @@ impl Kept {
         doc
     }
 
+    /// `docs` were deleted with `id`, by Ada.
+    fn put_in(&mut self, id: DocId, docs: Vec<Vec<DocDto>>) {
+        let of = docs.iter().find(|d| d[0].summary.id == id).unwrap();
+        let told = DocInBinDto {
+            doc: of.last().unwrap().summary.clone(),
+            inside: docs.len() - 1,
+            place_gone: false,
+            deleted_at: OffsetDateTime::now_utc(),
+            deleted_by: Some(person("Ada")),
+        };
+        self.bin.insert(0, (told, docs));
+        // What stood in one of those has no place to go back to.
+        for (told, _) in &mut self.bin {
+            let is_there = |p: DocId| self.docs.iter().any(|d| d[0].summary.id == p);
+            told.place_gone |= told.doc.parent.is_some_and(|p| !is_there(p));
+            told.doc.parent = told.doc.parent.filter(|_| !told.place_gone);
+        }
+    }
+
+    /// The `at`th of the bin is restored.
+    fn take_out(&mut self, at: usize) {
+        let (told, mut docs) = self.bin.remove(at);
+        for version in docs.iter_mut().flatten() {
+            if version.summary.id == told.doc.id && told.place_gone {
+                (version.summary.parent, version.summary.closed) = (None, true);
+            }
+        }
+        self.docs.append(&mut docs);
+    }
+
     fn save(&mut self, doc: usize, by: &str, title: String, text: String) -> DocDto {
         let last = self.docs[doc].last().unwrap();
         let next = version(last, last.summary.version + 1, by, title, text);
@@ -182,6 +216,16 @@ impl Kept {
             let may_write = self.may_write;
             return json(200, &DocsResponse { docs, may_write });
         }
+        if let ["workspaces", ws, "docs", "bin"] = parts[..] {
+            if self.bin_broken {
+                return refused(500, ErrorCode::Internal);
+            }
+            let ws: WorkspaceId = ws.parse().unwrap();
+            let bin = self.bin.iter().map(|(told, _)| told.clone());
+            let bin = bin.filter(|told| self.may_write && told.doc.workspace_id == ws);
+            let docs = bin.collect();
+            return json(200, &DocBinResponse { docs });
+        }
         if let ["workspaces", _, listed] = parts[..] {
             let raiders = a_role("Raiders", &[]);
             let roles = built_ins().into_iter().chain([raiders]).collect();
@@ -200,7 +244,13 @@ impl Kept {
         };
         let id: DocId = id.parse().unwrap();
         if rest == ["restore"] {
-            self.docs.append(&mut self.bin);
+            let Some(at) = self.bin.iter().position(|(told, _)| told.doc.id == id) else {
+                return refused(404, ErrorCode::NotFound);
+            };
+            if !self.may_write {
+                return refused(403, ErrorCode::Forbidden);
+            }
+            self.take_out(at);
             return (204, String::new());
         }
         let Some(at) = self.docs.iter().position(|d| d[0].summary.id == id) else {
@@ -274,8 +324,9 @@ impl Kept {
                     return refused(409, ErrorCode::Conflict);
                 }
                 let goes = |d: &Vec<DocDto>| going.contains(&d[0].summary.id);
-                self.bin = self.docs.iter().filter(|d| goes(d)).cloned().collect();
+                let gone = self.docs.iter().filter(|d| goes(d)).cloned().collect();
                 self.docs.retain(|d| !goes(d));
+                self.put_in(id, gone);
                 (204, String::new())
             }
             (method, ["comments", rest @ ..]) => self.answer_comments(method, rest, &asked.body),

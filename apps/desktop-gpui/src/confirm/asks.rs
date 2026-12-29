@@ -1,5 +1,7 @@
 //! The questions the confirm dialog asks: each names who or what, and says what happens.
 
+use yapp_domain::DOC_BIN_DAYS;
+
 use super::Ask;
 
 /// The longest bit of a message quoted in "Delete this message?".
@@ -96,7 +98,9 @@ pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> As
     };
     Ask {
         title: format!("Delete {title}?"),
-        detail: format!("Everyone in {workspace} loses {what}. You can undo it right after."),
+        detail: format!(
+            "Everyone in {workspace} loses {what}. It stays in the bin for {DOC_BIN_DAYS} days."
+        ),
         action: "Delete",
     }
 }
