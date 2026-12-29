@@ -1432,6 +1432,15 @@ impl Api {
             .map_err(transport)
     }
 
+    pub(crate) async fn interaction_outcome(
+        &self,
+        channel: ChannelId,
+        id: yapp_domain::InteractionId,
+    ) -> Result<yapp_protocol::interactions::InteractionOutcome, ApiError> {
+        self.get_json(&format!("/v1/channels/{channel}/interactions/{id}"))
+            .await
+    }
+
     pub(crate) async fn channel_members(
         &self,
         channel: ChannelId,
