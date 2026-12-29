@@ -5,7 +5,7 @@
 //! **No order goes in before the AI called our tool `hello` and Claude Code's hook told us of
 //! that first.** Without the hook nothing would hold the AI's steps back.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -25,13 +25,20 @@ const GIVEN_UP: Duration = Duration::from_secs(5 * 60);
 /// How often strangers are told whose agent it is.
 const TELLS_STRANGERS: Duration = Duration::from_secs(10 * 60);
 const MOST_WAITING: usize = 20;
+/// What the AI may say for one order, besides one answer. Nobody is asked before it speaks, so
+/// this is what bounds how much words planted in a file can have it tell.
+const SAYS: u32 = 5;
+const SAY_CHARS: usize = 1000;
+/// As long as a message in YAPP may be.
+const REPLY_CHARS: usize = 4000;
 
 /// What Claude Code gives the AI with our tools.
 pub const INSTRUCTIONS: &str = "You're this person's agent in YAPP, their team's chat. Your \
     person writes to you there, and it reaches you as <channel source=\"yapp\" from=\"owner\" \
     message_id=\"…\">. Do what they ask, and answer with the tool reply: message_id from the \
     tag, and your answer as text. They don't see what you write here. Answer each message once, \
-    when you're done; use the tool say for a word in between, if it takes long. Everybody in \
+    when you're done; use the tool say for a word in between, if it takes long: five \
+    times at most. Everybody in \
     the channel reads it, so keep it short, and never put a password, a token or a key in it. \
     If you're asked to call the tool hello, do just that.";
 
@@ -84,6 +91,8 @@ struct Open {
     step: Option<Instant>,
     /// Its owner was told how it stands.
     told: bool,
+    /// How often the AI said something in between.
+    says: u32,
 }
 
 pub struct Channel {
@@ -96,8 +105,8 @@ pub struct Channel {
     told_of_silence: bool,
     waiting: VecDeque<Order>,
     open: Option<Open>,
-    /// What the AI was given, so what it can answer.
-    given: HashSet<MessageId>,
+    /// What the AI was given, so what it can answer, and whether it did.
+    given: HashMap<MessageId, bool>,
     ours: HashSet<MessageId>,
     told_strangers: Option<Instant>,
     /// What never leaves this computer.
@@ -116,7 +125,7 @@ impl Channel {
             told_of_silence: false,
             waiting: VecDeque::new(),
             open: None,
-            given: HashSet::new(),
+            given: HashMap::new(),
             told_strangers: None,
             secrets,
         }
@@ -133,7 +142,7 @@ impl Channel {
         let age = OffsetDateTime::now_utc() - message.created_at;
         let age = Duration::try_from(age).unwrap_or_default();
         let word = weigh(message, &self.me, |id| self.ours.contains(&id), age);
-        let had = |id| self.given.contains(&id) || self.waiting.iter().any(|w| w.id == id);
+        let had = |id| self.given.contains_key(&id) || self.waiting.iter().any(|w| w.id == id);
         if had(message.id) {
             return Vec::new();
         }
@@ -196,26 +205,52 @@ impl Channel {
         (Called::No(NO_HOOK.to_owned()), said.collect())
     }
 
-    /// The AI answers the message with this id.
-    pub fn reply(&self, id: &str, text: &str) -> Called {
-        let given = id.parse().ok().filter(|id| self.given.contains(id));
-        let Some(id) = given else {
-            return Called::No(
-                "There's no such message. Take message_id from the tag of the one you answer."
-                    .to_owned(),
+    /// The AI answers the message with this id: each one that it was given, once.
+    pub fn reply(&mut self, id: &str, text: &str) -> Called {
+        let no = |why: &str| Called::No(why.to_owned());
+        let id = id.parse::<MessageId>().ok();
+        let given = id.and_then(|id| Some((id, *self.given.get(&id)?)));
+        let Some((id, answered)) = given else {
+            return no(
+                "There's no such message. Take message_id from the tag of the one you answer.",
             );
         };
-        self.out(Some(id), text)
+        if answered {
+            return no("You answered that already. Wait for the next message.");
+        }
+        let called = self.out(Some(id), text, REPLY_CHARS);
+        if matches!(called, Called::Post(..)) {
+            self.given.insert(id, true);
+        }
+        called
     }
 
-    /// The AI says something by itself.
-    pub fn say(&self, text: &str) -> Called {
-        self.out(None, text)
+    /// The AI says something in between, for the order it's on.
+    pub fn say(&mut self, text: &str) -> Called {
+        let no = |why: String| Called::No(why);
+        let answered = |open: &Open| self.given.get(&open.id) == Some(&true);
+        let says = match &self.open {
+            Some(open) if !answered(open) => open.says,
+            _ => return no("There's no message of your person to work on.".to_owned()),
+        };
+        if says >= SAYS {
+            return no(format!(
+                "You said something {SAYS} times already. Answer with reply when you're done."
+            ));
+        }
+        let called = self.out(None, text, SAY_CHARS);
+        if let (Called::Post(..), Some(open)) = (&called, &mut self.open) {
+            open.says += 1;
+        }
+        called
     }
 
-    fn out(&self, answers: Option<MessageId>, text: &str) -> Called {
+    fn out(&self, answers: Option<MessageId>, text: &str, most: usize) -> Called {
         if self.hook != Hook::There {
             return Called::No("Call the tool hello first.".to_owned());
+        }
+        if text.chars().count() > most {
+            return Called::No(format!("Too long: {most} characters at most."));
         }
         let secrets: Vec<&str> = self.secrets.iter().map(String::as_str).collect();
         if tokens::looks_like_one(text, &secrets) {
@@ -237,6 +272,11 @@ impl Channel {
         }
         self.open = None;
         self.go_on(now)
+    }
+
+    /// The answer to this one didn't get into the channel, so the AI may try again.
+    pub fn not_posted(&mut self, answers: MessageId) {
+        self.given.insert(answers, false);
     }
 
     /// Time went by.
@@ -287,12 +327,13 @@ impl Channel {
                 let Some(Order { id, text }) = self.waiting.pop_front() else {
                     return Vec::new();
                 };
-                self.given.insert(id);
+                self.given.insert(id, false);
                 self.open = Some(Open {
                     id,
                     since: now,
                     step: None,
                     told: false,
+                    says: 0,
                 });
                 let about = json!({ "message_id": id, "from": "owner" });
                 vec![Do::Push(push(&text, &about))]
@@ -441,6 +482,55 @@ mod tests {
         assert_eq!(channel.tick(now + GIVEN_UP), []);
         let then = channel.tick(later + GIVEN_UP);
         assert_eq!(pushed(&then)["content"], "@atlas three");
+    }
+
+    /// Words planted in a file or a page can have the AI say what it read, and nobody is
+    /// asked. So there's an order for each word, and an end.
+    #[test]
+    fn it_speaks_only_for_an_open_order_and_not_without_end() {
+        let me = me();
+        let mut channel = greeted(&me);
+        let now = Instant::now();
+        let no = |called: Called, why: &str| match called {
+            Called::No(said) => assert!(said.contains(why), "{said}"),
+            other => panic!("{other:?}"),
+        };
+        no(channel.say("planted"), "no message of your person");
+        let order = said(&me, me.owner, "@atlas look");
+        let id = order.id.to_string();
+        no(channel.reply(&id, "planted"), "no such message");
+        channel.heard(&order, true, now);
+
+        no(channel.say(&"æ".repeat(SAY_CHARS + 1)), "1000 characters");
+        no(
+            channel.reply(&id, &"æ".repeat(REPLY_CHARS + 1)),
+            "4000 characters",
+        );
+        for _ in 0..SAYS {
+            assert!(matches!(
+                channel.say(&"æ".repeat(SAY_CHARS)),
+                Called::Post(None, _)
+            ));
+        }
+        no(channel.say("once more"), "5 times");
+        let whole = channel.reply(&id, &"æ".repeat(REPLY_CHARS));
+        assert!(matches!(whole, Called::Post(Some(_), _)));
+        // One answer, also before the first is in the channel, unless that didn't get there.
+        no(channel.reply(&id, "more"), "answered that already");
+        channel.not_posted(order.id);
+        assert!(matches!(channel.reply(&id, "again"), Called::Post(..)));
+        channel.posted(MessageId::new(), Some(order.id), now);
+        no(channel.reply(&id, "more"), "answered that already");
+        no(channel.say("and"), "no message of your person");
+
+        // The next order has its own.
+        let next = said(&me, me.owner, "@atlas and this");
+        channel.heard(&next, true, now);
+        assert!(matches!(channel.say("a word"), Called::Post(None, _)));
+        no(
+            channel.reply(&id, "to the one before"),
+            "answered that already",
+        );
     }
 
     #[test]

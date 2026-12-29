@@ -313,10 +313,21 @@ impl Console {
                     Err(why) => told(&format!("It wasn't sent: {why}"), true),
                 };
                 let mut out: Vec<_> = call.iter().map(|id| answer(id, &result)).collect();
-                if let (Ok(message), Some(channel)) = (posted, &mut self.channel) {
-                    let done = answers.filter(|_| call.is_some());
-                    let then = channel.posted(message, done, now);
-                    out.extend(self.all(then));
+                let Some(channel) = &mut self.channel else {
+                    return out;
+                };
+                // What we said ourselves isn't the AI's answer.
+                let answers = answers.filter(|_| call.is_some());
+                match posted {
+                    Ok(message) => {
+                        let then = channel.posted(message, answers, now);
+                        out.extend(self.all(then));
+                    }
+                    Err(_) => {
+                        if let Some(answers) = answers {
+                            channel.not_posted(answers);
+                        }
+                    }
                 }
                 out
             }
@@ -381,6 +392,11 @@ impl Console {
             self.said.insert(self.posts, said);
             return Vec::new();
         }
+        if let (Some(channel), Some(answers), Some(_)) =
+            (&mut self.channel, said.answers, &said.call)
+        {
+            channel.not_posted(answers);
+        }
         let why = told("It wasn't sent: too much waits to be sent already.", true);
         said.call.iter().map(|id| answer(id, &why)).collect()
     }
@@ -432,9 +448,10 @@ fn tools() -> [Value; 4] {
         ),
         ours(
             SAY,
-            "Say something in the channel in YAPP while you work, such as how far you are. \
+            "Say something in the channel in YAPP while you work on a message, such as how far \
+             you are. Five times for each message at most. \
              Everybody there reads it.",
-            json!({ "text": text("What to say, up to 4000 characters") }),
+            json!({ "text": text("What to say, up to 1000 characters") }),
         ),
     ]
 }

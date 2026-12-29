@@ -64,6 +64,36 @@ const NO_FILES: [&str; 5] = [
     "AGENTS.md",
 ];
 
+/// Files in the project that commonly hold secrets, at any depth. What the agent can't read it
+/// can't tell. `.env.example` is there to be read, and neither list takes an exception, so the
+/// patterns for the others leave out what begins with `ex`, in capitals too: a Mac takes both for
+/// one.
+const NO_READS: [&str; 23] = [
+    ".env",
+    "*.env",
+    ".envrc",
+    ".env.[a-df-zA-DF-Z0-9]*",
+    ".env.e[a-wyzA-WYZ0-9]*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*.keystore",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".pgpass",
+    ".git-credentials",
+    ".htpasswd",
+];
+
 /// How the bans for commands reach what's further down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Below {
@@ -171,7 +201,12 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
     deny.push(format!("Read(/{agents}/**)"));
     deny.extend(sign_ins.iter().map(|file| format!("Read(/{file})")));
     deny.extend(no_edits(project));
-    let no_reads: Vec<&str> = [agents].into_iter().chain(sign_ins).collect();
+    let anywhere = |name: &str| [format!("{project}/{name}"), format!("{project}/**/{name}")];
+    let secrets: Vec<String> = NO_READS.into_iter().flat_map(anywhere).collect();
+    deny.extend(secrets.iter().map(|file| format!("Read(/{file})")));
+    let no_reads = [agents].into_iter().chain(sign_ins);
+    // Its wildcards work for reading on Linux too.
+    let no_reads: Vec<&str> = no_reads.chain(secrets.iter().map(String::as_str)).collect();
     Ok(json!({
         "disableAutoMode": "disable",
         "disableAllHooks": false,
@@ -330,12 +365,49 @@ mod tests {
     fn the_agents_folder_and_the_sign_in_are_never_read() {
         let settings = shop(&Below::Anywhere);
         let reads = strings(&settings["sandbox"]["filesystem"]["denyRead"]);
-        assert_eq!(reads, [&[AGENTS][..], &SIGN_INS[..]].concat());
+        assert_eq!(reads[..3], [&[AGENTS][..], &SIGN_INS[..]].concat());
         let deny = strings(&settings["permissions"]["deny"]);
         assert!(deny.contains(&&*format!("Read(/{AGENTS}/**)")), "{deny:#?}");
         for file in SIGN_INS {
             assert!(deny.contains(&&*format!("Read(/{file})")), "{deny:#?}");
         }
+    }
+
+    /// For the file tools and for commands. What the agent can't read it can't tell.
+    #[test]
+    fn secrets_in_the_project_are_never_read() {
+        let settings = shop(&Below::Anywhere);
+        let reads = strings(&settings["sandbox"]["filesystem"]["denyRead"]);
+        let deny = strings(&settings["permissions"]["deny"]);
+        for name in [
+            ".env",
+            "*.env",
+            ".envrc",
+            "*.pem",
+            "*.key",
+            "*.p12",
+            "id_rsa",
+            "id_ed25519",
+            ".npmrc",
+            ".pypirc",
+            ".netrc",
+            ".git-credentials",
+        ] {
+            for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
+                let (read, rule) = (format!("{at}/{name}"), format!("Read(/{at}/{name})"));
+                assert!(reads.contains(&&*read) && deny.contains(&&*rule), "{read}");
+            }
+        }
+        // The one that's there to be read. Neither list can make an exception.
+        let env = |name: &&&str| name.contains("/.env.");
+        for pattern in reads.iter().filter(env) {
+            let after = pattern.rsplit_once("/.env.").unwrap().1;
+            assert!(
+                matches!(after, "[a-df-zA-DF-Z0-9]*" | "e[a-wyzA-WYZ0-9]*"),
+                "{after}"
+            );
+        }
+        assert_eq!(reads.iter().filter(env).count(), 4);
     }
 
     /// `/cd` would take another folder's settings and hooks in. Skills could run a command of

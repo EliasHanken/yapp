@@ -1,8 +1,8 @@
 # Your own Claude Code as an agent
 
 `yapp-agent` starts the Claude Code on your computer as an agent of yours, with walls around it.
-**It's the first part, and in no release yet:** the console opens and is guarded, and nothing goes
-to YAPP or comes from there. The design is
+You write to it in one channel in YAPP, and it answers there. **It's in no release yet**, and it
+can't show its steps or be stopped from YAPP. The design is
 [docs/plans/2026-12-29-agents-console.md](../plans/2026-12-29-agents-console.md), the risks are
 rows T142 to T161 of the [threat model](../security/threat-model.md).
 
@@ -18,14 +18,44 @@ your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-part)).
    yapp-agent setup
    ```
 
-   It asks for the folder, the server, the file with the agent's token, and the commands it may
-   run without asking you. It shows what it found, and writes nothing before you type `yes`.
+   It asks for the folder, the server, the file with the agent's token, the channel it listens and
+   speaks in (right-click the channel in YAPP and copy its link), and the commands it may run
+   without asking you. It shows what it found, and writes nothing before you type `yes`.
 3. It tells you the line that opens the console. Use that line each time: only then are the walls
    there. After that, delete the first file with the token.
+4. **Claude Code warns about a development channel** at each start. That's how your messages come
+   in: `server:yapp`, our own program. It warns about every channel that isn't on its maker's list.
+   Go on if that's the only name there.
 
 It says no to a folder that brings hooks or settings for Claude Code along (`.claude/settings.json`,
-`.claude/skills`, `.claude/agents`, `.claude/commands`), that holds your sign-ins, or whose git
+`.claude/skills`, `.claude/agents`, `.claude/commands`; the last three also further down), that
+holds your sign-ins, or whose git
 folder is somewhere else. The start looks at all of it again.
+
+## Write to it
+
+- `@atlas what is in README.md?` in its channel, or an answer to one of its messages. In another
+  channel or in a thread it doesn't hear you.
+- **Only your own words are an order**, by your account and not your name. Others hear whose agent
+  it is, and nothing of theirs goes to the console. What you pass on, change, or wrote before the
+  console opened or more than ten minutes ago isn't one either. Write it again.
+- It takes one at a time. The next waits until the first is answered.
+- At the first message the console shows a "hello": it proves that our hook is there. Without it no
+  order goes in.
+- After half a minute without an answer it says how it stands. If it's quiet for long, look at the
+  console: it may be asking you something there.
+
+**Everybody in the channel reads what it says**, and it speaks without asking you. So what it can
+read, it can tell, also when words planted in a file make it. What's in the way of that:
+
+- One answer for each message of yours, of 4,000 characters, and five short words in between. With
+  no message of yours open it can't speak at all.
+- It can't read the usual files with secrets in the project: `.env` and its kin (but
+  `.env.example`), `*.pem`, `*.key`, `*.p12`, `id_rsa` and `id_ed25519`, `.npmrc`, `.netrc`,
+  `.pypirc`, `.git-credentials` and a few more. A test that needs one of them fails in the console.
+- What looks like a token or a password is held back. **That can't catch everything**: a password
+  that's an ordinary word, a key in two halves, or one written backwards goes through. So keep
+  secrets out of the agent's folder, and pick a channel whose readers may see the project.
 
 ## What it may do
 
@@ -35,6 +65,8 @@ folder is somewhere else. The start looks at all of it again.
 - It never writes in `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`,
   `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. So **it doesn't commit**: you
   do, after you've read the changes.
+- **Don't use `/add-dir` in this console.** It opens folders outside the project to the agent, and
+  loads skills from folders further down.
 - In another mode than the one that asks, in another folder, or when `yapp-agent` doesn't answer,
   every step is refused.
 
@@ -63,5 +95,6 @@ The walls are around the agent. **Your own terminal has none.**
 - **Another program of yours** can read and replace everything here: the token, the settings, the
   script, and `yapp-agent` itself. The files are closed to other users of the computer, not to
   programs that run as you. Against that only a user account of its own helps, or a computer.
-- **A `.env` or a key in the project** can be read by the agent. `yapp-agent` doesn't look for them.
+- **A secret in any other file of the project**, also in what git keeps of older versions, can be
+  read by the agent. `yapp-agent` doesn't look for them.
 - **Starting `claude` yourself** in that folder gives you an ordinary Claude Code, with no walls.

@@ -33,29 +33,59 @@ pub fn looks_like_one(text: &str, known: &[&str]) -> bool {
     let known = known
         .iter()
         .any(|one| !one.is_empty() && text.contains(one));
-    let part = |c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c));
+    // Once with slashes between the words, as in paths, and once with them in a word, as in many
+    // keys.
+    let part = |also: &'static str| {
+        move |c: char| !(c.is_ascii_alphanumeric() || "_-+".contains(c) || also.contains(c))
+    };
     known
         || text.contains("PRIVATE KEY-----")
         || has_a_sign_in(text)
-        || text.split(part).any(is_one)
+        || text.split(part("")).any(is_one)
+        || text.split(part("/")).any(is_one_with_slashes)
 }
 
 fn is_one(word: &str) -> bool {
-    // `KEY=…` is one word here.
-    let ends = word.trim_end_matches('=');
-    let word = ends.rsplit_once('=').map_or(ends, |(_, value)| value);
     let known = |start: &str| {
         let rest = word.strip_prefix(start);
         rest.is_some_and(|rest| {
             rest.len() >= FOLLOWS && rest.contains(|c: char| c.is_ascii_digit())
         })
     };
+    BEGINNINGS.iter().any(|start| known(start)) || is_long_and_mixed(word)
+}
+
+fn is_long_and_mixed(word: &str) -> bool {
     let has = |kind: fn(&char) -> bool| word.chars().any(|c| kind(&c));
-    BEGINNINGS.iter().any(|start| known(start))
-        || (word.len() >= LONG
-            && has(char::is_ascii_uppercase)
-            && has(char::is_ascii_lowercase)
-            && has(char::is_ascii_digit))
+    word.len() >= LONG
+        && has(char::is_ascii_uppercase)
+        && has(char::is_ascii_lowercase)
+        && has(char::is_ascii_digit)
+}
+
+/// A path is made of words, also `OrderServiceTest2`: runs of small letters, with a capital
+/// before them or not. In a key made by chance a run ends after one or two signs.
+fn is_one_with_slashes(word: &str) -> bool {
+    if !word.contains('/') || !is_long_and_mixed(word) {
+        return false;
+    }
+    let kind = |c: char| match c {
+        'a'..='z' => 'a',
+        'A'..='Z' => 'A',
+        '0'..='9' => '0',
+        _ => '/',
+    };
+    let (mut runs, mut signs, mut before) = (0_u32, 0_u32, '/');
+    for now in word.chars().map(kind) {
+        if now != '/' {
+            signs += 1;
+            let goes_on = now == before || (before, now) == ('A', 'a');
+            runs += u32::from(!goes_on);
+        }
+        before = now;
+    }
+    // Fewer than three and a half signs to a run.
+    signs * 2 < runs * 7
 }
 
 /// `https://mira:password@…`
@@ -103,6 +133,27 @@ mod tests {
         }
     }
 
+    /// The form of a real one at Amazon: 40 signs, with slashes and pluses among them.
+    #[test]
+    fn one_with_slashes_in_it_is_seen_whole() {
+        let example = ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+        let random = ["q8Zr4VxW2m", "p9LdYc+3nTb", "R7sHkE0uJg5iOa1v"].join("/");
+        for key in [example, random] {
+            for said in [
+                key.clone(),
+                format!("aws_secret_access_key = {key}"),
+                format!("AWS_SECRET_ACCESS_KEY={key}"),
+                format!("SECRET={key}=x"),
+                format!("https://db.example/?a={key}&b=2"),
+            ] {
+                assert!(looks_like_one(&said, &[]), "{said}");
+            }
+        }
+        // Each part between them, not the last alone.
+        let first = format!("KEY={}=b", made_up("ghp_"));
+        assert!(looks_like_one(&first, &[]), "{first}");
+    }
+
     #[test]
     fn what_people_write_goes_through() {
         for said in [
@@ -113,6 +164,10 @@ mod tests {
             "a sk- prefix, the yapp_agent_channel database and npm_config_registry",
             "the_settings_are_written_like_this_and_a_project_with_more_is_refused",
             "docs/plans/2026-12-29-agents-console.md#how-its-tested-without-a-paid-ai",
+            "src/main/java/OrderServiceFactoryBean/OrderServiceFactoryImplTest2.java",
+            "/Users/mira/Library/Application Support/Shop2/Orders/OpenOrders/Today",
+            "https://github.com/Mira/TheLittleShop/blob/main/src/OrderService/README2",
+            "a=1/b=2/C=3 and 2026/12/29/Tuesday/Morning/ShopOpensAtNineToday",
             "at http://127.0.0.1:7293/ or http://localhost:7293",
         ] {
             assert!(!looks_like_one(said, &["", "s3cret"]), "{said}");

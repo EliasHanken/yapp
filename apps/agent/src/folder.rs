@@ -19,6 +19,8 @@ const SETTINGS: [&str; 5] = [
     "agents",
     "commands",
 ];
+/// Of those, what Claude Code also loads from a folder further down, by `/add-dir`.
+const LOADED: [&str; 3] = ["skills", "agents", "commands"];
 /// Folders in a person's home that hold sign-ins and keys.
 const SIGN_INS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
 
@@ -110,8 +112,8 @@ pub fn check(folder: &Path, around: &Around) -> Result<PathBuf> {
         }
         leads_nowhere_else(&git)?;
     }
-    no_git_elsewhere(&folder)?;
     no_settings_of_its_own(&folder, &around.home)?;
+    nothing_planted(&folder)?;
     Ok(folder)
 }
 
@@ -134,9 +136,10 @@ fn leads_nowhere_else(git: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether every `.git` in `folder` and below is a plain folder. Any other leads git somewhere
-/// else as soon as the person asks for `git status`.
-fn no_git_elsewhere(folder: &Path) -> Result<()> {
+/// Whether every `.git` in `folder` and below is a plain folder, and no `.claude` there has
+/// [`LOADED`] in it. Any other `.git` leads git somewhere else as soon as the person asks for
+/// `git status`.
+fn nothing_planted(folder: &Path) -> Result<()> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         // A `git` of the same person can't go in there either.
@@ -157,8 +160,23 @@ fn no_git_elsewhere(folder: &Path) -> Result<()> {
                 );
             }
             leads_nowhere_else(&path)?;
+        } else if entry.file_name().eq_ignore_ascii_case(".claude") {
+            if let Some(loaded) = LOADED
+                .map(|name| path.join(name))
+                .iter()
+                .find(|p| is_there(p))
+            {
+                bail!(
+                    "{} would be loaded with its hooks once somebody types /add-dir in the \
+                     console. Take it away, or pick another folder.",
+                    loaded.display()
+                );
+            }
+            if is_a_folder(&path) {
+                nothing_planted(&path)?;
+            }
         } else if is_a_folder(&path) {
-            no_git_elsewhere(&path)?;
+            nothing_planted(&path)?;
         }
     }
     Ok(())
@@ -305,6 +323,24 @@ mod tests {
         home.put("agents/shop/.git/worktrees/x/commondir");
         home.check("agents/shop").unwrap();
         home.check("agents/shop/src").unwrap();
+    }
+
+    /// `/add-dir` loads them from a folder further down, with their hooks.
+    #[test]
+    fn skills_further_down_are_refused() {
+        for name in ["skills", "agents", "commands"] {
+            for at in ["lib", "lib/deep/er"] {
+                let home = Home::new();
+                home.put(&format!("agents/shop/{at}/.claude/{name}/x.md"));
+                home.refused("agents/shop", &format!("{at}/.claude/{name}"));
+            }
+        }
+        let home = Home::new();
+        home.put("agents/shop/lib/.Claude/skills/x/SKILL.md");
+        home.refused("agents/shop", "/add-dir");
+        let home = Home::new();
+        home.put("agents/shop/lib/.claude/rules/x.md");
+        home.check("agents/shop").unwrap();
     }
 
     #[test]
