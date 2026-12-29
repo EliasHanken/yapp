@@ -101,8 +101,12 @@ impl Shell {
     fn forget_refusals(&mut self) {
         self.drop_problem_in(ComposeTarget::Channel);
         self.drop_problem_in(ComposeTarget::Thread);
-        let share = &mut self.your_share.note;
-        for note in [share, &mut self.your_camera.note, &mut self.terminals.note] {
+        for note in [
+            &mut self.your_share.note,
+            &mut self.your_second_share.note,
+            &mut self.your_camera.note,
+            &mut self.terminals.note,
+        ] {
             note.take_if(|said| said.contains(TRYING_OUT));
         }
     }

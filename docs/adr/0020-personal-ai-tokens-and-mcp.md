@@ -7,6 +7,7 @@
 - Part of: the AI decision record the roadmap asks for before any AI feature. This is
   its first part, covering data leaving YAPP for a person's own AI tool. Agents, YAPP's
   own AI features and writes come in later parts.
+  Part 2, agents and what they may write, is [ADR-0022](0022-agents.md).
 
 ## Context
 
