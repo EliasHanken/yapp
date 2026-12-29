@@ -70,5 +70,5 @@ async fn a_server_without_agents_says_so(pool: PgPool) {
     assert!(up.await);
     assert!(!alice.server_has_agents());
     let none = alice.agents(env.s.ws_a).await;
-    assert!(matches!(none, Err(ClientError::NotFound)), "{none:?}");
+    assert!(matches!(none, Err(ClientError::ServerOutdated)), "{none:?}");
 }
