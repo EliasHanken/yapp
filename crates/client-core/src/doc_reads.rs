@@ -17,6 +17,8 @@ use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
 
 const KEY: &str = "docs.reads";
+/// For a workspace, with its id after it. Alone it's from when all had one list, and holds until
+/// something else is chosen.
 const BY_DAY: &str = "docs.by_day";
 /// One that's deleted may come back, so what was read of it is kept: up to this many in a
 /// workspace, which is far more than it can have.
@@ -82,6 +84,10 @@ impl DocReads {
     }
 }
 
+fn by_day_of(workspace: WorkspaceId) -> String {
+    format!("{BY_DAY}.{workspace}")
+}
+
 impl ClientHandle {
     /// How far you've read the pages in Docs, as last kept on this device.
     pub fn doc_reads(&self) -> DocReads {
@@ -96,15 +102,17 @@ impl ClientHandle {
         self.shared.cache.queue_pref(KEY, &json)
     }
 
-    /// Whether the list of pages was last left by day instead of in folders.
-    pub fn docs_by_day(&self) -> bool {
-        let stored = self.shared.cache.pref(BY_DAY).ok().flatten();
-        stored.as_deref() == Some("true")
+    /// Whether the list of `workspace`'s pages was last left by day instead of in folders.
+    pub fn docs_by_day(&self, workspace: WorkspaceId) -> bool {
+        let stored = |key: &str| self.shared.cache.pref(key).ok().flatten();
+        let by_day = stored(&by_day_of(workspace)).or_else(|| stored(BY_DAY));
+        by_day.as_deref() == Some("true")
     }
 
     /// Keep that, without waiting for it to be written.
-    pub fn keep_docs_by_day(&self, by_day: bool) -> Result<()> {
-        self.shared.cache.queue_pref(BY_DAY, &by_day.to_string())
+    pub fn keep_docs_by_day(&self, workspace: WorkspaceId, by_day: bool) -> Result<()> {
+        let key = by_day_of(workspace);
+        self.shared.cache.queue_pref(&key, &by_day.to_string())
     }
 }
 
