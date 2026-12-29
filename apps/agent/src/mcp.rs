@@ -532,7 +532,8 @@ mod tests {
             version: None,
         };
         let mut out = Vec::new();
-        let lines = lines.replace("HERE", folder.to_str().unwrap());
+        // As JSON writes it: a path on Windows has backslashes.
+        let lines = lines.replace("\"HERE\"", &json!(folder).to_string());
         serve(guard, way, lines.as_bytes(), &mut out).await.unwrap();
         let out = String::from_utf8(out).unwrap();
         out.lines()

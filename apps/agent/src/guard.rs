@@ -323,7 +323,9 @@ mod tests {
         );
         let skill = guard.folder.join(".claude/skills/x/.claude-plugin");
         std::fs::create_dir_all(&skill).unwrap();
-        refused(&guard, &step(&guard, "Read", "default"), ".claude/skills");
+        let skills = Path::new(".claude").join("skills");
+        let skills = skills.to_str().unwrap();
+        refused(&guard, &step(&guard, "Read", "default"), skills);
     }
 
     /// `/cd` takes the console somewhere else, with the settings that are there.
