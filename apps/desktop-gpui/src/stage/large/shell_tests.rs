@@ -7,7 +7,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::a11y_tree::tree;
-use crate::shell_fixture::Opened;
+use crate::shell_fixture::{Opened, TIGHT};
 use crate::stage::TileId;
 use crate::stage::moving::shell_tests::keys_to;
 use crate::ui::in_view::place_with_keys;
@@ -174,7 +174,7 @@ fn without_room_for_a_strip_their_faces_are_by_the_buttons(cx: &mut TestAppConte
     let me = o.shell(|s, _, _| s.client.user_id());
     let face: &'static str = Box::leak(format!("tile-{me}").into_boxed_str());
     assert!(shows(&mut o, face), "you're among the others");
-    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    o.cx.simulate_resize(size(px(TIGHT), px(400.0)));
     o.cx.run_until_parked();
     assert!(strip(&mut o).is_none() && shows(&mut o, "call-strip"));
     assert!(!o.shell(|s, _, _| s.call_tiles_in_view()));
@@ -223,7 +223,7 @@ fn the_cameras_along_it_are_asked_for_while_theyre_there(cx: &mut TestAppContext
     let (mut o, people) = with_cameras(cx, 2);
     assert_eq!(asked(&mut o).len(), people.len());
     // No strip, no cameras: known with the very draw that has none.
-    for (width, height, there) in [(crate::NARROWEST_WINDOW, 400.0, 0), (1200.0, 800.0, 2)] {
+    for (width, height, there) in [(TIGHT, 400.0, 0), (1200.0, 800.0, 2)] {
         o.cx.simulate_resize(size(px(width), px(height)));
         assert_eq!(strip(&mut o).is_some(), there > 0);
         assert_eq!(asked(&mut o).len(), there, "{width} x {height}");
