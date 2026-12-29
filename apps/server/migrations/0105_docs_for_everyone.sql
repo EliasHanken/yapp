@@ -7,8 +7,10 @@ ALTER TABLE workspace_docs
 CREATE INDEX workspace_docs_made_by ON workspace_docs (made_by) WHERE made_by IS NOT NULL;
 
 -- What's there stays with those who change it now: those who manage the workspace. Also in the bin,
--- as it comes back from there. What stands in it goes by this.
-UPDATE workspace_docs SET changers = 'managers' WHERE parent_id IS NULL AND changers IS NULL;
+-- as it comes back from there. What stands in it goes by this. Another version of its access: a
+-- dialog that was open meanwhile would save what "as above" meant before.
+UPDATE workspace_docs SET changers = 'managers', access_version = access_version + 1
+WHERE parent_id IS NULL AND changers IS NULL;
 
 -- Whoever wrote its first version made it. If that's gone by now, the log may know.
 UPDATE workspace_docs d SET made_by = coalesce(

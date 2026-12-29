@@ -250,11 +250,19 @@ impl DocsPage {
         let Some(place) = self.place(doc.workspace_id) else {
             return;
         };
-        let may_change = |to: Option<&DocSummaryDto>| match to {
-            Some(to) => self.may_change(to),
-            None => place.may_write(),
+        let docs = place.docs();
+        // Where the server lets only those who manage the workspace open or hide anything.
+        let is_free = place.manages() != Some(false);
+        let may_put = |to: Option<&DocSummaryDto>| {
+            let may_change = match to {
+                Some(to) => self.may_change(to),
+                None => place.may_write(),
+            };
+            may_change && (is_free || moving::opens_and_hides_nothing(docs, &doc, to))
         };
-        let targets = moving::targets(place.docs(), &doc, &place.name, may_change);
+        // The same servers let everyone write at the top.
+        let workspace = (&place.name[..], place.manages().is_some());
+        let targets = moving::targets(docs, &doc, workspace, may_put);
         cx.emit(DocsAsk::Move(Box::new(doc), targets));
     }
 

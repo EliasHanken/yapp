@@ -315,6 +315,17 @@ fn ensure_share(view: &View, place: Option<DocId>, more: usize) -> Result<(), Ap
     }
 }
 
+/// `view`'s person doesn't see too many docs to have `more`. Those who manage the workspace go on up
+/// to what it holds in all: others can't fill it for them.
+fn ensure_few(view: &View, more: usize) -> Result<(), AppError> {
+    match view.manages() || view.count() + more <= MAX_DOCS {
+        true => Ok(()),
+        false => Err(AppError::InvalidRequest(format!(
+            "there are at most {MAX_DOCS} docs: delete one first"
+        ))),
+    }
+}
+
 /// Make a doc in `workspace`, or in one of its docs, as `actor`.
 pub async fn add(
     state: &AppState,
@@ -333,11 +344,7 @@ pub async fn add(
     lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let view = View::of(&mut tx, actor, workspace).await?;
     view.may_put(req.parent, 1)?;
-    if view.count() >= MAX_DOCS {
-        return Err(AppError::InvalidRequest(format!(
-            "there are at most {MAX_DOCS} docs: delete one first"
-        )));
-    }
+    ensure_few(&view, 1)?;
     // Without a number: with it, it would say how many there are that they don't see.
     if view.count_of_all() >= MAX_DOCS_IN_ALL {
         return Err(AppError::InvalidRequest(

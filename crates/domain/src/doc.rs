@@ -13,7 +13,7 @@ pub const MAX_DOC_TITLE_CHARS: usize = 80;
 pub const MAX_DOC_CHARS: usize = 50_000;
 /// Most lines a text may have.
 pub const MAX_DOC_LINES: usize = 2_000;
-/// Most docs somebody sees in a workspace and still makes another.
+/// Most docs somebody sees in a workspace and still makes another. Those who manage it go on.
 pub const MAX_DOCS: usize = 200;
 /// How many of them one person may have made who doesn't manage the workspace, where everyone
 /// may.

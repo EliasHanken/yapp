@@ -20,7 +20,7 @@ use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use yapp_domain::{
-    DOC_BIN_DAYS, DocId, MAX_DOCS, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, UserId,
+    DOC_BIN_DAYS, DocId, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, UserId,
     WorkspaceId,
 };
 use yapp_protocol::docs::{DocBinResponse, DocInBinDto};
@@ -28,7 +28,7 @@ use yapp_protocol::http::AuditAction;
 
 use super::live::Seen;
 use super::tree::{View, open_to_all};
-use super::{access, ensure_share, mentions, pictures, put_into, read};
+use super::{access, ensure_few, ensure_share, mentions, pictures, put_into, read};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
@@ -193,11 +193,7 @@ async fn restore(state: &AppState, actor: UserId, doc: DocId) -> Result<(), AppE
     let now = View::of(&mut tx, actor, workspace).await?;
     let seen = docs.iter().filter(|doc| view.item(**doc).is_ok()).count();
     let fits = view.fits_back(doc, &docs);
-    if now.count() + seen > MAX_DOCS {
-        return Err(AppError::InvalidRequest(format!(
-            "there are at most {MAX_DOCS} docs: delete one first"
-        )));
-    }
+    ensure_few(&now, seen)?;
     if now.count_of_all() + docs.len() > MAX_DOCS_IN_ALL {
         return Err(AppError::InvalidRequest(
             "there's no room for more docs here".into(),

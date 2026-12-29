@@ -134,8 +134,12 @@ impl Place {
     /// You may say who sees and changes its docs. A server that doesn't say so has those who may
     /// write at the top do it.
     fn may_set_access(&self) -> bool {
-        let all = self.docs.loaded();
-        all.is_some_and(|all| all.may_set_access.unwrap_or(all.may_write))
+        self.manages().unwrap_or_else(|| self.may_write())
+    }
+
+    /// You manage it. `None` on a server from before every member wrote there.
+    fn manages(&self) -> Option<bool> {
+        self.docs.loaded()?.may_set_access
     }
 
     fn may_write(&self) -> bool {

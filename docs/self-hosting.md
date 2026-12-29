@@ -188,7 +188,8 @@ Before you turn it on:
 - **Every member may make pages and folders, and write in those at the top**, unless someone who manages
   the workspace says otherwise on a page or folder ("Who can see and change it"). Pages that were there
   before the update stay with those who manage the workspace. Each member makes at most 50, and deletes
-  only their own; those who manage the workspace delete any, and restore them for 30 days. There's no
+  only their own; those who manage the workspace delete any, and restore them for 30 days. Only they move
+  a page out of a folder that's for some people only, or somebody else's page into one. There's no
   switch yet for a whole workspace. A page's history keeps who wrote what.
 - **A workspace's owner and admins see and change every page**, also one that's only for some
   people. The app says so where that's set. Tell people who come from private channels, which work

@@ -1207,6 +1207,74 @@ fn where_everyone_writes_only_your_own_pages_are_yours_to_delete(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn who_only_writes_is_offered_no_place_that_opens_or_hides_a_page(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.only_writes = true;
+        // House rules is 0.
+        for name in ["Closed", "Open"] {
+            kept.add_in(f.ws, None, DocKind::Folder, name, "");
+        }
+        let closed = kept.docs[1][0].summary.id;
+        kept.add_in(f.ws, Some(closed), DocKind::Page, "Secret", "");
+        kept.docs[1][0].summary.closed = true;
+        for doc in 0..4 {
+            kept.docs[doc][0].summary.may_delete = Some(false);
+        }
+    }
+    let offered = |f: &mut Fx<'_>, doc: &str, to_move: &str| {
+        f.keys("shift-f10");
+        assert!(f.has("Menu", doc), "{:#?}", f.named());
+        f.keys(to_move);
+        assert!(
+            f.has("Dialog", &format!("Move {doc} to")),
+            "{:#?}",
+            f.named()
+        );
+        let nodes = a11y_tree::tree(f.o.cx).nodes.into_iter();
+        let places = nodes.filter(|n| n.role == "ListItem");
+        places.filter_map(|n| n.label).collect::<Vec<_>>()
+    };
+    f.at_docs();
+    assert_eq!(offered(&mut f, "House rules", "up enter"), ["Open"]);
+    // Into Closed.
+    f.keys("escape down right right");
+    assert!(offered(&mut f, "Secret", "up enter").is_empty());
+    // Their own they may close off.
+    f.keys("escape");
+    f.kept.lock().unwrap().docs[0][0].summary.may_delete = Some(true);
+    f.shell(|s, window, cx| s.open_docs(window, cx));
+    f.o.cx.run_until_parked();
+    f.keys("up up");
+    assert_eq!(
+        offered(&mut f, "House rules", "up up enter"),
+        ["Closed", "Secret, in Closed", "Open"]
+    );
+}
+
+#[gpui::test]
+fn moving_to_the_top_says_that_everyone_can_change_it_there(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down right right shift-f10");
+    assert!(f.has("Menu", "Bosses"), "{:#?}", f.named());
+    f.keys("up up up enter");
+    let says = |f: &mut Fx<'_>| {
+        let tree = a11y_tree::tree(f.o.cx);
+        tree.one("Dialog").description.clone().unwrap_or_default()
+    };
+    let top = "What’s inside goes along. Everyone in Gamers sees it there and can change it, \
+               unless its own access says otherwise.";
+    assert_eq!(says(&mut f), top);
+    // Elsewhere it goes by the place.
+    f.keys("down");
+    let place = "What’s inside goes along. Whoever sees the new place sees it there, and whoever \
+                 changes that can change it, unless its own access says otherwise.";
+    assert_eq!(says(&mut f), place);
+}
+
+#[gpui::test]
 fn at_the_top_everyone_changes_a_page_unless_its_said(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.shell(|s, _, _| {

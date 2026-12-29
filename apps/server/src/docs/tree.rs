@@ -8,6 +8,9 @@
 //!   Without one everyone who sees it does.
 //! - **Deleting** is for who made it, and for those who may [`Power::ManageSettings`]: everyone
 //!   may write, and nobody empties the place.
+//! - **Moving** is for those who may change both places. Only those who may [`Power::ManageSettings`]
+//!   open or hide a doc by it: the others take nothing out of a place that's for some only, and
+//!   into one only what's theirs.
 //! - **The owner and admins** always see and change every doc, so nobody can lock them all out.
 //!
 //! A doc somebody doesn't see is never counted or named to them, here or in an error.
@@ -467,9 +470,27 @@ impl View {
                 "a doc can't go inside itself".into(),
             ));
         }
+        self.may_change_who_sees(doc, to)?;
         let here = self.tree.depth(doc);
         let deepest = self.inside(doc).map(|d| self.tree.depth(d));
         self.may_put(to, deepest.max().unwrap_or(here) - here + 1)
+    }
+
+    /// They may have `doc` seen by whom `to` is for, instead of whom it's among now: where that's
+    /// not the same, it takes what setting it takes. Whoever made all of it may close it off, too.
+    ///
+    /// Only what they see counts. That something else is in it isn't said by refusing it.
+    fn may_change_who_sees(&self, doc: DocId, to: Option<DocId>) -> Result<(), AppError> {
+        let from = self.tree.seen_by_around(self.parent(doc));
+        let into = self.tree.seen_by_around(to);
+        let leaves = from.iter().any(|named| !into.contains(named));
+        let enters = into.iter().any(|named| !from.contains(named));
+        let mut going = std::iter::once(doc).chain(self.inside(doc));
+        let may = self.manages() || !leaves && (!enters || going.all(|d| self.is_theirs(d)));
+        match may {
+            true => Ok(()),
+            false => Err(AppError::Forbidden),
+        }
     }
 
     /// They made `doc`, or manage the workspace: what it takes to delete it, besides changing it.

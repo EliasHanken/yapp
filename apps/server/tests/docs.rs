@@ -258,13 +258,11 @@ async fn docs_have_limits(pool: PgPool) {
     // One more if it began just before the clock's next five minutes.
     assert!(kept.len() <= 3, "{kept:?}");
 
-    // Two at once, with room for one.
+    // Two at once, with room for one: by somebody who doesn't manage the workspace.
+    let bob = c.login("bob").await;
     fill(&c.pool, ws, c.s.alice, MAX_DOCS - 2).await;
     let new = json!({ "title": "One more" });
-    let (a, b) = tokio::join!(
-        c.new_doc(&alice, ws, new.clone()),
-        c.new_doc(&alice, ws, new)
-    );
+    let (a, b) = tokio::join!(c.new_doc(&bob, ws, new.clone()), c.new_doc(&bob, ws, new));
     let mut answers = [a.status(), b.status()];
     answers.sort();
     assert_eq!(answers, [StatusCode::CREATED, StatusCode::BAD_REQUEST]);

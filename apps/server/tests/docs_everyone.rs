@@ -14,7 +14,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use yapp_domain::{DocId, UserId, WorkspaceId};
+use yapp_domain::{DocId, MAX_DOCS, MAX_DOCS_IN_ALL, UserId, WorkspaceId};
 
 /// How many docs a member has made who can't make another.
 const EACH: usize = 50;
@@ -65,6 +65,27 @@ impl Fx {
             .extend(who.as_object().unwrap().clone());
         let r = self.c.put_json(&self.alice, &path, &body).await;
         assert_eq!(r.status(), StatusCode::OK, "{:?}", r.text().await);
+    }
+
+    /// A folder at the top, made by Alice, that only Cy sees, besides those who run the workspace.
+    async fn only_cy_sees(&self, title: &str, changers: Value) -> DocId {
+        let folder = self.c.folder(&self.alice, self.ws, title, None).await;
+        let mut who = json!({ "everyone": false, "people": [self.cy.0] });
+        who.as_object_mut()
+            .unwrap()
+            .extend(changers.as_object().unwrap().clone());
+        self.changed_by(folder, who).await;
+        folder
+    }
+
+    /// How `token` is answered who reads `doc`, its versions and an old one.
+    async fn reads(&self, token: &str, doc: DocId) -> [StatusCode; 3] {
+        let mut answers = [StatusCode::OK; 3];
+        for (ix, path) in ["", "/versions", "/versions/1"].iter().enumerate() {
+            let r = self.c.get(token, &format!("/v1/docs/{doc}{path}")).await;
+            answers[ix] = r.status();
+        }
+        answers
     }
 
     /// `docs` of the workspace's, by title, with what `token` is told of each.
@@ -198,6 +219,138 @@ async fn what_someone_else_deleted_is_restored_by_those_who_manage(pool: PgPool)
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn who_only_writes_takes_nothing_out_of_a_closed_place(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let cy = &f.cy.1;
+    let ways = [
+        ("Says nothing", json!({})),
+        ("Everyone", json!({ "changers": "everyone" })),
+        (
+            "Named",
+            json!({ "changers": "some", "change_people": [f.cy.0] }),
+        ),
+    ];
+    for (title, changers) in ways {
+        let closed = f.only_cy_sees(title, changers).await;
+        let secret = f.c.page(&f.alice, f.ws, "Secret", Some(closed)).await;
+        let own = f.c.page(cy, f.ws, "Own", Some(closed)).await;
+        assert_eq!(f.saved(cy, secret, 1).await, StatusCode::OK, "{title}");
+        for doc in [secret, own] {
+            let out = f.c.moved(cy, doc, None).await;
+            assert_eq!(out, StatusCode::FORBIDDEN, "{title}");
+            assert_eq!(f.reads(&f.bob, doc).await, [StatusCode::NOT_FOUND; 3]);
+        }
+        // Nor in two steps, by way of something in it.
+        let deeper = f.c.folder(cy, f.ws, "Deeper", Some(closed)).await;
+        let within = f.c.moved(cy, secret, Some(deeper)).await;
+        assert_eq!(within, StatusCode::NO_CONTENT, "it's as closed there");
+        for doc in [secret, deeper] {
+            let out = f.c.moved(cy, doc, None).await;
+            assert_eq!(out, StatusCode::FORBIDDEN, "{title}");
+        }
+        // Nor by way of the bin.
+        assert_eq!(f.c.deleted(cy, own, 0).await, StatusCode::NO_CONTENT);
+        assert_eq!(f.c.restored(cy, own).await, StatusCode::NO_CONTENT);
+        assert_eq!(f.reads(&f.bob, own).await, [StatusCode::NOT_FOUND; 3]);
+        // Between two for the same people it goes, and who manages the workspace opens it.
+        let same = f.only_cy_sees("The same", json!({})).await;
+        assert_eq!(
+            f.c.moved(cy, secret, Some(same)).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            f.c.moved(&f.alice, secret, None).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(f.reads(&f.bob, secret).await[0], StatusCode::OK);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_only_writes_hides_nobody_elses_page(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let cy = &f.cy.1;
+    let closed = f.only_cy_sees("Closed", json!({})).await;
+    let notes = f.c.page(&f.bob, f.ws, "Notes", None).await;
+    let mine = f.c.folder(cy, f.ws, "Mine", None).await;
+    assert_eq!(
+        f.c.moved(cy, notes, Some(closed)).await,
+        StatusCode::FORBIDDEN
+    );
+    // Nor in something of their own, whichever goes first.
+    assert_eq!(
+        f.c.moved(cy, notes, Some(mine)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        f.c.moved(cy, mine, Some(closed)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.c.moved(&f.bob, notes, None).await,
+        StatusCode::NO_CONTENT,
+        "it's still there for whose it is"
+    );
+    // What they made they may close off, and nothing follows it there.
+    assert_eq!(
+        f.c.moved(cy, mine, Some(closed)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        f.c.moved(cy, notes, Some(mine)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.reads(&f.bob, notes).await[0], StatusCode::OK);
+    assert_eq!(
+        f.c.moved(&f.alice, notes, Some(closed)).await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn whats_hidden_in_something_of_theirs_isnt_told_by_moving_it(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let cy = &f.cy.1;
+    let closed = f.only_cy_sees("Closed", json!({})).await;
+    let mine = f.c.folder(cy, f.ws, "Mine", None).await;
+    let hidden = f.c.page(&f.alice, f.ws, "Hidden", Some(mine)).await;
+    let only_bob = json!({ "everyone": false, "people": [f.c.s.bob] });
+    f.changed_by(hidden, only_bob).await;
+    // As if nothing were in it; and it opens to nobody by that.
+    assert_eq!(
+        f.c.moved(cy, mine, Some(closed)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(f.reads(cy, hidden).await, [StatusCode::NOT_FOUND; 3]);
+    assert_eq!(f.reads(&f.alice, hidden).await, [StatusCode::OK; 3]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn those_who_manage_make_and_restore_where_others_filled_it(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    let gone = f.c.page(&f.alice, f.ws, "Gone", None).await;
+    assert_eq!(f.c.deleted(&f.alice, gone, 0).await, StatusCode::NO_CONTENT);
+    let bobs = f.c.page(&f.bob, f.ws, "Bobs", None).await;
+    assert_eq!(f.c.deleted(&f.bob, bobs, 0).await, StatusCode::NO_CONTENT);
+    // As many as somebody sees and still makes another, by people who aren't there any more.
+    f.has_made(f.c.s.carol, MAX_DOCS).await;
+    for token in [&f.bob, &f.cy.1] {
+        let r = f.new_doc(token, None).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(f.c.restored(&f.bob, bobs).await, StatusCode::BAD_REQUEST);
+    let r = f.new_doc(&f.alice, None).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(f.c.restored(&f.alice, gone).await, StatusCode::NO_CONTENT);
+    // What a workspace holds in all holds for them, too.
+    let room = MAX_DOCS_IN_ALL - MAX_DOCS - 2;
+    f.has_made(f.c.s.carol, room).await;
+    let r = f.new_doc(&f.alice, None).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(f.c.restored(&f.alice, bobs).await, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn one_member_doesnt_fill_a_workspaces_docs(pool: PgPool) {
     let f = Fx::new(pool).await;
     let kept = f.c.page(&f.bob, f.ws, "Kept", None).await;
@@ -253,8 +406,15 @@ async fn pages_from_before_stay_with_those_who_changed_them(pool: PgPool) {
     thinned.execute(&f.c.pool).await.unwrap();
 
     let migration = include_str!("../migrations/0105_docs_for_everyone.sql");
+    let path = format!("/v1/docs/{rules}/access");
+    let open_dialog: Value = f.c.get(&f.alice, &path).await.json().await.unwrap();
     let fill_in = &migration[migration.find("UPDATE").unwrap()..];
     sqlx::raw_sql(fill_in).execute(&f.c.pool).await.unwrap();
+
+    // A dialog that was open meanwhile meant something else by "as above".
+    let body = json!({ "from": open_dialog["version"], "everyone": true });
+    let r = f.c.put_json(&f.alice, &path, &body).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
 
     assert_eq!(f.c.restored(&f.alice, gone).await, StatusCode::NO_CONTENT);
     let mut told = f.told(&f.cy.1, "may_change").await;
