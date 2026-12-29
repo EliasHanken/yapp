@@ -8,6 +8,7 @@
 //! `yapp_client_core::live_docs`: closing the page loses nothing.
 
 mod mentions;
+mod saved;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,7 @@ use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
 use self::mentions::Mentions;
+use self::saved::Version;
 use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
@@ -51,8 +53,18 @@ use crate::ui::empty_state::empty_state;
 /// Everything has to be sent for so long before it says "Saved": while someone types, one word
 /// stays there and doesn't flicker.
 const SAVED_AFTER: Duration = Duration::from_millis(800);
+const MINUTE: Duration = Duration::from_secs(60);
 /// Under the last line is still the page: a click there goes to its end.
 const UNDER_THE_TEXT: f32 = 240.0;
+
+/// How it goes with what's written in a page.
+pub(super) enum Status {
+    Saved,
+    /// Something is, in words: in a narrow window, and in full.
+    OnItsWay(&'static str, &'static str),
+    /// And what that means.
+    NotConnected(&'static str),
+}
 
 pub(crate) enum TogetherEvent {
     /// Its name, who's here or how it goes with it.
@@ -111,6 +123,11 @@ pub(crate) struct Together {
     /// It says "Saving…".
     is_sending: bool,
     saved_soon: Option<Task<()>>,
+    /// Which version it is by now, asked for as you point at the checkmark.
+    version: Option<Version>,
+    _asking: Option<Task<()>>,
+    /// "2 min ago" goes on.
+    _minutes: Task<()>,
     /// What reads: it scrolls with the keys.
     reading: FocusHandle,
     scroll: ScrollHandle,
@@ -165,6 +182,17 @@ impl Together {
             went_wrong: None,
             is_sending: false,
             saved_soon: None,
+            version: None,
+            _asking: None,
+            _minutes: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(MINUTE).await;
+                    let said = this.update(cx, |_, cx| cx.emit(TogetherEvent::Changed));
+                    if said.is_err() {
+                        break;
+                    }
+                }
+            }),
             reading: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _subs: Vec::new(),
@@ -588,6 +616,9 @@ impl Together {
             writes: self.now.cursors.iter().any(|c| c.user_id == id),
         });
         self.people = people.collect();
+        if let Some(by) = self.now.wrote.and_then(|wrote| wrote.by) {
+            self.who_is(by, cx);
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -634,31 +665,24 @@ impl Together {
         }
     }
 
-    /// How it goes with what you write, and more about it if it's not as it should be.
-    pub(crate) fn status(&self) -> Option<(&'static str, Option<&'static str>)> {
+    /// How it goes with what you write; none for who only reads, while there's nothing to know.
+    pub(super) fn status(&self) -> Option<Status> {
         self.about()?;
         let writes = self.may_write();
         match self.now.state {
             LiveState::Gone => None,
             LiveState::Offline if writes => {
-                Some(("Not connected.", Some("What you write is kept here.")))
+                Some(Status::NotConnected("What you write is kept here."))
             }
-            LiveState::Offline => Some(("Not connected.", Some("This may not be the newest."))),
+            LiveState::Offline => Some(Status::NotConnected("This may not be the newest.")),
             // Asked anew now and then, which is no news.
             LiveState::Live | LiveState::Opening if !writes => None,
-            LiveState::Live | LiveState::Opening if self.adding.is_some() => {
-                Some(("Adding a picture…", None))
-            }
-            LiveState::Live | LiveState::Opening => match self.is_sending {
-                true => Some(("Saving…", None)),
-                false => Some(("Saved", None)),
-            },
+            LiveState::Live | LiveState::Opening => Some(match self.adding {
+                Some(_) => Status::OnItsWay("Adding…", "Adding a picture…"),
+                None if self.is_sending => Status::OnItsWay("Saving…", "Saving…"),
+                None => Status::Saved,
+            }),
         }
-    }
-
-    /// Something is on its way to the server.
-    pub(crate) fn is_busy(&self) -> bool {
-        self.is_sending || self.adding.is_some()
     }
 
     /// Why there's no text to show, if there's none.

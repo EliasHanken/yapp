@@ -14,6 +14,7 @@ use yapp_protocol::docs::DocSummaryDto;
 use super::super::here;
 use super::super::nameable::Nameable;
 use super::super::reader::{COLUMN, Heard, OnHeard};
+use super::super::together::Status;
 use super::super::who_and_when;
 use super::branches::DocAction;
 use super::{
@@ -25,6 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
@@ -48,8 +50,8 @@ const ONLY_SOME: &str = "Only some see it";
 /// A window this wide shows a doc's name in the header. In a narrower one it's only over the
 /// text, right below.
 const NAME_FROM: f32 = 760.0;
-/// In a window this wide it's said in words how it goes with a page people type in: beside five
-/// pictures and "+3". In a narrower one it's an icon.
+/// In a window this wide there's room to say what it means that there's no connection: beside five
+/// pictures and "+3". In a narrower one that's in the tooltip.
 const STATUS_FROM: f32 = 1100.0;
 /// In a narrower window than this there's no room for pictures beside "+3".
 const FACES_FROM: f32 = 620.0;
@@ -125,6 +127,8 @@ impl DocsPage {
                     .child(way_back::inside(&t))
                     .child(self.heading(name.into())),
             });
+        let status = live.filter(|_| matches!(inside.part, Part::Newest));
+        let status = status.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
                 .build(&t)
@@ -133,9 +137,7 @@ impl DocsPage {
         };
         match &inside.part {
             Part::Newest => header
-                .children(
-                    live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx)),
-                )
+                .children(status)
                 .children(live.and_then(|live| self.render_people(live, wide, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
                 .children(
@@ -599,43 +601,67 @@ impl DocsPage {
         }
     }
 
-    /// How it goes with what's written, in the header.
-    fn render_status(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
+    /// How it goes with what's written, in the header: a checkmark once it's saved, that says when
+    /// and opens the versions, and words while it isn't.
+    fn render_status(
+        &self,
+        live: &Entity<Together>,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (t, c) = (self.theme, self.theme.colors);
-        let (short, more) = live.read(cx).status()?;
-        let says: SharedString = match more {
-            Some(more) => format!("{short} {more}").into(),
-            None => short.into(),
+        let (short, says, is_wrong): (_, SharedString, _) = match live.read(cx).status()? {
+            Status::Saved => return self.render_saved(live, cx),
+            Status::OnItsWay(short, full) => (short, full.into(), false),
+            Status::NotConnected(more) => {
+                let short = "Not connected";
+                (short, format!("{short}. {more}").into(), true)
+            }
         };
         // Said out loud only when it isn't as it should be: not at each pause in writing.
-        let (id, role) = match more {
-            Some(_) => ("doc-not-connected", Role::Status),
-            None => ("doc-status", Role::Label),
+        let (id, role) = match is_wrong {
+            true => ("doc-not-connected", Role::Status),
+            false => ("doc-status", Role::Label),
         };
-        let shown = match (narrow, more) {
-            (true, Some(_)) => icon(Icon::Offline, 14.0, c.warning).into_any_element(),
-            (true, None) => {
-                let glyph = if live.read(cx).is_busy() {
-                    Icon::Pending
-                } else {
-                    Icon::Check
-                };
-                icon(glyph, 14.0, c.muted).into_any_element()
-            }
-            _ => says.clone().into_any_element(),
+        let shown = match narrow {
+            true => short.into(),
+            false => says.clone(),
         };
+        let selector = format!("doc-status: {short}");
         let status = div()
             .id(id)
-            .debug_selector(|| "doc-status".to_owned())
+            .debug_selector(move || selector)
             .role(role)
             .aria_label(says.clone())
             .flex_none()
             .px(Theme::space(1))
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
             .text_size(px(t.size.small))
             .text_color(c.muted)
             .when(narrow, |d| d.tooltip(Tooltip::builder(says, t)))
+            .when(is_wrong, |d| d.child(icon(Icon::Offline, 14.0, c.warning)))
             .child(shown);
         Some(status.into_any_element())
+    }
+
+    fn render_saved(&self, live: &Entity<Together>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let says = live.read(cx).saved(ago_spoken, &self.tz)?;
+        let (about, tz) = (live.clone(), self.tz.clone());
+        let short = move |cx: &App| about.read(cx).saved(ago, &tz).unwrap_or_default().into();
+        let asks = live.clone();
+        let button = IconButton::new("doc-status", Icon::Check, says)
+            .says_now(short)
+            .build(&self.theme)
+            .aria_description("Opens its versions")
+            .on_hover(move |is_on_it, _, cx| {
+                if *is_on_it {
+                    asks.update(cx, |live, cx| live.ask_version(cx));
+                }
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)));
+        Some(button.into_any_element())
     }
 
     /// A page's name over its `words`, with where it stands and what's to know about it.

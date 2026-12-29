@@ -3,9 +3,11 @@
 //! for every action in a header, a row or a toolbar; use [`button`](super::button) when
 //! the action needs words.
 
+use std::rc::Rc;
+
 use gpui::{
-    Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -33,7 +35,11 @@ pub struct IconButton {
     not_yet: bool,
     words: Option<SharedString>,
     tint: Option<Hsla>,
+    says_now: Option<SaysNow>,
 }
+
+/// The tooltip's words, made as it's shown.
+type SaysNow = Rc<dyn Fn(&App) -> SharedString>;
 
 impl IconButton {
     /// `label` says what it does, in a few words ("Pinned messages").
@@ -50,6 +56,7 @@ impl IconButton {
             not_yet: false,
             words: None,
             tint: None,
+            says_now: None,
         }
     }
 
@@ -107,6 +114,12 @@ impl IconButton {
         self
     }
 
+    /// What its tooltip says, asked for as it comes up: for words that change by the minute.
+    pub fn says_now(mut self, says: impl Fn(&App) -> SharedString + 'static) -> Self {
+        self.says_now = Some(Rc::new(says));
+        self
+    }
+
     pub fn build(self, t: &Theme) -> Stateful<Div> {
         let c = t.colors;
         let look = self.look.unwrap_or(Look::Rest);
@@ -120,7 +133,13 @@ impl IconButton {
         });
         let hint = self.hint.filter(|hint| *hint != self.label);
         let says = hint.clone().unwrap_or_else(|| self.label.clone());
-        let tooltip = Tooltip::with_keys(says, self.keys.as_deref(), *t);
+        let (keys, theme, says_now) = (self.keys.clone(), *t, self.says_now);
+        let tooltip = move |window: &mut Window, cx: &mut App| {
+            let says = says_now
+                .as_ref()
+                .map_or_else(|| says.clone(), |now| now(cx));
+            Tooltip::with_keys(says, keys.as_deref(), theme)(window, cx)
+        };
         let ring_outside = self.ring_outside;
         let selector = self.id.clone();
         div()

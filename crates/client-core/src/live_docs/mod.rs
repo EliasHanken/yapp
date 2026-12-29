@@ -25,14 +25,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use reqwest::Method;
+use time::OffsetDateTime;
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
-use yapp_domain::{DocEdit, DocEditError, DocEditId, DocId};
+use yapp_domain::{DocEdit, DocEditError, DocEditId, DocId, UserId};
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::docs_live::{
-    DocCursorDto, DocCursorRequest, DocCursors, DocEdited, DocEditsResponse, DocPeopleChanged,
-    DocPersonDto, DocSelection, EditDocRequest, OpenDocRequest, OpenDocResponse,
+    DocCursorDto, DocCursorRequest, DocCursors, DocEdited, DocEditedDto, DocEditsResponse,
+    DocPeopleChanged, DocPersonDto, DocSelection, EditDocRequest, OpenDocRequest, OpenDocResponse,
 };
 use yapp_protocol::http::ErrorCode;
 
@@ -70,6 +71,14 @@ pub enum LiveState {
     Gone,
 }
 
+/// Who wrote in a page last, and when that came here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastWrote {
+    /// Missing if their account is gone, or there's a block between you.
+    pub by: Option<UserId>,
+    pub at: OffsetDateTime,
+}
+
 /// A page as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveDocNow {
@@ -78,6 +87,8 @@ pub struct LiveDocNow {
     pub state: LiveState,
     /// Its title, and whether you may change it. `None` until it was opened once.
     pub doc: Option<DocSummaryDto>,
+    /// The last that the server took since it said what's in `doc`; none if nobody wrote.
+    pub wrote: Option<LastWrote>,
     /// Who has it open, you too: those who may change it first, and of each kind who came first.
     pub people: Vec<DocPersonDto>,
     /// How many more there are, whom the server only counts.
@@ -261,6 +272,7 @@ struct NewCopy {
 struct Going {
     page: Page,
     doc: Option<DocSummaryDto>,
+    wrote: Option<LastWrote>,
     people: Vec<DocPersonDto>,
     more_people: u32,
     beat: Duration,
@@ -335,6 +347,7 @@ impl Going {
         Going {
             page: Page::default(),
             doc: None,
+            wrote: None,
             people: Vec::new(),
             more_people: 0,
             beat: BEAT,
@@ -405,6 +418,7 @@ impl Going {
             changes: self.changes,
             state,
             doc: self.doc.clone(),
+            wrote: self.wrote,
             people: self.people.clone(),
             more_people: self.more_people,
             cursors: self.page.cursors(),
@@ -621,6 +635,8 @@ impl Going {
             self.copy(had, WhyCopied::ReadsOnly);
         }
         self.doc = Some(answer.doc);
+        // It says who wrote last.
+        self.wrote = None;
         if turn != self.turn {
             // Cut off meanwhile: the text is right, and it isn't open.
             return;
@@ -632,6 +648,18 @@ impl Going {
             self.people = answer.people.people;
             self.more_people = answer.people.more;
         }
+    }
+
+    /// These were written in it, by others or by you.
+    fn hear(&mut self, edits: Vec<DocEditedDto>) -> std::result::Result<(), page::DoesntFit> {
+        let new = edits.iter().filter(|e| e.number > self.page.number());
+        if let Some(last) = new.max_by_key(|e| e.number) {
+            self.wrote = Some(LastWrote {
+                by: last.user_id,
+                at: OffsetDateTime::now_utc(),
+            });
+        }
+        self.page.hear(edits)
     }
 
     /// You may change it from now on, or not any more.
@@ -666,7 +694,7 @@ impl Going {
         let error = match answer {
             Ok(answer) => {
                 self.answered();
-                if self.page.hear(answer.edits).is_err() {
+                if self.hear(answer.edits).is_err() {
                     self.doesnt_fit();
                 } else if !to_edit {
                     self.page.has_all(self.asked_up_to);
@@ -848,7 +876,7 @@ impl LiveDocs {
             if going.doc.is_none() {
                 return going.page.hold(edited.edits);
             }
-            if going.page.hear(edited.edits).is_err() {
+            if going.hear(edited.edits).is_err() {
                 going.doesnt_fit();
             }
         });

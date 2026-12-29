@@ -5,6 +5,7 @@ mod comments;
 mod mentions;
 mod pictures;
 mod right_click;
+mod saved;
 
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;
@@ -102,7 +103,8 @@ impl Fx<'_> {
     }
 
     pub(super) fn rules(&self) -> DocSummaryDto {
-        self.kept.lock().unwrap().docs[0][0].summary.clone()
+        let kept = self.kept.lock().unwrap();
+        kept.docs[0].last().unwrap().summary.clone()
     }
 
     /// The server has typing together, and hasn't answered about House rules yet.
@@ -157,6 +159,8 @@ impl Fx<'_> {
     }
 }
 
+const SAVED: &str = "Saved just now by Ada. Version 1.";
+
 /// House rules, open for typing together.
 fn at_rules_live(cx: &mut TestAppContext, may_change: bool) -> Fx<'_> {
     let mut f = gamers(cx, may_change);
@@ -175,7 +179,7 @@ fn you_type_straight_into_a_page_without_edit_or_save(cx: &mut TestAppContext) {
         "{:#?}",
         f.named()
     );
-    assert!(f.has("Label", "Saved"), "{:#?}", f.named());
+    assert!(f.has("Button", SAVED), "{:#?}", f.named());
     f.types("First. ");
     let now = format!("First. {RULES}");
     assert_eq!(f.written().as_deref(), Some(now.as_str()));
@@ -192,7 +196,7 @@ fn someone_who_may_only_read_sees_the_page_change(cx: &mut TestAppContext) {
     f.types("x");
     f.elsewhere(1, DocEdit::replacing(2, 7, "Be nice"));
     assert!(f.has("Heading", "Be nice"), "{:#?}", f.named());
-    assert!(!f.has("Label", "Saved") && !f.has("Button", "Preview"));
+    assert!(!f.has("Button", SAVED) && !f.has("Button", "Preview"));
     assert_eq!(f.page(), RULES.replace("Be kind", "Be nice"));
 }
 
