@@ -5,7 +5,7 @@
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yapp_app_manifest::{Manifest, Version};
+use yapp_app_manifest::{Manifest, Scope, Version};
 use yapp_domain::{AppId, InstallationId, UserId};
 use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
@@ -31,7 +31,14 @@ pub const WEBHOOK_SECRET_PREFIX: &str = "yapp_whsec_";
 
 /// Read a manifest someone sent, reporting every problem with its field.
 fn parse(toml: &str) -> Result<Manifest, AppError> {
-    Manifest::from_toml(toml).map_err(|e| AppError::InvalidManifest(e.to_string()))
+    let manifest =
+        Manifest::from_toml(toml).map_err(|e| AppError::InvalidManifest(e.to_string()))?;
+    if manifest.scopes().contains(&Scope::DocsRead) {
+        return Err(AppError::InvalidManifest(
+            "scopes: docs:read is for agents, which people make in YAPP".into(),
+        ));
+    }
+    Ok(manifest)
 }
 
 /// Read a stored manifest to decide on it (install, approve an upgrade): all of it, or
@@ -136,6 +143,8 @@ pub(crate) enum Origin {
     Theirs,
     /// The server, for them ([`super::making`]).
     Made,
+    /// The same, for an agent of theirs ([`super::agents`]).
+    Agent,
 }
 
 /// `developer`, who is locked, may have one more app, today too.
@@ -172,7 +181,7 @@ pub(crate) async fn enroll(
     let secret = secrets::fresh(key, id)?;
     let inserted = sqlx::query(
         "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret_ct, \
-         webhook_secret_nonce, made) VALUES ($1, $2, $3, $4, $5, $6) \
+         webhook_secret_nonce, made, agent) VALUES ($1, $2, $3, $4, $5, $6, $7) \
          ON CONFLICT (manifest_id) DO NOTHING",
     )
     .bind(id.as_uuid())
@@ -180,7 +189,8 @@ pub(crate) async fn enroll(
     .bind(developer.id.as_uuid())
     .bind(&secret.sealed.ciphertext)
     .bind(&secret.sealed.nonce[..])
-    .bind(origin == Origin::Made)
+    .bind(origin != Origin::Theirs)
+    .bind(origin == Origin::Agent)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -230,6 +240,7 @@ pub async fn set_webhook(
             Some(url.to_string())
         }
     };
+    ensure_no_agent(&mut *pool.acquire().await?, app).await?;
     let changed =
         sqlx::query("UPDATE apps SET webhook_url = $3 WHERE id = $1 AND developer_id = $2")
             .bind(app.as_uuid())
@@ -243,6 +254,21 @@ pub async fn set_webhook(
     }
     tracing::info!(%app, webhook = url.is_some(), "app webhook set");
     Ok(url)
+}
+
+/// Refuse where `app` is an agent's: the server wrote its manifest, and it hears of things over
+/// its connection alone. Asked before what only a developer may do to an app of theirs.
+async fn ensure_no_agent(db: &mut PgConnection, app: AppId) -> Result<(), AppError> {
+    let agent: Option<bool> = sqlx::query_scalar("SELECT agent FROM apps WHERE id = $1")
+        .bind(app.as_uuid())
+        .fetch_optional(db)
+        .await?;
+    match agent {
+        Some(true) => Err(AppError::Conflict(
+            "this app is an agent: YAPP decides what it may do and who has it",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Store `manifest` as `app`'s version number `ordinal`.
@@ -305,6 +331,7 @@ pub async fn upload(
     .fetch_optional(&mut *tx)
     .await?;
     let (manifest_id, killed) = row.ok_or(AppError::NotFound)?;
+    ensure_no_agent(&mut tx, app).await?;
     // So lifting a kill never brings back a version nobody reviewed.
     if killed {
         return Err(AppError::AppKilled);
@@ -531,6 +558,7 @@ pub async fn update(
     .await?;
     let (manifest_id, was_paused) = row.ok_or(AppError::NotFound)?;
     if let Some(shared) = change.shared {
+        ensure_no_agent(&mut tx, app).await?;
         sqlx::query("UPDATE apps SET shared = $2 WHERE id = $1")
             .bind(app.as_uuid())
             .bind(shared)
@@ -633,6 +661,8 @@ pub(crate) struct LockedApp {
     pub developer: Option<UserId>,
     /// The server made it for them ([`super::making`]).
     pub made: bool,
+    /// And it's an agent ([`super::agents`]).
+    pub agent: bool,
     pub killed: bool,
 }
 
@@ -642,18 +672,19 @@ pub(crate) async fn lock_app_of(
     db: &mut PgConnection,
     installation: InstallationId,
 ) -> Result<LockedApp, AppError> {
-    let app: Option<(Uuid, Option<Uuid>, bool, bool)> = sqlx::query_as(
-        "SELECT id, developer_id, made, killed_at IS NOT NULL FROM apps \
+    let app: Option<(Uuid, Option<Uuid>, bool, bool, bool)> = sqlx::query_as(
+        "SELECT id, developer_id, made, agent, killed_at IS NOT NULL FROM apps \
          WHERE id = (SELECT app_id FROM app_installations WHERE id = $1) FOR UPDATE",
     )
     .bind(installation.as_uuid())
     .fetch_optional(db)
     .await?;
-    let (id, developer, made, killed) = app.ok_or(AppError::NotFound)?;
+    let (id, developer, made, agent, killed) = app.ok_or(AppError::NotFound)?;
     Ok(LockedApp {
         id: AppId::from_uuid(id),
         developer: developer.map(UserId::from_uuid),
         made,
+        agent,
         killed,
     })
 }

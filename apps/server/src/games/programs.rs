@@ -160,7 +160,7 @@ async fn may_serve(
 
 /// The app `program` connected for, if it's still any game's program.
 async fn its_bot(state: &AppState, program: &Program) -> Result<Option<BotPrincipal>, AppError> {
-    let bot = match bot::authenticate(&state.pool, program.token()).await {
+    let bot = match bot::authenticate(state, program.token()).await {
         Ok(bot) if bot.scopes.contains(&Scope::Games) => bot,
         Ok(_) | Err(AppError::Unauthorized | AppError::AppDisabled) => return Ok(None),
         Err(e) => return Err(e),

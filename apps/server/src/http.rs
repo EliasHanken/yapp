@@ -261,6 +261,8 @@ pub async fn delete_account(
         for id in ended {
             state.revoke_session(SessionId::from_uuid(id));
         }
+        // Their agents have no token now.
+        (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
         Ok(Json(DeleteAccountResponse { delete_at }))
     })
     .await
@@ -294,6 +296,8 @@ pub async fn change_password(
         for id in changed.ended {
             state.revoke_session(id);
         }
+        // Their agents have no token now.
+        (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
         if changed.passkeys_removed {
             crate::passkeys::http::changed(&state, session.user.id);
         }
@@ -664,6 +668,7 @@ pub async fn recover(
         for id in recovered.ended {
             state.revoke_session(id);
         }
+        (state.bot_gateways).agents_look_again(|owner, _| owner == recovered.user.id);
         // The account's sign-in delay was for its old password.
         state
             .login_backoff

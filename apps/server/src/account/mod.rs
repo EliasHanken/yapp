@@ -6,6 +6,7 @@ use yapp_domain::UserId;
 use crate::auth;
 use crate::error::AppError;
 use crate::password_slots;
+use crate::two_factor::{self, SignInCode};
 
 pub mod deletion;
 pub mod export;
@@ -58,5 +59,23 @@ impl CheckedPassword {
             true => Ok(()),
             false => Err(AppError::WrongPassword),
         }
+    }
+
+    /// [`lock`](Self::lock), and their two-step code too, used up, if two-step sign-in is on. For
+    /// what goes on without them, so that a stolen session can't make it.
+    pub(crate) async fn lock_with_code(
+        &self,
+        conn: &mut PgConnection,
+        code: SignInCode<'_>,
+    ) -> Result<(), AppError> {
+        self.lock(&mut *conn).await?;
+        two_factor::check_sign_in(conn, self.user, code)
+            .await
+            .map_err(|e| match e {
+                AppError::InvalidTwoFactor { .. } => {
+                    AppError::InvalidTwoFactor { signing_in: false }
+                }
+                other => other,
+            })
     }
 }
