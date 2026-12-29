@@ -314,13 +314,36 @@ pub(crate) fn make_room(folder: &Path, storage: &SessionStorage, gave_way: Vec<G
 /// nobody can open it. Answers whether it's gone: not while a client of theirs is open.
 /// Where there can be no lock that can't be told, and it goes.
 fn delete(folder: &Path, user: UserId, still: impl FnOnce() -> bool) -> Result<bool> {
-    let (lock, all_alone) = match open_here::alone(folder) {
-        Err(ClientError::OpenThere) => (open_here::alone_as(folder, user), false),
-        lock => (lock, true),
+    let alone = open_here::alone(folder);
+    if !matches!(alone, Err(ClientError::OpenThere)) {
+        let gone = delete_content(folder, user, still)?;
+        remove_locks(folder)?;
+        return Ok(gone);
+    }
+    let gone = match open_here::alone_as(folder, user) {
+        Err(ClientError::OpenThere) => Ok(content_of(folder, user)?.is_empty()),
+        _lock => delete_content(folder, user, still),
     };
+    // Another that signed out may have deleted the account's lock while this waited, and
+    // taking it made it again. Whoever is the last here sees to it.
+    if let Ok(_alone) = open_here::alone(folder)
+        && let Err(e) = remove_locks(folder)
+    {
+        tracing::warn!(error = %e, "couldn't delete a lock nobody holds");
+    }
+    gone
+}
+
+fn content_of(folder: &Path, user: UserId) -> Result<Vec<PathBuf>> {
     let mut content = kept(folder)?;
     content.retain(|path| whose(path) == Some(user) && is_content(path));
-    if matches!(lock, Err(ClientError::OpenThere)) || !still() {
+    Ok(content)
+}
+
+/// [`delete`], for whoever has the locks for it.
+fn delete_content(folder: &Path, user: UserId, still: impl FnOnce() -> bool) -> Result<bool> {
+    let content = content_of(folder, user)?;
+    if !still() {
         return Ok(content.is_empty());
     }
     // As much as can be, then the first that couldn't.
@@ -332,13 +355,15 @@ fn delete(folder: &Path, user: UserId, still: impl FnOnce() -> bool) -> Result<b
         tracing::warn!(error = %e, "couldn't empty a cache that couldn't be deleted");
     }
     removed.into_iter().collect::<Result<()>>()?;
-    if all_alone {
-        // Nobody can be waiting for one: nor for that of an account which gave way before.
-        let kept = kept(folder)?.into_iter();
-        let mut locks = kept.filter(|path| name(path).ends_with(open_here::ACCOUNT));
-        locks.try_for_each(|path| remove_if_exists(&path))?;
-    }
     Ok(true)
+}
+
+/// The accounts' locks, for whoever is alone in `folder`: nobody can be waiting for one,
+/// nor for that of an account which gave way before.
+fn remove_locks(folder: &Path) -> Result<()> {
+    let kept = kept(folder)?.into_iter();
+    let mut locks = kept.filter(|path| name(path).ends_with(open_here::ACCOUNT));
+    locks.try_for_each(|path| remove_if_exists(&path))
 }
 
 #[cfg(test)]
@@ -416,5 +441,22 @@ mod tests {
         std::fs::write(&cache, "c").unwrap();
         ClientHandle::delete_kept(&config).unwrap_err();
         assert!(cache.exists());
+    }
+
+    /// Two sign out at once: the second waits while the first deletes everything, the lock
+    /// that the second is about to take too.
+    #[test]
+    fn whoever_signs_out_second_leaves_no_lock_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, user) = (dir.path().to_owned(), UserId::new());
+        let first = open_here::alone(&folder).unwrap();
+        let second = std::thread::spawn(move || delete(&folder, user, || false));
+        // Time to find the first one there. Where that's too short it only shows less.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(first);
+        assert!(second.join().unwrap().unwrap());
+        let left = std::fs::read_dir(dir.path()).unwrap();
+        let left: Vec<_> = left.map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, ["client.lock"]);
     }
 }

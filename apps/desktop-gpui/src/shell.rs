@@ -17,6 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
+use yapp_client_core::call::ShareId;
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
@@ -60,6 +61,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
+use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _, with_unloaded};
 use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
@@ -128,6 +130,9 @@ pub(crate) enum ModalKind {
     KeptOut,
     AddPanel,
     SectionName,
+    DocName,
+    MoveDoc,
+    DocAccess,
     EventForm,
 }
 
@@ -280,6 +285,10 @@ pub struct Shell {
     pub(crate) activity: crate::activity::Activity,
     /// What's coming: the page, and what the cards need (see `channel_events.rs`).
     pub(crate) events: crate::channel_events::Events,
+    /// The Docs page, from when it was first opened (see `docs.rs`).
+    pub(crate) docs: Option<crate::docs::Docs>,
+    /// There's a "Your copy" of a doc: Docs is there for it even when you're in no workspace.
+    pub(crate) has_doc_copies: bool,
     /// Your friends and friend requests, as client-core last held them.
     pub(crate) friend_lists: yapp_protocol::friends::FriendsResponse,
     /// Whether friends show at all (see `friends::shown`).
@@ -367,7 +376,8 @@ pub struct Shell {
     pub(crate) editing: Option<Editing>,
     /// Where the keys may be as an edit goes with its message.
     pub(crate) keys_of_lost: crate::edit_lost::KeysOfLost,
-    /// What such edits had that found no room in the message box, to copy.
+    /// What such edits had, and what wasn't sent, that found no room in the message box, to
+    /// copy.
     pub(crate) lost_edits: Option<crate::edit_lost::LostEdits>,
     /// Edits with changes, left with the chat or thread they're in.
     pub(crate) edits_left: Vec<Editing>,
@@ -413,6 +423,7 @@ pub struct Shell {
     /// What's under the open workspace's name.
     pub(crate) look_banners: LookBanners,
     pub(crate) channel_members: crate::details::ChannelMembers,
+    pub(crate) ahead: crate::ahead::Ahead,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
     /// How long each Join has shown there.
@@ -506,9 +517,9 @@ pub struct Shell {
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
-    pub(crate) share_videos: crate::share_video::Videos,
+    pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
-    pub(crate) enlarged_share: Option<UserId>,
+    pub(crate) enlarged_share: Option<ShareId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
     /// What of yours in the call ended while the app was out of your sight.
@@ -548,8 +559,8 @@ pub struct Shell {
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// The menu of the picture in it.
     pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
-    /// You hid your own share's tile; kept on this device.
-    pub(crate) your_share_hidden: bool,
+    /// You hid your own shares' tiles, each by its slot; the first's is kept on this device.
+    pub(crate) your_share_hidden: [bool; 2],
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
     pub(crate) crash_offer: Option<crate::crash_offer::CrashOffer>,
     /// The after-crash sheet showed this run: it asks once.
@@ -619,6 +630,7 @@ impl Shell {
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
+                this.see_doc_mentions(cx);
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
@@ -693,7 +705,7 @@ impl Shell {
             cx,
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
-        let your_share_hidden = client.your_share_hidden();
+        let your_share_hidden = [client.your_share_hidden(); 2];
         let game_inside = crate::games::inside::GameInside::new(&client, cx);
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_look = crate::stage::Standing::new(
@@ -706,6 +718,7 @@ impl Shell {
         let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
+        let has_doc_copies = client.doc_copies().is_ok_and(|copies| !copies.is_empty());
         let mut shell = Shell {
             theme,
             rt,
@@ -761,6 +774,8 @@ impl Shell {
             friends: None,
             activity: Default::default(),
             events: crate::channel_events::Events::new(cx),
+            docs: None,
+            has_doc_copies,
             friend_lists: crate::friends::no_lists(),
             friends_shown: false,
             friend_acting: HashSet::new(),
@@ -848,6 +863,7 @@ impl Shell {
             profile_images: ProfileImages::default(),
             look_banners: LookBanners::default(),
             channel_members: Default::default(),
+            ahead: Default::default(),
             going_on: Default::default(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
@@ -924,18 +940,7 @@ impl Shell {
         })
         .detach();
         // However it quits: a notice's words are nowhere else.
-        cx.on_app_quit(|shell, cx| {
-            let saved = (shell.lost_edits.is_some() && !shell.signing_out).then(|| {
-                shell.keep_drafts_now(cx);
-                shell.drafts.flush()
-            });
-            async move {
-                if let Some(saved) = saved {
-                    let _ = saved.await;
-                }
-            }
-        })
-        .detach();
+        cx.on_app_quit(Shell::quits).detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -1035,6 +1040,7 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        self.going_on.keep_only(|_| false);
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         // Nor does anyone's face or screen stay over other apps meanwhile.
@@ -1109,6 +1115,13 @@ impl Shell {
             Some(_) => {}
         }
         match ev {
+            // Drawn where it's shown, with what's around it.
+            Some(ClientEvent::LiveDocChanged(doc)) => self.live_doc_changed(Some(doc), cx),
+            Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
+            Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
+            Some(ClientEvent::DocCopiesChanged(new)) => self.doc_copies_changed(new, cx),
+            // They're in Activity: client-core reads them and says `InboxChanged`.
+            Some(ClientEvent::DocMentionsChanged) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
             Some(ClientEvent::PeaceChanged { .. }) => {
@@ -1184,7 +1197,9 @@ impl Shell {
                     self.you_changed(cx);
                 }
                 self.channel_members.may_be_old();
+                self.ahead.changed(None);
                 self.workspace_apps.forget();
+                self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
@@ -1224,8 +1239,8 @@ impl Shell {
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
             // The sidebar's Activity row, red counts and the open Activity page.
             Some(ClientEvent::InboxChanged) => self.activity_changed(cx),
-            Some(ClientEvent::InboxChangeRefused { messages, done }) => {
-                self.activity_refused(&messages, done, cx)
+            Some(ClientEvent::InboxChangeRefused { rows, done }) => {
+                self.activity_refused(&rows, done, cx)
             }
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
@@ -1348,6 +1363,7 @@ impl Shell {
                 self.press_goes_on(channel_id, cx);
             }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
+                self.ahead.changed(Some(channel_id));
                 self.widgets_changed(channel_id, cx)
             }
             Some(ClientEvent::TakeThere {
@@ -1356,6 +1372,7 @@ impl Shell {
                 message,
             }) => return self.take_there(channel_id, &panel, message, cx),
             Some(ClientEvent::PanelsChanged { channel_id, went }) => {
+                self.ahead.changed(Some(channel_id));
                 self.panels_changed(channel_id, &went, cx)
             }
             Some(ClientEvent::PanelChanged {
@@ -1373,8 +1390,8 @@ impl Shell {
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
-            Some(ClientEvent::ShareFrame { user_id }) => {
-                return self.share_frame_came(user_id, cx);
+            Some(ClientEvent::ShareFrame { share }) => {
+                return self.share_frame_came(share, cx);
             }
             // Who watches is read while rendering; one that stopped by itself says why.
             Some(ClientEvent::TerminalChanged) => {
@@ -1417,6 +1434,7 @@ impl Shell {
             }
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
+                self.ahead.changed(None);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(cx);
@@ -1432,6 +1450,11 @@ impl Shell {
                 self.channels_changed(cx);
                 // Where you may make events and join their voice channels, too.
                 self.show_events(cx);
+                self.docs_changed(cx);
+                if ev.is_none() {
+                    self.live_doc_changed(None, cx);
+                    self.doc_copies_changed(None, cx);
+                }
                 self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
@@ -1489,6 +1512,7 @@ impl Shell {
         // Drop kept views of channels that are gone (their cache rows are purged).
         let known: HashSet<ChannelId> = self.known_channels().collect();
         self.views.retain(|id, _| known.contains(id));
+        self.going_on.keep_only(|ch| known.contains(&ch));
         self.notice_gone(&before, |ch| known.contains(&ch), cx);
         self.reopen_if_back(|ch| known.contains(&ch), cx);
         self.tell_if_shut_out(cx);
@@ -1557,7 +1581,7 @@ impl Shell {
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         // A channel takes the main area back from Activity, the requests or Friends page.
-        self.close_pages();
+        self.close_pages(cx);
         self.show_channel(channel, cx);
     }
 
@@ -1576,13 +1600,11 @@ impl Shell {
             self.ensure_custom_emoji(ws, cx);
         }
         self.ensure_stickers_for(channel, cx);
-        self.load_channel_people(channel, cx);
+        self.load_what_isnt_ready(channel, cx);
         self.load_member_roles(channel, cx);
         self.load_channel_commands(channel, cx);
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);
-        self.load_channel_widgets(channel, cx);
-        self.load_panels(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -1621,13 +1643,7 @@ impl Shell {
                 list.state
                     .set_scroll_handler(crate::list_scroll::after_scroll(
                         cx.entity().downgrade(),
-                        |s: &mut Self, ev, cx| {
-                            if ev.visible_range.start <= LOAD_OLDER_WITHIN {
-                                s.load_older(cx);
-                            }
-                            // Scrolling back down to the newest messages reads them.
-                            s.mark_seen_if_watching(cx);
-                        },
+                        |s: &mut Self, ev, cx| s.messages_moved(ev.visible_range.start, cx),
                     ));
                 self.list = Some(list);
                 self.list_error = None;
@@ -1699,6 +1715,29 @@ impl Shell {
             }
             Err(e) => self.list_error = Some(format!("Could not refresh messages: {e}")),
         }
+    }
+
+    /// The open channel was scrolled by its bar. There's one only when more is there than fits,
+    /// else the list has no first row to tell of.
+    fn messages_dragged(&mut self, cx: &mut Context<Self>) {
+        let top = self.list.as_ref().map(|l| l.state.logical_scroll_top());
+        if let Some(top) = top {
+            self.messages_moved(top.item_ix, cx);
+        }
+    }
+
+    /// The open channel was scrolled, and `first` is the first row in view.
+    fn messages_moved(&mut self, first: usize, cx: &mut Context<Self>) {
+        if first <= LOAD_OLDER_WITHIN {
+            self.load_older(cx);
+        }
+        // Scrolling back down to the newest messages reads them.
+        self.mark_seen_if_watching(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loading_older(&self) -> bool {
+        self.loading_older
     }
 
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -1887,7 +1926,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The keys go back to the page you were on, the game you gave them to, or the composer you
+    /// The keys go back to the page you were on, the place of your game, or the composer you
     /// were writing in.
     pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_page(window, cx) && !self.focus_game(window, cx) {
@@ -1993,6 +2032,7 @@ impl Shell {
         self.retheme_activity(cx);
         self.retheme_sounds(cx);
         self.retheme_events(cx);
+        self.retheme_docs(cx);
         self.retheme_terminals(cx);
         cx.notify();
     }
@@ -2063,6 +2103,18 @@ impl Shell {
             let panel = self.show_settings(window, cx);
             panel.update(cx, |p, cx| p.select_tab(SettingsTab::Voice, cx));
         }
+    }
+
+    /// The settings on `tab`, for the bench that scrolls it (`drawing_bench/pages.rs`).
+    #[cfg(feature = "drawing-bench")]
+    pub(crate) fn show_settings_at(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.show_settings(window, cx);
+        panel.update(cx, |p, cx| p.select_tab(tab, cx));
     }
 
     /// The settings, open where `found` is, marked for a moment.
@@ -2652,6 +2704,7 @@ impl Shell {
             Command::WelcomePage => self.open_welcome(window, cx),
             Command::Activity => self.open_activity(window, cx),
             Command::Events => self.open_events(window, cx),
+            Command::Docs => self.open_docs(window, cx),
             Command::CatchUp => self.catch_up(window, cx),
             Command::Mentions => self.open_mentions(window, cx),
             Command::Saved => self.open_saved(window, cx),
@@ -3043,7 +3096,6 @@ impl Shell {
                     .aria_label("Channels")
                     .on_drag_move(cx.listener(|this, e, _, cx| this.person_dragged(e, cx)))
                     .flex_1()
-                    .overflow_y_scroll()
                     .px(Theme::space(2))
                     .py(Theme::space(3))
                     .flex()
@@ -3102,7 +3154,8 @@ impl Shell {
                                 }),
                             )
                             .children(directs),
-                    ),
+                    )
+                    .scrolls(&t),
             )
             .children(update_notice)
             .children(live_call)
@@ -3185,6 +3238,7 @@ impl Shell {
             .when(self.offers_reminders(), |d| {
                 d.child(self.render_reminders_place(cx))
             })
+            .when(self.offers_docs(), |d| d.child(self.render_docs_place(cx)))
     }
 
     /// One channel or conversation in the sidebar list.
@@ -3307,6 +3361,13 @@ impl Shell {
             .on_click(cx.listener(move |this, press, window, cx| {
                 this.row_clicked(channel, press, window, cx)
             }))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.points_at(crate::ahead::Place::Channel(channel), *over, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.channel_ahead(channel, cx)),
+            )
             .when_some(person, |row, person| {
                 // The other person's menu: a right-click, or the Menu key or ⇧F10.
                 let for_keys = person.clone();
@@ -3587,6 +3648,8 @@ impl Shell {
             Some(l) if l.len() == 0 => self.render_no_messages(cx),
             Some(l) => {
                 let state = l.state.clone();
+                let all_here = (self.channel).is_some_and(|c| self.history_complete.contains(&c));
+                let unloaded = if all_here { 0.0 } else { l.not_loaded() };
                 self.begin_catching_up();
                 let catching_up = self.render_catching_up(cx);
                 let messages = div()
@@ -3606,7 +3669,7 @@ impl Shell {
                     .flex_col()
                     .child(
                         list(
-                            state,
+                            state.clone(),
                             cx.processor(|this, ix, window, cx| {
                                 let pane = ComposeTarget::Channel;
                                 let row = this.render_moving_row(pane, ix, window, cx);
@@ -3614,7 +3677,9 @@ impl Shell {
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2)),
+                        .pb(Theme::space(2))
+                        .scrollbar("messages-bar", with_unloaded(&state, unloaded), &t)
+                        .on_moved(cx, Self::messages_dragged),
                     )
                     .children(catching_up)
                     .into_any_element()
@@ -3978,6 +4043,10 @@ impl Render for Shell {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
                                         .child(page.clone())
+                                } else if let Some(page) = self.docs_page() {
+                                    d.children(banner)
+                                        .children(self.render_back_bar(cx))
+                                        .child(page.clone())
                                 } else if let Some(end) = self.render_caught_up(cx) {
                                     d.children(banner).child(end)
                                 } else if let Some(open) = &self.requests {
@@ -4085,8 +4154,6 @@ impl Render for Shell {
                     .pt(px(MODAL_TOP))
                     .pb(Theme::space(5))
                     // In a low window the whole dialog scrolls, and follows the keys.
-                    .overflow_y_scroll()
-                    .track_scroll(&modal.scroll)
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -4102,7 +4169,8 @@ impl Render for Shell {
                             .id("modal-panel")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(modal.view.clone()),
-                    ),
+                    )
+                    .scrolls_with(&modal.scroll, &t),
             )
         })
         .children(confirm)

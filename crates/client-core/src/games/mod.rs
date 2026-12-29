@@ -37,8 +37,8 @@ use crate::error::{ClientError, Result};
 
 use stores::Keeps;
 use talk::Ears;
-pub use window::GameWindow;
 use window::{Asked, Asks, News};
+pub use window::{GameWindow, MayOpen};
 pub use word::GamesWord;
 pub use yapp_web_game::held;
 
@@ -84,6 +84,8 @@ pub enum GameStop {
     OldWebView,
     /// The walls round a game haven't held in this computer's web view yet.
     Untried,
+    /// Games were turned off before its window was there.
+    TurnedOff,
     /// The package couldn't be fetched, or wasn't the approved one.
     NotFetched,
     /// Its window couldn't be opened safely, or at all.
@@ -92,8 +94,8 @@ pub enum GameStop {
 
 /// Whether a game opens in a window of its own though it could be in the app's.
 const GO_OUT: &str = "games.own_window";
-/// Whether games are tried inside the app's window, before everyone gets them there.
-const TRY_INSIDE: &str = "games.try_inside";
+/// Whether games may be in the app's window at all: off in case of trouble.
+const INSIDE: &str = "games.try_inside";
 
 #[derive(Default)]
 pub(crate) struct Games(Mutex<Held>);
@@ -457,23 +459,30 @@ async fn play(
     let news = |news| heard(sh, game.id, news);
     let running = async {
         let file = tokio::fs::File::open(&package).await?;
+        let size = file.metadata().await?.len();
+        // Asked last, as fetching it took a while and `window` may be from long before.
+        let Some(web_views) = window.may_open.web_views() else {
+            return Ok(None);
+        };
         let start = Start::Play(Play {
-            size: file.metadata().await?.len(),
+            size,
             digest: game.digest.to_string(),
             name: game.name.to_string(),
             store: store.0,
             stores: window.stores(),
             inside,
-            web_views: window.web_views.clone(),
+            web_views,
         });
         // Only now, with its window about to be there, can the game be at a table.
         let tables = sh.games.lock().tables.clone();
         let tables = tables.unwrap_or_else(|| Arc::new(table::AtTheServer(sh.clone())));
         let mut table = tables.open(game.id, ears);
-        window::run(&window.program, &start, Some(file), asks, news, &mut *table).await
+        let run = window::run(&window.program, &start, Some(file), asks, news, &mut *table);
+        run.await.map(Some)
     };
     let end = match running.await {
-        Ok(end) => end,
+        Ok(Some(end)) => end,
+        Ok(None) => return GameNow::Stopped(GameStop::TurnedOff),
         Err(e) => {
             tracing::warn!(error = %e, "the game window didn't work");
             End::Failed
@@ -687,7 +696,7 @@ impl ClientHandle {
     /// Whether you like games in a window of their own, also where they could be in the
     /// app's; on this device.
     pub fn games_go_out(&self) -> bool {
-        self.is_kept(GO_OUT)
+        self.kept(GO_OUT) == Some(true)
     }
 
     /// Keep that; on this device.
@@ -695,19 +704,21 @@ impl ClientHandle {
         self.keep(GO_OUT, out);
     }
 
-    /// Whether you try games inside the app's window, on this device. Off until you say so.
-    pub fn tries_games_inside(&self) -> bool {
-        self.is_kept(TRY_INSIDE)
+    /// Whether games may be in the app's window, on this device, where they can be. They may
+    /// until you say otherwise.
+    pub fn games_inside(&self) -> bool {
+        self.kept(INSIDE) != Some(false)
     }
 
     /// Keep that; on this device.
-    pub fn try_games_inside(&self, inside: bool) {
-        self.keep(TRY_INSIDE, inside);
+    pub fn let_games_inside(&self, inside: bool) {
+        self.keep(INSIDE, inside);
     }
 
-    fn is_kept(&self, choice: &str) -> bool {
+    /// What you chose, if you did.
+    fn kept(&self, choice: &str) -> Option<bool> {
         let stored = self.shared.cache.pref(choice).ok().flatten();
-        stored.as_deref() == Some("true")
+        stored?.parse().ok()
     }
 
     fn keep(&self, choice: &str, yes: bool) {

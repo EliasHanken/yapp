@@ -11,14 +11,14 @@ use gpui::{
     MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
-use yapp_client_core::{ClientError, ConnectionState, GameNow, GamePlace, NotShown};
+use yapp_client_core::{ClientError, ConnectionState, GameNow, GamePlace, GameWindow, NotShown};
 use yapp_domain::{ChannelId, ChannelUse, GameId, Presence, UserId};
 use yapp_protocol::games::GameKind;
 
 use super::showing::Showing;
 pub(super) use super::words::Act;
 use super::words::{Button, Joining, Line, Player, Says, Yours, says};
-use super::{Games, cant_play};
+use super::{Games, cant_play, needs_table};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -488,7 +488,14 @@ impl Shell {
         let game = place.game;
         let yours = self.is_your_game(game);
         match act {
-            Act::PlayAgain if self.played_alone_in(place.channel) == Some(game) => {
+            Act::PlayAgain
+                if self.played_alone_in(place.channel) == Some(game)
+                    && self
+                        .client
+                        .games()
+                        .iter()
+                        .any(|g| g.id == game && !needs_table(g)) =>
+            {
                 self.play_unseen(place, cx)
             }
             Act::PlayToo | Act::PlayHere | Act::PlayAgain => {
@@ -532,14 +539,22 @@ impl Shell {
 
     /// Play `place`'s game where the channel's readers see it.
     pub(super) fn start_in_channel(&mut self, place: GamePlace, cx: &mut Context<Self>) {
-        let Some(Games(games)) = cx.try_global::<Games>() else {
+        let Some(games) = self.game_window(cx) else {
             return;
         };
         let GamePlace { game, channel } = place;
         let inside = self.place_for_a_game(cx);
-        let playing = (self.client).begin_game(game, Some(channel), inside, games.clone());
+        let playing = (self.client).begin_game(game, Some(channel), inside, games);
         self.game_begins(place, cx);
         self.start_game(place.game, playing, cx);
+    }
+
+    /// What a game opens with now. If none can, that's said: the button was there before.
+    pub(super) fn game_window(&mut self, cx: &mut Context<Self>) -> Option<GameWindow> {
+        if let Some(why) = cant_play(cx) {
+            self.show_toast(errors::sentence(&why), None, cx);
+        }
+        cx.try_global::<Games>().map(|Games(games)| games.clone())
     }
 
     /// Run `playing`, which starts `game`, and say why if it can't.

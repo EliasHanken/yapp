@@ -276,7 +276,7 @@ async fn settings_are_kept_and_not_written_all_the_time() {
 /// Nothing that's kept names Ada any more, and Bo is still there.
 fn without_ada(keeps: &Fake) -> bool {
     let kept = serde_json::to_string(&keeps.state().kept).unwrap();
-    !kept.contains("ada") && kept.contains("bo")
+    !kept.contains(r#""ada"#) && kept.contains("bo")
 }
 
 #[tokio::test(start_paused = true)]
@@ -477,8 +477,9 @@ async fn whoever_is_forgotten_again_and_again_takes_the_writes_from_nobody() {
     assert_eq!(let_go, 100);
     let kept = serde_json::to_string(&runs.keeps.state().kept).unwrap();
     // A name is "Guest 1" at the real tables.
+    // With the quote: a channel's id may have these letters in it.
     assert!(
-        !kept.replace(r#""name":"ada"#, "").contains("ada"),
+        !kept.replace(r#""name":"ada"#, "").contains(r#""ada"#),
         "{kept}"
     );
 }

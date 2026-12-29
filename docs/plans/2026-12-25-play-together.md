@@ -143,12 +143,14 @@ Today each game has its own Play. Now one game is chosen with ↑↓, and the fo
 | The chosen game | Foot |
 |---|---|
 | Closed | **Just me** · **Play in #games** (Enter). In a conversation: **Play here** |
+| Closed, and it needs a table, as Chess does | **Play in #games** (Enter) alone. By yourself its program has no table to sit at |
 | Open | **Stop** · **Show**, and if it's shown in a channel **Keep it to myself**, which only gives up the seat |
 | Stopped by itself | As closed, with why, and **Delete saves** where that helps |
 
 Under the list: "People in #games see that you play." In a conversation "Seen in your conversation with Ada.": nobody's name
 comes first, as people choose theirs. Where you may not write, in a forum, or with games off, only **Just
-me** is there, with why. From a call's More it's the call's room, else the open channel.
+me** is there, with why. A game that needs a table says there that you wait for somebody, as long as nobody else plays it.
+Where it can't be shown it has no button, with why. From a call's More it's the call's room, else the open channel.
 
 ### The row
 
@@ -233,6 +235,20 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 - **It doesn't answer:** the line under the game asks, with Wait and Close. Nothing of ours is in the game's place.
 - **In a call, put away,** its tile shows the game's sign: the picture is in one place at a time, and as large as that.
 
+**On for people** (2026-12-28; where it differs from the above, it wins):
+
+- **On macOS 27 games open inside YAPP by themselves,** in releases too. On macOS 15 and 26 they keep their own window until
+  somebody has looked there: then that version is added to `SEEN_ON`, and nothing else changes.
+- **The switch turns it off,** as first planned: Settings › Developer › **Play games inside YAPP**, only where they can be.
+- **More** in the bar opens the game's menu, which also has **Let it know me…** and **Forget me here** for a game with a
+  program. The row that has them otherwise isn't there while the game is large.
+- **After a dialog, a card or a menu** the keys are on the game's place, and a click or Enter gives them to the game again. One
+  that closes by itself while you type would otherwise send the rest to the game.
+- **What comes up after a wait over a game** isn't answered by what was meant for the game: in "Forget me here" Enter says no,
+  and "May Chess know you again next time?" hears nothing for its first half second.
+- **The board has room with its settings open.** The page's rule for low places was one that WebKit drops, so the other
+  player's name and clock were pushed out at the top, also in any low window on a Mac.
+
 **Measured in the app** (2026-12-27, macOS 27, a development build on a busy Mac): from a key to its change in the picture
 18.6 ms, 95 % under 33 ms, with the time it takes to look at the screen. A game that stands still costs under 1 % of a core,
 and so does any game put away. 200 moving squares cost as much for each frame as in a window of their own, but inside they
@@ -256,7 +272,7 @@ number, over the pipe alone.
 
 | Still open | Until then |
 |---|---|
-| Looked at on macOS 15 and 26 | Its own window there. Before it reaches people |
+| Looked at on macOS 15 and 26 | Its own window there |
 | Accents by dead keys, Japanese and Chinese typing; finished letters (å, é) do arrive | **Pop out** for games where you write |
 | Two displays, sharp and ordinary | Not offered as sharp until somebody has seen it |
 | A screen reader finds nothing in the game | **Pop out**, and the place says so when it's read out |

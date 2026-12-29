@@ -40,7 +40,7 @@ pub(crate) fn listed(mut people: Vec<VoiceStateDto>) -> (Vec<VoiceStateDto>, usi
     if people.len() <= LISTED {
         return (people, 0);
     }
-    people.sort_by_key(|p| p.sharing.is_none() && p.terminal.is_none());
+    people.sort_by_key(|p| !p.shares_a_screen() && p.terminal.is_none());
     // The last line is the count's.
     let left_out = people.split_off(LISTED - 1).len();
     (people, left_out)
@@ -393,7 +393,12 @@ impl Render for RoomCard {
             .map(|p| shell.name_in_call(p.user_id))
             .collect();
         let sharers: Vec<_> = (people.iter())
-            .filter_map(|p| Some((shell.name_in_call(p.user_id), p.sharing?.kind)))
+            .filter_map(|p| {
+                Some((
+                    shell.name_in_call(p.user_id),
+                    p.sharing.or(p.second_share)?.kind,
+                ))
+            })
             .collect();
         let title = shell.call_name(room);
         let line = |text: String| div().text_size(px(t.size.small)).child(text);

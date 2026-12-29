@@ -24,6 +24,7 @@ fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
@@ -65,7 +66,7 @@ impl InCall<'_> {
         let ada = self.ada;
         self.o.shell(|s, _, cx| {
             s.client.pretend_share_frame(ada, frame());
-            s.share_frame_came(ada, cx);
+            s.share_frame_came(ada.into(), cx);
             s.client.share_frame(ada).is_none()
         })
     }

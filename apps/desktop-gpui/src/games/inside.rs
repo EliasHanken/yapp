@@ -3,16 +3,16 @@
 //! the channel you began it in. Elsewhere it's put away and not closed, and there again when
 //! you come back. How it looks is in [`view`].
 //!
-//! Its picture and its keys go to and from the game's own program: [`real`]. No release has it
-//! yet, and there every game has a window of its own (#804).
+//! Its picture and its keys go to and from the game's own program: [`real`]. Where that can't
+//! show its picture here, every game has a window of its own (#804).
 
 use gpui::{App, Context, FocusHandle, Global, Window};
 use yapp_client_core::call::ChatPlace;
 use yapp_client_core::{ClientHandle, GameNow, GamePlace};
 use yapp_domain::{ChannelId, GameId};
 
+use super::GamesDialog;
 use super::words::Yours;
-use super::{Games, GamesDialog};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{Brings, InGame, Kind, Shown, TileId};
 
@@ -20,8 +20,8 @@ mod hands;
 pub(super) mod real;
 mod view;
 
-/// Games open inside YAPP, says a test or a picture of the app. Everyone else has a switch
-/// ([`real::offered`]).
+/// Games open inside YAPP, says a test or a picture of the app. For everyone else it goes by
+/// the system ([`real::offered`]).
 pub(super) struct Offered(pub(super) Shows);
 
 /// What a game's place shows.
@@ -42,10 +42,8 @@ enum Stand {
     Large,
     /// Put away: in its channel's row, and on its tile in a call.
     Away,
-    /// In a window of its own, as you like it.
+    /// In a window of its own: you like it there, or its picture didn't come here.
     Out,
-    /// The same, as it couldn't be here.
-    Fell,
 }
 
 impl Stand {
@@ -65,8 +63,8 @@ struct Yourself {
 }
 
 /// Whose the keys are, as far as the game goes. What lies over the window (a dialog, a card,
-/// a menu) has them only meanwhile: this stays as it is until you write somewhere, go on by
-/// Tab or press Escape.
+/// a menu) takes them from the game. Once it's gone they're on the game's place, and not the
+/// game's until you give them again: it may have closed by itself while you typed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Keys {
     #[default]
@@ -193,7 +191,7 @@ impl Shell {
             // What stood here fell out while this one was on its way, and so did this one.
             None if self.fell_out(place.game, cx) => {
                 self.game_inside.coming = None;
-                self.stand_game(place, Stand::Fell, cx);
+                self.stand_game(place, Stand::Out, cx);
                 return self.it_has_its_own_window(place.game, cx);
             }
             // Nobody has said yet whether it may.
@@ -420,6 +418,21 @@ impl Shell {
         its
     }
 
+    /// Whether its program knows you again next time: what the row's list has for it, and it
+    /// asks as there.
+    pub(crate) fn be_known_to_your_game(
+        &mut self,
+        known: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (self.game_here(), known) {
+            (Some(it), true) => self.let_know(it.place, window, cx),
+            (Some(it), false) => self.ask_to_be_forgotten(it.place, window, cx),
+            (None, _) => {}
+        }
+    }
+
     /// Whether others see that you play `game`, or will once it's open.
     fn is_seen(&self, game: GameId) -> bool {
         self.client.shown_game().is_some_and(|p| p.game == game)
@@ -437,11 +450,11 @@ impl Shell {
 
     /// Play `place`'s game there, and nobody else sees it.
     pub(super) fn play_unseen(&mut self, place: GamePlace, cx: &mut Context<Self>) {
-        let Some(Games(games)) = cx.try_global::<Games>() else {
+        let Some(games) = self.game_window(cx) else {
             return;
         };
         let inside = self.place_for_a_game(cx);
-        let playing = (self.client).begin_game(place.game, None, inside, games.clone());
+        let playing = (self.client).begin_game(place.game, None, inside, games);
         self.game_begins(place, cx);
         self.start_game(place.game, playing, cx);
     }
@@ -455,7 +468,7 @@ impl Shell {
         Some(match it.map(|it| it.stand) {
             Some(Stand::Large | Stand::Away) => Yours::PutAway,
             Some(Stand::Out) if real::offered(&self.client, cx).is_some() => Yours::PoppedOut,
-            Some(Stand::Out | Stand::Fell) | None => Yours::Open,
+            Some(Stand::Out) | None => Yours::Open,
         })
     }
 
@@ -529,7 +542,7 @@ impl Shell {
         let inside = &mut self.game_inside;
         inside.keys = match inside.keys {
             _ if game.is_none() || writing => Keys::Elsewhere,
-            Keys::Given if !open => Keys::OnPlace,
+            Keys::Given if !open || !on => Keys::OnPlace,
             Keys::Elsewhere if on => Keys::OnPlace,
             keys => keys,
         };
@@ -545,19 +558,22 @@ impl Shell {
             Some(crate::watch_and_talk::Chat::Beside(_)) => ChatPlace::Beside,
             _ => ChatPlace::Below,
         };
-        let on = self.client.game_now(it.place.game).is_on();
+        let how = self.client.game_now(it.place.game);
+        let on = how.is_on();
+        let program = (self.client.program_at(it.place)).filter(|_| how == GameNow::Open);
         Some(Brings {
             kind: Kind::Game,
             name: self.game_name(it.place.game)?,
             shown: match it.stand {
                 Stand::Large => Shown::Large,
-                Stand::Away | Stand::Out | Stand::Fell => Shown::Small,
+                Stand::Away | Stand::Out => Shown::Small,
             },
             pops_out: on,
             game: Some(InGame {
                 ended: !on,
                 // In a call its button and the empty stage have that.
                 chat: (!in_the_call).then(|| self.chat_chosen().unwrap_or(now)),
+                knows_you: program.map(|there| self.client.is_known_to(there)),
             }),
             ..bare
         })

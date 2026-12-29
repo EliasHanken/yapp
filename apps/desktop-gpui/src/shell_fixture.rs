@@ -3,7 +3,10 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, EntityInputHandler as _, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext,
+};
 use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::Cache;
@@ -218,6 +221,27 @@ fn window_of(
         origin,
         dir,
     }
+}
+
+/// An input method is in the middle of a word ("ni"), after what's in the channel's message
+/// box.
+pub(crate) fn composing(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let input = shell.read_with(cx, |s, _| s.composer.input.clone());
+    cx.update(|window, cx| {
+        input.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// What the notice with what you had written says to a screen reader, and its buttons.
+pub(crate) fn to_copy(cx: &mut VisualTestContext) -> Option<(String, Vec<String>)> {
+    let tree = crate::a11y_tree::tree(cx);
+    let mut said = tree.with_role("Status").into_iter();
+    let said = said.find_map(|n| n.label.clone().filter(|l| l.contains("You had written")))?;
+    let buttons = tree.buttons_in(&said);
+    Some((said, buttons))
 }
 
 pub(crate) fn person(name: &str) -> UserDto {

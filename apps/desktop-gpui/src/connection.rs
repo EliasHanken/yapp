@@ -66,6 +66,7 @@ impl Shell {
         self.requests_changed(cx);
         self.friends_changed(cx);
         self.activity_changed(cx);
+        self.docs_changed(cx);
     }
 
     /// Take the connection as the client has it, for where its event may have been missed.
@@ -92,6 +93,7 @@ impl Shell {
         self.requests_changed(cx);
         self.friends_changed(cx);
         self.activity_changed(cx);
+        self.docs_changed(cx);
     }
 
     /// Fetch what may have changed while nothing was heard.
@@ -104,6 +106,7 @@ impl Shell {
         self.profile_images.retry_pictures();
         self.look_banners.retry();
         self.channel_members.readers_may_differ();
+        self.ahead.changed(None);
         // Settings opened before this knew what the server offers.
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.connected(cx));

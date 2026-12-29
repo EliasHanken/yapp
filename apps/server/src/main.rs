@@ -140,6 +140,11 @@ enum Command {
         /// or `on`.
         #[arg(long, env = "YAPP_MCP", value_parser = clap::builder::FalseyValueParser::new())]
         mcp: bool,
+        /// Switch on docs: pages the members of a workspace write together. Off by default.
+        /// Off again, nobody gets at them, and they're there when it's on the next time. In
+        /// the environment, `1`, `true`, `yes` or `on`.
+        #[arg(long, env = "YAPP_DOCS", value_parser = clap::builder::FalseyValueParser::new())]
+        docs: bool,
         /// Let workspace owners make sign-up links: links that create accounts on this
         /// server (beta slice 4), in workspaces an instance admin allowed with
         /// `admin allow-sign-up`. Off by default. Read whenever a link is used, so turning
@@ -475,6 +480,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             no_link_cards,
             dev_github_api,
             mcp,
+            docs,
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
@@ -618,6 +624,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     pages: official_bots().iter().filter_map(|b| b.page).collect(),
                 },
                 mcp,
+                docs,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await

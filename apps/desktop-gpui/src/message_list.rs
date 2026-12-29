@@ -177,6 +177,18 @@ impl MessageList {
         self.chunks.get(&chunk)?.get(ix % CHUNK).cloned()
     }
 
+    /// About how many messages there are before the first one here that aren't loaded. The
+    /// server numbers a channel's messages from 1, and some of the numbers are replies in
+    /// threads, so it goes by how many of those from the first one here on are rows.
+    pub(crate) fn not_loaded(&self) -> f32 {
+        let number = |ix| self.view.seq_at(ix).map(|seq| seq.get());
+        let last = (0..self.len()).rev().find_map(|ix| Some((ix, number(ix)?)));
+        match (number(0), last) {
+            (Some(first), Some((ix, last))) => unloaded(first, last, ix + 1),
+            _ => 0.0,
+        }
+    }
+
     /// The rows read so far, in list order: the ones around what's been on screen, not
     /// the whole channel (that could be 100k rows).
     pub fn loaded_rows(&self) -> impl Iterator<Item = &MessageView> {
@@ -224,6 +236,12 @@ impl MessageList {
             }
         }
     }
+}
+
+/// About how many rows are before number `first`, when `rows` are from there to `last`.
+fn unloaded(first: i64, last: i64, rows: usize) -> f32 {
+    let numbers = (last - first + 1).max(1) as f32;
+    (first - 1).max(0) as f32 * (rows as f32 / numbers).min(1.0)
 }
 
 /// How a refresh moved the rows that were already in the list.
@@ -277,6 +295,15 @@ mod tests {
     use yapp_client_core::cache::DeliveryState;
     use yapp_domain::UserId;
     use yapp_protocol::http::UserDto;
+
+    #[test]
+    fn whats_not_loaded_goes_by_the_messages_numbers() {
+        assert_eq!(unloaded(1, 50, 50), 0.0, "all of it is here");
+        assert_eq!(unloaded(951, 1000, 50), 950.0);
+        // Half of the numbers are replies in threads.
+        assert_eq!(unloaded(901, 1000, 50), 450.0);
+        assert_eq!(unloaded(7, 7, 1), 6.0);
+    }
 
     #[test]
     fn a_past_time_is_said_as_shortly_as_is_clear() {

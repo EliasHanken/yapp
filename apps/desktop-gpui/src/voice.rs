@@ -127,7 +127,15 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
     if state.terminal.is_some() {
         heard.push_str(", sharing a terminal");
     }
-    let Some(share) = state.sharing else {
+    if let (Some(first), Some(second)) = (state.sharing, state.second_share) {
+        return match [first.kind, second.kind] {
+            [Some(ShareKind::Window), Some(ShareKind::Window)] => {
+                format!("{heard}, sharing two windows")
+            }
+            _ => format!("{heard}, sharing two screens"),
+        };
+    }
+    let Some(share) = state.sharing.or(state.second_share) else {
         return heard;
     };
     match share.kind {
@@ -491,7 +499,7 @@ impl Shell {
                     .child(person.display_name),
             )
             .children(self.aside_sign("list", state, 13.0))
-            .when(state.sharing.is_some(), |d| {
+            .when(state.shares_a_screen(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
             .when(state.terminal.is_some(), |d| {
@@ -935,6 +943,7 @@ mod tests {
             muted_by_staff: true,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
         assert_eq!(
@@ -1145,6 +1154,7 @@ mod tests {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

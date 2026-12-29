@@ -153,7 +153,7 @@ fn what_you_sent_is_shown_also_in_a_call(cx: &mut TestAppContext) {
             s.client.pretend_in_voice(channel, seats.into());
             s.client.watch_share(ada);
             s.select_channel(channel, cx);
-            s.enlarged_share = Some(ada);
+            s.enlarged_share = Some(ada.into());
             s.place_chat(yapp_client_core::call::ChatPlace::Away, window, cx);
             channel
         })

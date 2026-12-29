@@ -20,7 +20,7 @@ use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, SessionId, UserId};
 use yapp_protocol::http::RateLimitKind;
 use yapp_protocol::http::{JoinVoiceRequest, JoinVoiceResponse, MediaGrantDto, UpdateVoiceRequest};
 use yapp_protocol::ping::{MAX_RTT_MS, VoicePingRequest};
-use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::share::{ShareSlot, StartShareRequest};
 
 use crate::app::AppState;
 use crate::authz;
@@ -163,7 +163,7 @@ async fn passes_from(state: &AppState, user: UserId, channel: ChannelId) -> Offs
     }
 }
 
-/// `session`'s device started sharing (M2b), or switched what it shares, as it asked in
+/// `session`'s device started a share (M2b), or switched what it shares there, as it asked in
 /// `turn`: others in its room see it. Not found without a seat on this device; forbidden where `user` may not
 /// share. The media server carries a share only if the pass allows it: this is what
 /// others are told, as with muting.
@@ -172,6 +172,7 @@ pub async fn start_share(
     user: UserId,
     session: SessionId,
     turn: u64,
+    slot: ShareSlot,
     req: StartShareRequest,
 ) -> Result<(), AppError> {
     state.limit(RateLimitKind::Voice, user)?;
@@ -185,7 +186,7 @@ pub async fn start_share(
     let now = OffsetDateTime::now_utc();
     // The seat may have moved or ended while the rights were looked up.
     let hub = &state.hub;
-    Ok(hub.start_sharing(user, session, channel, turn, req.kind, now)?)
+    Ok(hub.start_sharing(user, session, channel, turn, (slot, req.kind), now)?)
 }
 
 /// `session`'s device turned its camera on (`camera.v1`): others in its room see it.
@@ -251,9 +252,9 @@ pub fn report_ping(
     }
 }
 
-/// `session`'s device stopped sharing. Fine if it wasn't.
-pub fn stop_share(state: &AppState, user: UserId, session: SessionId, turn: u64) {
-    state.hub.stop_sharing(user, session, turn);
+/// `session`'s device stopped its share in `slot`. Fine if there was none.
+pub fn stop_share(state: &AppState, user: UserId, session: SessionId, turn: u64, slot: ShareSlot) {
+    state.hub.stop_sharing(user, session, turn, slot);
 }
 
 /// Change mute or deafen. Not found if `user` isn't in voice; unmuting is refused, with

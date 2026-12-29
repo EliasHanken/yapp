@@ -183,6 +183,7 @@ fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }]);
         s.on_event(Some(ClientEvent::VoiceChanged), cx);
     });
@@ -231,7 +232,14 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
     let list = cx.new(|_| List(ChannelMembers::default()));
     let names = |cx: &mut VisualTestContext| -> Vec<String> {
         list.update(cx, |list, cx| {
-            let people = list.0.get(channel, &client, &handle, cx, |l| &mut l.0);
+            let people = list.0.get(
+                channel,
+                &client,
+                &handle,
+                cx,
+                |l| &mut l.0,
+                (crate::ahead::Ready::No, None),
+            );
             let people = people.value().into_iter().flatten();
             people.map(|p| p.display_name.clone()).collect()
         })

@@ -17,7 +17,8 @@ use yapp_protocol::company::{
     WatchRequest, WatchedShareDto,
 };
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::ReclaimVoiceRequest;
+use yapp_protocol::http::{ReclaimVoiceRequest, VoiceStateDto};
+use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{FEATURES, VOICE_COMPANY, VOICE_LISTEN, app_features};
 
 fn uid(n: u128) -> Uuid {
@@ -52,6 +53,7 @@ fn company() -> VoiceCompanyDto {
             user_id: user(1),
             watchers: vec![user(2), user(6)],
         }],
+        second_shares: Vec::new(),
         sounds: vec![OnlySoundDto {
             user_id: user(6),
             from: Some("Music".into()),
@@ -83,8 +85,25 @@ fn company_types() {
     let watch = WatchRequest {
         channel_id: room(),
         user_id: user(1),
+        second: false,
     };
     check("watch_request", &watch);
+    let second = WatchRequest {
+        second: true,
+        ..watch
+    };
+    check("watch_request_second", &second);
+    let watched = VoiceCompanyDto {
+        second_shares: vec![WatchedShareDto {
+            user_id: user(1),
+            watchers: vec![user(6)],
+        }],
+        ..VoiceCompanyDto::none(room())
+    };
+    check(
+        "frame_voice_company_second_share",
+        &ServerFrame::VoiceCompany(watched),
+    );
     let listen = ListenRequest {
         channel_id: room(),
         user_id: user(6),
@@ -98,6 +117,25 @@ fn company_types() {
         ..ReclaimVoiceRequest::default()
     };
     check("reclaim_voice_request_only_sound", &going_on);
+}
+
+/// An app from before second shares says and reads the first as it did.
+#[test]
+fn a_second_share_is_told_apart_from_the_first() {
+    let old: WatchRequest =
+        serde_json::from_value(json!({ "channel_id": room(), "user_id": user(1) })).unwrap();
+    assert!(!old.second);
+    let since = datetime!(2026-12-27 20:00:00 UTC);
+    let seat = json!({
+        "user_id": user(1),
+        "channel_id": room(),
+        "second_share": { "kind": "window", "since": "2026-12-27T20:00:00Z" },
+    });
+    let seat: VoiceStateDto = serde_json::from_value(seat).unwrap();
+    assert_eq!(seat.share(ShareSlot::First), None);
+    assert_eq!(seat.share(ShareSlot::Second).map(|s| s.since), Some(since));
+    assert!(seat.shares_a_screen());
+    check("voice_state_second_share", &seat);
 }
 
 #[test]

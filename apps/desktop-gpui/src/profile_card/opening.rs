@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful,
-    Styled as _, Subscription, Window, canvas, px,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point,
+    SharedString, Stateful, Styled as _, Subscription, Window, canvas, px,
 };
 use yapp_client_core::profile_extras::device_utc_offset;
 use yapp_client_core::{ClientError, ConnectionState};
@@ -20,6 +20,7 @@ use super::model::{self, CardAction, Opener};
 use super::{BANNER_ROOM, CardContent, Own, PICTURE, Room, StatusFailed, StatusLine};
 use crate::avatar::{Banner, BannerFile};
 use crate::calls::offers_call;
+use crate::docs::text_editor::{Edited, PressedName, TextEditor};
 use crate::double_click::On;
 use crate::popover::{ClosingPress, may_click, pressed_at};
 use crate::remote::Known;
@@ -116,6 +117,8 @@ pub(crate) struct OpenCard {
     status: Option<Entity<StatusLine>>,
     /// An app's card, for its bot `user`, in place of the profile card.
     app: Option<Box<yapp_protocol::apps::WorkspaceAppDto>>,
+    /// Beside a text you write in, which kept the keys: hears what closes it.
+    by_text: Option<[Subscription; 2]>,
 }
 
 impl OpenCard {
@@ -209,14 +212,61 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(user) = self.client.known_user_named(model::mentioned(mention)) else {
-            log::info!("no card for {mention}: not known on this device");
+        let Some(user) = self.mentioned_user(mention) else {
             return;
         };
         // A mention acts as the mouse goes down on it, so that's where the pointer is.
         let pressed = Some(window.mouse_position());
         if !(self.profile_card.closed_by).closed_it(pressed, &user.id) {
             self.open_profile_card(user, Opener::Mention, at, window, cx);
+        }
+    }
+
+    /// Whom `mention` (`@alice`) names, if this device knows them.
+    fn mentioned_user(&self, mention: &str) -> Option<UserDto> {
+        let user = self.client.known_user_named(model::mentioned(mention));
+        if user.is_none() {
+            log::info!("no card for {mention}: not known on this device");
+        }
+        user
+    }
+
+    /// The card of whoever `name` names, clicked in the `text` you write in, unless that press
+    /// just closed it. The keys stay with the text: the next one goes there, and the card with
+    /// it. Escape only closes the card.
+    pub(crate) fn open_card_by_text(
+        &mut self,
+        PressedName(name, under, pressed): &PressedName,
+        text: &Entity<TextEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(user) = self.mentioned_user(name) else {
+            return;
+        };
+        if (self.profile_card.closed_by).closed_it(Some(*pressed), &user.id) {
+            return;
+        }
+        self.open_profile_card(user, Opener::Mention, *under, window, cx);
+        let keys = text.focus_handle(cx);
+        window.focus(&keys, cx);
+        let shell = cx.entity().downgrade();
+        let by_key = cx.intercept_keystrokes(move |key, window, cx| {
+            // In the card, or its menu, they're for that.
+            if !keys.is_focused(window) {
+                return;
+            }
+            if key.keystroke.key == "escape" {
+                cx.stop_propagation();
+            }
+            let _ = shell.update(cx, |this, cx| this.close_profile_card(window, cx));
+        });
+        // Dictated, or by an input method, which may keep its keys to itself.
+        let by_edit = cx.subscribe_in(text, window, |this, _, _: &Edited, window, cx| {
+            this.close_profile_card(window, cx)
+        });
+        if let Some(card) = &mut self.profile_card.open {
+            card.by_text = Some([by_key, by_edit]);
         }
     }
 
@@ -263,6 +313,7 @@ impl Shell {
             setting_roles: None,
             status,
             app: None,
+            by_text: None,
         });
         let now = cx.background_executor().now();
         self.profile_images.retry_banners(now);
@@ -383,7 +434,7 @@ impl Shell {
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
     /// anyone's (`None`). Ask for it again if it's theirs, showing what's there meanwhile.
     pub(crate) fn card_may_have_changed(&mut self, whose: Option<UserId>, cx: &mut Context<Self>) {
-        self.press_may_be_old(whose);
+        self.asked_may_be_old(whose);
         let Some(card) = self.profile_card.open.as_ref() else {
             return;
         };

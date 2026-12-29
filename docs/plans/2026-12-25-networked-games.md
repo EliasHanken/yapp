@@ -106,6 +106,8 @@ the end of that line, so the lead never jumps back.
 said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages
 say to each other**, with `"all"`, `"lead"` or `now`: a page tells its program what it should know. It answers to all or to
 one seat, or says with `now` how things stand. Who leads doesn't change when a program is there.
+At no table `yapp.program` is `false`, but for one case: the app gave the seat up as nobody was at the computer for 10 minutes.
+Then the line is fine, and any input there sits the player down again.
 
 **What a program connects to:** `GET /v1/bot/games`, a WebSocket, with its app's token in the header. One line of JSON a
 message, both ways:
@@ -576,7 +578,7 @@ the community *Northside*.
 The question, word for word, as built (#699). It asks for less than was planned: a program never gets a name.
 
 > **May Small Blocks know you again next time?**
-> Small Blocks is made by Bo. Tove added its program here, and it runs outside YAPP. It can keep what it's told, and whoever
+> Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it. It can keep what it's told, and whoever
 > runs it could work out who you are if they see you play. If you say yes, it gets a number that stands for you in this
 > community. What it keeps for you is there again on your other computers. Either way it gets what you do in the game, and
 > never your name, picture or address.

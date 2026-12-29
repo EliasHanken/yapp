@@ -106,6 +106,8 @@ const EMPTY = {
 
 /** Whether a move was asked about when it was last drawn. */
 let asked = false;
+/** Whether it was told that there's no table. */
+let toldForTwo = false;
 /** The premove that was told of last. */
 let premove = null;
 
@@ -121,7 +123,7 @@ function draw() {
   } else {
     const silent = state.silentSince !== null;
     const says = !state.there
-      ? "Trying to reach YAPP…"
+      ? state.noTable
       : silent
         ? "Chess isn't answering"
         : state.wentOn
@@ -130,6 +132,8 @@ function draw() {
     fill(byId("them"), "");
     fill(byId("you"), `<span class="beside alone">${says}</span>`);
     fill(byId("moves"), "");
+    if (says === FOR_TWO && !toldForTwo) tell(`${says}.`);
+    toldForTwo = says === FOR_TWO;
   }
   const more = game
     ? '<button data-act="more" class="more" aria-label="More" aria-haspopup="menu" title="More">⋯</button>'
@@ -446,7 +450,7 @@ function tellItsSilent() {
 }
 
 function here(me, people, program) {
-  state.here(me, people);
+  state.here(me, people, program);
   if (state.program(program)) tellItsSilent();
 }
 

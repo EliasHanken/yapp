@@ -53,6 +53,7 @@ impl Tables for AtTheServer {
     fn open(&self, game: GameId, ears: Ears) -> Box<dyn Table> {
         let sh = self.0.clone();
         let line = Arc::new(Line {
+            game,
             sh,
             ears,
             now: Mutex::default(),
@@ -83,6 +84,7 @@ struct Talks {
 }
 
 struct Line {
+    game: GameId,
     sh: Arc<Shared>,
     ears: Ears,
     now: Mutex<Now>,
@@ -97,6 +99,8 @@ struct Line {
 struct Now {
     here: Option<TableHere>,
     waits: Option<Waits<()>>,
+    /// The page was told last that it has no table as nobody is at this computer.
+    left_alone: bool,
 }
 
 /// Why a connection is over.
@@ -127,7 +131,7 @@ impl Table for Talks {
         let Some(waits) = &mut now.waits else {
             // It's told again who is there, which is nobody.
             if said == Said::Afresh {
-                self.line.tell_who_is_here(&now);
+                self.line.tell_who_is_here(&mut now);
             }
             return;
         };
@@ -135,7 +139,7 @@ impl Table for Talks {
         let kept = match said {
             Said::Say { .. } => waits.say(line),
             Said::Now { .. } => waits.now((), line),
-            Said::Afresh => return self.line.tell_who_is_here(&now),
+            Said::Afresh => return self.line.tell_who_is_here(&mut now),
             Said::Listens => return,
         };
         if kept.is_err() {
@@ -161,20 +165,50 @@ impl Line {
     }
 
     /// Called with the lock held, so that what's told last is how it is.
-    fn tell_who_is_here(&self, now: &Now) {
+    ///
+    /// A page without a table hears that the game's program is there if the seat was given up as
+    /// nobody is at this computer: the line holds, and it sits down again by itself.
+    fn tell_who_is_here(&self, now: &mut Now) {
+        now.left_alone = now.here.is_none() && self.is_left_alone();
         self.ears.hear(match &now.here {
             Some(here) => without_accounts(here),
             None => Heard::Here {
                 me: None,
                 lead: None,
                 people: Vec::new(),
-                program: false,
+                program: now.left_alone,
             },
         });
     }
 
+    fn is_left_alone(&self) -> bool {
+        let left = *self.sh.game_seats.left_alone().borrow();
+        left == Some(self.game) && super::has_program(&self.sh, self.game)
+    }
+
+    /// Say it anew when only the reason changes why the page is at no table. With the seat back
+    /// nothing is said: the table is on its way.
+    async fn tells_why(&self) {
+        let mut left = self.sh.game_seats.left_alone();
+        while left.changed().await.is_ok() {
+            let comes = self.sh.game_seats.sits_at(self.game);
+            let mut now = self.lock();
+            let is = self.is_left_alone();
+            if now.here.is_none() && is != now.left_alone && (is || !comes) {
+                self.tell_who_is_here(&mut now);
+            }
+        }
+    }
+
     async fn run(&self, game: GameId) {
         self.wanted.notified().await;
+        tokio::select! {
+            () = self.talks(game) => {}
+            () = self.tells_why() => {}
+        }
+    }
+
+    async fn talks(&self, game: GameId) {
         let mut seat = self.sh.game_seats.seated();
         let mut again = AGAIN_FIRST;
         let mut was_there = None;
@@ -193,8 +227,10 @@ impl Line {
             {
                 let mut now = self.lock();
                 now.waits = None;
-                if now.here.take().is_some() {
-                    self.tell_who_is_here(&now);
+                // It said that nobody is at this computer, and that isn't why any more.
+                let other = now.left_alone && !self.is_left_alone();
+                if now.here.take().is_some() || other {
+                    self.tell_who_is_here(&mut now);
                 }
             }
             if began.elapsed() >= HELD {
@@ -373,7 +409,7 @@ impl Line {
                 }
             }
             now.here = Some(here);
-            return self.tell_who_is_here(&now);
+            return self.tell_who_is_here(&mut now);
         }
         // Not before the server said who is there, and nothing that only the app may say.
         let said = Heard::read(line).filter(|h| matches!(h, Heard::Say { .. } | Heard::Now { .. }));
