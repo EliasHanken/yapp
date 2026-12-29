@@ -43,6 +43,14 @@ impl Team {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 
+    /// Claude Code starts `yapp-agent` anew, with the console still open.
+    async fn again(&mut self) {
+        self.console = None;
+        let home = &self.env.home;
+        self.console = Some(Console::open(home, &self.own, &home.shop(), NOW));
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+
     /// Do it with the console, while the server goes on.
     async fn with<T: Send + 'static>(
         &mut self,
@@ -382,10 +390,7 @@ async fn its_owner_stops_it_from_yapp(pool: PgPool) {
     team.shows(&pool, order, "**Stopped**").await;
 
     // Claude Code starts it anew, with the console still open.
-    team.console = None;
-    let home = &team.env.home;
-    team.console = Some(Console::open(home, &team.own, &home.shop(), NOW));
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    team.again().await;
     team.with(|console| console.step("Read", "default").unwrap_err())
         .await;
     let next = team.first_order("@atlas do this instead").await;
@@ -416,12 +421,31 @@ async fn a_stop_while_it_was_away_holds(pool: PgPool) {
     assert_eq!(next["content"], "@atlas do this instead");
     team.with(|console| console.step("Read", "default").unwrap())
         .await;
+}
 
-    // Read once, it isn't one again after the next restart.
+/// A Stop that's over stays over when `yapp-agent` is started again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_that_was_heard_isnt_one_again(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    team.write(&team.env.session, "@atlas stop", None).await;
+    team.shows(&pool, "@atlas stop", "**Stopped.**").await;
+    // A start by hand ends it.
     team.console = None;
-    let home = &team.env.home;
-    team.console = Some(Console::open(home, &team.own, &home.shop(), NOW));
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    team.open().await;
+    team.again().await;
+    team.with(|console| {
+        console.step("Read", "default").unwrap();
+        console.tells("PostToolUse", "Read");
+    })
+    .await;
+
+    // And so does an order.
+    team.write(&team.env.session, "@atlas stop!", None).await;
+    team.shows(&pool, "@atlas stop!", "**Stopping.**").await;
+    team.with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+    team.first_order("@atlas do this instead").await;
+    team.again().await;
     team.with(|console| console.step("Read", "default").unwrap())
         .await;
 }
