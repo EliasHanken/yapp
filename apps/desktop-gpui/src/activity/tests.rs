@@ -53,7 +53,7 @@ pub(super) fn message(from: &UserDto, body: &str) -> MessageDto {
     }
 }
 
-pub(super) fn item(message: MessageDto, kind: InboxKind) -> InboxItemDto {
+pub(crate) fn item(message: MessageDto, kind: InboxKind) -> InboxItemDto {
     InboxItemDto {
         message,
         kind,
@@ -601,7 +601,7 @@ fn open(cx: &mut TestAppContext, inbox: Arc<Inbox>) -> Opened<'_> {
     let (page, cx) = cx.add_window_view(move |_, cx| {
         let mut page = ActivityPage::new(handle, client, Theme::load(false), cx);
         page.show(inbox, false, cx);
-        page.opened(cx);
+        page.opened("Activity", cx);
         page
     });
     let asked: Rc<RefCell<Vec<ActivityEvent>>> = Rc::default();

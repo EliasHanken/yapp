@@ -269,6 +269,7 @@ mod workspace_apps;
 mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
+mod your_place;
 
 use gpui::{App, AppContext as _, px, size};
 

@@ -164,6 +164,8 @@ impl Shell {
             ChannelAction::MoveDown => self.move_channel(channel, false, cx),
             ChannelAction::MoveTo(section) => self.move_channel_to(channel, section, cx),
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
+            // A group's (`group.rs`).
+            ChannelAction::Pin(_) => {}
             // They have submenus.
             ChannelAction::NotifyAbout | ChannelAction::Move => {}
         }

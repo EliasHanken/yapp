@@ -14,6 +14,7 @@ use gpui::{
     ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
+use crate::activity::inbox_name;
 use crate::confirm::Confirmation;
 use crate::paged::Paged as _;
 use crate::palette::Command;
@@ -62,7 +63,7 @@ impl Shell {
     /// What the settings are over, by name.
     fn under_the_settings(&self) -> SharedString {
         let page = [
-            (self.activity_open(), "Activity"),
+            (self.activity_open(), inbox_name(self.in_your_place())),
             (self.events_open(), "Events"),
             (self.docs_open(), "Docs"),
             (self.requests_open(), "Message requests"),
@@ -148,7 +149,8 @@ pub(crate) fn leaves_settings(picked: &SearchEvent) -> bool {
         SearchEvent::Open { .. } | SearchEvent::OpenPanel(_) | SearchEvent::OpenPerson(_) => true,
         SearchEvent::Run(command) => matches!(
             command,
-            Command::Activity
+            Command::YourPlace
+                | Command::Activity
                 | Command::Events
                 | Command::Docs
                 | Command::CatchUp

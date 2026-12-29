@@ -29,6 +29,7 @@ use yapp_domain::{ChannelKind, ChannelMedium, Power, SectionId, Standing};
 use crate::channel_sections::Arrange;
 use crate::icons::Icon;
 use crate::keys;
+use crate::person_menu::pin_words;
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
@@ -124,6 +125,8 @@ pub(crate) enum Choice {
 /// Something to do with a channel, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChannelAction {
+    /// Pin a group near the top of your messages, or (`false`) no longer.
+    Pin(bool),
     MarkRead,
     /// Join its call (or move your call here, or take your seat to this device).
     JoinVoice,
@@ -319,7 +322,7 @@ enum Group {
 fn group(action: ChannelAction) -> Group {
     use ChannelAction::*;
     match action {
-        MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
+        Pin(_) | MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
         RoomBell | MoveUp | MoveDown => Group::Everyday,
         CopyLink | Edit | AddPanel | KeptOut | Move | MoveTo(_) | MoveToNew => {
@@ -399,6 +402,10 @@ fn item(
     use ChannelAction::*;
     let voice = f.voice();
     let (glyph, label): (Icon, String) = match action {
+        Pin(pin) => {
+            let (glyph, label) = pin_words(pin);
+            (glyph, label.to_owned())
+        }
         MarkRead => return mark_read_row(),
         JoinVoice => (Icon::Call, join_label(f.seat).into()),
         JoinMuted => (Icon::Muted, "Join muted".into()),

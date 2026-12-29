@@ -38,9 +38,20 @@ use crate::stage::{TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
+/// Pin a conversation, a person's or a group's, or let it go again.
+pub(crate) fn pin_words(pin: bool) -> (Icon, &'static str) {
+    match pin {
+        true => (Icon::Pin, "Pin conversation"),
+        false => (Icon::Unpin, "Unpin conversation"),
+    }
+}
+
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonAction {
+    /// Pin your conversation with them near the top of your messages, or (`false`) no longer
+    /// (`your_place.rs`).
+    Pin(bool),
     /// Open their profile card.
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
@@ -328,6 +339,8 @@ pub fn person_menu(
 /// The menu's groups; a line goes between two.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
+    /// Their row among your messages.
+    Row,
     Talking,
     Everyday,
     /// Only for you: how you hear them.
@@ -341,6 +354,7 @@ enum Group {
 
 fn group(action: PersonAction) -> Group {
     match action {
+        PersonAction::Pin(_) => Group::Row,
         PersonAction::Listen(_)
         | PersonAction::AnotherSound
         | PersonAction::StopSound
@@ -373,6 +387,7 @@ fn group(action: PersonAction) -> Group {
 
 fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
+        PersonAction::Pin(pin) => pin_words(pin),
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),

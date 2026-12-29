@@ -294,6 +294,8 @@ pub struct Shell {
     pub(crate) friends: Option<crate::friends::OpenFriends>,
     /// What needs you: its number, and the page over the main area (see `activity.rs`).
     pub(crate) activity: crate::activity::Activity,
+    /// What's yours and no workspace's, and its sidebar.
+    pub(crate) yours: crate::your_place::YourPlace,
     /// What's coming: the page, and what the cards need (see `channel_events.rs`).
     pub(crate) events: crate::channel_events::Events,
     /// The Docs page, from when it was first opened (see `docs.rs`).
@@ -738,6 +740,7 @@ impl Shell {
         let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
+        let yours = crate::your_place::YourPlace::new(&client, fixture);
         let has_doc_copies = client.doc_copies().is_ok_and(|copies| !copies.is_empty());
         let mut shell = Shell {
             theme,
@@ -776,7 +779,7 @@ impl Shell {
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
-            rail: Default::default(),
+            rail: crate::rail::Rail::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
@@ -790,6 +793,7 @@ impl Shell {
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
+            yours,
             requests: None,
             friends: None,
             activity: Default::default(),
@@ -1175,6 +1179,9 @@ impl Shell {
             Some(ClientEvent::MessagesChanged { channel_id }) => {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
+                if self.directs.iter().any(|d| d.id == channel_id) {
+                    self.yours.talked();
+                }
                 self.message_sound(channel_id, unread_before);
                 self.notify_messages(channel_id, cx);
                 if self.channel == Some(channel_id) {
@@ -1576,6 +1583,7 @@ impl Shell {
                 self.workspaces = ws;
                 self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
+                self.yours.talked();
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
                 let there: HashSet<_> = self.known_channels().collect();
@@ -1810,32 +1818,48 @@ impl Shell {
     }
 
     fn step_channel(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let chans = self.channel_rows();
+        let (chans, here) = match self.in_your_place() {
+            // From a page there, the first one, or the last.
+            true => {
+                let here = self.channel.filter(|_| !self.page_open());
+                (self.conversation_rows(), here)
+            }
+            false => (self.channel_rows(), self.channel),
+        };
         if chans.is_empty() {
             return;
         }
-        let cur = self
-            .channel
-            .and_then(|id| chans.iter().position(|c| *c == id))
-            .unwrap_or(0);
+        let cur = here.and_then(|id| chans.iter().position(|c| *c == id));
+        let cur = match cur {
+            Some(cur) => cur as isize,
+            None if self.in_your_place() => -delta.max(0),
+            None => 0,
+        };
         let n = chans.len() as isize;
-        let next = chans[((cur as isize + delta).rem_euclid(n)) as usize];
+        let next = chans[((cur + delta).rem_euclid(n)) as usize];
         self.select_channel(next, cx);
     }
 
     /// Open the next (or previous) row in the sidebar with something for you: the open
-    /// workspace's channels, then conversations, as listed.
+    /// workspace's channels, then conversations, as listed. In your place, conversations only.
     pub(crate) fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let waits = |d: &yapp_client_core::cache::DirectView| (d.id, d.unread > 0 && !d.muted);
+        if self.in_your_place() {
+            let rows: Vec<_> = (self.conversations_as_listed().into_iter())
+                .map(waits)
+                .collect();
+            if let Some(next) = unread::next_unread(&rows, self.channel, forward) {
+                self.go_and_read(next, cx);
+            }
+            return;
+        }
         let channels = self.channels_as_listed().into_iter().map(|c| {
             (
                 c.id,
                 unread::row_badge(c.unread, c.mentions, c.muted).is_some(),
             )
         });
-        let directs = self
-            .directs
-            .iter()
-            .map(|d| (d.id, d.unread > 0 && !d.muted));
+        let directs = self.directs.iter().map(waits);
         let rows: Vec<_> = channels.chain(directs).collect();
         if let Some(next) = unread::next_unread(&rows, self.channel, forward) {
             self.go_and_read(next, cx);
@@ -1846,8 +1870,10 @@ impl Shell {
         if index < self.workspaces.len() {
             self.put_settings_away(cx);
         }
-        if index < self.workspaces.len() && index != self.ws_ix {
+        let from_yours = self.in_your_place();
+        if index < self.workspaces.len() && (index != self.ws_ix || from_yours) {
             self.ws_ix = index;
+            self.yours.leave();
             match self.channel_left_in(index) {
                 Some(channel) => self.select_channel(channel, cx),
                 // Without a channel to show there, the other one's docs still go.
@@ -2825,6 +2851,7 @@ impl Shell {
             Command::JoinWorkspace => self.open_new_item(NewItem::Join, window, cx),
             Command::Members => self.open_members(window, cx),
             Command::WelcomePage => self.open_welcome(window, cx),
+            Command::YourPlace => self.open_your_place(window, cx),
             Command::Activity => self.open_activity(window, cx),
             Command::Events => self.open_events(window, cx),
             Command::Docs => self.open_docs(window, cx),
@@ -3035,11 +3062,10 @@ impl Shell {
             .map(|w| w.standing)
     }
 
-    pub(crate) fn render_sidebar(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(crate) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.in_your_place() {
+            return self.render_your_sidebar(window, cx);
+        }
         let t = self.theme;
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
@@ -3048,10 +3074,13 @@ impl Shell {
         let live_call = self.render_live_call(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
-        let direct_leads = self.direct_leads(cx);
         let friends = self.render_sidebar_friends(cx);
         let start_room = self.render_start_room(cx);
         let (banner, tint) = self.look_of_the_list(window, cx);
+        let directs = self.directs.clone();
+        let directs = (directs.iter())
+            .map(|d| self.direct_row(d, false, cx))
+            .collect::<Vec<_>>();
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
         let label = |text: &'static str| {
@@ -3092,6 +3121,7 @@ impl Shell {
                         in_call: false,
                         playing: self.played_in(ch.id),
                         locked: voice::needs_lock(ch),
+                        pinned: false,
                         person: None,
                         tint,
                     },
@@ -3157,45 +3187,6 @@ impl Shell {
             })
             .collect();
         let channels = self.render_channel_blocks(blocks, channels, start_room, cx);
-        let directs = self
-            .directs
-            .iter()
-            .zip(direct_leads)
-            .enumerate()
-            .map(|(i, (d, lead))| {
-                let name = conversation_name(&d.others);
-                let aria = match d.others.as_slice() {
-                    [one] => format!(
-                        "Conversation with {name}, {}",
-                        status::label(self.client.status_of(one.id))
-                    ),
-                    _ => format!("Conversation with {name}"),
-                };
-                self.sidebar_item(
-                    SidebarItem {
-                        id: ("direct", i),
-                        channel: d.id,
-                        lead,
-                        aria,
-                        label: name,
-                        unread: d.unread,
-                        // Everything in a conversation is to you already.
-                        mentions: 0,
-                        muted: d.muted,
-                        bell: false,
-                        in_call: !self.client.voice_in(d.id).is_empty(),
-                        playing: self.played_in(d.id),
-                        locked: false,
-                        person: match d.others.as_slice() {
-                            [one] => Some(one.clone()),
-                            _ => None,
-                        },
-                        tint: None,
-                    },
-                    cx,
-                )
-            })
-            .collect::<Vec<_>>();
         div()
             .flex_none()
             .w(px(t.layout.sidebar_width))
@@ -3296,6 +3287,7 @@ impl Shell {
             .children(update_notice)
             .children(live_call)
             .child(card)
+            .into_any_element()
     }
 
     /// The top of the sidebar: search (⌘K), Activity (or your mentions, on a server
@@ -3391,26 +3383,53 @@ impl Shell {
             })
     }
 
-    /// One channel or conversation in the sidebar list.
-    /// The start of each conversation's row: the other person and their status, or a
-    /// group icon.
-    fn direct_leads(&mut self, cx: &mut Context<Self>) -> Vec<Lead> {
-        let ring = self.theme.colors.sidebar;
-        let directs = self.directs.clone();
-        directs
-            .iter()
-            .map(|d| match d.others.as_slice() {
-                [one] => {
-                    let size = AvatarSize::Row;
-                    let picture = self.render_avatar(one, size.px(), cx);
-                    let shown = self.client.status_of(one.id);
-                    Lead::Avatar(avatar::with_status(picture, size, shown, ring, &self.theme))
-                }
-                _ => Lead::Icon(Icon::Members),
-            })
-            .collect()
+    /// The row of the conversation `d`: the other person and their status, or a group icon.
+    pub(crate) fn direct_row(
+        &mut self,
+        d: &yapp_client_core::cache::DirectView,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = conversation_name(&d.others);
+        let mut aria = format!("Conversation with {name}");
+        let (lead, person) = match d.others.as_slice() {
+            [one] => {
+                let size = AvatarSize::Row;
+                let picture = self.render_avatar(one, size.px(), cx);
+                let shown = self.client.status_of(one.id);
+                aria = format!("{aria}, {}", status::label(shown));
+                let ring = self.theme.colors.sidebar;
+                let lead = avatar::with_status(picture, size, shown, ring, &self.theme);
+                (Lead::Avatar(lead), Some(one.clone()))
+            }
+            _ => (Lead::Icon(Icon::Members), None),
+        };
+        let item = SidebarItem {
+            id: ("direct", 0),
+            channel: d.id,
+            lead,
+            aria,
+            label: name,
+            unread: d.unread,
+            // Everything in a conversation is to you already.
+            mentions: 0,
+            muted: d.muted,
+            bell: false,
+            in_call: !self.client.voice_in(d.id).is_empty(),
+            playing: self.played_in(d.id),
+            locked: false,
+            pinned,
+            person,
+            tint: None,
+        };
+        // By conversation: a row that moves keeps the keys.
+        div()
+            .id(SharedString::from(format!("conversation-{}", d.id)))
+            .child(self.sidebar_item(item, cx))
+            .into_any_element()
     }
 
+    /// One channel or conversation in the sidebar list.
     fn sidebar_item(&self, item: SidebarItem, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let SidebarItem {
             id,
@@ -3425,6 +3444,7 @@ impl Shell {
             in_call,
             playing,
             locked,
+            pinned,
             person,
             tint,
         } = item;
@@ -3454,6 +3474,10 @@ impl Shell {
             format!("{aria}, muted")
         } else {
             aria
+        };
+        let aria = match pinned {
+            true => format!("{aria}, pinned"),
+            false => aria,
         };
         let aria = match bell {
             true => format!("{aria}, tells you when someone's here"),
@@ -3498,8 +3522,10 @@ impl Shell {
         if bell {
             row = row.after_label(icon(Icon::Bell, 12.0, c.muted));
         }
-        if let Some(badge) = badge {
-            row = row.end(badge);
+        match badge {
+            Some(badge) => row = row.end(badge),
+            None if pinned => row = row.end(icon(Icon::Pin, 14.0, c.muted)),
+            None => {}
         }
         row.build(&t)
             .when_some(self.channel_list.row_keys(channel), |row, keys| {
@@ -3850,6 +3876,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
+        self.settle_your_place();
         self.settle_settings(window, cx);
         self.settle_sidebar(window, cx);
         self.settle_over_picture(window, cx);
@@ -3943,6 +3970,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenGifs, window, cx| this.toggle_gifs(window, cx)))
             .on_action(
                 cx.listener(|this, _: &LastPlace, window, cx| this.go_to_last_place(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::your_place::OpenYourPlace, window, cx| {
+                    this.open_your_place(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, a: &SwitchWorkspace, window, cx| {
                 let index = a.index;
@@ -4422,6 +4454,8 @@ struct SidebarItem {
     playing: Option<String>,
     /// A private channel whose icon doesn't say so: a small lock after its name.
     locked: bool,
+    /// A conversation you pinned: a pin at the end, while nothing's new there.
+    pinned: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.
     person: Option<yapp_protocol::http::UserDto>,
     /// How it looks while it's the open one, if not as everywhere.

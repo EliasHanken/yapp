@@ -15,7 +15,7 @@ mod page;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod words;
 
 pub(crate) use page::{
@@ -63,7 +63,18 @@ struct OpenActivity {
     page: Entity<ActivityPage>,
     /// Put aside while you look at what you opened from it.
     aside: bool,
+    /// It was put aside from your place: Back leads there.
+    from_yours: bool,
     _sub: Subscription,
+}
+
+/// What the list is called: in your place (`yours`) by what it's for. The rest of the app
+/// follows once the list moves there for good.
+pub(crate) fn inbox_name(yours: bool) -> &'static str {
+    match yours {
+        true => "For you",
+        false => "Activity",
+    }
 }
 
 /// What a screen reader says for the sidebar's row.
@@ -197,12 +208,14 @@ impl Shell {
                 self.activity.open = Some(OpenActivity {
                     page: page.clone(),
                     aside: false,
+                    from_yours: false,
                     _sub: sub,
                 });
                 page
             }
         };
-        page.update(cx, |p, cx| p.opened(cx));
+        let called = inbox_name(self.in_your_place());
+        page.update(cx, |p, cx| p.opened(called, cx));
         window.focus(&page.focus_handle(cx), cx);
         self.look_for_doc_mentions();
         cx.notify();
@@ -231,8 +244,21 @@ impl Shell {
         } else if self.opened_from_the_requests(cx) || !self.activity_aside() {
             self.back_to_requests(cx);
         } else {
-            self.open_activity(window, cx);
+            self.back_to_activity(window, cx);
         }
+    }
+
+    /// The list you put aside, in the place it was in.
+    fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .activity
+            .open
+            .as_ref()
+            .is_some_and(|open| open.from_yours)
+        {
+            self.enter_your_place();
+        }
+        self.open_activity(window, cx);
     }
 
     fn activity_asks(
@@ -358,9 +384,11 @@ impl Shell {
         go: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
         let kept = self.activity.open.take();
+        let from_yours = self.in_your_place();
         go(self, cx);
         self.activity.open = kept.map(|open| OpenActivity {
             aside: true,
+            from_yours,
             ..open
         });
         if let Some(open) = &self.activity.open {
@@ -471,8 +499,9 @@ impl Shell {
         self.activity_aside().then(|| {
             // The key goes to the list of requests first, if you opened one there.
             let key = (!self.opened_from_the_requests(cx)).then(|| keys::BACK.here(cx));
-            back_to("back-to-activity", "Activity", key, &self.theme)
-                .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
+            let yours = (self.activity.open.as_ref()).is_some_and(|open| open.from_yours);
+            back_to("back-to-activity", inbox_name(yours), key, &self.theme)
+                .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
                 .into_any_element()
         })
     }

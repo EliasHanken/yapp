@@ -240,6 +240,21 @@ impl Shell {
         }
     }
 
+    /// Your own card (you're `me`), from the top left of the window, unless the press at
+    /// `pressed` just closed it.
+    pub(crate) fn toggle_card_under_your_name(
+        &mut self,
+        me: UserDto,
+        at: Point<Pixels>,
+        pressed: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !(self.profile_card.closed_by).closed_it(pressed, &me.id) {
+            self.open_profile_card(me, Opener::YourName, at, window, cx);
+        }
+    }
+
     /// Whom `mention` (`@alice`) names, if this device knows them.
     fn mentioned_user(&self, mention: &str) -> Option<UserDto> {
         let user = self.client.known_user_named(model::mentioned(mention));
@@ -428,7 +443,11 @@ impl Shell {
     pub(crate) fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = self.client.user();
         if self.card_of(me.id).is_none() {
-            self.open_profile_card(me, Opener::ProfileBar, Point::default(), window, cx);
+            let (opener, at) = match self.your_card_at_the_top() {
+                Some(at) => (Opener::YourName, at),
+                None => (Opener::ProfileBar, Point::default()),
+            };
+            self.open_profile_card(me, opener, at, window, cx);
         }
         if let Some(status) = self.status_on_card() {
             status.update(cx, |status, cx| status.write(window, cx));

@@ -106,6 +106,15 @@ impl Shell {
         (self.render_voice_bar(window, cx)).or_else(|| self.render_left_alone(cx))
     }
 
+    /// The bar without you in it, for your place: your call and what you play, while there's
+    /// either.
+    pub(crate) fn render_your_call(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let call = self.render_call_on_bar(window, cx);
+        let playing = self.render_playing(cx);
+        let any = call.is_some() || playing.is_some();
+        any.then(|| bar_frame(&self.theme).children(call).children(playing))
+    }
+
     /// The Settings gear, with a dot while an update waits.
     fn render_gear(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;

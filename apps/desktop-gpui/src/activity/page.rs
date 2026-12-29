@@ -76,6 +76,8 @@ pub(crate) enum ActivityEvent {
 impl EventEmitter<ActivityEvent> for ActivityPage {}
 
 pub(crate) struct ActivityPage {
+    /// Its title.
+    called: &'static str,
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
@@ -105,6 +107,7 @@ impl ActivityPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut page = ActivityPage {
+            called: "Activity",
             theme,
             rt,
             client,
@@ -156,7 +159,9 @@ impl ActivityPage {
     }
 
     /// You're on the page now, for the first time or again: the keys are on a row.
-    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn opened(&mut self, called: &'static str, cx: &mut Context<Self>) {
+        self.called = called;
+        cx.notify();
         if self.cursor.is_none() {
             self.go_to(self.board.first(), cx);
         }
@@ -377,9 +382,9 @@ impl ActivityPage {
                 div()
                     .id("activity-title")
                     .role(Role::Heading)
-                    .aria_label("Activity")
+                    .aria_label(self.called)
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Activity"),
+                    .child(self.called),
             )
             .child(
                 div()

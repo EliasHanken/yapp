@@ -77,6 +77,10 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
   meanwhile: the room, the microphone and Leave (`sidebar.rs`).
+- Your picture is at the top of the rail, over a hairline, with your status and one red number:
+  what waits for you. It leads to your place (`your_place.rs`), which has a sidebar of its own.
+  That sidebar is as long with 60 friends as with 3: Friends is one row, Messages lists a few,
+  and All messages unfolds the rest 50 at a time.
 - Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
   (168 in a window under 760), with the way back on top and your call at its foot; the page is
   a column of at most 640 in the middle, under a 20 px title (`paged/fills.rs`). What shows a

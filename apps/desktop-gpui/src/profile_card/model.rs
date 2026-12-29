@@ -203,6 +203,9 @@ pub enum Opener {
     /// Your profile bar at the bottom of the sidebar: the card rises above it, wherever on
     /// it you pressed.
     ProfileBar,
+    /// Your name over the sidebar of your place, or your picture in the rail: the card drops
+    /// below the one and to the right of the other.
+    YourName,
     /// A person in the Details panel at the window's right: the card sits to its left.
     DetailsPanel,
     /// A mention in a message: the card drops below it.
@@ -220,7 +223,7 @@ impl Opener {
         match self {
             Opener::ProfileBar => (Anchor::BottomLeft, point(px(0.0), px(-GAP))),
             Opener::DetailsPanel => (Anchor::TopRight, point(px(-GAP), px(0.0))),
-            Opener::Mention => (Anchor::TopLeft, point(px(0.0), px(GAP))),
+            Opener::Mention | Opener::YourName => (Anchor::TopLeft, point(px(0.0), px(GAP))),
             Opener::Author => (Anchor::TopLeft, point(px(GAP), px(0.0))),
         }
     }

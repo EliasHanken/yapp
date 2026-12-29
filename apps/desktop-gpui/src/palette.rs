@@ -34,6 +34,7 @@ pub enum Command {
     Friends,
     AddFriend,
     Requests,
+    YourPlace,
     Activity,
     Events,
     Docs,
@@ -102,7 +103,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 67] = [
+    pub(crate) const ALL: [Command; 68] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -114,6 +115,7 @@ impl Command {
         Command::Friends,
         Command::AddFriend,
         Command::Requests,
+        Command::YourPlace,
         Command::Activity,
         Command::Events,
         Command::Docs,
@@ -186,6 +188,7 @@ impl Command {
             Command::Friends => "Friends",
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
+            Command::YourPlace => "Go to your place: what's yours, and your messages",
             Command::Activity => "Show Activity: what needs you",
             Command::Events => "Show Events: what’s coming",
             Command::Docs => "Show Docs: what your workspaces keep",
@@ -261,6 +264,7 @@ impl Command {
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
+            Command::YourPlace => "for you home me direct messages dms",
             Command::Activity => "inbox notifications unread catch up",
             Command::Events => "calendar plans going interested meet",
             Command::Docs => "documents pages notes wiki markdown guide",
@@ -330,6 +334,7 @@ impl Command {
     pub fn keys(self) -> Option<&'static str> {
         match self {
             Command::Settings => Some(keys::SETTINGS.shown()),
+            Command::YourPlace => Some(keys::YOUR_PLACE.shown()),
             Command::Sidebar => Some(keys::SIDEBAR.shown()),
             Command::Details => Some(keys::DETAILS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
@@ -403,6 +408,7 @@ impl Command {
             Command::WelcomePage | Command::WhatsNew => Icon::Info,
             Command::AddFriend => Icon::AddFriend,
             Command::Requests => Icon::NewMessage,
+            Command::YourPlace => Icon::Profile,
             Command::Activity => Icon::Bell,
             Command::Events => Icon::Calendar,
             Command::Docs => Icon::Book,

@@ -185,10 +185,12 @@ impl KeysBefore {
 impl Shell {
     /// Whether a dialog, a question, an invite or the image viewer covers the whole window.
     pub(crate) fn window_covered(&self) -> bool {
-        self.has_modal()
-            || self.confirming.is_some()
-            || self.image_viewer.is_some()
-            || self.invite_over()
+        self.has_modal() || self.covered_besides_dialogs()
+    }
+
+    /// Whether a question, an invite or the image viewer does.
+    pub(crate) fn covered_besides_dialogs(&self) -> bool {
+        self.confirming.is_some() || self.image_viewer.is_some() || self.invite_over()
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a

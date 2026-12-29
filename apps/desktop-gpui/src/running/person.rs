@@ -133,6 +133,7 @@ impl RunPanel {
             | PersonAction::PopOut
             | PersonAction::PutBack
             | PersonAction::GoToTile
+            | PersonAction::Pin(_)
             | PersonAction::KeepOut => {}
         }
     }
