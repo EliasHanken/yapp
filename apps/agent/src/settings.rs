@@ -103,6 +103,14 @@ const NO_READS: [&str; 32] = [
     "*.tfstate.*",
 ];
 
+/// Where this session's own socket is, and what proves that one who writes there belongs to it.
+/// The sandbox shuts the socket and the session refuses what comes by it, so a command has no
+/// use for them.
+const NO_VARIABLES: [&str; 2] = [
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+];
+
 /// How the bans for commands reach what's further down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Below {
@@ -240,7 +248,13 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
             "failIfUnavailable": true,
             "allowUnsandboxedCommands": false,
             "autoAllowBashIfSandboxed": false,
-            "network": { "allowedDomains": [], "strictAllowlist": true },
+            // Each session has a socket where the person's others leave it messages, and a command
+            // could put words into any of them. `allowUnixSockets` stays out: a list would add up
+            // with others', and without one every socket is shut.
+            "network": { "allowedDomains": [], "strictAllowlist": true,
+                "allowAllUnixSockets": false },
+            "credentials": { "envVars": NO_VARIABLES
+                .map(|name| json!({ "name": name, "mode": "deny" })) },
             "filesystem": {
                 "denyRead": no_reads,
                 "denyWrite": no_writes(project, below)?,

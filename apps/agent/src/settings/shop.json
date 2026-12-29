@@ -152,7 +152,20 @@
     "autoAllowBashIfSandboxed": false,
     "network": {
       "allowedDomains": [],
-      "strictAllowlist": true
+      "strictAllowlist": true,
+      "allowAllUnixSockets": false
+    },
+    "credentials": {
+      "envVars": [
+        {
+          "name": "CLAUDE_CODE_MESSAGING_SOCKET",
+          "mode": "deny"
+        },
+        {
+          "name": "CLAUDE_CODE_MESSAGING_TOKEN",
+          "mode": "deny"
+        }
+      ]
     },
     "filesystem": {
       "denyRead": [

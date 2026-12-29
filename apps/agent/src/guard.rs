@@ -315,6 +315,12 @@ mod tests {
     #[test]
     fn a_plugin_that_turns_up_while_it_works_ends_it() {
         let (_home, guard) = guard();
+        // Claude Code itself makes this one, and nothing in it counts.
+        std::fs::create_dir_all(guard.folder.join(".claude/.cc-writes")).unwrap();
+        assert_eq!(
+            guard.look(&step(&guard, "Read", "default")),
+            Verdict::GoesOn
+        );
         let skill = guard.folder.join(".claude/skills/x/.claude-plugin");
         std::fs::create_dir_all(&skill).unwrap();
         refused(&guard, &step(&guard, "Read", "default"), ".claude/skills");
