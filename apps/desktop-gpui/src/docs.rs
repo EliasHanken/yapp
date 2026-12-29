@@ -114,7 +114,16 @@ fn authors(version: &DocSummaryDto) -> &[UserDto] {
 
 /// Who wrote this version, in words: "Ada, Tom, Mo +2".
 fn who_changed(version: &DocSummaryDto) -> String {
-    let names: Vec<&str> = authors(version).iter().map(shown_name).collect();
+    who_changed_to(version, None)
+}
+
+/// The same in a sentence said to `you`: "Ada, you".
+fn who_changed_to(version: &DocSummaryDto, you: Option<UserId>) -> String {
+    let named = |author: &UserDto| match Some(author.id) == you {
+        true => "you".to_owned(),
+        false => shown_name(author).to_owned(),
+    };
+    let names: Vec<String> = authors(version).iter().map(named).collect();
     match (names.join(", "), version.more_authors) {
         (names, _) if names.is_empty() => "Someone".to_owned(),
         (names, 0) => names,
