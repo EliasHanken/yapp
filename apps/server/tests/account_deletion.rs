@@ -594,6 +594,8 @@ const KEPT: &[(&str, &str)] = &[
     // An agent's bot is no person either. Who stopped one is as with `member_timeouts.by_user`.
     ("agents", "bot_id"),
     ("agents", "stopped_by"),
+    // Only ever an agent's bot: the version from before it changed a page.
+    ("workspace_doc_versions", "before_agent"),
     // Docs belong to the server: who changed one last, and whose an edit was, as with
     // `messages.author_id`. The edits go after a week.
     ("workspace_doc_versions", "changed_by"),
