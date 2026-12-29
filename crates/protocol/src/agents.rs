@@ -15,16 +15,23 @@
 //!
 //! `GET /v1/bot/me` tells the agent whose it is (`owner`, which no other bot has).
 //!
+//! Letting one in to write (`may: "write"`) and its changes are
+//! [`AGENTS_WRITE`](crate::version::AGENTS_WRITE).
+//!
 //! For the agent, with its bot's token and `docs:read`; `404` for any other bot:
 //! - `GET /v1/bot/docs` ([`AgentDocsResponse`]): the pages it sees;
 //! - `GET /v1/bot/docs/{id}` ([`AgentDocResponse`]): one of them. `404` for one it doesn't see, as
-//!   for one that doesn't exist.
+//!   for one that doesn't exist;
+//! - `POST /v1/bot/docs/{id}/edits` ([`ChangeDocRequest`], [`ChangedDocResponse`]), with `docs:write`
+//!   too: change what the page says, where it was let in to write and its owner may. All of the
+//!   changes are made or none, on the page as it is then. `409 words_changed` if words it names
+//!   don't stand there exactly once, `409 task_taken` if somebody has a task.
 //!
 //! Its computer is linked by a code, traded as for an app that was made ([`crate::making`]).
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{DocId, InstallationId, Known};
+use yapp_domain::{DocChange, DocEditId, DocId, InstallationId, Known};
 
 use crate::http::{Redacted, UserDto};
 use crate::making::LinkCodeDto;
@@ -40,7 +47,7 @@ pub struct MakeAgentRequest {
     /// What its owner calls the computer it's on, for themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_label: Option<String>,
-    /// What it may do: `docs:read`, `messages:read` and `messages:write`.
+    /// What it may do: `docs:read`, `docs:write`, `messages:read` and `messages:write`.
     pub scopes: Vec<String>,
     /// Your password: a stolen session alone can't make an agent that outlives it.
     pub password: String,
@@ -117,6 +124,10 @@ pub struct AgentDto {
     /// Where it was let in, of the places that whoever asks can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<AgentPlaceDto>,
+    /// What it may do at all, as it was made. Empty from a server without
+    /// [`AGENTS_WRITE`](crate::version::AGENTS_WRITE).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
 }
 
 /// What an agent may do in a place. Never more than its owner.
@@ -124,6 +135,8 @@ pub struct AgentDto {
 #[serde(rename_all = "snake_case")]
 pub enum AgentMay {
     Read,
+    /// Read, and change what a page says.
+    Write,
     /// More than this build knows of.
     #[serde(other)]
     Unknown,
@@ -170,6 +183,9 @@ pub struct AgentDocDto {
     pub title: String,
     #[serde(with = "time::serde::rfc3339")]
     pub changed_at: OffsetDateTime,
+    /// It may change what the page says now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_change: bool,
 }
 
 /// `GET /v1/bot/docs`: by title.
@@ -185,4 +201,22 @@ pub struct AgentDocResponse {
     pub doc: AgentDocDto,
     /// All of it, in Markdown.
     pub text: String,
+}
+
+/// `POST /v1/bot/docs/{id}/edits`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeDocRequest {
+    /// A new one for each request. Sent again with the same one, as after a lost answer, it's
+    /// done once and answered as before.
+    pub request_id: DocEditId,
+    /// 1 to 20, each made on what the one before leaves.
+    pub changes: Vec<DocChange>,
+}
+
+/// The page has the changes in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedDocResponse {
+    /// Of the page's edit with them in it, or its newest if there was nothing to change.
+    pub number: u64,
 }

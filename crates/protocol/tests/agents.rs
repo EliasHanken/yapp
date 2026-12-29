@@ -8,10 +8,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{DocId, InstallationId};
+use yapp_domain::{DocChange, DocEditId, DocId, InstallationId};
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
-use yapp_protocol::http::{AuditAction, UserDto};
+use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
 use yapp_protocol::making::LinkCodeDto;
 
 fn user(id: u128, username: &str, name: &str) -> UserDto {
@@ -56,6 +56,7 @@ fn agent() -> AgentDto {
             doc_id: Some(doc(11)),
             may: AgentMay::Read,
         }],
+        scopes: vec!["docs:read".into(), "docs:write".into()],
     }
 }
 
@@ -94,6 +95,7 @@ fn golden_agents() {
         off: true,
         computer_label: None,
         places: Vec::new(),
+        scopes: Vec::new(),
         ..agent()
     };
     let agents = vec![agent(), off];
@@ -118,6 +120,7 @@ fn golden_agents() {
         id: doc(11),
         title: "Tuesday".into(),
         changed_at: datetime!(2026-12-28 20:52:00 UTC),
+        may_change: true,
     };
     check(
         "agent_docs_response",
@@ -142,10 +145,65 @@ fn golden_agents() {
     );
 }
 
+#[test]
+fn golden_changes_to_a_page() {
+    check(
+        "let_agent_in_to_write_request",
+        &LetAgentInRequest {
+            doc_id: doc(11),
+            may: AgentMay::Write,
+        },
+    );
+    check(
+        "change_doc_request",
+        &ChangeDocRequest {
+            request_id: DocEditId::from_uuid(Uuid::from_u128(31)),
+            changes: vec![
+                DocChange::Replace {
+                    old: "Bring the map".into(),
+                    new: "Bring both maps".into(),
+                },
+                DocChange::Append {
+                    text: "- [ ] Bring water".into(),
+                },
+                DocChange::Take {
+                    task: "Bring water".into(),
+                },
+                DocChange::Tick {
+                    task: "Bring water".into(),
+                    proof: Some("two bottles".into()),
+                },
+            ],
+        },
+    );
+    check("changed_doc_response", &ChangedDocResponse { number: 7 });
+    check(
+        "error_words_changed",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::WordsChanged,
+                message: "change 1: these words aren't there, or not any more".into(),
+                limit: None,
+                user_id: None,
+                problems: Vec::new(),
+                near: vec!["- [ ] Bring both maps".into()],
+            },
+        },
+    );
+    check("error_code_task_taken", &ErrorCode::TaskTaken);
+    for unknown in [
+        json!({ "rename": { "title": "x" } }),
+        json!({ "take": { "task": "x", "for": "forge" } }),
+    ] {
+        let asked = json!({ "request_id": Uuid::from_u128(31), "changes": [unknown] });
+        assert!(serde_json::from_value::<ChangeDocRequest>(asked).is_err());
+    }
+}
+
 /// What a newer server says still reads, and a server takes no more than it knows.
 #[test]
 fn newer_values_read() {
-    let place = json!({ "channel_id": Uuid::from_u128(3), "may": "write" });
+    let place = json!({ "channel_id": Uuid::from_u128(3), "may": "suggest" });
     let place: AgentPlaceDto = serde_json::from_value(place).unwrap();
     assert_eq!((place.doc_id, place.may), (None, AgentMay::Unknown));
     let asked = json!({ "doc_id": Uuid::from_u128(3), "may": "read", "sure": true });

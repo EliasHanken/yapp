@@ -33,10 +33,11 @@ pub const WEBHOOK_SECRET_PREFIX: &str = "yapp_whsec_";
 fn parse(toml: &str) -> Result<Manifest, AppError> {
     let manifest =
         Manifest::from_toml(toml).map_err(|e| AppError::InvalidManifest(e.to_string()))?;
-    if manifest.scopes().contains(&Scope::DocsRead) {
-        return Err(AppError::InvalidManifest(
-            "scopes: docs:read is for agents, which people make in YAPP".into(),
-        ));
+    let docs = [Scope::DocsRead, Scope::DocsWrite];
+    if let Some(scope) = docs.iter().find(|s| manifest.scopes().contains(s)) {
+        return Err(AppError::InvalidManifest(format!(
+            "scopes: {scope} is for agents, which people make in YAPP"
+        )));
     }
     Ok(manifest)
 }
