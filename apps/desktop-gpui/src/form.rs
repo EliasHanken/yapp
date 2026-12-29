@@ -331,6 +331,14 @@ pub(crate) mod testing {
     use yapp_client_core::ClientHandle;
     use yapp_domain::UserId;
 
+    /// Press the button drawn as `selector` where it is, as GPUI does for a press through
+    /// accessibility.
+    pub(crate) fn press(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
     /// A client with an empty cache and no network, the runtime it runs on, and the
     /// folder its cache lives in. Keep all three for the length of the test.
     ///

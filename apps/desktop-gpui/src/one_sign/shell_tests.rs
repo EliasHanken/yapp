@@ -124,7 +124,7 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     o.app.shell(|s, window, cx| s.leave_page(window, cx));
     o.app.shell(|s, _, cx| {
         let me = s.client.user_id();
-        s.enlarge_share(Some(me), cx);
+        s.enlarge_share(Some(me.into()), cx);
     });
     stop(&mut o, "beside a large picture");
     for place in ChatPlace::ALL {
@@ -143,7 +143,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
     let alone = |o: &mut Sharing<'_>| {
         o.app.shell(|s, _, cx| {
             let me = s.client.user_id();
-            s.enlarge_share(Some(me), cx);
+            s.enlarge_share(Some(me.into()), cx);
             s.toggle_only_picture(cx);
         });
         assert!(!o.tree().has("Region", LINE), "on the picture");

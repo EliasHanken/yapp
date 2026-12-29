@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
-use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace};
+use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace, ShareId};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -183,9 +183,9 @@ impl Standing {
         self.order.watch(id);
     }
 
-    /// Only the shares of `users` are still watched.
-    pub(crate) fn only_watched(&mut self, users: &HashSet<UserId>) {
-        (self.order).only_watched(|id| matches!(id, TileId::Share(user) if users.contains(&user)));
+    /// Only `shares` are still watched.
+    pub(crate) fn only_watched(&mut self, shares: &HashSet<ShareId>) {
+        (self.order).only_watched(|id| matches!(id, TileId::Share(one) if shares.contains(&one)));
     }
 
     /// The tiles are these now.
@@ -530,7 +530,7 @@ impl Shell {
         let shares = self.share_tiles_in(people).into_iter();
         let terminals = self.terminal_tiles_in(people).into_iter();
         let game = (self.client.voice_here()).and_then(|call| self.game_tile_in(call));
-        (shares.map(|share| TileId::Share(share.user)))
+        (shares.map(|share| TileId::Share(share.id)))
             .chain(terminals.map(TileId::Terminal))
             .chain(game)
             .collect()
@@ -866,10 +866,10 @@ impl Shell {
 
     /// What the label of `state`'s tile says after the name, in the order it does.
     fn signs_of(&self, state: &VoiceStateDto, connection: Option<Connection>) -> Vec<Sign> {
-        let sharing = match (state.sharing, state.terminal) {
-            (Some(_), _) => Some(Icon::Share),
-            (None, Some(_)) => Some(Icon::Terminal),
-            (None, None) => None,
+        let sharing = match (state.shares_a_screen(), state.terminal) {
+            (true, _) => Some(Icon::Share),
+            (false, Some(_)) => Some(Icon::Terminal),
+            (false, None) => None,
         };
         let sound = self.sound_in_words(state.user_id).is_some();
         let volume = self.volume_in_words(state.user_id).map(|_| Sign::Volume);
