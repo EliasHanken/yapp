@@ -189,6 +189,7 @@ mod replies;
 mod reply_place;
 mod report_sheet;
 mod reporting;
+mod restarting;
 mod rich_text;
 mod role_look;
 mod room_row;
