@@ -307,6 +307,9 @@
       ]
     }
   },
+  "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -319,12 +322,162 @@
             "input": {
               "secret": "s3cret",
               "event": "PreToolUse",
+              "id": "${tool_use_id}",
               "tool": "${tool_name}",
               "mode": "${permission_mode}",
               "cwd": "${cwd}"
             },
             "timeout": 10,
             "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|Write",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "File",
+              "id": "${tool_use_id}",
+              "file": "${tool_input.file_path}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "PermissionRequest",
+              "tool": "${tool_name}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "PostToolUse",
+              "id": "${tool_use_id}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "PostToolUseFailure",
+              "id": "${tool_use_id}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "PostToolBatch"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "UserPromptSubmit"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "Stop"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "StopFailure",
+              "error": "${error}"
+            },
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "Interrupt"
+            },
+            "timeout": 10
           }
         ]
       }

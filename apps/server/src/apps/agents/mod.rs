@@ -8,6 +8,9 @@
 //! - **Of the docs** it sees the pages it was let into, while its owner does ([`crate::docs::agents`]).
 //! - **In channels** it's like any other bot for now, but for private ones: nobody adds it there
 //!   ([`ensure_none`]).
+//! - **What it said** it may change, where it said it, as with "Working" that turns into "Done".
+//!   Such a change notifies nobody, shows as one, and counts as a message does. It can't delete any.
+//! - **While it works** it shows as typing, where it may write. No other bot does.
 //! - **On the bot API** it reaches what's meant for agents ([`super::bot::AgentOrBot`]) and nothing
 //!   else.
 

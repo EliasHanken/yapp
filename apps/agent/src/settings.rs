@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 pub const SERVER: &str = "yapp";
 /// The tool for Claude Code's own hooks.
 pub const HOOK: &str = "hook";
+/// What we call the second hook of a step, which tells its file.
+pub const FILE: &str = "File";
+/// Claude Code's hook for a console that's about to ask its person.
+pub const ASKS: &str = "PermissionRequest";
 /// Our tools for the AI: to show that the hook is there, to answer an order, and to say
 /// something in between.
 pub const HELLO: &str = "hello";
@@ -276,25 +280,53 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
                 "denyWrite": no_writes(project, below)?,
             },
         },
-        "hooks": { "PreToolUse": [{
-            "matcher": "*",
-            "hooks": [{
-                "type": "mcp_tool",
-                "server": SERVER,
-                "tool": HOOK,
-                "input": {
-                    "secret": secret,
-                    "event": "PreToolUse",
-                    "tool": "${tool_name}",
-                    "mode": "${permission_mode}",
-                    "cwd": "${cwd}",
-                },
-                "timeout": HOOK_SECONDS,
-                // No answer from us is a no.
-                "onFailure": "block",
-            }],
-        }] },
+        // A command left running in the background would outlive a Stop, and nobody would see it.
+        "env": { "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1" },
+        "hooks": hooks(secret),
     }))
+}
+
+/// What Claude Code asks and tells us as it works. Of a step we hear the tool, and a file's path.
+/// Never the command, what's in a file, or what came out.
+fn hooks(secret: &str) -> Value {
+    let hook = |event: &str, more: &[(&str, &str)]| {
+        let mut input = json!({ "secret": secret, "event": event });
+        for (name, value) in more {
+            input[*name] = (*value).into();
+        }
+        json!({ "type": "mcp_tool", "server": SERVER, "tool": HOOK, "input": input,
+            "timeout": HOOK_SECONDS })
+    };
+    let mut asks = hook(
+        "PreToolUse",
+        &[
+            ("id", "${tool_use_id}"),
+            ("tool", "${tool_name}"),
+            ("mode", "${permission_mode}"),
+            ("cwd", "${cwd}"),
+        ],
+    );
+    // No answer from us is a no.
+    asks["onFailure"] = "block".into();
+    let id = ("id", "${tool_use_id}");
+    // By itself: what a path that isn't there turns into, the docs don't say, and the hook
+    // above has to work for a command too.
+    let file = hook(FILE, &[id, ("file", "${tool_input.file_path}")]);
+    let always = |hook: Value| json!([{ "hooks": [hook] }]);
+    json!({
+        "PreToolUse": [
+            { "matcher": "*", "hooks": [asks] },
+            { "matcher": "Read|Edit|Write", "hooks": [file] },
+        ],
+        "PermissionRequest": always(hook(ASKS, &[("tool", "${tool_name}")])),
+        "PostToolUse": always(hook("PostToolUse", &[id])),
+        "PostToolUseFailure": always(hook("PostToolUseFailure", &[id])),
+        "PostToolBatch": always(hook("PostToolBatch", &[])),
+        "UserPromptSubmit": always(hook("UserPromptSubmit", &[])),
+        "Stop": always(hook("Stop", &[])),
+        "StopFailure": always(hook("StopFailure", &[("error", "${error}")])),
+        "Interrupt": always(hook("Interrupt", &[])),
+    })
 }
 
 /// What Claude Code calls our `tool`.

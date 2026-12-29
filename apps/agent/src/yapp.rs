@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use panel_helper::shown;
 use tokio::sync::mpsc;
-use tokio::time::{MissedTickBehavior, interval, sleep};
+use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use yapp_bot::types::{BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId};
 use yapp_bot::{Client, Error, Message, Page};
 use yapp_domain::{MessageId, Seq};
@@ -19,6 +20,8 @@ const EVERY: Duration = Duration::from_secs(2);
 /// After a failure, so that a server that comes back isn't met by all at once.
 const AFTER_A_FAILURE: Duration = Duration::from_secs(5);
 const AT_ONCE: u16 = 50;
+/// How long the start of a console waits for YAPP.
+const AT_THE_START: Duration = Duration::from_secs(3);
 /// How often a post is tried while the server can't be reached.
 const TRIES: u32 = 3;
 
@@ -27,6 +30,7 @@ const TRIES: u32 = 3;
 pub enum Heard {
     /// The way is open. What's said from now on counts; these were there before, oldest first.
     Open(Me, Vec<BotMessageDto>),
+    /// What was said since, maybe nothing: it also shows that YAPP is there.
     Words(Vec<BotMessageDto>),
     /// What became of a [`Post`] with this `id`.
     Posted(u64, Result<MessageId, String>),
@@ -39,6 +43,8 @@ pub enum Heard {
 /// What the console wants of YAPP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wish {
+    /// Show it as typing. If that fails, nobody misses it.
+    Typing,
     Post(Post),
     /// Read this message once more.
     Look(MessageId, Seq),
@@ -49,7 +55,26 @@ pub enum Wish {
 pub struct Post {
     pub id: u64,
     pub answers: Option<MessageId>,
+    /// The message of ours that gets this text, in place of a new one.
+    pub changes: Option<MessageId>,
     pub text: String,
+}
+
+/// For whoever starts the console: why their words won't get through now, if that's so.
+pub async fn word_at_the_start(client: &Client, config: &Config) -> Option<String> {
+    let why = match timeout(AT_THE_START, look(client, config)).await {
+        Ok(Ok(_)) => return None,
+        Ok(Err(e)) if !e.downcast_ref().is_some_and(passes) => {
+            return Some(format!(
+                "Note: this console won't hear you from YAPP. {e:#}"
+            ));
+        }
+        Ok(Err(_)) | Err(_) => "Note: YAPP can't be reached right now",
+    };
+    Some(format!(
+        "{why}, at {}. The console opens all the same, and hears you once it can.",
+        shown(&config.server)
+    ))
 }
 
 /// Ask the server who the agent is, and refuse what doesn't fit what its owner set up.
@@ -115,39 +140,58 @@ async fn go_between(
     if heard.send(Heard::Open(me, before)).await.is_err() {
         return Ok(());
     }
+    // Side by side: a post that takes long must not hold up a Stop that comes in meanwhile.
+    tokio::select! {
+        ended = listen(client, config, heard, &mut last) => ended,
+        () = speak(client, config, heard, wishes) => Ok(()),
+    }
+}
+
+/// Bring in what's said after `last`, until the console is gone.
+async fn listen(
+    client: &Client,
+    config: &Config,
+    heard: &mpsc::Sender<Heard>,
+    last: &mut Option<Seq>,
+) -> Result<()> {
     let mut ask = interval(EVERY);
     ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            wish = wishes.recv() => {
-                let done = match wish {
-                    None => return Ok(()),
-                    Some(Wish::Post(post)) => {
-                        Heard::Posted(post.id, say(client, config, &post).await)
-                    }
-                    Some(Wish::Look(id, seq)) => {
-                        Heard::Looked(id, look_again(client, config, id, seq).await)
-                    }
-                };
-                if heard.send(done).await.is_err() {
-                    return Ok(());
-                }
+        ask.tick().await;
+        // Of an empty channel the first message is the newest.
+        let from = last.map_or(Page::Latest, Page::After);
+        let page = match client.history(config.channel, from, AT_ONCE).await {
+            Err(e) if passes(&e) => {
+                ask.reset_after(AFTER_A_FAILURE);
+                continue;
             }
-            _ = ask.tick() => {
-                // Of an empty channel the first message is the newest.
-                let from = last.map_or(Page::Latest, Page::After);
-                let page = match client.history(config.channel, from, AT_ONCE).await {
-                    Err(e) if passes(&e) => {
-                        ask.reset_after(AFTER_A_FAILURE);
-                        continue;
-                    }
-                    page => page?.messages,
-                };
-                last = newest(&page).or(last);
-                if !page.is_empty() && heard.send(Heard::Words(page)).await.is_err() {
-                    return Ok(());
-                }
+            page => page?.messages,
+        };
+        *last = newest(&page).or(*last);
+        if heard.send(Heard::Words(page)).await.is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// Do what the console wants, one after the other, until it wants nothing more.
+async fn speak(
+    client: &Client,
+    config: &Config,
+    heard: &mpsc::Sender<Heard>,
+    wishes: &mut mpsc::Receiver<Wish>,
+) {
+    while let Some(wish) = wishes.recv().await {
+        let done = match wish {
+            Wish::Typing => {
+                let _ = client.typing(config.channel).await;
+                continue;
             }
+            Wish::Post(post) => Heard::Posted(post.id, say(client, config, &post).await),
+            Wish::Look(id, seq) => Heard::Looked(id, look_again(client, config, id, seq).await),
+        };
+        if heard.send(done).await.is_err() {
+            return;
         }
     }
 }
@@ -163,8 +207,12 @@ async fn say(client: &Client, config: &Config, post: &Post) -> Result<MessageId,
     message.reply_to = post.answers;
     let mut tries = 1;
     loop {
-        let posted = client.post_once(config.channel, once, message.clone());
-        match posted.await {
+        let message = message.clone();
+        let posted = match post.changes {
+            Some(id) => client.edit(config.channel, id, message).await,
+            None => client.post_once(config.channel, once, message).await,
+        };
+        match posted {
             Ok(posted) => return Ok(posted.id),
             Err(e) => again(e, &mut tries).await?,
         }
