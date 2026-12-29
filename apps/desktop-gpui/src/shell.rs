@@ -335,8 +335,9 @@ pub struct Shell {
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
-    /// Message jumped to from search, highlighted until the next click.
-    pub(crate) highlighted: Option<i64>,
+    /// The message you were brought to, marked for a moment, and how many there were.
+    pub(crate) found: Option<crate::small_moves::Found>,
+    pub(crate) times_found: usize,
     /// Messages from people you blocked that you chose to see anyway (local ids).
     pub(crate) shown_anyway: HashSet<i64>,
     /// Text selected by mouse, possibly across several messages.
@@ -518,6 +519,8 @@ pub struct Shell {
     pub(crate) notifications: Option<crate::notifications::Notices>,
     /// Your screen share, as the sign that you share follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
+    /// The second one, beside it.
+    pub(crate) your_second_share: crate::share::YourShare,
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
@@ -807,7 +810,8 @@ impl Shell {
             channel: None,
             list: None,
             list_error: None,
-            highlighted: None,
+            found: None,
+            times_found: 0,
             shown_anyway: HashSet::new(),
             text_selection: None,
             composer: crate::composer::ComposerState::new(composer),
@@ -906,6 +910,7 @@ impl Shell {
             // Never in tests or a fixture.
             notifications: (!cfg!(test) && !fixture).then(Default::default),
             your_share: Default::default(),
+            your_second_share: crate::share::YourShare::second(),
             your_sound: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
@@ -1646,7 +1651,7 @@ impl Shell {
         self.channel = Some(channel);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-        self.highlighted = None;
+        self.found = None;
         self.loading_older = false;
         match crate::views::take_or_open(
             &mut self.views,
@@ -1836,13 +1841,29 @@ impl Shell {
     pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
-            if let Some(channel) = self.channel_left_in(index) {
-                self.select_channel(channel, cx);
+            match self.channel_left_in(index) {
+                Some(channel) => self.select_channel(channel, cx),
+                // Without a channel to show there, the other one's docs still go.
+                None => self.close_docs(cx),
             }
             // Now you want to see the channels there.
             self.sidebar.stays();
             self.load_roles_in_voice(cx);
         }
+    }
+
+    /// Be in `workspace`, with its channel under the page that's open.
+    pub(crate) fn be_in_workspace(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let index = self.workspaces.iter().position(|w| w.id == workspace);
+        let Some(index) = index.filter(|index| *index != self.ws_ix) else {
+            return;
+        };
+        self.ws_ix = index;
+        if let Some(channel) = self.channel_left_in(index) {
+            self.show_channel(channel, cx);
+        }
+        self.load_roles_in_voice(cx);
+        cx.notify();
     }
 
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1896,7 +1917,7 @@ impl Shell {
                 .is_some_and(|c| c.replying_to().is_some()),
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
-            Layer::Highlight => self.highlighted.is_some(),
+            Layer::Highlight => self.found.is_some(),
             Layer::TryingOut => self.trying_out.is_some(),
             Layer::AnswerCard => {
                 self.composer.input.read(cx).text().is_empty() && self.has_answer_cards()
@@ -1909,7 +1930,7 @@ impl Shell {
     }
 
     pub(crate) fn clear_highlight(&mut self) {
-        self.highlighted = None;
+        self.found = None;
     }
 
     /// You close the open modal: at once, unless it asks about something first.
@@ -2763,8 +2784,12 @@ impl Shell {
             Command::Reminders => self.open_reminders(window, cx),
             Command::Sidebar => self.toggle_sidebar(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen => self.turn_share(false, window, cx),
-            Command::StopSharing => self.turn_share(true, window, cx),
+            Command::ShareScreen => self.start_sharing(window, cx),
+            Command::ShareAnotherScreen => self.share_another(window, cx),
+            Command::StopSharing => self.stop_share(yapp_protocol::share::ShareSlot::First, cx),
+            Command::StopSecondShare => {
+                self.stop_share(yapp_protocol::share::ShareSlot::Second, cx)
+            }
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::ShareOnlySound | Command::ShareAnotherSound => {
                 self.open_sound_picker(window, cx)
@@ -2794,7 +2819,7 @@ impl Shell {
         self.catching_up.opened_for_one();
     }
 
-    /// Scroll to the cached message `local_id` and highlight it.
+    /// Scroll to the cached message `local_id` and mark it.
     pub(crate) fn reveal_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         // In the open thread if it's a reply there, else in the channel.
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
@@ -2803,17 +2828,17 @@ impl Shell {
             Some(_) => self.end_picture_alone(),
             None => self.bring_chat_for_one(cx),
         }
-        self.scroll_to_row(local_id);
+        self.scroll_to_row(local_id, cx);
     }
 
-    /// Scroll to the cached message `local_id` where it's shown, and highlight it.
-    fn scroll_to_row(&mut self, local_id: i64) {
+    /// Scroll to the cached message `local_id` where it's shown, and mark it.
+    fn scroll_to_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
         let mut lists = (self.thread.iter().map(|t| &t.list)).chain(&self.list);
         let found = lists.find_map(|list| Some((list, at(list)?)));
         if let Some((list, ix)) = found {
             crate::list_scroll::reveal(&list.state, ix);
-            self.highlighted = Some(local_id);
+            self.mark_found(local_id, cx);
         }
     }
 
@@ -2850,7 +2875,7 @@ impl Shell {
                         // The chat came back when you asked. A thread you opened over it
                         // since stays: you may be writing there.
                         if s.thread.is_some() && !s.chat_in_sight() {
-                            s.scroll_to_row(local_id);
+                            s.scroll_to_row(local_id, cx);
                         } else {
                             s.reveal_row(local_id, cx);
                         }
@@ -2891,7 +2916,7 @@ impl Shell {
         match (event, &mut self.text_selection) {
             (SelectEvent::Start(offset), _) => {
                 self.text_selection = Some(TextSelection::start(TextPoint { row, offset }));
-                self.highlighted = None;
+                self.found = None;
             }
             (SelectEvent::Select(range), _) => {
                 self.text_selection = Some(TextSelection::range(row, range));
@@ -3952,7 +3977,7 @@ impl Render for Shell {
                 self.settle_sign_menu(window, cx);
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
                 let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
-                let share_note = self.render_share_note(cx);
+                let share_notes = self.render_share_notes(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -3963,7 +3988,7 @@ impl Render for Shell {
                     .chain(alone_bar)
                     .chain(ended_unseen)
                     .chain(sign.flatten())
-                    .chain(share_note)
+                    .chain(share_notes)
                     .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)

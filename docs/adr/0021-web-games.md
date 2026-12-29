@@ -3,7 +3,8 @@
 - Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
   since 2026-12-28 it does for everybody on macOS 27;
   points 8 and 9 added 2026-12-27, from the plan for networked games the founder approved on 2026-12-25;
-  "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder)
+  "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder);
+  "A design in a page" added 2026-12-29 (founder, [#943](https://github.com/EliasHanken/yapp/issues/943))
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -25,7 +26,7 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    window of its own. Since 2026-12-28 releases do it on macOS 27, where it was tried. On macOS 15 and 26 a game keeps its
    own window until somebody has looked there, and so it does on Windows and Linux.
 
-   **For games only, never for anything private,** such as a page with a sign-in. The picture is handed over by a
+   **For games and for [designs in a page](#a-design-in-a-page), never for anything private,** such as a page with a sign-in. The picture is handed over by a
    number macOS gives it, and any program the same person runs can show the picture if it learns that number. So the
    number goes over the pipe between the two programs and nowhere else.
 2. **Only approved games, or those that come with the server.** Whoever runs the server approves each game, by looking
@@ -78,6 +79,29 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    nobody was at the computer, unless a yes was said or taken back since: then another page starts. And a page can tell a computer by how it draws or computes, which no store has to do with.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
+
+## A design in a page
+
+*(Added 2026-12-29. The founder said yes to it "after a security look". Nothing is built, and that look comes before the code.)*
+
+An agent may put a small web page into a page of Docs, so people can try what it made
+([ADR-0022](0022-agents.md)). It runs in the same closed program, behind the same four walls. What's different from a game:
+
+- **Nobody approved it**, so one wall more is a condition: **a sandbox of the system around `yapp-game`**, on each system before it gets designs. It has none today (see "Weak spots"). With games somebody looked at that's bearable. Here one hole
+  in the system's web view would reach the person's account.
+- **It gets less than a game does:**
+  - one HTML file, 1 MB at most, with a version. The older ones stay, 20 MB for a page in all, then the oldest go;
+  - the `yapp` bridge isn't there at all. Light or dark, and its size, it learns as any page does, from the web view;
+  - it can't call tools, keeps nothing, and is told nothing about the person or the page around it.
+- **Only an agent adds one,** where it may write, and only for its job. The server notes by account which agent made it and whose it is, and YAPP shows that in a frame it draws itself. A page can look like a sign-in. What's typed there
+  goes nowhere, and people should still see that it isn't YAPP asking.
+- **It never starts by itself.** Everybody sees a picture first. The agent sends it, so it may show something else than the page does, and it's marked "Picture from the agent". Our server never opens the page. A press starts, for that person, **exactly the version the picture belongs to**, by its digest.
+- **One runs at a time** for each person. It ends when it's scrolled away, when the page of Docs is closed, and after 10 minutes without a touch.
+- **Whoever may write in the page can remove it, with all its versions.** It can be reported like a message, and then a moderator can.
+- **Never with anything private in it.** An agent is told so, and we can't check it. Why it matters is in point 1: another program of the same person that learns the picture's number can show it.
+- **Where:** inside the page on macOS 27, in a window of its own on Windows and the older Macs, and only the picture on Linux.
+- **When a system gets them** follows the rule below, with the same switch. The walls were tried against games that somebody had looked at. The attack runs get a page that nobody did.
+- Point 2's approval, point 6 and points 8 and 9 are for games alone.
 
 ## When a system gets games (accepted 2026-12-28)
 

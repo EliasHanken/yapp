@@ -145,7 +145,7 @@ impl Shell {
 
     /// Why "Restart to update" waits now, if it does.
     pub(crate) fn restart_blocked(&self) -> Option<&'static str> {
-        updates::restart_blocked(self.client.call_state(), &self.client.screen_share())
+        updates::restart_waits_for(&self.client)
     }
 
     /// "Restart to update", wherever it's pressed: it asks first if a voice message would

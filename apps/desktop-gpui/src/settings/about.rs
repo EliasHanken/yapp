@@ -133,8 +133,7 @@ impl SettingsPanel {
                 .text_color(c.muted)
                 .child(text)
         };
-        let blocked =
-            updates::restart_blocked(self.client.call_state(), &self.client.screen_share());
+        let blocked = updates::restart_waits_for(&self.client);
         let action = line.action.map(|action| {
             let button = match action {
                 UpdateAction::CheckNow => secondary_button("update-check", "Check now", &t),
@@ -220,8 +219,7 @@ impl SettingsPanel {
             }
             UpdateAction::Download => cx.open_url(updates::DOWNLOAD_PAGE),
             UpdateAction::Restart => {
-                let blocked =
-                    updates::restart_blocked(self.client.call_state(), &self.client.screen_share());
+                let blocked = updates::restart_waits_for(&self.client);
                 if blocked.is_none() {
                     cx.emit(SettingsEvent::RestartToUpdate);
                 }
