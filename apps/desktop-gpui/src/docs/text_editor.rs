@@ -17,11 +17,14 @@
 //! The keys and the events are those of [`crate::text_input`], with moves by word and page
 //! on top.
 
+mod bar;
 mod element;
 mod flags;
 mod input;
 mod lists;
+mod marking;
 mod moves;
+mod named;
 mod naming;
 mod noted;
 mod shape;
@@ -40,13 +43,14 @@ use gpui::{
     ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use yapp_client_core::composer::ListKey;
-use yapp_client_core::format::{self, Format};
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
 pub(crate) use self::moves::*;
+pub(crate) use self::named::PressedName;
 pub(crate) use self::noted::{Noted, PressedOn};
 use self::shape::{Look, Seen};
 use self::text::{Count, PageText, Part, Place};
+use super::marks::{self, Markup};
 use crate::rich_text::RichColors;
 use crate::shell::input_colors;
 use crate::text_input::history::{Change, History, How, Selected, Through};
@@ -149,6 +153,9 @@ pub(crate) struct TextEditor {
     noted: Vec<Noted>,
     /// Words somebody is about to say something about, in characters. Empty once they're gone.
     held_words: Option<Range<usize>>,
+    /// Who may be named in it, once that's known, and where those who are stand in view.
+    nameable: Option<super::nameable::Nameable>,
+    names_at: Vec<named::NameAt>,
     /// Where something is to go that isn't here yet, in characters from the start.
     place: Option<usize>,
     /// A list is open at the caret ([`Self::set_list_open`]).
@@ -164,6 +171,8 @@ pub(crate) struct TextEditor {
     /// The words the mouse went down on, while it's held: a drag goes on from all of them.
     pressed: Option<Range<Place>>,
     drags_on: Option<Task<()>>,
+    /// The name the mouse went down on, for a click that may become.
+    on_name: Option<PressedName>,
     a11y_runs: a11y::RunIds,
     /// Hears that the keys went elsewhere, from when it's first drawn.
     left: Option<Subscription>,
@@ -171,6 +180,7 @@ pub(crate) struct TextEditor {
 
 impl EventEmitter<Edited> for TextEditor {}
 impl EventEmitter<PressedOn> for TextEditor {}
+impl EventEmitter<PressedName> for TextEditor {}
 impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
@@ -219,6 +229,8 @@ impl TextEditor {
             pointed: None,
             noted: Vec::new(),
             held_words: None,
+            nameable: None,
+            names_at: Vec::new(),
             place: None,
             list_open: false,
             scroll,
@@ -229,6 +241,7 @@ impl TextEditor {
             seen: None,
             pressed: None,
             drags_on: None,
+            on_name: None,
             a11y_runs: Default::default(),
             left: None,
         }
@@ -699,14 +712,14 @@ impl TextEditor {
         cx.emit(Cancel);
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selection.is_empty() {
             let text = self.text.slice(self.selection.range());
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selection.is_empty() {
             self.copy(&Copy, window, cx);
             self.type_over(self.replaced(), "", How::AtOnce, window, cx);
@@ -714,7 +727,7 @@ impl TextEditor {
     }
 
     /// Text goes in; a picture or files go to the owner, as [`PastedFiles`].
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -724,30 +737,15 @@ impl TextEditor {
             Some(text) if files.is_empty() || !text.trim().is_empty() => {
                 // Some programs have line breaks of their own, which would glue words together.
                 let text = normalize_pasted(&text, true).replace(OTHER_BREAKS, "\n");
+                if !self.is_composing()
+                    && let Some(link) = marks::link_to(&self.text(), self.selection(), &text)
+                {
+                    return self.rewrite(link, cx);
+                }
                 self.type_over(self.replaced(), &text, How::AtOnce, window, cx);
             }
             _ if !files.is_empty() => cx.emit(PastedFiles(files)),
             _ => {}
-        }
-    }
-
-    /// Toggle `format` on what's selected, as in a message.
-    pub(crate) fn format(&mut self, format: Format, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
-            return;
-        }
-        let range = self.selection.range();
-        let count = |place| self.text.count(Count::Bytes, place);
-        let (text, selected) = (self.text(), count(range.start)..count(range.end));
-        let done = match format {
-            Format::Code => format::code(&text, selected),
-            other => format::toggle(&text, selected, other),
-        };
-        if let Some(done) = done {
-            let (range, added) = difference(&text, &done.text);
-            let place = |at| self.text.place(Count::Bytes, at);
-            let range = place(range.start)..place(range.end);
-            self.write(range, added, Some(done.selection), How::AtOnce, cx);
         }
     }
 
@@ -791,6 +789,7 @@ impl Render for TextEditor {
                 }
             }));
         }
+        let bar = self.render_bar(window, cx);
         let element = div()
             .id("page-text")
             .flex()
@@ -811,12 +810,15 @@ impl Render for TextEditor {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
-            .on_action(cx.listener(|this, _: &FormatBold, _, cx| this.format(Format::Bold, cx)))
-            .on_action(cx.listener(|this, _: &FormatItalic, _, cx| this.format(Format::Italic, cx)))
-            .on_action(cx.listener(|this, _: &FormatCode, _, cx| this.format(Format::Code, cx)))
-            .on_action(cx.listener(|this, _: &FormatLink, _, cx| this.format(Format::Link, cx)))
+            .on_action(cx.listener(|this, _: &FormatBold, _, cx| this.mark(Markup::Bold, cx)))
+            .on_action(cx.listener(|this, _: &FormatItalic, _, cx| this.mark(Markup::Italic, cx)))
+            .on_action(cx.listener(|this, _: &FormatCode, _, cx| this.mark(Markup::Code, cx)))
+            .on_action(cx.listener(|this, _: &FormatLink, _, cx| this.mark(Markup::Link, cx)))
+            .on_action(cx.listener(|this, _: &FormatStrike, _, cx| this.mark(Markup::Strike, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .relative()
             .child(element::Text(cx.entity()));
+        let element = self.over_names(element).children(bar);
         self.accessible(moves::listen(element, cx), window, cx)
     }
 }

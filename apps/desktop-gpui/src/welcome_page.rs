@@ -31,6 +31,7 @@ use crate::ui::button;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::way_back::{self, GoBack, back_to};
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
@@ -532,9 +533,8 @@ impl Render for WelcomeSheet {
                     .flex_col()
                     .gap(Theme::space(3))
                     .max_h(room.clamp(px(80.0), px(WORDS_HIGH)))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(body),
+                    .children(body)
+                    .scrolls_with(&self.scroll, &t),
             )
             .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
             .child(

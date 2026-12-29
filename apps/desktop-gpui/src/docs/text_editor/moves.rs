@@ -38,6 +38,7 @@ actions!(
         ScreenDown,
         SelectScreenUp,
         SelectScreenDown,
+        FormatStrike,
     ]
 );
 
@@ -123,7 +124,7 @@ impl TextEditor {
         cx.notify();
     }
 
-    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.select(Place::default(), false, cx);
         self.select(self.text.end(), true, cx);
         // Nobody asked to see the end.
@@ -324,6 +325,10 @@ impl TextEditor {
         window.request_virtual_keyboard();
         let (place, ends_row) = self.place_at(event.position, window);
         let shift = event.modifiers.shift;
+        self.on_name = None;
+        if event.click_count == 1 && !shift && !self.is_composing() {
+            self.name_pressed(event.position);
+        }
         if let Some(id) = self.noted_at(place).filter(|_| !shift) {
             cx.emit(PressedOn(id));
         }
@@ -356,7 +361,7 @@ impl TextEditor {
     }
 
     pub(super) fn stop_dragging(&mut self) {
-        (self.pressed, self.drags_on) = (None, None);
+        (self.pressed, self.drags_on, self.on_name) = (None, None, None);
     }
 
     /// The pointer is at `position` with the button down: what's between there and where it
@@ -400,6 +405,7 @@ impl TextEditor {
             }
         };
         if (self.selection.anchor, self.selection.caret) != (anchor, caret) {
+            self.on_name = None;
             self.selection.anchor = anchor;
             self.moved(caret, true, window, cx);
             self.ends_row = ends_row && caret == at;
@@ -442,9 +448,12 @@ pub(super) fn follow_drag(editor: &Entity<TextEditor>, window: &mut Window) {
         }
     });
     let editor = editor.clone();
-    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
         if phase == DispatchPhase::Capture && editor.read(cx).is_dragging() {
-            editor.update(cx, |editor, _| editor.stop_dragging());
+            editor.update(cx, |editor, cx| {
+                editor.name_let_go(event.position, cx);
+                editor.stop_dragging();
+            });
         }
     });
 }

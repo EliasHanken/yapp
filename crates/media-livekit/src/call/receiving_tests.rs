@@ -7,7 +7,6 @@ use std::time::Duration;
 use livekit::webrtc::stats::RtcStats;
 use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
-use yapp_protocol::share::ShareSlot;
 
 use super::reconnect_tests::{Placed, T, Turn, placed_in, turn};
 use super::*;
@@ -87,7 +86,10 @@ async fn together() -> Option<Together> {
     };
     let you = placed_in(channel, quiet).await?;
     let ada = placed_in(channel, speaking).await?;
-    ada.call.share(ShareTarget::Screen(1)).await.unwrap();
+    ada.call
+        .share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     ada.call.start_camera(CameraSetup::default()).await.unwrap();
     Some(Together {
         _turn: turn,

@@ -25,6 +25,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// How high the cards are before they scroll.
 const CARDS_HIGH: Pixels = px(460.0);
@@ -108,12 +109,14 @@ impl Render for DocAccess {
                     .gap(Theme::space(3))
                     // Never higher than what's seen of the dialog in a low window.
                     .max_h(CARDS_HIGH.min(window.viewport_size().height - px(48.0)))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    // The scrollbar is beside the cards.
+                    .mr(-Theme::space(4))
+                    .pr(Theme::space(4))
                     .children(
                         (cards.into_iter().enumerate())
                             .map(|(at, card)| in_view(("doc-access-card", at), card)),
-                    ),
+                    )
+                    .scrolls_with(&self.scroll, &t),
             ))
             .children(
                 self.render_save_bar(cx)

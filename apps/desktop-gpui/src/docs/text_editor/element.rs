@@ -2,15 +2,17 @@
 
 use gpui::{
     App, AvailableSpace, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    Hsla, LayoutId, Pixels, Point, ShapedLine, Size, Style, TextAlign, Window, fill, point, px,
-    relative, size,
+    Hsla, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style, TextAlign, Window, fill,
+    point, px, relative, size,
 };
 
 use super::TextEditor;
 use super::flags::{self, Flag};
 use super::moves::follow_drag;
+use super::named::NameAt;
 use super::shape::{Look, Seen, Shaped};
 use super::text::{Count, Part, Place};
+use crate::mention_pills::{self, PillColors, pill_bounds};
 use crate::text_layout::{TextMetrics, runs_for};
 use crate::ui::in_view::has_keys_at;
 
@@ -26,6 +28,10 @@ pub(super) struct Frame {
     code: Vec<Bounds<Pixels>>,
     /// Behind the words: what others have selected, and over that what you have.
     boxes: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Behind the names of people.
+    pills: Vec<(Bounds<Pixels>, Hsla)>,
+    /// The same, by whose name it is.
+    names: Vec<NameAt>,
     lines: Vec<(Point<Pixels>, Shaped)>,
     placeholder: Option<(Point<Pixels>, ShapedLine, Pixels)>,
     /// Others' carets, and yours if you have the keys and nothing is selected.
@@ -135,6 +141,9 @@ impl Element for Text {
         // Code among words has a colour behind it too, which must not hide what's selected.
         for (at, shaped) in &frame.lines {
             let _ = (shaped.line).paint_background(*at, shaped.row, left, None, window, cx);
+        }
+        for (bounds, color) in frame.pills.drain(..) {
+            window.paint_quad(fill(bounds, color).corner_radii(px(mention_pills::RADIUS)));
         }
         for (bounds, color) in frame.boxes.drain(..) {
             window.paint_quad(fill(bounds, color));
@@ -263,7 +272,8 @@ impl TextEditor {
             self.reveal = reveal;
             window.on_next_frame(|window, _| window.refresh());
         }
-        let frame = self.frame(shaped_ones, origin, bounds.size.width, caret, window);
+        let mut frame = self.frame(shaped_ones, origin, bounds.size.width, caret, window);
+        self.names_are_at(std::mem::take(&mut frame.names), window);
         (frame, caret, reveal)
     }
 
@@ -302,6 +312,16 @@ impl TextEditor {
             if self.text.paragraphs()[*ix].part != Part::Words {
                 let all = Bounds::new(at, size(width, shaped.height()));
                 frame.code.push(all);
+            }
+            let paragraph = &self.text.paragraphs()[*ix];
+            for named in self.named_in(paragraph) {
+                let name = SharedString::from(paragraph.text[named.range.clone()].to_owned());
+                let fill = PillColors::of(named.named, &self.theme).fill;
+                for row in shaped.boxes(named.range, false, width) {
+                    let pill = pill_bounds(row + point(px(0.), *y));
+                    frame.pills.push((pill + origin, fill));
+                    frame.names.push((name.clone(), pill));
+                }
             }
             let len = shaped.line.len();
             let (start, end) = (Place::new(*ix, 0), Place::new(*ix, len));

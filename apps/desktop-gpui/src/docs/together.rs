@@ -18,8 +18,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
@@ -35,9 +36,11 @@ use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
 use super::here::{Known, Paints, Person, name_of};
+use super::marks::Rewrite;
+use super::nameable::{self, Everyone, Nameable};
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
-use super::text_editor::{Edited, NotTaken, Other, PressedOn, TextEditor};
+use super::text_editor::{Edited, NotTaken, Other, PressedName, PressedOn, TextEditor};
 use crate::icons::Icon;
 use crate::job::Jobs;
 use crate::text_input::{Cancel, Navigate, PastedFiles};
@@ -57,6 +60,10 @@ pub(crate) enum TogetherEvent {
     /// The keys belong elsewhere in it now: it's there, or you may only read it.
     Turned,
     Link(SharedString, SharedString),
+    /// Somebody's name was pressed, for their card under there.
+    Name(SharedString, Point<Pixels>),
+    /// The same in the text that's written, which keeps the keys.
+    NameInText(PressedName, Entity<TextEditor>),
     /// Why a picture couldn't be sent.
     NotAdded(String),
     /// Why a comment couldn't be sent.
@@ -133,6 +140,7 @@ impl Together {
         };
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
         let mut this = Together {
             theme,
             rt: rt.clone(),
@@ -187,6 +195,11 @@ impl Together {
         self.now.doc.as_ref()
     }
 
+    fn nameable(&self, cx: &App) -> Nameable {
+        let workspace = self.about().map(|about| about.workspace_id);
+        Nameable::of(&self.client, workspace, cx)
+    }
+
     pub(crate) fn scroll(&self) -> &ScrollHandle {
         &self.scroll
     }
@@ -200,6 +213,34 @@ impl Together {
         let is_here = self.now.state != LiveState::Gone;
         let editor = self.editor.as_ref().filter(|_| is_here)?;
         Some(editor.read(cx).text())
+    }
+
+    /// The editor, while that's what is shown.
+    pub(super) fn writes_in(&self) -> Option<&Entity<TextEditor>> {
+        self.editor.as_ref().filter(|_| !self.reads())
+    }
+
+    pub(super) fn reader(&mut self) -> Option<&mut Reader> {
+        self.reader.as_mut()
+    }
+
+    /// Change the text from what reads: by those who may, and by the same way as typing.
+    pub(super) fn rewrite(&mut self, made: Rewrite, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone().filter(|_| self.may_write()) {
+            editor.update(cx, |e, cx| e.rewrite(made, cx));
+            self.show_reader(cx);
+            cx.notify();
+        }
+    }
+
+    /// Write where `at` is in the text that reads, in bytes.
+    pub(super) fn edit_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone().filter(|_| self.may_write()) {
+            if self.previews {
+                self.toggle_preview(cx);
+            }
+            editor.update(cx, |e, cx| e.go_to_byte(at, cx));
+        }
     }
 
     /// What's selected of what reads.
@@ -282,6 +323,9 @@ impl Together {
             // Those that couldn't be had without a connection are asked for again.
             self.named.clear();
             self.get_pictures(cx);
+            if let Some(workspace) = self.about().map(|about| about.workspace_id) {
+                nameable::ask(workspace, &self.client, &self.rt, cx);
+            }
         }
         self.mind_sending(cx);
         self.show_who_is_here(cx);
@@ -333,6 +377,7 @@ impl Together {
             CommentsEvent::Link(text, address) => {
                 cx.emit(TogetherEvent::Link(text.clone(), address.clone()))
             }
+            CommentsEvent::Name(who, at) => cx.emit(TogetherEvent::Name(who.clone(), *at)),
             CommentsEvent::Delete(id, answers) => {
                 cx.emit(TogetherEvent::DeleteComment(*id, *answers))
             }
@@ -453,6 +498,9 @@ impl Together {
                     let comments = comments.clone();
                     comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
                 }
+            }),
+            cx.subscribe(&editor, |_, editor, pressed: &PressedName, cx| {
+                cx.emit(TogetherEvent::NameInText(pressed.clone(), editor))
             }),
             cx.subscribe(&editor, |this, editor, _: &Cancel, cx| {
                 if !this.stop_offering(&editor, cx) {
@@ -657,6 +705,13 @@ impl Together {
             let _ = this.update(cx, |this, cx| {
                 match heard {
                     Heard::Link(text, address) => cx.emit(TogetherEvent::Link(text, address)),
+                    Heard::Name(who, at) => cx.emit(TogetherEvent::Name(who, at)),
+                    Heard::Right(pressed) => {
+                        window.focus(&this.reading, cx);
+                        if let Some(reader) = &mut this.reader {
+                            reader.pressed_right(pressed);
+                        }
+                    }
                     Heard::Select(place, event) => {
                         window.focus(&this.reading, cx);
                         if let Some(reader) = &mut this.reader {
@@ -667,7 +722,8 @@ impl Together {
                 cx.notify();
             });
         });
-        reader.render(self.pictures.read(cx), &t, &on)
+        let people = self.nameable(cx);
+        reader.render(self.pictures.read(cx), &people, &t, &on)
     }
 
     fn render_editor(
@@ -784,6 +840,8 @@ impl Render for Together {
         let Some(editor) = self.editor.clone() else {
             return div().into_any_element();
         };
+        let people = self.nameable(cx);
+        editor.update(cx, |e, cx| e.set_nameable(people, cx));
         // Others see where you are once you're in the text.
         if editor.focus_handle(cx).is_focused(window) {
             let (from, to) = editor.read(cx).selected_chars();

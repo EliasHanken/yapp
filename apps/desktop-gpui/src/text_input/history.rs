@@ -147,6 +147,15 @@ impl History {
         self.open = open;
     }
 
+    /// Something was changed in several places at once: `back` takes it all back, in one step.
+    pub fn record_edit(&mut self, back: DocEdit, before: Selected, after: Selected) {
+        if !back.is_empty() {
+            self.undone.clear();
+            self.open = Open::No;
+            self.push(back, before, after);
+        }
+    }
+
     /// The input method is done, and `left` is there: that's a step, or part of the word it's
     /// in.
     pub fn compose_ends(&mut self, left: &str) {

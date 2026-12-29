@@ -16,8 +16,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Pixels,
+    Point, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::live_docs::{LiveDoc, LiveState};
@@ -27,6 +27,7 @@ use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
+use super::nameable::Everyone;
 use super::names::{Names, not_told};
 use super::text_editor::{Noted, TextEditor};
 use super::together::Together;
@@ -54,6 +55,8 @@ pub(super) enum CommentsEvent {
     /// Bring these words of the page into view.
     GoTo(usize),
     Link(SharedString, SharedString),
+    /// Somebody's name was pressed, for their card under there.
+    Name(SharedString, Point<Pixels>),
     /// Ask first, then [`Comments::delete`]. So many answers go with it.
     Delete(DocCommentId, usize),
     /// What came of it, for who left the page meanwhile.
@@ -64,6 +67,15 @@ pub(super) enum CommentsEvent {
 }
 
 impl EventEmitter<CommentsEvent> for Comments {}
+
+/// What came of closing a thread, opening it again or deleting something in it.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// Nothing yet. Until then its buttons do nothing.
+    Waiting,
+    /// It isn't done, and why.
+    Refused(String),
+}
 
 /// What somebody wrote and didn't send, by who and in which page. Kept until YAPP quits.
 #[derive(Default)]
@@ -102,8 +114,8 @@ pub(crate) struct Comments {
     /// Comments of people you blocked that you asked to see.
     shown_anyway: HashSet<DocCommentId>,
     sending: Option<Place>,
-    /// Being closed, opened again or deleted.
-    asking: bool,
+    /// The threads something was asked about, each by itself.
+    asked: HashMap<DocCommentId, Asked>,
     /// Why something wasn't done, and where that's said.
     wrong: Option<(Place, String)>,
     /// This may have got to the server.
@@ -143,6 +155,7 @@ fn listen(
             if this.wrong.as_ref().is_some_and(|(at, _)| *at == place) {
                 this.wrong = None;
             }
+            this.forget_refused(place);
             this.not_told = None;
             this.typed(place, cx);
         }),
@@ -176,6 +189,7 @@ impl Comments {
             input.multiline(BOX_ROWS)
         });
         let mut subs = Vec::from(listen(Place::New, &new, cx));
+        subs.push(cx.observe_global::<Everyone>(|_, cx| cx.notify()));
         subs.push(cx.on_release(move |this: &mut Self, cx| {
             let written = this.written(cx);
             let all = &mut cx.default_global::<Unsaid>().0;
@@ -203,7 +217,7 @@ impl Comments {
             shows_done: false,
             shown_anyway: HashSet::new(),
             sending: None,
-            asking: false,
+            asked: HashMap::new(),
             wrong: None,
             maybe_sent: None,
             put: None,
@@ -262,6 +276,8 @@ impl Comments {
         }
         self.see_if_it_was_sent(cx);
         if self.live.knows_threads() {
+            let threads = &self.threads;
+            (self.asked).retain(|id, _| threads.iter().any(|thread| thread.id == *id));
             self.answered_is_gone(cx);
         }
         if let Some(wanted) = self.wanted.filter(|id| self.thread(*id).is_some()) {
@@ -269,6 +285,12 @@ impl Comments {
             self.choose(wanted, cx);
         }
         self.tint(cx);
+    }
+
+    /// Something was asked of the server that it hasn't answered. It may be seen here already.
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.sending.is_some() || self.asked.values().any(|a| *a == Asked::Waiting)
     }
 
     fn thread(&self, id: DocCommentId) -> Option<&DocThreadDto> {
@@ -514,6 +536,7 @@ impl Comments {
             }
         });
         (self.sending, self.wrong, self.not_told) = (Some(place), None, None);
+        self.forget_refused(place);
         self.maybe_sent = None;
         // Both stay until it's known: who left the page is told if it isn't sent.
         let (this, page) = (cx.entity(), self.page.upgrade());
@@ -593,7 +616,10 @@ impl Comments {
         }
     }
 
-    fn set_done(&mut self, thread: DocCommentId, done: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_done(&mut self, thread: DocCommentId, done: bool, cx: &mut Context<Self>) {
+        if self.waits(thread) {
+            return;
+        }
         let live = self.live.clone();
         let job = (self.rt).spawn(async move { live.set_thread_done(thread, done).await });
         self.ask(thread, job, cx);
@@ -614,6 +640,20 @@ impl Comments {
         self.ask(thread, job, cx);
     }
 
+    /// Something was asked about `thread`, and isn't answered.
+    fn waits(&self, thread: DocCommentId) -> bool {
+        self.asked.get(&thread) == Some(&Asked::Waiting)
+    }
+
+    /// Something else is done at `place`: why the last thing wasn't is read.
+    fn forget_refused(&mut self, place: Place) {
+        if let Place::In(thread) = place
+            && !self.waits(thread)
+        {
+            self.asked.remove(&thread);
+        }
+    }
+
     /// Wait for what's asked about `thread`. That it's done shows by itself.
     fn ask(
         &mut self,
@@ -621,7 +661,10 @@ impl Comments {
         job: Answer<Result<(), ClientError>>,
         cx: &mut Context<Self>,
     ) {
-        (self.asking, self.wrong) = (true, None);
+        self.asked.insert(thread, Asked::Waiting);
+        if matches!(self.wrong, Some((Place::In(at), _)) if at == thread) {
+            self.wrong = None;
+        }
         cx.spawn(async move |this, cx| {
             let why = match job.await {
                 Ok(Ok(())) => None,
@@ -629,8 +672,12 @@ impl Comments {
                 Err(e) => Some(e.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
-                this.asking = false;
-                this.wrong = why.map(|why| (Place::In(thread), why));
+                // Its entry goes with the thread, and then there's nobody to tell.
+                if this.asked.remove(&thread).is_some()
+                    && let Some(why) = why
+                {
+                    this.asked.insert(thread, Asked::Refused(why));
+                }
                 cx.notify();
             });
         })

@@ -2,6 +2,8 @@
 //! what it draws of a long page.
 #![allow(clippy::unwrap_used)]
 
+mod marking;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -966,4 +968,103 @@ fn pressing_words_with_a_comment_tells_which(cx: &mut TestAppContext) {
     assert_eq!(*told.borrow(), [jam]);
     o.cx.simulate_click(point(text.left() + px(300.), row), Modifiers::none());
     assert_eq!(told.borrow().len(), 1, "beside the words");
+}
+
+/// With `text`, in which `@tom` and `@me` are somebody's, and the names that were pressed.
+fn open_named<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Opened<'a>, Rc<RefCell<Vec<String>>>) {
+    let mut o = open(cx, text);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let heard = pressed.clone();
+    let editor = o.editor.clone();
+    o.cx.update(|_, cx| {
+        let people = crate::docs::nameable::Nameable::these("me", &["tom"]);
+        editor.update(cx, |e, cx| e.set_nameable(people, cx));
+        cx.subscribe(&editor, move |_, name: &PressedName, _| {
+            heard.borrow_mut().push(name.0.to_string())
+        })
+        .detach();
+    });
+    o.settle();
+    (o, pressed)
+}
+
+#[gpui::test]
+fn a_name_is_a_mention_and_a_click_is_for_the_person(cx: &mut TestAppContext) {
+    let text = "Ask @tom and @me, not @nobody\n```\n@tom\n```";
+    let (mut o, pressed) = open_named(cx, text);
+    let names = o.editor.read_with(o.cx, |e, _| {
+        let names = e.names_at.iter().map(|(name, _)| name.to_string());
+        names.collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["@tom", "@me"]);
+
+    let at = o.cx.debug_bounds("page-name: @tom").unwrap().center();
+    o.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    assert!(pressed.borrow().is_empty(), "not before it's let go");
+    o.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    o.settle();
+    assert_eq!(*pressed.borrow(), ["@tom"]);
+    let (paragraph, byte) = o.caret();
+    assert!(paragraph == 0 && (4..=8).contains(&byte), "at {byte}");
+    // It's still text: written on, it's another name, which nobody has.
+    o.press("end");
+    o.put_caret(0, 8);
+    o.types("my");
+    let names = o.editor.read_with(o.cx, |e, _| e.names_at.len());
+    assert_eq!(names, 1);
+}
+
+#[gpui::test]
+fn what_selects_over_a_name_is_for_nobody(cx: &mut TestAppContext) {
+    let (mut o, pressed) = open_named(cx, "Ask @tom now");
+    let up = |o: &mut Opened, at| {
+        o.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        o.settle();
+    };
+    let (from, to) = (o.point_of(0, 5), o.point_of(0, 7));
+    let drag =
+        |o: &mut Opened, to| (o.cx).simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    // Dragged within it, and there and back.
+    o.mouse(0, 5, 1, false);
+    drag(&mut o, to);
+    up(&mut o, to);
+    assert_eq!(o.selected(), "to");
+    o.mouse(0, 5, 1, false);
+    drag(&mut o, to);
+    drag(&mut o, from);
+    up(&mut o, from);
+    // From the name to elsewhere, and from elsewhere to it.
+    let away = o.point_of(0, 1);
+    o.mouse(0, 5, 1, false);
+    up(&mut o, away);
+    o.mouse(0, 1, 1, false);
+    up(&mut o, from);
+    // More clicks than one, and Shift.
+    for clicks in [2, 3] {
+        o.mouse(0, 5, clicks, false);
+        up(&mut o, from);
+    }
+    assert_eq!(o.selected(), "Ask @tom now");
+    o.mouse(0, 5, 1, true);
+    up(&mut o, from);
+    assert!(pressed.borrow().is_empty(), "{:?}", pressed.borrow());
+}
+
+#[gpui::test]
+fn while_an_input_method_composes_a_click_on_a_name_is_for_the_caret(cx: &mut TestAppContext) {
+    let (mut o, pressed) = open_named(cx, "Ask @tom ");
+    o.put_caret(0, 9);
+    o.editor.update_in(o.cx, |e, window, cx| {
+        e.replace_and_mark_text_in_range(None, "か", Some(1..1), window, cx);
+    });
+    o.settle();
+    let at = o.point_of(0, 6);
+    o.mouse(0, 6, 1, false);
+    o.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    o.settle();
+    assert_eq!(o.caret(), (0, 6));
+    assert!(pressed.borrow().is_empty());
 }

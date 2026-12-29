@@ -12,6 +12,7 @@ use yapp_client_core::live_docs::{DocCopy, WhyCopied};
 use yapp_domain::DocId;
 
 use super::super::editor::read_with;
+use super::super::nameable::Nameable;
 use super::super::reader::{COLUMN, Heard, OnHeard, Reader};
 use super::{DocsAsk, DocsPage, Part};
 use crate::icons::{Icon, icon};
@@ -21,6 +22,7 @@ use crate::thread_summary::ago;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::way_back::{self, back_to};
 
 /// However many copies there are, the page or the list keeps its place under them.
@@ -138,10 +140,10 @@ impl DocsPage {
             .id("doc-copies")
             .flex_none()
             .max_h(px(AT_MOST_HIGH))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .children(copies);
+            .children(copies)
+            .scrolls(&self.theme);
         Some(all.into_any_element())
     }
 
@@ -236,16 +238,28 @@ impl DocsPage {
                         move |_, _, _, cx| cx.emit(DocsAsk::DiscardCopy(Box::new(copy.clone())))
                     })),
             );
+        let open = self.inside.as_ref().map(|inside| &inside.about);
+        let about = open
+            .filter(|about| about.id == copy.doc)
+            .or(self.find(copy.doc));
+        let people = Nameable::of(&self.client, about.map(|about| about.workspace_id), cx);
         let page = cx.entity().downgrade();
         let on: OnHeard = Rc::new(move |heard, window, cx| {
             let _ = page.update(cx, |this, cx| match heard {
                 Heard::Link(text, address) => cx.emit(DocsAsk::OpenLink(text, address)),
+                Heard::Name(who, at) => cx.emit(DocsAsk::Person(who, at)),
                 Heard::Select(place, event) => {
                     window.focus(&this.reading, cx);
                     if let Some(seeing) = &mut this.seeing {
                         seeing.reader.select(place, event);
                     }
                     cx.notify();
+                }
+                Heard::Right(pressed) => {
+                    window.focus(&this.reading, cx);
+                    if let Some(seeing) = &mut this.seeing {
+                        seeing.reader.pressed_right(pressed);
+                    }
                 }
             });
         });
@@ -263,8 +277,6 @@ impl DocsPage {
             .track_focus(&self.reading)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.text_scroll)
             .p(Theme::space(6))
             .child(
                 div()
@@ -280,8 +292,13 @@ impl DocsPage {
                             .text_color(c.muted)
                             .child(format!("The whole page as you had it, {when}.")),
                     )
-                    .child(seeing.reader.render(self.pictures.read(cx), &t, &on)),
-            );
+                    .child(
+                        seeing
+                            .reader
+                            .render(self.pictures.read(cx), &people, &t, &on),
+                    ),
+            )
+            .scrolls_with(&self.text_scroll, &t);
         [header.into_any_element(), body.into_any_element()]
     }
 }

@@ -1053,6 +1053,7 @@ async fn what_you_wrote_waits_while_the_server_has_docs_switched_off(pool: PgPoo
     );
 
     t.env.stop_server().await;
+    support::gone_offline(&[&bob]).await;
     t.env.start_server().await;
     back_online(&[&bob]).await;
     assert!(bob.server_has_docs());
