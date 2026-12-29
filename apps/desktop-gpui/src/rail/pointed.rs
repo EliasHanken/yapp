@@ -1,0 +1,575 @@
+//! What you see as the pointer rests on a workspace's icon: its name and shortcut, and what
+//! goes on there: who's online, who's in voice and what's unread (#972).
+//!
+//! It's the icon's tooltip, so it opens and goes as every other does and never has the keys,
+//! but it stands beside the rail, not over the icons below. Nearly all of it is here already:
+//! everyone's status, every voice room you can see and what's unread come by themselves. Only
+//! who is in the workspace is asked for, as the pointer rests there, and remembered for
+//! [`KEPT`]. What isn't known is left out, never shown as none.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyView, App, AppContext as _, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
+    WeakEntity, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
+use yapp_client_core::{ClientError, ConnectionState};
+use yapp_domain::{Status, UserId, WorkspaceId};
+use yapp_protocol::http::{MemberDto, UserDto};
+
+use crate::ahead::RESTS;
+use crate::calls::person_name;
+use crate::friends::is_online;
+use crate::icons::{Icon, icon};
+use crate::room_row::all_of;
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::avatar::AvatarSize;
+use crate::ui::shortcut;
+use crate::ui::tooltip::keys_hint;
+use crate::unread::{badge, row_badge};
+
+#[cfg(test)]
+mod tests;
+
+/// How long who is in a workspace is good for: nobody tells us when someone joins or leaves.
+const KEPT: Duration = Duration::from_secs(30);
+/// The card, across.
+const WIDTH: f32 = 272.0;
+/// The room to the window's edges.
+const MARGIN: f32 = 8.0;
+/// The most faces, rooms and names in a room, the count of the rest among them.
+const FACES: usize = 4;
+const ROOMS: usize = 3;
+const NAMES: usize = 3;
+/// The line of faces, their rings included, so it's as high without any.
+const FACES_HIGH: f32 = AvatarSize::Row.px() + 4.0;
+
+/// Which icon the pointer is on, and who is in the workspaces it rested on lately.
+#[derive(Default)]
+pub(crate) struct Pointed {
+    /// The icon under the pointer.
+    over: Option<WorkspaceId>,
+    /// Until the pointer has rested there.
+    rests: Option<Task<()>>,
+    /// The workspace asked about. One at a time, however fast the pointer goes.
+    asking: Option<WorkspaceId>,
+    came: HashMap<WorkspaceId, Came>,
+    card: Option<WeakEntity<Card>>,
+}
+
+struct Came {
+    at: Instant,
+    /// `None`: it couldn't be had.
+    people: Option<Rc<[UserDto]>>,
+}
+
+impl Pointed {
+    fn lately(&self, workspace: WorkspaceId, now: Instant) -> Option<&Came> {
+        let came = self.came.get(&workspace)?;
+        (now.duration_since(came.at) < KEPT).then_some(came)
+    }
+
+    /// Signed out: nothing is asked for, and nobody is remembered.
+    pub(crate) fn forget(&mut self) {
+        *self = Pointed::default();
+    }
+}
+
+impl Shell {
+    /// The pointer came over the icon of `workspace`, or left it.
+    pub(super) fn points_at_icon(
+        &mut self,
+        workspace: WorkspaceId,
+        over: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if over {
+            self.pointed.over = Some(workspace);
+            self.pointed.rests = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RESTS).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.pointed.rests = None;
+                    this.ask_who_is_there(cx);
+                });
+            }));
+        } else if self.pointed.over == Some(workspace) {
+            (self.pointed.over, self.pointed.rests) = (None, None);
+        }
+        self.tell_card(cx);
+    }
+
+    /// Whether who is in `workspace` is on its way, or about to be asked for.
+    fn is_awaited(&self, workspace: WorkspaceId, now: Instant) -> bool {
+        !self.fixture
+            && self.client.presence_known()
+            && self.pointed.lately(workspace, now).is_none()
+    }
+
+    fn ask_who_is_there(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(workspace) = self.pointed.over else {
+            return;
+        };
+        if self.fixture
+            || self.pointed.asking.is_some()
+            || !self.client.presence_known()
+            || self.pointed.lately(workspace, now).is_some()
+        {
+            return;
+        }
+        self.pointed.asking = Some(workspace);
+        let client = self.client.clone();
+        let job = (self.rt).spawn(async move { client.members(workspace).await });
+        cx.spawn(async move |this, cx| {
+            let answer = (job.await).unwrap_or_else(|e| Err(ClientError::Network(e.to_string())));
+            let _ = this.update(cx, |this, cx| this.who_is_there_came(workspace, answer, cx));
+        })
+        .detach();
+    }
+
+    fn who_is_there_came(
+        &mut self,
+        workspace: WorkspaceId,
+        answer: Result<Vec<MemberDto>, ClientError>,
+        cx: &mut Context<Self>,
+    ) {
+        // Signed out meanwhile.
+        if self.pointed.asking.take() != Some(workspace) {
+            return;
+        }
+        let at = cx.background_executor().now();
+        let people = match answer {
+            Ok(members) => {
+                let people = members.into_iter().map(|m| m.user);
+                Some(people.filter(|user| !user.bot).collect())
+            }
+            Err(e) => {
+                log::info!("asking who is in a workspace pointed at: {e}");
+                None
+            }
+        };
+        let came = &mut self.pointed.came;
+        came.retain(|_, came| at.duration_since(came.at) < KEPT);
+        came.insert(workspace, Came { at, people });
+        self.tell_card(cx);
+        // The pointer may be on another by now.
+        if self.pointed.rests.is_none() {
+            self.ask_who_is_there(cx);
+        }
+    }
+
+    /// The card alone is drawn again, not all of the shell.
+    fn tell_card(&mut self, cx: &mut Context<Self>) {
+        if let Some(card) = self.pointed.card.as_ref().and_then(WeakEntity::upgrade) {
+            card.update(cx, |card, cx| {
+                card.look(self, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    /// Who's online of `people`, of a workspace you're in. As in Details, you count as others
+    /// see you, and whoever blocked you or you them is offline.
+    fn online_of(&self, people: &[UserDto]) -> Option<Online> {
+        if !self.client.presence_known() {
+            return None;
+        }
+        let me = self.client.user_id();
+        let here =
+            |u: &&UserDto| is_online(self.client.status_of(u.id)) && !self.client.is_blocked(u.id);
+        let (you, mut faces): (Vec<UserDto>, Vec<UserDto>) =
+            (people.iter().filter(here).cloned()).partition(|u| u.id == me);
+        let away = |u: &UserDto| self.client.status_of(u.id) != Status::Online;
+        faces.sort_by_cached_key(|u| (away(u), u.display_name.to_lowercase()));
+        let others = faces.len();
+        faces.extend(you.iter().cloned());
+        Some(Online {
+            faces,
+            others,
+            you: !you.is_empty(),
+        })
+    }
+
+    /// The voice rooms of `workspace` with people in them, as the sidebar has them; none
+    /// while that isn't known.
+    fn voice_there(&self, workspace: &WorkspaceView) -> Vec<Room> {
+        let heard = (self.client.voice_known()).then(|| self.client.voice_heard());
+        let Some(heard) = heard.flatten() else {
+            return Vec::new();
+        };
+        let me = self.client.user_id();
+        let room = |channel: &ChannelSummary| {
+            let mut seats: Vec<_> = (heard
+                .seats
+                .iter()
+                .map(|seat| (seat.user_id, seat.channel_id)))
+            .filter(|(_, at)| *at == channel.id)
+            .map(|(user, _)| user)
+            .collect();
+            seats.sort_by_key(|user| (*user != me, *user));
+            let name = |user: &UserId| match *user == me {
+                true => Some("You".to_owned()),
+                // Counted, not named.
+                false if self.client.is_blocked(*user) => None,
+                false => (self.client.known_user(*user)).map(|known| person_name(Some(&known))),
+            };
+            (!seats.is_empty()).then(|| Room {
+                name: channel.name.clone(),
+                people: seats.len(),
+                named: seats.iter().filter_map(name).take(NAMES).collect(),
+            })
+        };
+        workspace.channels.iter().filter_map(room).collect()
+    }
+
+    /// How many are in voice in `workspace`, for its icon to say.
+    pub(super) fn how_many_in_voice(&self, workspace: &WorkspaceView) -> usize {
+        let heard = (self.client.voice_known()).then(|| self.client.voice_heard());
+        let seats = heard.flatten().map(|heard| heard.seats).unwrap_or_default();
+        let is_here = |room| workspace.channels.iter().any(|c| c.id == room);
+        seats.iter().filter(|s| is_here(s.channel_id)).count()
+    }
+
+    /// What's unread in `workspace`; nothing while we're offline, as it may have been read
+    /// elsewhere since.
+    fn unread_there(&self, workspace: &WorkspaceView) -> Unread {
+        if self.client.connection() != ConnectionState::Online {
+            return Unread::default();
+        }
+        // Mentions are counted in the messages this device has.
+        let has_all = |c: &ChannelSummary| {
+            badge(c.unread).is_none_or(|n| !n.ends_with('+'))
+                && self.client.holds_unread(c.id).unwrap_or(false)
+        };
+        Unread::of(&workspace.channels, has_all)
+    }
+}
+
+/// Who's online in a workspace.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Online {
+    /// Those who aren't idle or busy first, and you last.
+    faces: Vec<UserDto>,
+    others: usize,
+    you: bool,
+}
+
+impl Online {
+    fn says(&self) -> String {
+        match (self.others, self.you) {
+            (0, true) => "Only you online".into(),
+            (0, false) => "Nobody else online".into(),
+            _ => format!("{} online", self.faces.len()),
+        }
+    }
+}
+
+/// A voice room with people in it.
+#[derive(Clone, Debug, PartialEq)]
+struct Room {
+    name: String,
+    people: usize,
+    /// Those of them to name, you first.
+    named: Vec<String>,
+}
+
+impl Room {
+    /// "Ida and Lise", "You, Ida and 3 others", or how many if there's nobody to name.
+    fn who(&self) -> String {
+        let few = few(self.people, NAMES).0;
+        let mut parts: Vec<String> = self.named.iter().take(few).cloned().collect();
+        let first = parts.is_empty();
+        match (self.people - parts.len(), first) {
+            (0, _) => {}
+            (1, true) => parts.push("1 person".into()),
+            (n, true) => parts.push(format!("{n} people")),
+            (1, false) => parts.push("1 other".into()),
+            (n, false) => parts.push(format!("{n} others")),
+        }
+        all_of(&parts)
+    }
+}
+
+/// What's unread in a workspace, as its channels' rows in the sidebar count it: muted ones
+/// only for mentions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Unread {
+    channels: usize,
+    mentions: u32,
+    /// There may be more mentions than those.
+    or_more: bool,
+}
+
+impl Unread {
+    fn of(channels: &[ChannelSummary], has_all: impl Fn(&ChannelSummary) -> bool) -> Self {
+        let waits = |c: &&ChannelSummary| row_badge(c.unread, c.mentions, c.muted).is_some();
+        Unread {
+            channels: channels.iter().filter(waits).count(),
+            mentions: channels.iter().map(|c| c.mentions).sum(),
+            or_more: channels.iter().any(|c| c.unread > 0 && !has_all(c)),
+        }
+    }
+
+    fn says(self) -> Option<String> {
+        let channels = match self.channels {
+            0 => return None,
+            1 => "1 channel".to_owned(),
+            n => format!("{n} channels"),
+        };
+        let Some(count) = badge(self.mentions) else {
+            return Some(format!("Unread in {channels}"));
+        };
+        let mentions = match (self.mentions, self.or_more) {
+            (1, false) => "1 mention".to_owned(),
+            (_, true) => format!("{}+ mentions", count.trim_end_matches('+')),
+            (_, false) => format!("{count} mentions"),
+        };
+        Some(format!("{mentions}, unread in {channels}"))
+    }
+}
+
+/// Of `all`, how many to show in `room` places, and how many are only counted: the count
+/// takes a place, so it's never of one alone.
+fn few(all: usize, room: usize) -> (usize, usize) {
+    match all <= room {
+        true => (all, 0),
+        false => (room - 1, all - (room - 1)),
+    }
+}
+
+/// What the icon of `workspace` shows as the pointer rests on it, in place of a tooltip with
+/// its name. `keys` is its shortcut, as GPUI writes one.
+pub(super) fn card(
+    shell: WeakEntity<Shell>,
+    workspace: WorkspaceId,
+    keys: Option<&str>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let keys: Option<SharedString> = keys.map(|k| shortcut::label(k).into());
+    move |_, cx| {
+        let card = cx.new(|cx| Card::new(&shell, workspace, keys.clone(), cx));
+        let shown = card.downgrade();
+        let _ = shell.update(cx, |shell, _| shell.pointed.card = Some(shown));
+        card.into()
+    }
+}
+
+/// See the [module's words](self).
+struct Card {
+    shell: WeakEntity<Shell>,
+    workspace: WorkspaceId,
+    keys: Option<SharedString>,
+    /// Who is there. Kept for as long as it's open.
+    people: Option<Rc<[UserDto]>>,
+    /// It opened before that came: its line has a place, also if it never does.
+    awaited: bool,
+    coming: bool,
+    /// Something else is open that it would lie over, or the pointer left the window: GPUI
+    /// doesn't close a tooltip for either.
+    hidden: bool,
+    name: SharedString,
+    online: Option<Online>,
+    rooms: Vec<Room>,
+    unread: Unread,
+    _shell_changes: Option<Subscription>,
+}
+
+impl Card {
+    fn new(
+        shell: &WeakEntity<Shell>,
+        workspace: WorkspaceId,
+        keys: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let open = shell.upgrade();
+        let mut card = Card {
+            shell: shell.clone(),
+            workspace,
+            keys,
+            people: None,
+            awaited: false,
+            coming: false,
+            hidden: open.is_none(),
+            name: SharedString::default(),
+            online: None,
+            rooms: Vec::new(),
+            unread: Unread::default(),
+            _shell_changes: open.as_ref().map(|shell| {
+                cx.observe(shell, |card, shell, cx| {
+                    card.look(shell.read(cx), cx);
+                    cx.notify();
+                })
+            }),
+        };
+        if let Some(shell) = open {
+            card.look(shell.read(cx), cx);
+            card.awaited = card.coming;
+        }
+        card
+    }
+
+    /// Take what there is to say from `shell`.
+    fn look(&mut self, shell: &Shell, cx: &App) {
+        let now = cx.background_executor().now();
+        let there = (shell.workspaces.iter()).find(|w| w.id == self.workspace);
+        self.hidden = shell.pointed.over != Some(self.workspace) || shell.card_would_cover(cx);
+        let Some(there) = there else {
+            self.hidden = true;
+            return;
+        };
+        if self.people.is_none() {
+            let came = shell.pointed.lately(self.workspace, now);
+            self.people = came.and_then(|came| came.people.clone());
+        }
+        self.coming = self.people.is_none() && shell.is_awaited(self.workspace, now);
+        self.name = there.name.clone().into();
+        self.online = (self.people.as_deref()).and_then(|people| shell.online_of(people));
+        self.rooms = shell.voice_there(there);
+        self.unread = shell.unread_there(there);
+    }
+
+    fn render_online(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let c = t.colors;
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .h(px(FACES_HIGH));
+        let Some(online) = &self.online else {
+            let coming = || {
+                div()
+                    .debug_selector(|| "pointed-coming".into())
+                    .w(px(96.0))
+                    .h(px(10.0))
+                    .rounded(px(t.radius.xs))
+                    .bg(c.hover)
+            };
+            return (self.awaited || self.coming)
+                .then(|| line.when(self.coming, |line| line.child(coming())));
+        };
+        let says = said(online.says(), t);
+        if online.others == 0 {
+            return Some(line.child(says.text_color(c.muted)));
+        }
+        let (shown, more) = few(online.faces.len(), FACES);
+        let faces = online.faces.get(..shown).unwrap_or_default();
+        let faces = (self.shell).update(cx, |shell, cx| shell.render_stacked(faces, c.panel, cx));
+        let more = (more > 0).then(|| {
+            div()
+                .flex_none()
+                .px(px(6.0))
+                .rounded_full()
+                .bg(c.selected)
+                .text_size(px(t.size.caption))
+                .text_color(c.soft)
+                .child(format!("+{more}"))
+        });
+        let stack = div().flex().flex_none().items_center().gap(Theme::space(1));
+        let stack = stack.children(faces.ok()).children(more);
+        Some(line.child(stack).child(says))
+    }
+
+    fn render_rooms(&self, t: &Theme) -> Vec<Div> {
+        let c = t.colors;
+        let (shown, more) = few(self.rooms.len(), ROOMS);
+        let mut lines: Vec<Div> = (self.rooms.iter().take(shown))
+            .map(|room| {
+                // Both give way where there's no room: who's there, and where.
+                marked(Icon::Voice, c.success, t)
+                    .child(said(room.who(), t))
+                    .child(said(format!("in {}", room.name), t).text_color(c.muted))
+            })
+            .collect();
+        if more > 0 {
+            let words = said(format!("and {more} more voice rooms"), t);
+            lines.push(marked(Icon::Voice, c.success, t).child(words.text_color(c.muted)));
+        }
+        lines
+    }
+}
+
+/// `text`, on one line.
+fn said(text: String, t: &Theme) -> Div {
+    let selector = text.clone();
+    div()
+        .debug_selector(move || format!("pointed: {selector}"))
+        .min_w_0()
+        .truncate()
+        .text_size(px(t.size.small))
+        .child(text)
+}
+
+/// A line that starts with `sign`.
+fn marked(sign: Icon, colour: Hsla, t: &Theme) -> Div {
+    div().flex().items_center().gap(Theme::space(1)).child(
+        icon(sign, t.layout.icon, colour)
+            .flex_none()
+            .mr(Theme::space(1)),
+    )
+}
+
+impl Render for Card {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell) = self.shell.upgrade().filter(|_| !self.hidden) else {
+            return div().into_any_element();
+        };
+        let (t, beside) = {
+            let shell = shell.read(cx);
+            let icon = shell.workspaces.iter().position(|w| w.id == self.workspace);
+            (shell.theme, icon.and_then(|i| shell.rail.beside(i)))
+        };
+        let Some(beside) = beside else {
+            return div().into_any_element();
+        };
+        let c = t.colors;
+        let online = self.render_online(&t, cx);
+        let unread = self.unread.says().map(|words| {
+            let colour = match self.unread.mentions {
+                0 => c.soft,
+                _ => c.danger,
+            };
+            marked(Icon::Bell, colour, &t).child(said(words, &t))
+        });
+        let name = div()
+            .flex()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.name.clone()),
+            )
+            .children(self.keys.clone().map(|keys| keys_hint(keys, &t)));
+        let card = div()
+            .debug_selector(|| "pointed-card".into())
+            .w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .p(Theme::space(3))
+            .rounded(px(t.radius.lg))
+            .border_1()
+            .border_color(c.line)
+            .bg(c.panel)
+            .shadow_md()
+            .text_size(px(t.size.body))
+            .text_color(c.text)
+            .child(name)
+            .children(online)
+            .children(self.render_rooms(&t))
+            .children(unread);
+        // Beside the rail, level with the icon: a tooltip's own place is at the pointer, over
+        // the icons below.
+        anchored()
+            .position(beside + point(Theme::space(2), px(0.0)))
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(card)
+            .into_any_element()
+    }
+}

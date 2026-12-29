@@ -1,11 +1,13 @@
 //! The rail: your workspaces' icons down the window's left edge, and a button for a new
 //! one. The open one has a ring around it, and what's unread or mentions you sits on an
-//! icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
+//! icon's corner. Pointing at one says what goes on there (`rail/pointed.rs`). While the
+//! sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
     App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::cache::WorkspaceView;
 
@@ -19,10 +21,13 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::tooltip::Tooltip;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
+
+mod pointed;
+
+pub(crate) use pointed::Pointed;
 
 /// Room around an icon for its ring: a gap, then the ring.
 const RING: f32 = 2.0;
@@ -42,6 +47,13 @@ impl Rail {
     /// Whether an icon has the keys, or the button for a new workspace.
     pub(crate) fn has_keys(&self, window: &Window) -> bool {
         self.keys.iter().any(|keys| keys.is_focused(window))
+    }
+
+    /// Where the rail ends, level with the top of its icon `at`.
+    fn beside(&self, at: usize) -> Option<Point<Pixels>> {
+        let icon = self.scroll.bounds_for_item(at)?;
+        let top = icon.top() + self.scroll.offset().y;
+        Some(point(self.scroll.bounds().right(), top))
     }
 
     /// Before each draw: bring the icon that has the keys into view, or else the open one,
@@ -77,6 +89,15 @@ fn spoken(name: &str, open: bool, attention: &Attention) -> SharedString {
         }
     }
     .into()
+}
+
+/// `icon`'s words, and how many are in voice there. Who's online would have to be asked for
+/// first, and come after the rest was said.
+fn with_voice(icon: SharedString, in_voice: usize) -> SharedString {
+    match in_voice {
+        0 => icon,
+        n => format!("{icon}, {n} in voice").into(),
+    }
 }
 
 /// The mark on an icon's corner: a dot for unread, or how many mention you.
@@ -183,13 +204,15 @@ impl Shell {
             from: Hangs::Rail,
         };
         let open = i == self.ws_ix;
+        let id = ws.id;
+        let spoken = spoken(&ws.name, open, &attention);
         let size = t.layout.rail_tile;
         let around = RING + GAP;
         div()
             .id(("ws", i))
             .debug_selector(move || format!("ws-{i}"))
             .role(Role::Button)
-            .aria_label(spoken(&ws.name, open, &attention))
+            .aria_label(with_voice(spoken, self.how_many_in_voice(ws)))
             .track_focus(&self.rail.keys[i])
             .map(reachable)
             .relative()
@@ -203,10 +226,13 @@ impl Shell {
             })
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
-            .tooltip(Tooltip::with_keys(
-                ws.name.clone(),
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.points_at_icon(id, *over, cx);
+            }))
+            .tooltip(pointed::card(
+                cx.weak_entity(),
+                id,
                 keys::WORKSPACE.keys.get(i).copied(),
-                t,
             ))
             .on_click(cx.listener(move |this, press, window, cx| {
                 this.go_and_write_unless_keyed(press, window, cx, |this, cx| {

@@ -249,6 +249,7 @@ pub struct Shell {
     /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
     pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
     pub(crate) rail: crate::rail::Rail,
+    pub(crate) pointed: crate::rail::Pointed,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -765,6 +766,7 @@ impl Shell {
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: Default::default(),
+            pointed: Default::default(),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
@@ -1026,6 +1028,7 @@ impl Shell {
         // It would quit while what's kept here is being deleted.
         self.no_restart(cx);
         self.going_on.keep_only(|_| false);
+        self.pointed.forget();
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         // Nor does anyone's face or screen stay over other apps meanwhile.

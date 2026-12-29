@@ -349,8 +349,18 @@ impl Shell {
         ring: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_stacked(&people[..people.len().min(STACKED)], ring, cx)
+    }
+
+    /// All of `people`, overlapping, on something in colour `ring`.
+    pub(crate) fn render_stacked(
+        &mut self,
+        people: &[UserDto],
+        ring: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let size = AvatarSize::Row.px();
-        let faces: Vec<AnyElement> = (people.iter().take(STACKED).enumerate())
+        let faces: Vec<AnyElement> = (people.iter().enumerate())
             .map(|(i, u)| {
                 div()
                     .rounded_full()
