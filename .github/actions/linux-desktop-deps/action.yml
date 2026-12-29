@@ -33,7 +33,8 @@ runs:
         LLVM_KEY_FINGERPRINT: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
       run: |
         key="$RUNNER_TEMP/apt.llvm.org.asc"
-        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+        curl -fsSL --connect-timeout 20 --max-time 60 --retry 2 \
+          https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
         primaries="$(gpg --show-keys --with-colons "$key" \
           | awk -F: '$1 == "pub" { getline; print $10 }')"
         if [ "$primaries" != "$LLVM_KEY_FINGERPRINT" ]; then
@@ -46,8 +47,9 @@ runs:
         # The runner image's Microsoft source isn't needed, and its outages (a 403 on
         # 2026-12-15) failed the whole update.
         sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
-        sudo apt-get update -q
-        sudo apt-get install -yq --no-install-recommends build-essential pkg-config \
+        # They give up on a mirror that doesn't answer.
+        "$GITHUB_ACTION_PATH/../apt.sh" update
+        "$GITHUB_ACTION_PATH/../apt.sh" install build-essential pkg-config \
           libssl-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
           libfontconfig-dev libvulkan1 mesa-vulkan-drivers libasound2-dev \
           clang-21 libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxdamage-dev \

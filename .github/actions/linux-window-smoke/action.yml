@@ -15,7 +15,7 @@ runs:
     - name: Displays and screenshot tools (Ubuntu's archive)
       shell: bash
       run: >-
-        sudo apt-get install -yq --no-install-recommends
+        "$GITHUB_ACTION_PATH/../apt.sh" install
         xvfb x11-apps x11-utils netpbm sway grim jq
     - name: Open the window
       shell: bash
