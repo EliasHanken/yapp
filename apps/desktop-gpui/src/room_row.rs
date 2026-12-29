@@ -7,9 +7,9 @@
 
 use gpui::{
     AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
@@ -40,7 +40,7 @@ pub(crate) fn listed(mut people: Vec<VoiceStateDto>) -> (Vec<VoiceStateDto>, usi
     if people.len() <= LISTED {
         return (people, 0);
     }
-    people.sort_by_key(|p| p.sharing.is_none() && p.terminal.is_none());
+    people.sort_by_key(|p| !p.shares_a_screen() && p.terminal.is_none());
     // The last line is the count's.
     let left_out = people.split_off(LISTED - 1).len();
     (people, left_out)
@@ -231,6 +231,25 @@ impl Shell {
         }
     }
 
+    /// The second `press` of a double-click whose first was on a row of the sidebar over the
+    /// page, which went away with that one: it joins as on the row itself.
+    pub(crate) fn double_click_on_what_went(
+        &mut self,
+        press: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if press.click_count != 2 || press.button != MouseButton::Left {
+            return;
+        }
+        let Some((channel, then)) = self.first_click.take_row() else {
+            return;
+        };
+        let now = self.double_click_joins(channel);
+        if now.is_some_and(|now| then.is_still(&now)) {
+            self.join_voice(channel, cx);
+        }
+    }
+
     /// What a double-click on `channel`'s row would join: a voice room, or a call going on in
     /// a conversation. Not one you're in, on another device either, which isn't known while
     /// reconnecting. Nothing that would ring someone or answer a call that rings you: those
@@ -393,7 +412,12 @@ impl Render for RoomCard {
             .map(|p| shell.name_in_call(p.user_id))
             .collect();
         let sharers: Vec<_> = (people.iter())
-            .filter_map(|p| Some((shell.name_in_call(p.user_id), p.sharing?.kind)))
+            .filter_map(|p| {
+                Some((
+                    shell.name_in_call(p.user_id),
+                    p.sharing.or(p.second_share)?.kind,
+                ))
+            })
             .collect();
         let title = shell.call_name(room);
         let line = |text: String| div().text_size(px(t.size.small)).child(text);

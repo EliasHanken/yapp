@@ -305,7 +305,7 @@ fn a_tile_s_buttons_are_its_own(cx: &mut TestAppContext) {
         stops += usize::from(label.as_deref() == Some("Stop watching"));
     }
     assert_eq!(stops, 1);
-    let id = TileId::Share(bo);
+    let id = TileId::Share(bo.into());
     let stop = bounds(&mut o, &id.part("Stop watching"));
     mouse_down(&mut o, stop.center(), MouseButton::Left);
     mouse_to(&mut o, stop.center() + point(px(4.0), px(0.0)));
@@ -621,12 +621,12 @@ fn all_of_them_bigger_are_as_big_as_the_others(cx: &mut TestAppContext) {
 #[gpui::test]
 fn whom_you_watch_is_bigger_until_you_stop(cx: &mut TestAppContext) {
     let (mut o, bo) = two_shares(cx);
-    keys_to(&mut o, TileId::Share(bo));
+    keys_to(&mut o, TileId::Share(bo.into()));
     let bigger = |o: &mut Opened<'_>| {
         glided(o);
         o.shell(|s, _, _| {
             (
-                s.stage_look.is_bigger(TileId::Share(bo)),
+                s.stage_look.is_bigger(TileId::Share(bo.into())),
                 s.stage_look.is_arranged(),
             )
         })
@@ -678,8 +678,9 @@ fn a_temporary_room_is_arranged_for_the_call_only(cx: &mut TestAppContext) {
 #[gpui::test]
 fn h_hides_yours_and_shows_it_again(cx: &mut TestAppContext) {
     let (mut o, bo) = two_shares(cx);
-    let watched = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo));
-    keys_to(&mut o, TileId::Share(bo));
+    let watched =
+        |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo.into()));
+    keys_to(&mut o, TileId::Share(bo.into()));
     assert!(watched(&mut o));
     o.press("h");
     assert!(!watched(&mut o));

@@ -59,6 +59,7 @@ impl Shell {
             return_focus,
             status: None,
             app: Some(Box::new(app)),
+            by_text: None,
         });
         cx.notify();
     }

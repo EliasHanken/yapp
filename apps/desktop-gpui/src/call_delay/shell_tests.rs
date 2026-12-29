@@ -16,7 +16,7 @@ use yapp_protocol::ping::VoicePingDto;
 
 use crate::a11y_tree;
 use crate::person_menu::MenuPlace;
-use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::shell_fixture::{Opened, TIGHT, message, open, person, workspace};
 
 struct Call<'a> {
     app: Opened<'a>,
@@ -212,11 +212,11 @@ impl Call<'_> {
         self.app.shell(|_, window, cx| window.focused(cx))
     }
 
-    /// In the narrowest and a low window.
+    /// In the narrowest and a low window, with the sidebar over the page.
     fn in_a_low_window(&mut self) {
         let low = size(px(crate::NARROWEST_WINDOW), px(400.0));
         self.app.cx.simulate_resize(low);
-        self.app.cx.run_until_parked();
+        self.app.lay_sidebar_over();
     }
 
     /// Whether `user`'s tile has the sign of a connection that isn't good, and where.
@@ -291,7 +291,8 @@ fn a_sign_moves_nothing_and_small_tiles_have_it_too(cx: &mut TestAppContext) {
     let sign = call.drawn(mira).expect("a sign");
     assert_eq!((bounds(&mut call, tile), bounds(&mut call, name)), before);
     assert!(sign.left() >= before.1.expect("a name").right());
-    call.in_a_low_window();
+    call.app.cx.simulate_resize(size(px(TIGHT), px(400.0)));
+    call.app.cx.run_until_parked();
     assert!(bounds(&mut call, name).is_none(), "too small for a name");
     let (small, sign) = (bounds(&mut call, tile), call.drawn(mira));
     let (small, sign) = (small.expect("a tile"), sign.expect("a sign"));

@@ -15,6 +15,7 @@ use gpui::{
 use yapp_client_core::call::{CallState, YourCamera};
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareSlot;
 
 use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
 use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
@@ -186,7 +187,7 @@ impl Shell {
             self.stop_camera(cx);
         }
         if screen {
-            self.stop_share(cx);
+            self.stop_share(ShareSlot::First, cx);
         }
         if terminal {
             self.client.stop_terminal();

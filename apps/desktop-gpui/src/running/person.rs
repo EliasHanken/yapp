@@ -112,12 +112,14 @@ impl RunPanel {
                     cx.emit(RunEvent::KeepOutFor(user, here, term));
                 }
             }
-            // Not offered in the panel: its rows have no composer.
+            // Not offered in the panel: its rows have no composer, and their names aren't in a text.
             // Joining them, talking aside to them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::Join(_)
             | PersonAction::Aside(_)
             | PersonAction::Mention
+            | PersonAction::KeepHere(_)
+            | PersonAction::TheText
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)
             | PersonAction::Listen(_)

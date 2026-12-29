@@ -480,7 +480,7 @@ impl Render for EventForm {
         let missing = (self.tried && self.starts.at(now).is_ok())
             .then(|| filled_in.as_ref().err().cloned())
             .flatten();
-        let ready = !self.busy && filled_in.is_ok();
+        let ready = filled_in.is_ok();
         let button: SharedString = if self.busy { doing } else { does }.into();
         let pick = icon_button("event-month", Icon::Calendar, "Pick a day", &t)
             .focusable()
@@ -573,8 +573,7 @@ impl Render for EventForm {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(EventFormEvent::Dismiss))),
                     )
                     .child(
-                        button::primary_button("event-form-save", button, ready, &t)
-                            .debug_selector(|| "event-form-save".into())
+                        button::answering_button("event-form-save", button, ready, self.busy, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),
             ))
@@ -588,7 +587,7 @@ mod tests {
 
     use super::super::testing::an_event;
     use super::*;
-    use crate::form::testing::{distinct, offline_client, tab_stops};
+    use crate::form::testing::{distinct, offline_client, press, tab_stops};
 
     fn open(
         cx: &mut TestAppContext,
@@ -670,6 +669,23 @@ mod tests {
             cx.update(|window, _| when.is_focused(window)),
             "the keys are back"
         );
+    }
+
+    #[gpui::test]
+    fn create_pressed_too_early_isnt_disabled_and_says_whats_missing(cx: &mut TestAppContext) {
+        let (view, cx, _kept) = open(cx, a_new_one());
+        view.update(cx, |f, cx| {
+            let when = "31 December 2099 19:30";
+            f.when.update(cx, |input, cx| input.set_text(when, cx));
+        });
+        cx.run_until_parked();
+        let why = view.read_with(cx, |f, cx| f.filled_in(Timestamp::now(), cx));
+        let why = why.expect_err("it has no name");
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(!tree.labelled("Create event").disabled);
+        assert!(!tree.has("Status", &why));
+        press(cx, "event-form-save");
+        assert!(crate::a11y_tree::tree(cx).has("Status", &why), "{why}");
     }
 
     #[gpui::test]

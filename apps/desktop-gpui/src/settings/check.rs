@@ -10,6 +10,7 @@ use super::SettingsPanel;
 use super::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::check_box::check_box;
+use crate::ui::focus::says_disabled;
 
 /// A setting that is on or off.
 pub(super) struct Check {
@@ -56,7 +57,7 @@ impl SettingsPanel {
             .px(Theme::space(2))
             .py(px(6.0))
             .rounded(px(t.radius.sm))
-            .when(!enabled, |d| d.opacity(0.5))
+            .when(!enabled, |d| says_disabled(d).opacity(0.5))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(c.hover))

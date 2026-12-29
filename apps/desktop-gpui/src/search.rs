@@ -33,6 +33,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::row::Row;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
 
@@ -1207,7 +1208,6 @@ impl Render for SearchOverlay {
                     .flex()
                     .flex_col()
                     .p(Theme::space(2))
-                    .overflow_y_scroll()
                     .children(rows)
                     .children(nothing)
                     .when_some(hint, |d, h| {
@@ -1219,7 +1219,8 @@ impl Render for SearchOverlay {
                                 .text_color(c.muted)
                                 .child(h),
                         )
-                    }),
+                    })
+                    .scrolls(&t),
             )
     }
 }
