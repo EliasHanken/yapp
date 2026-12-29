@@ -47,8 +47,6 @@ use super::{
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between asks for the first frame (Windows Graphics Capture has none at once).
 const PROBE_EVERY: Duration = Duration::from_millis(20);
-/// Frames asked for a second.
-const FPS: u32 = 60;
 /// Between looks for windows of ours opened during a share, to leave them out too: one
 /// is in the share no longer than this.
 const LOOK_AGAIN_EVERY: Duration = Duration::from_millis(100);
@@ -433,9 +431,9 @@ fn run(
         out.shows_this_app(shows_this_app(target, without_us.look_again()));
     };
     look_again(&out);
+    let every = Duration::from_secs(1) / out.fps();
     lock().out = Some(out);
 
-    let every = Duration::from_secs(1) / FPS;
     let mut next = Instant::now();
     let mut looked = next;
     while !stop.load(Ordering::SeqCst) {
