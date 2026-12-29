@@ -27,6 +27,7 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
+    InteractionOutcome,
 };
 use yapp_protocol::live_lines::{LinesAnswer, OpenLinesRequest};
 use yapp_protocol::panels::{
@@ -625,6 +626,19 @@ pub async fn interact(
     let Json(req) = body.map_err(json_error)?;
     let started = interactions::interact(&state, &session.user, channel, req).await?;
     Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+/// `GET /v1/channels/{id}/interactions/{interaction_id}`: what became of your own use of an app
+/// there.
+pub async fn interaction_outcome(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, id)): Path<(String, String)>,
+) -> Result<Json<InteractionOutcome>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let id = parse_id::<InteractionId>(&id)?;
+    let outcome = interactions::outcome(&state, session.user.id, channel, id).await?;
+    Ok(Json(outcome))
 }
 
 /// `POST /v1/bot/interactions/{id}/answer`.

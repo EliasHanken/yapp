@@ -416,13 +416,32 @@ and answers it once, within 3 seconds, or within two minutes if it says so first
     Posting is posting: it needs `messages:write` (and components `commands`) whatever
     the interaction came under, and the bot must be able to post there.
   - `{"body": "…", "ephemeral": true}` is only for the person: sent over the person's own
-    connections as `message.ephemeral`, never stored and never sent to anyone else, and
-    only while the person can still read the channel. It is text alone (no components).
+    connections as `message.ephemeral`, never stored in the database and never sent to
+    anyone else, and only while the person can still read the channel. It is text alone (no
+    components).
     It comes before `interaction.answered`, so the app can say what it answers ("You
     used /poll Dinner?"); the desktop shows the newest 3 above the composer, each for a
     minute (longer while the pointer is on them), until dismissed or Escape.
   - The person's connections get `interaction.answered` either way, so the app stops
-    waiting. A client that has heard nothing in about 4 s shows the use failed.
+    waiting. A client that has heard nothing in about 4 s shows the use failed; with
+    `answer.kept.v1` it asks first (next point).
+- **Asking what became of a use** (`answer.kept.v1`, 2026-12-29):
+  `GET /v1/channels/{id}/interactions/{interaction_id}` answers
+  `{"outcome":"waiting","seconds":…,"at_work":…}`, `{"outcome":"answered","message":{…}}`,
+  `{"outcome":"not_answered"}` (its time ran out) or `{"outcome":"unknown"}`. What the server
+  says over the gateway is lost to an app that's offline just then, so it asks about its own
+  uses that are still open: on each new connection, and once the bot's time is over without a
+  word. Until it's told so, it doesn't say that the bot didn't answer.
+  - Only the person who used the app is told, and only while they can read the channel. To
+    anyone else, and for a use that never was, it's the same `unknown`.
+  - `message` is an answer only for them. The server holds it in memory for five minutes, 20
+    for one person and 2,000 in all, the oldest going first, and never in the database or a
+    log. After a restart, or past those limits, the outcome is `answered` without it, as for
+    an answer in the channel or a bare one.
+  - Reading doesn't use it up: the answer to the request may get lost too. The app shows each
+    use's answer once, whether it comes live, by asking, or both.
+  - Asking is limited per person (120 a minute), apart from using apps.
+  - A message to open (`take_there`) isn't told: by then the person is doing something else.
 - **Components**: a bot's message (posted, edited, or an answer) may carry at most 5
   buttons and one select of 1 to 25 options, and only with the `commands` scope. Labels
   and the placeholder are at most 40 characters, one line, no leading or trailing

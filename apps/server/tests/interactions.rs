@@ -31,7 +31,7 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{HistoryResponse, MessageDto};
 use yapp_protocol::interactions::{
     BotAnswerResponse, ButtonDto, ButtonStyle, CommandsResponse, ComponentDto, InteractResponse,
-    InteractionAction, InteractionData, OptionKindDto, OptionValue,
+    InteractionAction, InteractionData, InteractionOutcome, OptionKindDto, OptionValue,
 };
 use yapp_protocol::version::ANSWER_LATER;
 use yapp_server::app::Config;
@@ -1669,4 +1669,225 @@ async fn a_late_answer_is_said_only_if_it_still_may_be(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(said, 0);
+}
+
+// ---- What became of a use (`answer.kept.v1`) -------------------------------------------
+
+impl Ctx {
+    /// What the server tells `token`'s person of use `id` in `channel`, as it says it.
+    async fn told(&self, token: &str, channel: ChannelId, id: InteractionId) -> Value {
+        let path = format!("/v1/channels/{channel}/interactions/{id}");
+        let r = self.get(token, &path).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    /// Likewise, in `a_general`.
+    async fn outcome(&self, token: &str, id: InteractionId) -> InteractionOutcome {
+        serde_json::from_value(self.told(token, self.s.a_general, id).await).unwrap()
+    }
+}
+
+/// The words, if `outcome` is an answer that has some.
+fn words(outcome: InteractionOutcome) -> Option<String> {
+    match outcome {
+        InteractionOutcome::Answered { message } => message.map(|m| m.body),
+        other => panic!("not answered: {other:?}"),
+    }
+}
+
+/// Nobody is connected when the bot answers: whoever used it asks, as often as they like.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_nobody_was_there_for_is_told_to_whoever_asks_for_theirs(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let id = c.used(&bob, &poll, "poll").await;
+    match c.outcome(&bob, id).await {
+        InteractionOutcome::Waiting { seconds, at_work } => {
+            assert!((1..=3).contains(&seconds), "{seconds}");
+            assert!(!at_work);
+        }
+        other => panic!("{other:?}"),
+    }
+    c.answer(&poll.token, id, json!({ "later": true })).await;
+    match c.outcome(&bob, id).await {
+        InteractionOutcome::Waiting { seconds, at_work } => {
+            assert!((100..=120).contains(&seconds), "{seconds}");
+            assert!(at_work);
+        }
+        other => panic!("{other:?}"),
+    }
+    let only_you = json!({ "body": "Counted for bob", "ephemeral": true });
+    let r = c.answer(&poll.token, id, only_you.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    for _ in 0..2 {
+        let InteractionOutcome::Answered { message: Some(m) } = c.outcome(&bob, id).await else {
+            panic!("answered, with its words");
+        };
+        assert_eq!(m.body, "Counted for bob");
+        assert_eq!((m.channel_id, m.seq), (c.s.a_general, None));
+        assert_eq!(m.author.username, "poll-bot");
+    }
+    // A second answer is refused, and changes nothing.
+    let other = json!({ "body": "Counted twice", "ephemeral": true });
+    let r = c.answer(&poll.token, id, other).await;
+    assert_eq!(r.status(), StatusCode::GONE);
+    assert_eq!(
+        words(c.outcome(&bob, id).await).as_deref(),
+        Some("Counted for bob")
+    );
+
+    // It's in no table: neither as a message nor with the use.
+    assert!(c.history(&bob, c.s.a_general).await.is_empty());
+    let kept: String =
+        sqlx::query_scalar("SELECT string_agg(x::text, ' ') FROM app_interactions x")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert!(!kept.contains("Counted"), "{kept}");
+
+    // One in the channel, and a bare one, have no words of their own.
+    for said in [json!({ "body": "Everyone!" }), json!({})] {
+        let id = c.used(&bob, &poll, "poll").await;
+        let r = c.answer(&poll.token, id, said).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(words(c.outcome(&bob, id).await), None);
+    }
+}
+
+/// Whoever may not know is told the same as for a use that never was.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_private_answer_is_told_to_nobody_else(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let carol = c.login("carol").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let only_you = json!({ "body": "Only bob", "ephemeral": true });
+    let id = c.used(&bob, &poll, "poll").await;
+    let nothing = c.told(&bob, c.s.a_general, InteractionId::new()).await;
+    assert_eq!(nothing, json!({ "outcome": "unknown" }));
+
+    for answered in [false, true] {
+        if answered {
+            let r = c.answer(&poll.token, id, only_you.clone()).await;
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        // alice runs the workspace and the app, carol is in neither.
+        for other in [&alice, &carol] {
+            assert_eq!(c.told(other, c.s.a_general, id).await, nothing);
+        }
+        assert_eq!(c.told(&bob, c.s.b_general, id).await, nothing);
+    }
+    // Not the bot either, nor someone who isn't signed in.
+    let path = format!("/v1/channels/{}/interactions/{id}", c.s.a_general);
+    for token in [poll.token.as_str(), "nobody"] {
+        let r = c.get(token, &path).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        words(c.outcome(&bob, id).await).as_deref(),
+        Some("Only bob")
+    );
+
+    // bob is taken out of the workspace: from then on it's nothing to him either.
+    let member = format!("/v1/workspaces/{}/members/{}", c.s.ws_a, c.s.bob);
+    let r = c.http.delete(c.url(&member)).bearer_auth(&alice);
+    assert!(r.send().await.unwrap().status().is_success());
+    assert_eq!(c.told(&bob, c.s.a_general, id).await, nothing);
+}
+
+/// In a private channel, by someone who leaves it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_private_answer_isnt_told_once_you_cant_read_the_channel(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let private = c.s.a_private;
+    sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
+        .bind(private.as_uuid())
+        .bind(poll.installation.bot.id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let r = c.use_command(&alice, private, &poll, "poll", "").await;
+    let id = r.json::<InteractResponse>().await.unwrap().interaction_id;
+    let only_you = json!({ "body": "Only alice", "ephemeral": true });
+    let r = c.answer(&poll.token, id, only_you).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(c.told(&alice, private, id).await["outcome"], "answered");
+
+    sqlx::query("DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2")
+        .bind(private.as_uuid())
+        .bind(c.s.alice.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        c.told(&alice, private, id).await,
+        json!({ "outcome": "unknown" })
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_use_whose_time_ran_out_is_told_as_not_answered(pool: PgPool) {
+    let mut config = quick();
+    config.delivery.interaction_timeout = Duration::from_millis(300);
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let id = c.used(&bob, &poll, "poll").await;
+    let ran_out =
+        support::comes_true(async || c.outcome(&bob, id).await == InteractionOutcome::NotAnswered);
+    assert!(ran_out.await);
+}
+
+/// The words are in memory alone. What the database knows is still told.
+#[sqlx::test(migrations = "./migrations")]
+async fn after_a_restart_an_answer_is_told_without_its_words(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let (answered, open) = (
+        c.used(&bob, &poll, "poll").await,
+        c.used(&bob, &poll, "poll").await,
+    );
+    c.answer(&poll.token, open, json!({ "later": true })).await;
+    let only_you = json!({ "body": "Only you", "ephemeral": true });
+    c.answer(&poll.token, answered, only_you.clone()).await;
+    let c = c.restarted_as(quick()).await;
+    assert_eq!(words(c.outcome(&bob, answered).await), None);
+    assert!(matches!(
+        c.outcome(&bob, open).await,
+        InteractionOutcome::Waiting { at_work: true, .. }
+    ));
+    // It goes on as if nothing had been.
+    c.answer(&poll.token, open, only_you).await;
+    assert_eq!(
+        words(c.outcome(&bob, open).await).as_deref(),
+        Some("Only you")
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_what_became_of_a_use_is_limited_per_person(pool: PgPool) {
+    let config = Config {
+        outcomes_asked_per_user: (2, Duration::from_secs(60)),
+        ..quick()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let id = c.used(&bob, &poll, "poll").await;
+    for _ in 0..2 {
+        c.outcome(&bob, id).await;
+    }
+    let path = format!("/v1/channels/{}/interactions/{id}", c.s.a_general);
+    let r = c.get(&bob, &path).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Others aren't held up by it, nor are his own uses.
+    c.outcome(&alice, id).await;
+    c.used(&bob, &poll, "poll").await;
 }

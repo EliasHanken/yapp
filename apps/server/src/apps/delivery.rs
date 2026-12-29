@@ -333,6 +333,7 @@ impl Sender {
             .execute(&self.state.pool)
             .await?;
         queue::expire_interactions(&self.state.pool).await?;
+        self.state.kept_answers.sweep(Instant::now());
         let heads: Vec<Head> = sqlx::query_as(HEADS).fetch_all(&self.state.pool).await?;
         // The server stopped meanwhile: what waits is for the next one to send.
         if self.state.shutdown.is_cancelled() {

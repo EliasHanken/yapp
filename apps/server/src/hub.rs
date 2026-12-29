@@ -838,6 +838,21 @@ impl Hub {
         self.finish(stats, dead)
     }
 
+    /// [`Hub::send_to_user`] with several frames, in order and to the same connections: none that
+    /// is made meanwhile gets only the later ones.
+    pub fn send_all_to_user(&self, user: UserId, frames: &[ServerFrame]) -> PublishStats {
+        let texts: Vec<EncodedFrame> = frames.iter().filter_map(encode).collect();
+        let (stats, dead) = {
+            let inner = self.read();
+            let Some(conns) = inner.by_user.get(&user) else {
+                return PublishStats::default();
+            };
+            let sent = texts.iter().map(|text| deliver(conns.iter(), text));
+            sent.reduce(merge).unwrap_or_default()
+        };
+        self.finish(stats, dead)
+    }
+
     /// `user` chose `chosen` (change counter `rev`). Kept while they are connected;
     /// ignored if a newer choice is already held. A device that connects later reads
     /// the stored choice itself.

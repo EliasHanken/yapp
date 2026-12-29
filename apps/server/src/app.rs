@@ -61,6 +61,9 @@ pub struct Config {
     /// How often one person may ask for the lines of panels' live sheets, on all their devices:
     /// eight sheets once a minute, and those of them that fell behind again and again.
     pub line_looks_per_user: (usize, Duration),
+    /// How often one person may ask what became of their uses of apps, on all their devices: as
+    /// many a minute as they can use, by [`Config::sends_per_user`].
+    pub outcomes_asked_per_user: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
     /// it reconnect and close the next, without end.
@@ -294,6 +297,7 @@ impl Default for Config {
             gateway_queue: GATEWAY_QUEUE,
             changes: (60, Duration::from_secs(60)),
             line_looks_per_user: (120, Duration::from_secs(60)),
+            outcomes_asked_per_user: (120, Duration::from_secs(60)),
             gateways_per_account: 20,
             // Everyone behind one address may reconnect at once after a restart; each
             // waits only a moment.
@@ -432,6 +436,7 @@ pub struct AppState {
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
     pub line_look_limiter: Arc<LoginLimiter>,
+    pub outcome_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
@@ -458,6 +463,8 @@ pub struct AppState {
     /// Bumped after a change queues events for bots, so the bot gateway's connections
     /// look at once.
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
+    /// What bots said only to one person, for an app that was offline when it came.
+    pub kept_answers: Arc<crate::apps::kept_answers::KeptAnswers>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
     /// Who looks at which panel.
@@ -604,6 +611,10 @@ impl AppState {
                 config.line_looks_per_user.0,
                 config.line_looks_per_user.1,
             )),
+            outcome_limiter: Arc::new(LoginLimiter::new(
+                config.outcomes_asked_per_user.0,
+                config.outcomes_asked_per_user.1,
+            )),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
@@ -698,6 +709,7 @@ impl AppState {
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
+            kept_answers: Arc::default(),
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
             panel_rounds: Arc::default(),
@@ -830,6 +842,12 @@ impl AppState {
     /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.
     pub fn limit_looks(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
         limit_unnamed(&self.line_look_limiter, user)
+    }
+
+    /// Count that `user` asked what became of a use of an app
+    /// ([`Config::outcomes_asked_per_user`]), or refuse it.
+    pub fn limit_outcomes(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.outcome_limiter, user)
     }
 
     /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
@@ -1304,6 +1322,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
+        .route(
+            "/v1/channels/{id}/interactions/{interaction_id}",
+            get(apps::interaction_outcome),
+        )
         .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),
