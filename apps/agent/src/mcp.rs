@@ -1,0 +1,964 @@
+//! `yapp-agent mcp`: the MCP server that Claude Code starts, over stdio. It has a tool for
+//! Claude Code's own hook, and three for the AI: `hello`, `reply` and `say`. And it's a channel:
+//! the owner's orders from YAPP go in by it, and nobody else's words.
+//!
+//! **It runs outside the sandbox**, as every MCP server does. So a tool here takes no path,
+//! command or address.
+
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use yapp_bot::types::BotMessageDto;
+use yapp_bot::{BotToken, Client};
+use yapp_domain::{MessageId, Seq};
+use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
+
+use crate::board::Show;
+use crate::channel::{self, Called, Channel, Do, End, May, Tells};
+use crate::claude::Version;
+use crate::config::Config;
+use crate::folder::{self, Around};
+use crate::guard::{Guard, Verdict};
+use crate::own::{Kind, Own};
+use crate::settings::{ASKS, FILE, HELLO, HOOK, OURS, REPLY, SAY, SERVER};
+use crate::yapp::{self, Heard, Post, Wish};
+
+/// The revision with channels. A server on the newer one can't have any.
+const REVISION: &str = "2025-11-25";
+const TICK: Duration = Duration::from_secs(1);
+/// How long what was said last may take to go out once the console closed.
+const LAST_WORDS: Duration = Duration::from_secs(5);
+const AT_ONCE: usize = 32;
+const UNKEPT: &str = "This Stop holds now, but I couldn't keep it on the computer. If a part of my \
+    console is started again, it may be forgotten: close the console to be sure.";
+
+/// Serve the agent in `own` on this process's stdin and stdout, until the console closes.
+pub async fn run(own: PathBuf) -> Result<ExitCode> {
+    let own = Own::at(own);
+    let around = Around::here(own.all())?;
+    let held = own.hold();
+    let secret = std::fs::read_to_string(own.secret()).unwrap_or_default();
+    let here = std::env::current_dir().context("Can't tell the folder")?;
+    let folder = held.as_ref().map_err(|e| format!("{e:#}"));
+    let folder =
+        folder.and_then(|_| right_place(&own, &here, &around).map_err(|e| format!("{e:#}")));
+    let guard = Guard {
+        secret: secret.trim().to_owned(),
+        home: around.home,
+        wrong: folder.as_ref().err().cloned(),
+        // Where it isn't right nothing runs anyway.
+        folder: folder.unwrap_or(here),
+        version: None,
+    };
+    let input = BufReader::new(tokio::io::stdin());
+    let way = way(&own, &guard);
+    serve(guard, way, input, tokio::io::stdout()).await?;
+    drop(held);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The way to YAPP, if this console may have one.
+fn way(own: &Own, guard: &Guard) -> Way {
+    let (to_us, heard) = mpsc::channel(AT_ONCE);
+    let (wishes, to_yapp) = mpsc::channel(AT_ONCE);
+    let mut secrets = vec![guard.secret.clone()];
+    if guard.wrong.is_none() {
+        match reach(own) {
+            Ok((client, config, token)) => {
+                secrets.push(token);
+                tokio::spawn(yapp::run(client, config, to_us, to_yapp));
+            }
+            Err(why) => {
+                let _ = to_us.try_send(Heard::Closed(format!("{why:#}")));
+            }
+        }
+    }
+    Way {
+        heard,
+        wishes,
+        secrets,
+        own: guard.wrong.is_none().then(|| own.clone()),
+    }
+}
+
+/// For whoever starts the console: why their words won't get through now, if that's so.
+pub async fn word_at_the_start(own: &Own) -> Option<String> {
+    match reach(own) {
+        Ok((client, config, _)) => yapp::word_at_the_start(&client, &config).await,
+        Err(why) => Some(format!(
+            "Note: this console won't hear you from YAPP. {why:#}"
+        )),
+    }
+}
+
+fn reach(own: &Own) -> Result<(Client, Config, String)> {
+    let config = Config::read(own)?;
+    let token = BotToken::from_file(&own.token())?;
+    let words = token.expose().to_owned();
+    Ok((Client::new(config.server.as_str(), token)?, config, words))
+}
+
+/// The folder it was set up for, if that's `here` and still right.
+fn right_place(own: &Own, here: &Path, around: &Around) -> Result<PathBuf> {
+    let config = Config::read(own)?;
+    let folder = folder::check(&config.folder, around)?;
+    if !here.canonicalize().is_ok_and(|here| here == folder) {
+        bail!(
+            "This agent works in {}. Start it with {}",
+            folder.display(),
+            own.start().display()
+        );
+    }
+    Ok(folder)
+}
+
+/// The way to YAPP, for the console.
+pub struct Way {
+    pub heard: mpsc::Receiver<Heard>,
+    pub wishes: mpsc::Sender<Wish>,
+    /// What never leaves this computer.
+    pub secrets: Vec<String>,
+    /// Where it's kept that its person said stop, if that's to be kept.
+    pub own: Option<Own>,
+}
+
+impl Way {
+    fn is_stopped(&self) -> bool {
+        // What can't be told counts as stopped.
+        let there = |own: &Own| own.stopped().try_exists().unwrap_or(true);
+        self.own.as_ref().is_some_and(there)
+    }
+
+    /// It holds here either way. This is for the next one, should Claude Code start us again.
+    fn keep(&self, stopped: bool) -> Result<()> {
+        let Some(own) = &self.own else { return Ok(()) };
+        match stopped {
+            true => own.put(&own.stopped(), "", Kind::Kept),
+            false => Ok(std::fs::remove_file(own.stopped())?),
+        }
+    }
+
+    /// Whether another `yapp-agent` was in this console before us, and how far it read.
+    fn begins(&self) -> (bool, Option<Seq>) {
+        let Some(own) = &self.own else {
+            return (false, None);
+        };
+        match std::fs::read_to_string(own.read_up_to()) {
+            // If that can't be kept, the next one can't tell either. So nobody's sure.
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                (own.put(&own.read_up_to(), "", Kind::Kept).is_err(), None)
+            }
+            Err(_) => (true, None),
+            Ok(read) => {
+                let read = read.trim().parse().ok();
+                (true, read.and_then(|read: i64| Seq::try_from(read).ok()))
+            }
+        }
+    }
+
+    /// `page` was heard, and what came of it is kept.
+    fn has_read(&self, page: &[BotMessageDto]) {
+        let newest = page.iter().filter_map(|message| message.seq).max();
+        if let (Some(own), Some(newest)) = (&self.own, newest) {
+            // With an older one there, a Stop is only taken twice.
+            let _ = own.put(&own.read_up_to(), &newest.get().to_string(), Kind::Kept);
+        }
+    }
+}
+
+/// Answer each line of `input` on `out`, and bring in what comes by `way`, until `input` ends.
+pub async fn serve(
+    guard: Guard,
+    way: Way,
+    mut input: impl AsyncBufRead + Unpin,
+    mut out: impl AsyncWrite + Unpin,
+) -> std::io::Result<()> {
+    let (to_us, mut lines) = mpsc::channel(1);
+    // By itself: a line that's half read would be lost each time something else comes first.
+    let read = async move {
+        while let Some(line) = next_line(&mut input, MAX_LINE_BYTES).await? {
+            if to_us.send(line).await.is_err() {
+                break;
+            }
+        }
+        std::io::Result::Ok(())
+    };
+    tokio::pin!(read);
+    let mut reads = true;
+    let mut console = Console::new(guard, way);
+    let mut clock = interval(TICK);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        let to_console = tokio::select! {
+            ended = &mut read, if reads => {
+                ended?;
+                reads = false;
+                continue;
+            }
+            line = lines.recv() => match line {
+                Some(line) => console.line(line),
+                None => break,
+            },
+            Some(heard) = console.way.heard.recv() => console.heard(heard),
+            _ = clock.tick() => console.tick(),
+        };
+        for message in to_console {
+            out.write_all(format!("{message}\n").as_bytes()).await?;
+        }
+        out.flush().await?;
+    }
+    // Its last words were taken already, so they still go out, and what became of its work.
+    console.closes();
+    let _ = timeout(LAST_WORDS, console.last_words()).await;
+    Ok(())
+}
+
+/// What the AI waits for while it's posted.
+struct Said {
+    /// The id of its call, or nothing if we said it ourselves.
+    call: Option<Value>,
+    answers: Option<MessageId>,
+    /// It's a word about the work, which changes.
+    shows: bool,
+}
+
+struct Console {
+    guard: Guard,
+    way: Way,
+    channel: Option<Channel>,
+    /// Claude Code said that it's ready.
+    ready: bool,
+    /// Why there's no way to YAPP any more.
+    closed: Option<String>,
+    said: HashMap<u64, Said>,
+    posts: u64,
+    /// Its person said stop to the `yapp-agent` before this one.
+    stopped: bool,
+    /// There was one before this, in the same console, and how far it read the channel.
+    again: bool,
+    read: Option<Seq>,
+}
+
+impl Console {
+    fn new(guard: Guard, way: Way) -> Console {
+        let (again, read) = way.begins();
+        Console {
+            guard,
+            again,
+            read,
+            stopped: way.is_stopped(),
+            way,
+            channel: None,
+            ready: false,
+            closed: None,
+            said: HashMap::new(),
+            posts: 0,
+        }
+    }
+
+    fn line(&mut self, line: Line) -> Vec<Value> {
+        let bytes = match line {
+            Line::TooLong => return vec![error(&Value::Null, -32600, "Message too large")],
+            Line::Message(bytes) if bytes.trim_ascii().is_empty() => return Vec::new(),
+            Line::Message(bytes) => bytes,
+        };
+        let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+            return vec![error(&Value::Null, -32700, "Parse error")];
+        };
+        if message["method"] == "notifications/initialized" {
+            self.ready = true;
+            return self.open();
+        }
+        // Nothing for another notification, or an answer to something we never asked.
+        match (message.get("id"), message["method"].as_str()) {
+            (Some(id), Some(method)) => self.asked(id, method, &message["params"]),
+            _ => Vec::new(),
+        }
+    }
+
+    fn asked(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Value> {
+        let result = match method {
+            "initialize" => {
+                let version = params["clientInfo"]["version"].as_str();
+                self.guard.version = version.and_then(Version::read);
+                self.initialized()
+            }
+            "ping" => json!({}),
+            "tools/list" => json!({ "tools": tools() }),
+            "tools/call" => match params["name"].as_str() {
+                Some(HOOK) => {
+                    let (told, then) = self.asked_by_hook(&params["arguments"]);
+                    let mut out = vec![answer(id, &told)];
+                    out.extend(self.all(then));
+                    return out;
+                }
+                Some(tool) if OURS.contains(&tool) => {
+                    return self.called(id, tool, &params["arguments"]);
+                }
+                _ => return vec![error(id, -32602, "No such tool")],
+            },
+            _ => return vec![error(id, -32601, "Method not found")],
+        };
+        vec![answer(id, &result)]
+    }
+
+    fn initialized(&self) -> Value {
+        let mut hello = json!({
+            "protocolVersion": REVISION,
+            "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": { "tools": {} },
+        });
+        if self.guard.wrong_from_the_start().is_none() {
+            hello["capabilities"]["experimental"] = json!({ "claude/channel": {} });
+            hello["instructions"] = channel::INSTRUCTIONS.into();
+        }
+        hello
+    }
+
+    /// The hook asks about a step, or tells of something. The answer, and what comes of it.
+    fn asked_by_hook(&mut self, asked: &Value) -> (Value, Vec<Do>) {
+        let now = Instant::now();
+        let word = |name: &str| asked[name].as_str().unwrap_or_default();
+        let tells = match word("event") {
+            _ if !self.guard.is_the_hook(asked) => None,
+            "UserPromptSubmit" => Some(Tells::TurnBegan),
+            FILE => {
+                // What lies elsewhere isn't named: that alone could tell something.
+                let ours = folder::holds(&self.guard.folder, Path::new(word("file")));
+                Some(Tells::About(
+                    word("id"),
+                    if ours { word("file") } else { "" },
+                ))
+            }
+            "PostToolUse" => Some(Tells::Ended(word("id"), true)),
+            "PostToolUseFailure" => Some(Tells::Ended(word("id"), false)),
+            ASKS => Some(Tells::Asks(word("tool"))),
+            "PostToolBatch" => Some(Tells::AllEnded),
+            "Stop" => Some(Tells::TurnEnded(End::Done)),
+            "StopFailure" => Some(Tells::TurnEnded(match word("error") {
+                "rate_limit" | "billing_error" => End::Limit,
+                _ => End::Failed,
+            })),
+            "Interrupt" => Some(Tells::TurnEnded(End::Interrupted)),
+            _ => None,
+        };
+        let Some(tells) = tells else {
+            let (verdict, then) = self.wants_to(asked, now);
+            let not_the_hook = verdict == Verdict::NotTheHook;
+            return (told(&verdict.answer().to_string(), not_the_hook), then);
+        };
+        let nothing = || told("{}", false);
+        let Some(channel) = &mut self.channel else {
+            return (nothing(), Vec::new());
+        };
+        let (ends, then) = channel.told(tells, now);
+        if !ends {
+            return (nothing(), then);
+        }
+        let why = channel.stopped();
+        let mut end = json!({ "continue": false, "stopReason": why });
+        if word("event") == ASKS {
+            end["hookSpecificOutput"] = json!({ "hookEventName": ASKS,
+                "decision": { "behavior": "deny", "message": why, "interrupt": true } });
+        }
+        (told(&end.to_string(), false), then)
+    }
+
+    /// Whether the step that `asked` tells of may go on.
+    fn wants_to(&mut self, asked: &Value, now: Instant) -> (Verdict, Vec<Do>) {
+        let word = |name: &str| asked[name].as_str().unwrap_or_default();
+        let verdict = self.guard.look(asked);
+        if verdict == Verdict::NotTheHook {
+            return (verdict, Vec::new());
+        }
+        match &mut self.channel {
+            Some(channel) if verdict == Verdict::GoesOn || channel.is_stopped() => {
+                let (may, then) = channel.wants_to(word("id"), word("tool"), now);
+                let verdict = match may {
+                    May::GoOn => verdict,
+                    May::Wait(why) => Verdict::No(why),
+                    May::End(why) => Verdict::End(why),
+                };
+                (verdict, then)
+            }
+            None if self.stopped => {
+                let why = channel::stopped("the agent's name");
+                (Verdict::End(why), Vec::new())
+            }
+            Some(channel) => {
+                let then = match verdict {
+                    Verdict::Shut(_, why) => channel.shut(why, now),
+                    _ => {
+                        channel.works(now);
+                        Vec::new()
+                    }
+                };
+                (verdict, then)
+            }
+            None if self.again && verdict == Verdict::GoesOn => {
+                (Verdict::No(channel::AWAY.to_owned()), Vec::new())
+            }
+            None => (verdict, Vec::new()),
+        }
+    }
+
+    /// The AI calls a tool of ours.
+    fn called(&mut self, id: &Value, tool: &str, with: &Value) -> Vec<Value> {
+        let now = Instant::now();
+        let text = |name: &str| with[name].as_str().unwrap_or_default();
+        if let Some(wrong) = self.guard.wrong_from_the_start() {
+            return vec![answer(id, &told(&wrong, true))];
+        }
+        let channel = self.channel.as_mut().filter(|_| self.closed.is_none());
+        let Some(channel) = channel else {
+            let why = self.closed.as_deref();
+            let why = why.unwrap_or("There's no way to YAPP yet.");
+            return vec![answer(id, &told(why, true))];
+        };
+        let (called, then) = match tool {
+            HELLO => channel.hello(now),
+            REPLY => (channel.reply(text("message_id"), text("text")), Vec::new()),
+            _ => (channel.say(text("text")), Vec::new()),
+        };
+        let mut out = match called {
+            Called::Told(text) => vec![answer(id, &told(&text, false))],
+            Called::No(why) => vec![answer(id, &told(&why, true))],
+            Called::Post(answers, text) => {
+                let said = Said {
+                    call: Some(id.clone()),
+                    answers,
+                    shows: false,
+                };
+                self.post(said, None, text)
+            }
+        };
+        out.extend(self.all(then));
+        out
+    }
+
+    fn heard(&mut self, heard: Heard) -> Vec<Value> {
+        let now = Instant::now();
+        match heard {
+            Heard::Open(me, before) => {
+                let secrets = self.way.secrets.clone();
+                let mut channel = Channel::new(me, &before, secrets, self.stopped);
+                let then = match self.again {
+                    true => channel.started_again(&before, self.read, now),
+                    false => Vec::new(),
+                };
+                self.channel = Some(channel);
+                let mut out = self.all(then);
+                self.way.has_read(&before);
+                out.extend(self.open());
+                out
+            }
+            Heard::Words(words) => {
+                let right = self.is_right();
+                let Some(channel) = &mut self.channel else {
+                    return Vec::new();
+                };
+                channel.is_alive(now);
+                let heard = words.iter().map(|word| channel.heard(word, right, now));
+                let then = heard.collect::<Vec<_>>().concat();
+                // A Stop is kept before it counts as read, and nothing goes in before both.
+                let out = self.all(then);
+                self.way.has_read(&words);
+                out
+            }
+            Heard::Looked(id, looked) => self.looked(id, &looked),
+            Heard::Posted(post, posted) => {
+                let Some(said) = self.said.remove(&post) else {
+                    return Vec::new();
+                };
+                let Said {
+                    call,
+                    answers,
+                    shows,
+                } = said;
+                if let (true, Some(answers), Some(channel)) = (shows, answers, &mut self.channel) {
+                    let then = channel.showed(answers, posted.ok(), now);
+                    return self.all(then);
+                }
+                let result = match &posted {
+                    Ok(_) => told("It's in the channel.", false),
+                    Err(why) => told(&format!("It wasn't sent: {why}"), true),
+                };
+                let mut out: Vec<_> = call.iter().map(|id| answer(id, &result)).collect();
+                let Some(channel) = &mut self.channel else {
+                    return out;
+                };
+                // What we said ourselves isn't the AI's answer.
+                let answers = answers.filter(|_| call.is_some());
+                match posted {
+                    Ok(message) => {
+                        let then = channel.posted(message, answers, now);
+                        out.extend(self.all(then));
+                    }
+                    Err(_) => {
+                        if let Some(answers) = answers {
+                            channel.not_posted(answers);
+                        }
+                    }
+                }
+                out
+            }
+            Heard::Closed(why) => {
+                // What it knows of a Stop holds on.
+                let why = format!("There's no way to YAPP any more: {why}");
+                self.closed = Some(why.clone());
+                let waits = self.said.drain().filter_map(|(_, said)| said.call);
+                waits.map(|id| answer(&id, &told(&why, true))).collect()
+            }
+        }
+    }
+
+    /// Whether an order may go in now.
+    fn is_right(&self) -> bool {
+        // Which Claude Code it is comes with its first word.
+        !self.ready || self.guard.is_right()
+    }
+
+    fn looked(
+        &mut self,
+        id: MessageId,
+        looked: &Result<Option<BotMessageDto>, String>,
+    ) -> Vec<Value> {
+        let right = self.is_right();
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        let is = looked.as_ref().map(Option::as_ref).map_err(|_| ());
+        let then = channel.looked(id, is, right, Instant::now());
+        self.all(then)
+    }
+
+    /// Claude Code is ready, and so is the way to YAPP: what waits goes in.
+    fn open(&mut self) -> Vec<Value> {
+        // In one that isn't right it never opens, so nothing goes in. Whoever writes is told.
+        let right = self.ready && self.guard.wrong_from_the_start().is_none();
+        match &mut self.channel {
+            Some(channel) if right => {
+                let then = channel.ready(Instant::now());
+                self.all(then)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn tick(&mut self) -> Vec<Value> {
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        let then = channel.tick(Instant::now());
+        self.all(then)
+    }
+
+    fn all(&mut self, todo: Vec<Do>) -> Vec<Value> {
+        if let Some(channel) = &mut self.channel
+            && channel.types(Instant::now())
+        {
+            // Full: there's more to say than this.
+            let _ = self.way.wishes.try_send(Wish::Typing);
+        }
+        let mut out = Vec::new();
+        for one in todo {
+            match one {
+                Do::Push(push) => out.push(push),
+                Do::Say(answers, text) => {
+                    let said = Said {
+                        call: None,
+                        answers: Some(answers),
+                        shows: false,
+                    };
+                    out.extend(self.post(said, None, text));
+                }
+                Do::Show(Show { answers, at, text }) => {
+                    let said = Said {
+                        call: None,
+                        answers: Some(answers),
+                        shows: true,
+                    };
+                    out.extend(self.post(said, at, text));
+                }
+                Do::Stopped(stopped) => {
+                    let by = self.channel.as_ref().and_then(Channel::stopped_by);
+                    if let (Err(why), true, Some(by)) = (self.way.keep(stopped), stopped, by) {
+                        let said = Said {
+                            call: None,
+                            answers: Some(by),
+                            shows: false,
+                        };
+                        out.extend(self.post(said, None, format!("{UNKEPT} ({why:#})")));
+                    }
+                }
+                Do::Look(id, seq) => {
+                    if self.way.wishes.try_send(Wish::Look(id, seq)).is_err() {
+                        let why = "too much waits to be sent already".to_owned();
+                        out.extend(self.looked(id, &Err(why)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Say `text`, or put it in place of `changes`.
+    fn post(&mut self, said: Said, changes: Option<MessageId>, text: String) -> Vec<Value> {
+        self.posts += 1;
+        let post = Post {
+            id: self.posts,
+            answers: said.answers,
+            changes,
+            text,
+        };
+        // Full, or its other end is gone. It never waits here: the hook's answer would too.
+        if self.way.wishes.try_send(Wish::Post(post)).is_ok() {
+            self.said.insert(self.posts, said);
+            return Vec::new();
+        }
+        if let (Some(channel), Some(answers)) = (&mut self.channel, said.answers) {
+            if said.shows {
+                // It's tried again as time goes by.
+                let then = channel.showed(answers, None, Instant::now());
+                return self.all(then);
+            }
+            if said.call.is_some() {
+                channel.not_posted(answers);
+            }
+        }
+        let why = told("It wasn't sent: too much waits to be sent already.", true);
+        said.call.iter().map(|id| answer(id, &why)).collect()
+    }
+
+    fn closes(&mut self) {
+        if let Some(channel) = &mut self.channel {
+            let then = channel.closes(Instant::now());
+            self.all(then);
+        }
+    }
+
+    async fn last_words(&mut self) {
+        while !self.said.is_empty() {
+            match self.way.heard.recv().await {
+                // A word about the work may have a last one behind it.
+                Some(posted @ Heard::Posted(..)) => drop(self.heard(posted)),
+                Some(Heard::Closed(_)) | None => return,
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+fn answer(id: &Value, result: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn told(text: &str, is_error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+fn tools() -> [Value; 4] {
+    let text = |about: &str| json!({ "type": "string", "description": about });
+    let ours = |name: &str, about: &str, with: Value| {
+        let needs: Vec<_> = with
+            .as_object()
+            .into_iter()
+            .flat_map(|w| w.keys())
+            .collect();
+        json!({ "name": name, "description": about, "inputSchema": {
+            "type": "object", "properties": with, "required": needs,
+            "additionalProperties": false } })
+    };
+    [
+        the_hooks_tool(),
+        ours(
+            HELLO,
+            "Shows that this console was started the right way. Call it when yapp-agent asks \
+             for it.",
+            json!({}),
+        ),
+        ours(
+            REPLY,
+            "Answer a message of your person in YAPP. Everybody in the channel reads it.",
+            json!({ "message_id": text("message_id from the tag of the message you answer"),
+                "text": text("Your answer, up to 4000 characters") }),
+        ),
+        ours(
+            SAY,
+            "Say something in the channel in YAPP while you work on a message, such as how far \
+             you are. Five times for each message at most. \
+             Everybody there reads it.",
+            json!({ "text": text("What to say, up to 1000 characters") }),
+        ),
+    ]
+}
+
+fn the_hooks_tool() -> Value {
+    let word = json!({ "type": "string" });
+    json!({
+        "name": HOOK,
+        "description": "For Claude Code itself, not for you.",
+        // Only tidiness: the AI may see it all the same. What holds is the refusal.
+        "_meta": { "anthropic/alwaysLoad": false },
+        "inputSchema": {
+            "type": "object",
+            "properties": { "secret": word, "event": word, "id": word, "tool": word,
+                "mode": word, "cwd": word, "file": word, "error": word },
+            "required": ["secret", "event"],
+        },
+    })
+}
+
+fn error(id: &Value, code: i32, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody is at the other end.
+    fn nowhere() -> Way {
+        Way {
+            heard: mpsc::channel(1).1,
+            wishes: mpsc::channel(1).0,
+            secrets: Vec::new(),
+            own: None,
+        }
+    }
+
+    async fn said(lines: &str) -> Vec<Value> {
+        said_with(nowhere(), lines).await
+    }
+
+    async fn said_with(way: Way, lines: &str) -> Vec<Value> {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let guard = Guard {
+            secret: "s3cret".into(),
+            home: folder.parent().unwrap().to_owned(),
+            folder: folder.clone(),
+            wrong: None,
+            version: None,
+        };
+        let mut out = Vec::new();
+        // As JSON writes it: a path on Windows has backslashes.
+        let lines = lines.replace("\"HERE\"", &json!(folder).to_string());
+        serve(guard, way, lines.as_bytes(), &mut out).await.unwrap();
+        let out = String::from_utf8(out).unwrap();
+        out.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn call(id: u32, method: &str, params: Value) -> String {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n"
+    }
+
+    #[tokio::test]
+    async fn it_never_speaks_the_newer_mcp() {
+        let lines = call(1, "server/discover", json!({}))
+            + &call(
+                2,
+                "initialize",
+                json!({ "protocolVersion": "2026-07-28",
+                "clientInfo": { "name": "claude-code", "version": "2.1.358" } }),
+            )
+            + "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            + &call(3, "tools/list", json!({}))
+            + &call(4, "ping", json!({}));
+        let said = said(&lines).await;
+        assert_eq!(said.len(), 4, "{said:#?}");
+        assert_eq!(said[0]["error"]["code"], -32601);
+        assert_eq!(said[1]["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(
+            said[1]["result"]["capabilities"],
+            json!({ "tools": {}, "experimental": { "claude/channel": {} } })
+        );
+        let tools = said[2]["result"]["tools"].as_array().unwrap();
+        let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+        assert_eq!(names, ["hook", "hello", "reply", "say"]);
+        assert_eq!(said[3]["result"], json!({}));
+    }
+
+    /// The AI hears that its answer didn't get there, and may give it again.
+    #[tokio::test]
+    async fn an_answer_that_isnt_sent_can_be_given_again() {
+        use crate::words::tests::{me, message};
+        use tokio::io::{AsyncBufReadExt as _, duplex};
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let guard = Guard {
+            secret: "s3cret".into(),
+            home: folder.parent().unwrap().to_owned(),
+            folder: folder.clone(),
+            wrong: None,
+            version: None,
+        };
+        let (from_yapp, heard) = mpsc::channel(4);
+        let (wishes, mut to_yapp) = mpsc::channel(4);
+        let way = Way {
+            heard,
+            wishes,
+            secrets: Vec::new(),
+            own: None,
+        };
+        let (mut typed, input) = duplex(1 << 16);
+        let (out, shown) = duplex(1 << 16);
+        let serving = tokio::spawn(serve(guard, way, BufReader::new(input), out));
+        let mut shown = BufReader::new(shown).lines();
+        let mut next = async || {
+            let line = shown.next_line().await.unwrap().unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let mut wish = async || loop {
+            match to_yapp.recv().await {
+                Some(Wish::Typing) => {}
+                wish => return wish,
+            }
+        };
+        let mut ask = async |line: String| typed.write_all(line.as_bytes()).await.unwrap();
+
+        ask(call(
+            1,
+            "initialize",
+            json!({ "clientInfo": { "version": "2.1.358" } }),
+        ))
+        .await;
+        next().await;
+        ask("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".into()).await;
+        let me = me();
+        let mut order = message(&me, me.owner, "@atlas look");
+        order.created_at = time::OffsetDateTime::now_utc();
+        let id = order.id;
+        let same = order.clone();
+        from_yapp.send(Heard::Open(me, Vec::new())).await.unwrap();
+        from_yapp.send(Heard::Words(vec![order])).await.unwrap();
+        assert_eq!(next().await["params"]["meta"]["from"], "yapp-agent");
+        let step = json!({ "name": "hook", "arguments": { "secret": "s3cret", "cwd": folder,
+            "event": "PreToolUse", "tool": "mcp__yapp__hello", "mode": "default" } });
+        ask(call(2, "tools/call", step)).await;
+        next().await;
+        ask(call(3, "tools/call", json!({ "name": "hello" }))).await;
+        next().await;
+        let stop = json!({ "name": "hook", "arguments": { "secret": "s3cret", "event": "Stop" } });
+        ask(call(6, "tools/call", stop)).await;
+        assert_eq!(next().await["result"]["content"][0]["text"], "{}");
+        let look = Wish::Look(id, same.seq.unwrap());
+        assert_eq!(wish().await, Some(look));
+        let looked = Heard::Looked(id, Ok(Some(same)));
+        from_yapp.send(looked).await.unwrap();
+        assert_eq!(next().await["params"]["content"], "@atlas look");
+
+        let reply = json!({ "name": "reply",
+            "arguments": { "message_id": id, "text": "Done." } });
+        for (call_id, posted, is_error) in [
+            (4, Err("the server is gone".to_owned()), true),
+            (5, Ok(MessageId::new()), false),
+        ] {
+            ask(call(call_id, "tools/call", reply.clone())).await;
+            let Some(Wish::Post(post)) = wish().await else {
+                panic!("no answer");
+            };
+            assert_eq!((post.answers, &*post.text), (Some(id), "Done."));
+            from_yapp
+                .send(Heard::Posted(post.id, posted))
+                .await
+                .unwrap();
+            let told = next().await;
+            assert_eq!(
+                (&told["id"], &told["result"]["isError"]),
+                (&json!(call_id), &json!(is_error))
+            );
+        }
+        drop(typed);
+        serving.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_older_claude_gets_no_channel() {
+        for version in ["2.1.340", "", "new"] {
+            let hello = json!({ "clientInfo": { "version": version } });
+            let hi = json!({ "name": "say", "arguments": { "text": "hi" } });
+            let said = said(&(call(1, "initialize", hello) + &call(2, "tools/call", hi))).await;
+            let hello = &said[0]["result"];
+            assert_eq!(hello["capabilities"], json!({ "tools": {} }), "{version}");
+            assert_eq!(hello["instructions"], Value::Null);
+            assert_eq!(said[1]["result"]["isError"], true);
+        }
+        // Nor what was written before it said who it is, whichever comes first here.
+        for _ in 0..30 {
+            use crate::words::tests::{me, message};
+            let (from_yapp, heard) = mpsc::channel(4);
+            let (wishes, _to_yapp) = mpsc::channel(4);
+            let me = me();
+            let mut order = message(&me, me.owner, "@atlas look");
+            order.created_at = time::OffsetDateTime::now_utc();
+            from_yapp.try_send(Heard::Open(me, Vec::new())).unwrap();
+            from_yapp.try_send(Heard::Words(vec![order])).unwrap();
+            drop(from_yapp);
+            let way = Way {
+                heard,
+                wishes,
+                secrets: Vec::new(),
+                own: None,
+            };
+            let hello = json!({ "clientInfo": { "version": "2.1.340" } });
+            let ready = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
+            let lines = call(1, "initialize", hello) + ready + &call(2, "ping", json!({}));
+            let said = said_with(way, &lines).await;
+            assert!(!format!("{said:?}").contains("claude/channel"), "{said:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_hook_hears_one_text_with_the_verdict_in_it() {
+        let step = |secret: &str, mode: &str| {
+            json!({ "name": "hook", "arguments": { "secret": secret, "event": "PreToolUse",
+                "tool": "Bash", "mode": mode, "cwd": "HERE" } })
+        };
+        let hello = json!({ "clientInfo": { "version": "2.1.358" } });
+        let lines = call(1, "initialize", hello)
+            + &call(2, "tools/call", step("s3cret", "default"))
+            + &call(3, "tools/call", step("s3cret", "auto"))
+            + &call(4, "tools/call", step("guessed", "default"))
+            + &call(5, "tools/call", json!({ "name": "other" }))
+            // Nor does the AI tell us that a turn or a step ended.
+            + &["UserPromptSubmit", "PostToolUse", "PostToolBatch", "Stop", "PermissionRequest", FILE]
+                .map(|event| {
+                    let tells = json!({ "secret": "guessed", "event": event, "id": "1" });
+                    call(6, "tools/call", json!({ "name": "hook", "arguments": tells }))
+                })
+                .concat();
+        let said = said(&lines).await;
+        let text = |n: usize| said[n]["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            (text(1), &said[1]["result"]["isError"]),
+            ("{}", &json!(false))
+        );
+        assert!(text(2).contains("\"deny\"") && said[2]["result"]["isError"] == false);
+        assert!(text(3).contains("\"deny\"") && said[3]["result"]["isError"] == true);
+        assert_eq!(said[4]["error"]["code"], -32602);
+        assert_eq!(said.len(), 11);
+        for told in &said[5..] {
+            assert_eq!(told["result"]["isError"], true, "{told}");
+        }
+        assert!(!format!("{said:?}").contains("s3cret"));
+    }
+
+    #[tokio::test]
+    async fn a_bad_line_doesnt_end_it() {
+        let long = format!("{{\"a\":\"{}\"}}\n", "a".repeat(MAX_LINE_BYTES));
+        let said = said(&(long + "nonsense\n\n[]\n" + &call(1, "ping", json!({})))).await;
+        assert_eq!(said.len(), 3, "{said:#?}");
+        assert_eq!(said[2]["id"], 1);
+    }
+}

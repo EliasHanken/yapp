@@ -1336,7 +1336,7 @@ impl Render for SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(4))
-                .child(self.render_sharing())
+                .child(self.render_sharing(cx))
                 .children(self.render_quick_capture(cx))
                 .into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -1875,7 +1875,7 @@ mod tests {
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
         pretend_room_bell(client, has.room_bell);
-        has.pretend_camera(client, cx);
+        has.pretend_engine(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),
             false => crate::quick_capture::end(cx),

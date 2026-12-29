@@ -27,6 +27,8 @@ pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 /// As the menu of a share you watch says it too.
 pub(super) const QUIETER: &str = crate::share_volume::QUIETER;
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
+/// On Sharing, where the system can leave YAPP out.
+pub(super) const HIDE_YAPP: &str = "Hide YAPP when I share a whole screen";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 /// Whether YAPP stays by the clock, where it can.
@@ -135,6 +137,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "stream window screenshare present sound quality",
             ),
             (
+                HIDE_YAPP,
+                "privacy private confidential own windows show visible invisible seen leave out",
+            ),
+            (
                 QUICK_CAPTURE,
                 "quick capture screenshot snip region shortcut hotkey keys",
             ),
@@ -225,6 +231,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         // Without a camera of yours, others' still show.
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
+        (SettingsTab::Sharing, HIDE_YAPP) => client.share_support().leaves_app_out,
         (SettingsTab::Sounds, SOUNDBOARD) => client.server_has_soundboard(),
         (SettingsTab::Notifications, ROOM_BELLS) => {
             !super::notifications::room_bells(client).is_empty()

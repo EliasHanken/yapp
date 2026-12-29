@@ -241,7 +241,7 @@ impl Client {
         let req = BotPostRequest {
             client_message_id: id,
             body: message.body,
-            reply_to: None,
+            reply_to: message.reply_to,
             thread_root: None,
             components: message.components,
         };
@@ -263,6 +263,12 @@ impl Client {
         };
         let url = self.message_url(channel, message, &[]);
         decode(self.send(Method::PATCH, url, Some(&req)).await?).await
+    }
+
+    /// Show itself as typing for a few seconds (`messages:write`). For agents alone.
+    pub async fn typing(&self, channel: ChannelId) -> Result<()> {
+        let url = self.url(&["channels", &channel.to_string(), "typing"]);
+        self.send(Method::POST, url, None::<&()>).await.map(drop)
     }
 
     /// Delete one of its own messages (`messages:write`).

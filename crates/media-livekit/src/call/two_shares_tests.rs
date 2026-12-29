@@ -62,7 +62,10 @@ async fn two() -> Option<Two> {
     let ada = placed_in(channel, silent()).await?;
     let you = placed_in(channel, silent()).await?;
     for (slot, screen) in [(ShareSlot::First, 1), (ShareSlot::Second, 2)] {
-        let started = ada.call.share(slot, ShareTarget::Screen(screen)).await;
+        let started = ada
+            .call
+            .share(slot, ShareTarget::Screen(screen), true)
+            .await;
         let sound = started.unwrap().sound;
         assert_eq!(
             sound.is_some(),
@@ -224,10 +227,13 @@ async fn without_the_right_no_second_share_gets_in() {
     let pass = pass(&media, channel, &sources);
     let ada = placed_with(media, channel, pass, silent()).await;
     let screen = ShareTarget::Screen(1);
-    let refused = ada.call.share(ShareSlot::Second, screen).await;
+    let refused = ada.call.share(ShareSlot::Second, screen, true).await;
     assert!(refused.is_err(), "{refused:?}");
     assert!(!ada.carried("UNKNOWN").await);
-    ada.call.share(ShareSlot::First, screen).await.unwrap();
+    ada.call
+        .share(ShareSlot::First, screen, true)
+        .await
+        .unwrap();
     assert!(ada.comes_to_carry("SCREEN_SHARE", true).await);
     Box::new(ada.call).hang_up().await;
 }
