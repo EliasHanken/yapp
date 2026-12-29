@@ -2,6 +2,7 @@
 //! by keys, and that a screen reader hears what comes of it once.
 
 use gpui::{App, Global, Modifiers, TestAppContext};
+use yapp_client_core::ConnectionState;
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{Role, Seq, Status};
@@ -95,11 +96,16 @@ impl Call<'_> {
         tree.nodes.iter().find(of).cloned()
     }
 
-    /// What the stage has a screen reader say now.
+    /// What a screen reader is told of either of them now.
     fn said(&mut self) -> Option<String> {
         let tree = tree(self.o.cx);
-        let said = tree.nodes.iter().find(|n| n.id.contains("tile-said"));
-        said.and_then(|n| n.label.clone())
+        let said = tree.with_role("Status").into_iter();
+        let mut said = said.filter_map(|n| n.label.clone());
+        said.find(|words| {
+            // Not the chat's own line, which names them too.
+            let chat = words.starts_with("This is the start");
+            !chat && (words.contains("Mira") || words.contains("Noa"))
+        })
     }
 
     fn selector(&self) -> String {
@@ -275,6 +281,11 @@ fn an_older_server_offers_nothing(cx: &mut TestAppContext) {
 fn the_tiles_menu_has_it_where_theres_no_room_for_a_button(cx: &mut TestAppContext) {
     let mut call = nobody_came(cx);
     let mira = call.mira.clone();
+    call.o.shell(|s, _, cx| {
+        let crowd = (0..20).map(|nth| person(&format!("Guest {nth}")));
+        s.directs[0].others.extend(crowd);
+        cx.notify();
+    });
     resize(&mut call.o, [TIGHT, 400.0]);
     assert!(call.button().is_none(), "no room");
     let open = |call: &mut Call<'_>| {
@@ -298,7 +309,6 @@ fn the_tiles_menu_has_it_where_theres_no_room_for_a_button(cx: &mut TestAppConte
     call.rung(mira.id, Instant::now());
     assert!(open(&mut call).disabled, "it rings already");
     call.o.press("escape");
-    let _ = &call.noa;
 }
 
 /// No more than their status and the rooms you see say of them anyway, and never which call.
@@ -334,14 +344,14 @@ fn a_quiet_tile_says_where_they_show_to_be(cx: &mut TestAppContext) {
 
     // The server is away: nobody is said to be anywhere.
     call.o.shell(|s, _, cx| {
-        s.client.pretend_voice_unknown();
+        s.client.pretend_connection(ConnectionState::Connecting);
         cx.notify();
     });
     let said = tree(call.o.cx);
-    assert!(!said.nodes.iter().any(|n| {
-        let label = n.label.as_deref().unwrap_or_default();
-        label.contains("Offline") || label.contains("another call")
-    }));
+    said.labelled("Call, The server is away. Your call goes on.");
+    for gone in ["Noa, Offline", "Mira, Offline", "Mira, In another call"] {
+        assert!(!said.nodes.iter().any(|n| n.label.as_deref() == Some(gone)));
+    }
 }
 
 #[test]
