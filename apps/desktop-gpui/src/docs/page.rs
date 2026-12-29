@@ -16,11 +16,14 @@ mod rows;
 mod text_menu;
 mod view;
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    actions,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -38,6 +41,7 @@ use super::here::{Known, Readers, Watching};
 use super::moving::Target;
 use super::nameable::{self, Everyone};
 use super::naming::Naming;
+use super::person::Someone;
 use super::pictures::DocPictures;
 use super::reader::Reader;
 use super::text_editor::{PressedName, TextEditor};
@@ -75,6 +79,8 @@ pub(crate) enum DocsAsk {
     Person(SharedString, Point<Pixels>),
     /// The same for a name clicked in the text that's written, which keeps the keys.
     PersonInText(PressedName, Entity<TextEditor>),
+    /// Somebody's picture or name was pressed: their card, or the menu they have everywhere.
+    Someone(Someone),
     /// Do this with a picture of a page, which is said to show that.
     Picture(FileAction, DocId, DocPictureId, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
@@ -239,6 +245,8 @@ pub(crate) struct DocsPage {
     menu: ContextMenu<DocId>,
     /// Of the text that's shown.
     text_menu: ContextMenu<TextSpot>,
+    /// Where the name in it was pressed whose menu is open, and the pointer then.
+    behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
     /// The page people type in that was open when something else took the main area.
     was_in: Option<DocSummaryDto>,
@@ -254,6 +262,8 @@ pub(crate) struct DocsPage {
     scope: FocusHandle,
     /// The list, also of versions.
     rows: FocusHandle,
+    /// Where the version the keys are on is drawn: its menu opens there.
+    version_at: Rc<Cell<Bounds<Pixels>>>,
     /// The text, which scrolls with the keys.
     reading: FocusHandle,
     back: FocusHandle,
@@ -307,6 +317,7 @@ impl DocsPage {
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
+            behind_name: None,
             inside: None,
             was_in: None,
             writing: None,
@@ -316,6 +327,7 @@ impl DocsPage {
             went_wrong: None,
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
+            version_at: Rc::default(),
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             refocus: false,
@@ -568,6 +580,11 @@ impl DocsPage {
     }
 
     #[cfg(test)]
+    pub(crate) fn focus_back_for_tests(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.back, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn editor_for_tests(&self, cx: &App) -> Option<Entity<TextEditor>> {
         self.inside.as_ref()?.live()?.read(cx).editor_for_tests()
     }
@@ -619,6 +636,7 @@ impl DocsPage {
             // It says so itself.
             TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
             TogetherEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
+            TogetherEvent::Someone(someone) => cx.emit(DocsAsk::Someone(someone.clone())),
             TogetherEvent::NameInText(name, text) => {
                 cx.emit(DocsAsk::PersonInText(name.clone(), text.clone()))
             }

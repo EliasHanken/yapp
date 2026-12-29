@@ -52,6 +52,8 @@ struct Kept {
     /// The same for the lists of pages, and how many were asked for.
     slow_lists: Option<tokio::sync::watch::Sender<()>>,
     lists_asked: usize,
+    /// How often the versions were.
+    versions_asked: usize,
     /// What's written, moved or deleted is done, and the answer doesn't come.
     lost: bool,
     /// More was typed than the newest versions say.
@@ -231,6 +233,7 @@ impl Kept {
             }
             ("GET", []) => json(200, versions.last().unwrap()),
             ("GET", ["versions"]) => {
+                self.versions_asked += 1;
                 let versions = versions.iter().rev().map(|d| d.summary.clone()).collect();
                 json(
                     200,

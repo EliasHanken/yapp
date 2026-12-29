@@ -3,18 +3,19 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Pixels, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
+    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::here;
 use super::super::nameable::Nameable;
+use super::super::person::{Wants, is_someone};
 use super::super::reader::{COLUMN, Heard, OnHeard};
-use super::super::who_and_when;
+use super::super::together::Status;
 use super::branches::DocAction;
 use super::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
@@ -25,6 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
@@ -48,8 +50,8 @@ const ONLY_SOME: &str = "Only some see it";
 /// A window this wide shows a doc's name in the header. In a narrower one it's only over the
 /// text, right below.
 const NAME_FROM: f32 = 760.0;
-/// In a window this wide it's said in words how it goes with a page people type in: beside five
-/// pictures and "+3". In a narrower one it's an icon.
+/// In a window this wide there's room to say what it means that there's no connection: beside five
+/// pictures and "+3". In a narrower one that's in the tooltip.
 const STATUS_FROM: f32 = 1100.0;
 /// In a narrower window than this there's no room for pictures beside "+3".
 const FACES_FROM: f32 = 620.0;
@@ -98,7 +100,6 @@ impl DocsPage {
             Some(live) => live.read(cx).about().is_some(),
             None => inside.text.loaded().is_some(),
         };
-        let adds_pictures = may_write && read && self.client.server_has_doc_pictures();
         let title = inside.about.title.clone();
         let wide = window.viewport_size().width;
         let small = wide < px(NAME_FROM);
@@ -126,6 +127,8 @@ impl DocsPage {
                     .child(way_back::inside(&t))
                     .child(self.heading(name.into())),
             });
+        let status = live.filter(|_| matches!(inside.part, Part::Newest));
+        let status = status.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
                 .build(&t)
@@ -134,30 +137,9 @@ impl DocsPage {
         };
         match &inside.part {
             Part::Newest => header
-                .children(
-                    live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx)),
-                )
+                .children(status)
                 .children(live.and_then(|live| self.render_people(live, wide, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
-                .children(
-                    live.filter(|live| adds_pictures && !live.read(cx).reads())
-                        .map(|live| {
-                            let is_offline = live.read(cx).is_offline();
-                            let live = live.clone();
-                            icon_button("docs-add-picture", Icon::Picture, "Add a picture", &t)
-                                .debug_selector(|| "docs-add-picture".to_owned())
-                                // Its press says so too.
-                                .when(is_offline, |d| {
-                                    d.opacity(0.5)
-                                        .cursor_default()
-                                        .aria_description("Needs a connection")
-                                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
-                                })
-                                .on_click(move |_, window, cx| {
-                                    live.update(cx, |l, cx| l.add_picture(window, cx))
-                                })
-                        }),
-                )
                 .children(
                     live.filter(|_| read)
                         .and_then(|live| self.render_comments_button(live, cx)),
@@ -389,6 +371,9 @@ impl DocsPage {
                         }
                     }))
             })
+            .when(role == Role::List, |d| {
+                d.on_action(cx.listener(|this, _: &ShowMenu, _, cx| this.show_author(cx)))
+            })
             .child(body)
             .into_any_element()
     }
@@ -470,11 +455,11 @@ impl DocsPage {
         });
         let about = &text.doc.summary;
         let people = Nameable::of(&self.client, Some(about.workspace_id), cx);
-        let saved = who_and_when(about, OffsetDateTime::now_utc(), &self.tz);
-        let under = match about.closed {
-            true => format!("Saved by {saved} · {ONLY_SOME}"),
-            false => format!("Saved by {saved}"),
-        };
+        let closed = about.closed.then_some(ONLY_SOME);
+        let under = div()
+            .flex()
+            .child("Saved by\u{a0}")
+            .child(self.render_who(about, closed, true, cx));
         let words = match text.reader.is_empty() {
             true => div()
                 .text_color(c.muted)
@@ -496,7 +481,7 @@ impl DocsPage {
             .flex_1()
             .min_h_0()
             .p(Theme::space(6))
-            .child(self.column(about, Some(under), words, cx))
+            .child(self.column(about, Some(under.into_any_element()), words, cx))
             .scrolls_with(&self.text_scroll, &t)
             .into_any_element()
     }
@@ -518,7 +503,7 @@ impl DocsPage {
                 live.reading_keys().clone(),
             )
         };
-        let under = about.closed.then(|| ONLY_SOME.to_owned());
+        let under = about.closed.then(|| ONLY_SOME.into_any_element());
         let region = div()
             .on_children_prepainted(follow(&scroll))
             .id("doc-live")
@@ -564,11 +549,18 @@ impl DocsPage {
         .into_any_element()
     }
 
-    /// Who else has the page open, in the header. Pressing one goes to where they are in it.
-    fn render_people(&self, live: &Entity<Together>, wide: Pixels, cx: &App) -> Option<AnyElement> {
+    /// Who else has the page open, in the header. Pressing one shows their card, and goes to where
+    /// they are in the text.
+    fn render_people(
+        &self,
+        live: &Entity<Together>,
+        wide: Pixels,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let c = self.theme.colors;
         let now = live.read(cx);
         let writes_too = !now.reads();
+        let page = cx.entity().downgrade();
         let most = match wide {
             _ if wide >= px(NAME_FROM) => here::AT_MOST,
             _ if wide >= px(FACES_FROM) || now.people().len() + now.unnamed_people() <= 2 => 2,
@@ -581,19 +573,22 @@ impl DocsPage {
             &self.images,
             &self.theme,
             |face, person| {
-                if !person.writes || !writes_too {
+                let Some(user) = &person.user else {
                     return face;
-                }
-                let (live, user) = (live.clone(), person.id);
-                reachable(face)
-                    .role(Role::Button)
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(move |_, window, cx| {
-                        live.update(cx, |l, cx| l.go_to(user, window, cx))
-                    })
+                };
+                let goes = person.writes && writes_too;
+                let (live, id) = (live.clone(), person.id);
+                let page = page.clone();
+                is_someone(reachable(face), user, move |someone, window, cx| {
+                    if goes && matches!(someone.wants, Wants::Card(..)) {
+                        live.update(cx, |live, cx| live.go_to(id, window, cx));
+                    }
+                    let _ = page.update(cx, |_, cx| cx.emit(DocsAsk::Someone(someone)));
+                })
+                .role(Role::Button)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(c.focus_ring))
             },
         )
     }
@@ -618,50 +613,74 @@ impl DocsPage {
         }
     }
 
-    /// How it goes with what's written, in the header.
-    fn render_status(&self, live: &Entity<Together>, narrow: bool, cx: &App) -> Option<AnyElement> {
+    /// How it goes with what's written, in the header: a checkmark once it's saved, that says when
+    /// and opens the versions, and words while it isn't.
+    fn render_status(
+        &self,
+        live: &Entity<Together>,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (t, c) = (self.theme, self.theme.colors);
-        let (short, more) = live.read(cx).status()?;
-        let says: SharedString = match more {
-            Some(more) => format!("{short} {more}").into(),
-            None => short.into(),
+        let (short, says, is_wrong): (_, SharedString, _) = match live.read(cx).status()? {
+            Status::Saved => return self.render_saved(live, cx),
+            Status::OnItsWay(short, full) => (short, full.into(), false),
+            Status::NotConnected(more) => {
+                let short = "Not connected";
+                (short, format!("{short}. {more}").into(), true)
+            }
         };
         // Said out loud only when it isn't as it should be: not at each pause in writing.
-        let (id, role) = match more {
-            Some(_) => ("doc-not-connected", Role::Status),
-            None => ("doc-status", Role::Label),
+        let (id, role) = match is_wrong {
+            true => ("doc-not-connected", Role::Status),
+            false => ("doc-status", Role::Label),
         };
-        let shown = match (narrow, more) {
-            (true, Some(_)) => icon(Icon::Offline, 14.0, c.warning).into_any_element(),
-            (true, None) => {
-                let glyph = if live.read(cx).is_busy() {
-                    Icon::Pending
-                } else {
-                    Icon::Check
-                };
-                icon(glyph, 14.0, c.muted).into_any_element()
-            }
-            _ => says.clone().into_any_element(),
+        let shown = match narrow {
+            true => short.into(),
+            false => says.clone(),
         };
+        let selector = format!("doc-status: {short}");
         let status = div()
             .id(id)
-            .debug_selector(|| "doc-status".to_owned())
+            .debug_selector(move || selector)
             .role(role)
             .aria_label(says.clone())
             .flex_none()
             .px(Theme::space(1))
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
             .text_size(px(t.size.small))
             .text_color(c.muted)
             .when(narrow, |d| d.tooltip(Tooltip::builder(says, t)))
+            .when(is_wrong, |d| d.child(icon(Icon::Offline, 14.0, c.warning)))
             .child(shown);
         Some(status.into_any_element())
+    }
+
+    fn render_saved(&self, live: &Entity<Together>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let says = live.read(cx).saved(ago_spoken, &self.tz)?;
+        let (about, tz) = (live.clone(), self.tz.clone());
+        let short = move |cx: &App| about.read(cx).saved(ago, &tz).unwrap_or_default().into();
+        let asks = live.clone();
+        let button = IconButton::new("doc-status", Icon::Check, says)
+            .says_now(short)
+            .build(&self.theme)
+            .aria_description("Opens its versions")
+            .on_hover(move |is_on_it, _, cx| {
+                if *is_on_it {
+                    asks.update(cx, |live, cx| live.ask_version(cx));
+                }
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)));
+        Some(button.into_any_element())
     }
 
     /// A page's name over its `words`, with where it stands and what's to know about it.
     fn column(
         &self,
         about: &DocSummaryDto,
-        under: Option<String>,
+        under: Option<AnyElement>,
         words: AnyElement,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -818,6 +837,11 @@ impl Render for DocsPage {
                 }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_clicked))
+            // Not into the channel behind it. The text you write in takes its own.
+            .on_drop(cx.listener(|_, _: &ExternalPaths, _, cx| {
+                let says = "Drop a picture on the text of a page you can write in.";
+                cx.emit(DocsAsk::Say(says.into()));
+            }))
             .on_action(cx.listener(Self::show_text_menu))
             .children(shown)
             .children(wrong)
