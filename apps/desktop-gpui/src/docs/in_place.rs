@@ -10,6 +10,9 @@ use gpui::{
     InspectorElementId, LayoutId, Pixels, ScrollHandle, Style, Window, point, px, relative,
 };
 
+/// How much of the view is left over what's brought into it, and under it at least.
+const ROOM_OVER: f32 = 0.2;
+
 /// Where the blocks were drawn last, kept from one draw to the next.
 #[derive(Clone, Default)]
 pub(super) struct Places(Rc<RefCell<Drawn>>);
@@ -22,6 +25,8 @@ struct Drawn {
     blocks: Vec<Range<Pixels>>,
     /// The block that's to be drawn with its top there.
     hold: Option<(usize, Pixels)>,
+    /// The block that's to be in view: what changed in it, if it's a long one.
+    show: Option<usize>,
 }
 
 impl Places {
@@ -51,6 +56,17 @@ impl Places {
         let blocks = drawn.blocks.iter().enumerate();
         let mut seen = blocks.filter(|(_, at)| at.end > view);
         drawn.hold = seen.find_map(|(ix, at)| Some((now(ix)?, at.start)));
+    }
+
+    /// Have the block at `ix` in view when they're drawn next, if it isn't by then.
+    pub(super) fn show(&self, ix: usize) {
+        self.0.borrow_mut().show = Some(ix);
+    }
+
+    /// Whether that's asked for the block at `ix`. Its text then says where in it that is, with
+    /// [`Window::request_autoscroll`].
+    pub(super) fn is_to_show(&self, ix: usize) -> bool {
+        self.0.borrow().show == Some(ix)
     }
 
     /// `blocks`, drawn where they belong.
@@ -122,6 +138,8 @@ impl Element for InPlace {
                 window.on_next_frame(|window, _| window.refresh());
             }
         }
+        let show = drawn.show.take();
+        let scroll = drawn.scroll.clone();
         drawn.blocks.clear();
         for id in ids.iter() {
             let at = window.layout_bounds(*id);
@@ -129,8 +147,19 @@ impl Element for InPlace {
         }
         drop(drawn);
         window.with_element_offset(point(px(0.), shift), |window| {
-            for block in &mut self.blocks {
+            for (ix, block) in self.blocks.iter_mut().enumerate() {
+                let is_shown = show == Some(ix);
+                if is_shown {
+                    // Not what anything before it asked for.
+                    window.take_autoscroll();
+                }
                 block.prepaint(window, cx);
+                if let (true, Some(scroll)) = (is_shown, &scroll) {
+                    let mut around = window.layout_bounds(ids[ix]);
+                    around.origin.y += shift;
+                    let part = window.take_autoscroll();
+                    show_in(scroll, around, part.unwrap_or(around), window, cx);
+                }
             }
         });
     }
@@ -148,5 +177,31 @@ impl Element for InPlace {
         for block in &mut self.blocks {
             block.paint(window, cx);
         }
+    }
+}
+
+/// Scroll to `part` of the block that's drawn at `around`, unless it can be seen. Only the text
+/// itself knows where that is, and it's in its place by now: the next frame has it in view.
+fn show_in(
+    scroll: &ScrollHandle,
+    around: Bounds<Pixels>,
+    part: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (offset, view) = (scroll.offset(), scroll.bounds());
+    let room = view.size.height * ROOM_OVER;
+    let is_in = |at: Bounds<Pixels>, under: Pixels| {
+        at.top() >= view.top() && at.bottom() <= view.bottom() - under
+    };
+    if is_in(around, px(0.)) || is_in(part, room) {
+        return;
+    }
+    let furthest = -scroll.max_offset().y.abs();
+    let to = offset.y + view.top() + room - part.top();
+    let to = to.max(furthest).min(px(0.));
+    if to != offset.y {
+        scroll.set_offset(point(offset.x, to));
+        window.defer(cx, |window, _| window.refresh());
     }
 }

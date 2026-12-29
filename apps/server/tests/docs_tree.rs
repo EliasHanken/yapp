@@ -336,6 +336,8 @@ async fn only_those_who_may_change_a_place_arrange_it(pool: PgPool) {
     let ws = c.s.ws_a;
     let raids = c.folder(&alice, ws, "Raids", None).await;
     let rules = c.page(&alice, ws, "Rules", None).await;
+    c.for_managers(raids).await;
+    c.for_managers(rules).await;
     // Bob is a member, Carol is in another workspace.
     for (token, refused) in [
         (&bob, StatusCode::FORBIDDEN),

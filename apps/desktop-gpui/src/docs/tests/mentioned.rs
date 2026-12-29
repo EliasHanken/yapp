@@ -138,7 +138,7 @@ fn one_that_comes_while_the_window_is_away_is_seen_once_youre_back(cx: &mut Test
 fn what_youre_writing_isnt_lost_to_a_page_opened_from_a_mention(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.types("Loot");
     f.keys("enter");
     f.types("Mine");

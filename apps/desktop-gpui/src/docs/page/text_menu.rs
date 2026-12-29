@@ -276,7 +276,7 @@ impl DocsPage {
     }
 
     /// Do `what` with what's read, if that's what is shown.
-    fn with_reader<R>(
+    pub(super) fn with_reader<R>(
         &mut self,
         cx: &mut Context<Self>,
         what: impl FnOnce(&mut Reader) -> Option<R>,
@@ -291,8 +291,9 @@ impl DocsPage {
         if let Some(live) = inside.live().cloned() {
             return live.update(cx, |live, _| what(live.reader()?));
         }
-        match &mut inside.text {
-            Remote::Loaded(text) if !matches!(inside.part, Part::History) => what(&mut text.reader),
+        match (&mut inside.part, &mut inside.text) {
+            (Part::History(history), _) => what(history.reader_mut()?),
+            (Part::Newest, Remote::Loaded(text)) => what(&mut text.reader),
             _ => None,
         }
     }
@@ -306,9 +307,10 @@ impl DocsPage {
             return Some(editor.read(cx).shown_text(cx));
         }
         let inside = self.inside.as_ref()?;
-        let text = match inside.live() {
-            Some(live) => live.read(cx).text(cx)?,
-            None => inside.text.loaded()?.doc.text.clone(),
+        let text = match (&inside.part, inside.live()) {
+            (Part::History(history), _) => history.text()?.to_owned(),
+            (_, Some(live)) => live.read(cx).text(cx)?,
+            (_, None) => inside.text.loaded()?.doc.text.clone(),
         };
         Some((text, Some(inside.about.id)))
     }

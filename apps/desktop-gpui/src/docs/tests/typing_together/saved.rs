@@ -74,7 +74,7 @@ fn pressing_the_checkmark_opens_the_versions(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.was_saved(2, 0);
     f.click("doc-status");
-    f.sees("ListItem", "Version 2, the newest. Mira, just now");
+    f.sees_version(2, "Mira, Today, ");
     f.sees("Heading", "History of House rules");
     f.keys("escape");
     assert_eq!(f.written().as_deref(), Some(RULES));

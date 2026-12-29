@@ -12,6 +12,7 @@ mod saved;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -277,8 +278,14 @@ impl Together {
     }
 
     /// What's selected of what reads.
-    pub(crate) fn selection(&self) -> Option<&str> {
+    pub(crate) fn selection(&self) -> Option<Cow<'_, str>> {
         self.reader.as_ref()?.selection()
+    }
+
+    /// Whether the server said that you may not change it, or not even read it, any more.
+    pub(super) fn is_closed_to_you(&self) -> bool {
+        let is_there = self.now.state != LiveState::Gone;
+        !is_there || (self.about()).is_some_and(|doc| doc.may_change != Some(true))
     }
 
     pub(crate) fn may_write(&self) -> bool {
@@ -422,7 +429,7 @@ impl Together {
 
     /// A new comment is about what's selected, as it's written or as it reads.
     fn begin_comment(&self, comments: &Entity<Comments>, cx: &mut Context<Self>) {
-        let read = self.selection().map(str::to_owned);
+        let read = self.selection().map(Cow::into_owned);
         let reads = self.reads();
         comments.update(cx, |c, cx| match read {
             Some(words) if reads => c.about_read(&words, cx),

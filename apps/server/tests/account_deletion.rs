@@ -597,6 +597,7 @@ const KEPT: &[(&str, &str)] = &[
     ("workspace_doc_texts", "changed_by"),
     ("workspace_doc_edits", "user_id"),
     ("workspace_docs", "deleted_by"),
+    ("workspace_docs", "made_by"),
     // What they said about a doc, and that they closed a thread.
     ("doc_comments", "author_id"),
     ("doc_comments", "done_by"),

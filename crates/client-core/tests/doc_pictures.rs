@@ -22,6 +22,7 @@ async fn a_picture_goes_into_a_doc_without_its_notes_and_comes_back(pool: PgPool
     let ws = env.s.ws_a;
     let page = alice.new_doc(ws, None, "Map", "").await.unwrap();
     let map = page.summary.id;
+    env.for_managers(map).await;
     let dir = tempfile::tempdir().unwrap();
     let photo = dir.path().join("cave.png");
     std::fs::write(&photo, with_notes(Kind::Png)).unwrap();

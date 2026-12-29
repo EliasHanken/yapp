@@ -8,7 +8,6 @@ use gpui::{
     Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::here;
@@ -19,16 +18,13 @@ use super::super::together::Status;
 use super::branches::DocAction;
 use super::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
-    LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc,
-    Together,
+    LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, PreviousDoc, Together,
 };
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
-use crate::ui::button;
-use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::in_view::follow;
@@ -41,8 +37,8 @@ use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::way_back::{self, GoBack, back_to};
 
-const KEYS: &str = "Up and Down move through the list. Enter opens.";
-const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
+pub(super) const KEYS: &str = "Up and Down move through the list. Enter opens.";
+pub(super) const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
                          it. Enter opens.";
 
 const ONLY_SOME: &str = "Only some see it";
@@ -100,14 +96,8 @@ impl DocsPage {
             Some(live) => live.read(cx).about().is_some(),
             None => inside.text.loaded().is_some(),
         };
-        let title = inside.about.title.clone();
         let wide = window.viewport_size().width;
         let small = wide < px(NAME_FROM);
-        let (to, name): (&'static str, String) = match &inside.part {
-            Part::Newest => ("Docs", title),
-            Part::History => ("Doc", format!("History of {title}")),
-            Part::Old(version) => ("History", format!("{}, version {}", title, version.version)),
-        };
         // Over a page people type in, what's seldom needed is behind ⋯.
         let more = live.filter(|_| read);
         let more = more.and_then(|_| self.render_more(&inside.about, cx));
@@ -115,98 +105,82 @@ impl DocsPage {
         let header = self
             .header()
             .child(
-                back_to("docs-back", to, Some(keys::BACK.here(cx)), &t)
+                back_to("docs-back", "Docs", Some(keys::BACK.here(cx)), &t)
                     .track_focus(&self.back)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.go_back(window, cx);
                     })),
             )
-            .map(|d| match (small, &inside.part) {
-                (true, Part::Newest) => d.child(div().flex_1()),
-                _ => d
+            .map(|d| match small {
+                true => d.child(div().flex_1()),
+                false => d
                     .child(way_back::inside(&t))
-                    .child(self.heading(name.into())),
+                    .child(self.heading(inside.about.title.clone().into())),
             });
-        let status = live.filter(|_| matches!(inside.part, Part::Newest));
-        let status = status.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
+        let status = live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
                 .build(&t)
                 .debug_selector(|| "docs-copy".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.copy_as_markdown(cx)))
         };
-        match &inside.part {
-            Part::Newest => header
-                .children(status)
-                .children(live.and_then(|live| self.render_people(live, wide, cx)))
-                .when(read && !in_menu, |d| d.child(copy()))
-                .children(
-                    live.filter(|_| read)
-                        .and_then(|live| self.render_comments_button(live, cx)),
+        header
+            .children(status)
+            .children(live.and_then(|live| self.render_people(live, wide, cx)))
+            .when(read && !in_menu, |d| d.child(copy()))
+            .children(
+                live.filter(|_| read)
+                    .and_then(|live| self.render_comments_button(live, cx)),
+            )
+            .children(live.filter(|_| may_write && read).map(|live| {
+                let (glyph, words) = match live.read(cx).reads() {
+                    true => (Icon::Edit, "Write"),
+                    false => (Icon::Show, "Preview"),
+                };
+                let live = live.clone();
+                icon_button("docs-preview", glyph, words, &t)
+                    .debug_selector(|| "docs-preview".to_owned())
+                    .on_click(move |_, _, cx| live.update(cx, |l, cx| l.toggle_preview(cx)))
+            }))
+            .children((may_write && !in_menu).then(|| {
+                icon_button("docs-history", Icon::Pending, "History", &t)
+                    .debug_selector(|| "docs-history".to_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)))
+            }))
+            .when(live.is_none() && self.may_set_access(&inside.about), |d| {
+                let about = inside.about.clone();
+                d.child(
+                    IconButton::new(
+                        "docs-access",
+                        Icon::PrivateChannel,
+                        "Who can see and change it",
+                    )
+                    .build(&t)
+                    .debug_selector(|| "docs-access".to_owned())
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.show_access(about.clone(), cx)),
+                    ),
                 )
-                .children(live.filter(|_| may_write && read).map(|live| {
-                    let (glyph, words) = match live.read(cx).reads() {
-                        true => (Icon::Edit, "Write"),
-                        false => (Icon::Show, "Preview"),
-                    };
-                    let live = live.clone();
-                    icon_button("docs-preview", glyph, words, &t)
-                        .debug_selector(|| "docs-preview".to_owned())
-                        .on_click(move |_, _, cx| live.update(cx, |l, cx| l.toggle_preview(cx)))
-                }))
-                .children((may_write && !in_menu).then(|| {
-                    icon_button("docs-history", Icon::Pending, "History", &t)
-                        .debug_selector(|| "docs-history".to_owned())
-                        .on_click(cx.listener(|this, _, _, cx| this.open_history(cx)))
-                }))
-                .when(live.is_none() && self.may_set_access(&inside.about), |d| {
-                    let about = inside.about.clone();
-                    d.child(
-                        IconButton::new(
-                            "docs-access",
-                            Icon::PrivateChannel,
-                            "Who can see and change it",
-                        )
-                        .build(&t)
-                        .debug_selector(|| "docs-access".to_owned())
+            })
+            .when(may_write && read && live.is_none(), |d| {
+                d.child(
+                    icon_button("docs-edit", Icon::Edit, "Edit", &t)
+                        .debug_selector(|| "docs-edit".to_owned())
+                        .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+                )
+            })
+            .children(more)
+            .when(live.is_none() && self.may_delete(&inside.about), |d| {
+                let about = inside.about.clone();
+                d.child(
+                    danger_icon_button("docs-delete", Icon::Delete, "Delete the page", &t)
+                        .debug_selector(|| "docs-delete".to_owned())
                         .on_click(
-                            cx.listener(move |this, _, _, cx| this.show_access(about.clone(), cx)),
+                            cx.listener(move |this, _, _, cx| this.ask_to_delete(&about, cx)),
                         ),
-                    )
-                })
-                .when(may_write && read && live.is_none(), |d| {
-                    d.child(
-                        icon_button("docs-edit", Icon::Edit, "Edit", &t)
-                            .debug_selector(|| "docs-edit".to_owned())
-                            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
-                    )
-                })
-                .children(more)
-                .when(live.is_none() && self.may_take_out(&inside.about), |d| {
-                    let about = inside.about.clone();
-                    d.child(
-                        danger_icon_button("docs-delete", Icon::Delete, "Delete the page", &t)
-                            .debug_selector(|| "docs-delete".to_owned())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.ask_to_delete(&about, cx)),
-                            ),
-                    )
-                })
-                .into_any_element(),
-            Part::History => header.into_any_element(),
-            Part::Old(_) => header
-                .when(read, |d| {
-                    d.child(copy()).when(may_write, |d| {
-                        let free = self.asking.is_none();
-                        d.child(
-                            button::primary_button("docs-restore", "Restore", free, &t)
-                                .debug_selector(|| "docs-restore".to_owned())
-                                .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
-                        )
-                    })
-                })
-                .into_any_element(),
-        }
+                )
+            })
+            .into_any_element()
     }
 
     /// Shows and hides what's said about the page, with how many threads are open. With
@@ -267,43 +241,6 @@ impl DocsPage {
         Some(more.into_any_element())
     }
 
-    /// What there is to read, or why there's nothing.
-    fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        // The same trouble with every workspace is said once.
-        let whys: Option<Vec<&String>> = (self.places.iter())
-            .map(|p| match &p.docs {
-                Remote::Failed(why) => Some(why),
-                _ => None,
-            })
-            .collect();
-        if let Some(why) = whys.and_then(|all| all.first().map(|why| (*why).clone())) {
-            let again = retry_button("docs-retry-all", &t)
-                .debug_selector(|| "docs-retry-all".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.retry(cx)));
-            return load_failed(why, again, &t).into_any_element();
-        }
-        let loaded = self.places.iter().all(|p| p.docs.loaded().is_some());
-        let may_write = self.places.iter().any(Place::may_write);
-        if loaded && !may_write && self.lines().next().is_none() {
-            let hint =
-                "When someone who runs a workspace writes one, everyone in it finds it here.";
-            return empty_state(Icon::Book, "No docs yet", Some(hint.into()), &t)
-                .into_any_element();
-        }
-        let now = OffsetDateTime::now_utc();
-        let places = self.places.iter().enumerate();
-        let places: Vec<AnyElement> = places
-            .map(|(ix, place)| self.render_place(ix, place, now, window, cx))
-            .collect();
-        self.scrolling("docs-scroll")
-            .p(Theme::space(2))
-            .gap(Theme::space(4))
-            .children(places)
-            .scrolls_with(&self.list_scroll, &t)
-            .into_any_element()
-    }
-
     /// A list in here, which has yet to be given `scrolls_with` for its scrollbar.
     pub(super) fn scrolling(&self, id: &'static str) -> Stateful<Div> {
         div()
@@ -331,7 +268,7 @@ impl DocsPage {
     }
 
     /// A list the keys walk: the docs, or the versions of one.
-    fn walked(
+    pub(super) fn walked(
         &self,
         role: Role,
         label: String,
@@ -364,15 +301,19 @@ impl DocsPage {
             .when(role == Role::Tree, |d| {
                 d.on_action(cx.listener(|this, _: &OpenBranch, _, cx| this.go_in(cx)))
                     .on_action(cx.listener(|this, _: &CloseBranch, _, cx| this.go_out(cx)))
-                    .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                        let at = this.cursor.and_then(|at| this.find(at));
-                        if let Some(id) = at.filter(|d| this.menu_for(d).is_some()).map(|d| d.id) {
-                            this.menu.keyed(id, window, cx);
-                            cx.notify();
-                        }
-                    }))
             })
-            .when(role == Role::List, |d| {
+            .when(self.inside.is_none(), |d| {
+                d.on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                    let at = this.cursor.and_then(|at| this.find(at));
+                    if let Some(id) = at.filter(|d| this.menu_for(d).is_some()).map(|d| d.id) {
+                        this.bring_into_sight();
+                        this.menu.keyed(id, window, cx);
+                        cx.notify();
+                    }
+                }))
+            })
+            // The versions of the page that's open.
+            .when(self.inside.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &ShowMenu, _, cx| this.show_author(cx)))
             })
             .child(body)
@@ -426,6 +367,32 @@ impl DocsPage {
             .into_any_element()
     }
 
+    /// What the pointer does to a text that's read.
+    pub(super) fn on_heard(&self, cx: &Context<Self>) -> OnHeard {
+        let page = cx.entity().downgrade();
+        Rc::new(move |heard, window, cx| {
+            let _ = page.update(cx, |this, cx| match heard {
+                Heard::Link(text, address) => cx.emit(DocsAsk::OpenLink(text, address)),
+                Heard::Name(who, at) => cx.emit(DocsAsk::Person(who, at)),
+                Heard::Select(block, event) => {
+                    window.focus(&this.reading, cx);
+                    this.with_reader(cx, |reader| {
+                        reader.select(block, event);
+                        Some(())
+                    });
+                    cx.notify();
+                }
+                Heard::Right(pressed) => {
+                    window.focus(&this.reading, cx);
+                    this.with_reader(cx, |reader| {
+                        reader.pressed_right(pressed);
+                        Some(())
+                    });
+                }
+            });
+        })
+    }
+
     /// The text of what's open, with who saved it.
     fn render_text(&self, inside: &Inside, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
@@ -434,33 +401,14 @@ impl DocsPage {
             Remote::Failed(why) => return self.render_failed(why, cx),
             Remote::Loaded(text) => text,
         };
-        let page = cx.entity().downgrade();
-        let on: OnHeard = Rc::new(move |heard, window, cx| {
-            let _ = page.update(cx, |this, cx| match heard {
-                Heard::Link(text, address) => cx.emit(DocsAsk::OpenLink(text, address)),
-                Heard::Name(who, at) => cx.emit(DocsAsk::Person(who, at)),
-                Heard::Select(block, event) => {
-                    window.focus(&this.reading, cx);
-                    if let Some(Remote::Loaded(text)) = this.inside.as_mut().map(|i| &mut i.text) {
-                        text.reader.select(block, event);
-                    }
-                    cx.notify();
-                }
-                Heard::Right(pressed) => {
-                    window.focus(&this.reading, cx);
-                    if let Some(Remote::Loaded(text)) = this.inside.as_mut().map(|i| &mut i.text) {
-                        text.reader.pressed_right(pressed);
-                    }
-                }
-            });
-        });
+        let on = self.on_heard(cx);
         let about = &text.doc.summary;
         let people = Nameable::of(&self.client, Some(about.workspace_id), cx);
         let closed = about.closed.then_some(ONLY_SOME);
         let under = div()
             .flex()
             .child("Saved by\u{a0}")
-            .child(self.render_who(about, closed, true, cx));
+            .child(self.render_who(about, closed, cx));
         let words = match text.reader.is_empty() {
             true => div()
                 .text_color(c.muted)
@@ -605,12 +553,21 @@ impl DocsPage {
             .iter()
             .flat_map(|p| p.open.values().flat_map(|by| &by.people));
         let listed = listed.filter_map(|id| self.known.get(*id)?.avatar);
+        let changed = match (&self.inside, &self.writing) {
+            (None, None) => self.pictures_in_list(),
+            _ => Vec::new(),
+        };
         let faces = (inside.map(|picture| (picture, here::IN_HEADER)))
-            .chain(listed.map(|picture| (picture, here::IN_LIST)));
+            .chain(listed.map(|picture| (picture, here::IN_LIST)))
+            .chain(changed.into_iter().map(|picture| (picture, here::IN_LIST)))
+            .chain((self.faces_in_history().into_iter()).map(|picture| (picture, here::IN_LIST)));
         for (picture, size) in faces.collect::<Vec<_>>() {
             (self.images).picture(picture, size, &self.client, &self.rt, cx, |page| {
                 &mut page.images
             });
+        }
+        if self.inside.is_none() && self.writing.is_none() {
+            self.ask_for_icons(cx);
         }
     }
 
@@ -716,7 +673,13 @@ impl Render for DocsPage {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
         self.text_menu.settle(window, cx);
-        self.mind_the_list();
+        self.overview_settles(window, cx);
+        // Back in the list all of them are asked for.
+        if let Some(left) = self.follow_reading().filter(|_| !self.shows_list()) {
+            self.reload(left, cx);
+        }
+        self.mind_the_list(cx);
+        self.fit_history(window, cx);
         self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.
         if std::mem::take(&mut self.refocus) && self.scope.contains_focused(window, cx) {
@@ -730,29 +693,24 @@ impl Render for DocsPage {
             }
             (Some((editor, _)), _) => vec![editor.clone().into_any_element()],
             (None, Some(inside)) => {
-                let header = self.render_header_inside(inside, window, cx);
-                let body = match inside.part {
-                    Part::History => {
-                        let rows = self.render_history(inside, window, cx);
-                        let label = format!("Versions of {}. {KEYS}", inside.about.title);
-                        self.walked(Role::List, label, rows, window, cx)
-                    }
-                    Part::Newest | Part::Old(_) => match inside.live() {
-                        Some(live) => self.render_live(inside, live, window, cx),
-                        None => self.render_text(inside, cx),
-                    },
+                let (header, body) = match (&inside.part, inside.live()) {
+                    (Part::History(history), _) => (
+                        self.render_history_header(inside, history, window, cx),
+                        self.render_history(history, window, cx),
+                    ),
+                    (Part::Newest, live) => (
+                        self.render_header_inside(inside, window, cx),
+                        match live {
+                            Some(live) => self.render_live(inside, live, window, cx),
+                            None => self.render_text(inside, cx),
+                        },
+                    ),
                 };
                 let copies = self.render_copies(cx);
                 [header].into_iter().chain(copies).chain([body]).collect()
             }
             (None, None) => {
-                let header = self.header().child(self.heading("Docs".into()));
-                let list = self.render_list(window, cx);
-                let label = format!("Docs of your workspaces. {TREE_KEYS}");
-                let list = self.walked(Role::Tree, label, list, window, cx);
-                let header = header.into_any_element();
-                let copies = self.render_copies(cx);
-                [header].into_iter().chain(copies).chain([list]).collect()
+                vec![self.render_overview(cx)]
             }
         };
         let live = self.inside.as_ref().and_then(Inside::live);

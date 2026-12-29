@@ -3,8 +3,8 @@
 //!
 //! - **Nobody sees it anywhere else:** the tree every route asks ([`super::tree`]) leaves it out,
 //!   and no limit counts it.
-//! - **Those who may delete it there** can list and restore it: it's as if everything it stood in
-//!   were still there.
+//! - **Those who deleted it, and may delete it there,** can list and restore it, and so can those
+//!   who manage the workspace: it's as if everything it stood in were still there.
 //! - **What was deleted in one go comes back in one go.** If its place is gone, or too deep by
 //!   now, it comes back at the top for the owner and admins only, until one of them opens it: what
 //!   kept others from it may have been its place.
@@ -20,7 +20,7 @@ use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use yapp_domain::{
-    DOC_BIN_DAYS, DocId, MAX_DOCS, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, UserId,
+    DOC_BIN_DAYS, DocId, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN, MAX_DOCS_IN_BIN_EACH, UserId,
     WorkspaceId,
 };
 use yapp_protocol::docs::{DocBinResponse, DocInBinDto};
@@ -28,7 +28,7 @@ use yapp_protocol::http::AuditAction;
 
 use super::live::Seen;
 use super::tree::{View, open_to_all};
-use super::{access, mentions, pictures, put_into, read};
+use super::{access, ensure_few, ensure_share, mentions, pictures, put_into, read};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
@@ -192,17 +192,15 @@ async fn restore(state: &AppState, actor: UserId, doc: DocId) -> Result<(), AppE
     let docs = view.deleted_with(doc);
     let now = View::of(&mut tx, actor, workspace).await?;
     let seen = docs.iter().filter(|doc| view.item(**doc).is_ok()).count();
-    if now.count() + seen > MAX_DOCS {
-        return Err(AppError::InvalidRequest(format!(
-            "there are at most {MAX_DOCS} docs: delete one first"
-        )));
-    }
+    let fits = view.fits_back(doc, &docs);
+    ensure_few(&now, seen)?;
     if now.count_of_all() + docs.len() > MAX_DOCS_IN_ALL {
         return Err(AppError::InvalidRequest(
             "there's no room for more docs here".into(),
         ));
     }
-    if !view.fits_back(doc, &docs) {
+    ensure_share(&now, view.parent(doc).filter(|_| fits), docs.len())?;
+    if !fits {
         put_into(&mut tx, doc, None).await?;
         let closed = view.item(doc)?.closed();
         access::hold(&mut tx, actor, workspace, doc, &closed).await?;
