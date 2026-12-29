@@ -295,7 +295,7 @@ beta plan's.
      Since 0.0.13 (#973) a press is answered at once ("Restarting…"), saving that takes over
      3 seconds says so and can be skipped or taken back, and in a call or a share it's
      "Restart when the call ends": 2 seconds after the last one, if no other is starting and
-     nothing is unsent (`restarting.rs`).
+     nothing is unsent, attached files included (`restarting.rs`). Signing out takes it back.
    - Settings → About and updates: the channel picker, "Check now", and the state (up to date,
      downloading, "Restart to update", "update information expired").
    - The quiet dot, and a notice over your bar while a version waits for you.

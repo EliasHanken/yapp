@@ -1023,6 +1023,8 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        // It would quit while what's kept here is being deleted.
+        self.no_restart(cx);
         self.going_on.keep_only(|_| false);
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);

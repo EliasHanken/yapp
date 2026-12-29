@@ -73,6 +73,10 @@ impl DraftGif {
 pub struct DraftGifs(HashMap<Timeline, DraftGif>);
 
 impl DraftGifs {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn get(&self, timeline: Timeline) -> Option<&DraftGif> {
         self.0.get(&timeline)
     }

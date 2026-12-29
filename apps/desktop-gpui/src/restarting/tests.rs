@@ -9,9 +9,11 @@ use yapp_client_core::call::{CallState, ScreenShare, ShareStop, ShareTarget};
 use yapp_domain::{ChannelId, UserId};
 
 use crate::a11y_tree;
-use crate::shell_fixture::Opened;
+use crate::composer::ComposeTarget;
+use crate::form::testing::Asked;
+use crate::shell_fixture::{Opened, open_signed_in};
 use crate::update_notice::tests::{PUT_AWAY, RESTART, WHY, home};
-use crate::updates::testing::ready;
+use crate::updates::testing::{self, ready};
 use crate::updates::{AFTER_A_CALL, SLOW_AFTER};
 
 const NOTICE: &str = "update-notice-restart";
@@ -73,6 +75,13 @@ impl Opened<'_> {
     fn is_disabled(&mut self, label: &str) -> bool {
         a11y_tree::tree(self.cx).labelled(label).disabled
     }
+}
+
+/// Attach a file to what's written in #general.
+fn attach(o: &mut Opened<'_>) {
+    let path = o.dir.path().join("plan.txt");
+    std::fs::write(&path, "a plan").expect("written");
+    o.shell(|s, _, cx| s.add_files(ComposeTarget::Channel, [path], cx));
 }
 
 /// Home with a version that's ready, and the room beside it.
@@ -351,4 +360,114 @@ fn it_goes_with_the_session_that_asked(cx: &mut TestAppContext) {
     o.click_on(NOTICE);
     o.restart();
     assert!(o.has("Button", RESTART));
+}
+
+/// Signing out ends the call at once, but deletes what's kept here only after the server has
+/// answered: a restart then would leave it.
+#[gpui::test]
+fn signing_out_takes_it_back(cx: &mut TestAppContext) {
+    cx.update(testing::start);
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    let answers = std::sync::Arc::new(tokio::sync::Notify::new());
+    let late = answers.clone();
+    let (mut o, kept) = open_signed_in(cx, move |request: Asked| {
+        let (asked, late) = (asked.clone(), late.clone());
+        async move {
+            if request.method == "DELETE" {
+                let _ = asked.send(request.path);
+                late.notified().await;
+            }
+            (404, Vec::new())
+        }
+    });
+    o.updater_says(ready("1.4.0"));
+    o.join(ChannelId::new());
+    o.click_on(NOTICE);
+    assert!(o.has("Status", PLANNED));
+    let gone = std::rc::Rc::new(std::cell::Cell::new(false));
+    let signed_out = gone.clone();
+    let shell = o.shell.clone();
+    let _heard = o.cx.update(|_, cx| {
+        cx.subscribe(&shell, move |_, _: &crate::shell::SignedOut, _| {
+            signed_out.set(true)
+        })
+    });
+    let files = || std::fs::read_dir(&kept).map_or(0, |files| files.count());
+    assert!(files() > 0);
+    o.shell(|s, _, cx| s.end_session(None, cx));
+    assert!(o.until(|_| was_asked.try_recv().is_ok()), "asked to end it");
+    o.leave();
+    o.shell(|s, _, cx| s.restart_may_wait(cx));
+    o.passes(AFTER_A_CALL * 2);
+    o.passes(SLOW_AFTER);
+    let tried = |o: &mut Opened<'_>| {
+        o.cx.update(|_, cx| {
+            let updates = crate::updates::updates(cx).expect("started").read(cx);
+            updates.restart_asked() || updates.restart_error().is_some()
+        })
+    };
+    assert!(!tried(&mut o));
+    assert!(!gone.get() && kept.join("session.token").exists());
+    answers.notify_one();
+    assert!(o.until(|_| gone.get()));
+    assert!(!tried(&mut o));
+    assert!(!kept.join("session.token").exists(), "the session");
+    let left: Vec<_> = std::fs::read_dir(&kept)
+        .map(|files| files.flatten().map(|f| f.file_name()).collect())
+        .unwrap_or_default();
+    let ida = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let hers = |name: &std::ffi::OsString| name.to_string_lossy().starts_with(ida);
+    assert!(!left.iter().any(hers), "{left:?}");
+}
+
+/// While the server is asked to delete the account, this session may end any moment.
+#[gpui::test]
+fn asking_to_delete_the_account_holds_it(cx: &mut TestAppContext) {
+    let (mut o, lounge) = waiting(cx);
+    o.join(lounge);
+    o.click_on(NOTICE);
+    o.shell(|s, _, _| s.asking_to_leave());
+    o.leave();
+    o.passes(AFTER_A_CALL * 2);
+    assert!(!o.restarts());
+    o.shell(|s, _, cx| s.stayed(cx));
+    o.passes(AFTER_A_CALL);
+    assert!(o.restarts());
+}
+
+/// Of a draft only the text is saved. Nobody is there to ask when the call ends.
+#[gpui::test]
+fn one_that_comes_by_itself_loses_no_attached_file(cx: &mut TestAppContext) {
+    let why = "YAPP didn't restart: what you attached to a message isn't sent yet.";
+    let (mut o, lounge) = waiting(cx);
+    let general = o.shell(|s, _, _| s.channel).expect("open");
+    attach(&mut o);
+    for elsewhere in [false, true] {
+        if elsewhere {
+            o.shell(|s, _, cx| s.select_channel(lounge, cx));
+        }
+        o.join(lounge);
+        o.click_on(NOTICE);
+        o.leave();
+        o.passes(AFTER_A_CALL);
+        assert!(!o.restarts());
+        assert!(o.has("Alert", why), "elsewhere: {elsewhere}");
+    }
+    o.shell(|s, _, cx| s.select_channel(general, cx));
+    let files = o.shell(|s, _, _| s.composer.model().attachments().len());
+    assert_eq!(files, 1);
+}
+
+#[gpui::test]
+fn pressed_it_asks_about_an_attached_file(cx: &mut TestAppContext) {
+    let (mut o, _) = waiting(cx);
+    attach(&mut o);
+    o.click_on(NOTICE);
+    let asks = "Quit and lose what you attached to a message?";
+    assert!(o.has("AlertDialog", asks));
+    o.cx.simulate_keystrokes("escape");
+    assert!(!o.restarts());
+    o.click_on(NOTICE);
+    o.cx.simulate_keystrokes("enter");
+    assert!(o.restarts());
 }

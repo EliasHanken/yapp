@@ -58,6 +58,10 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Nothing is restarted now, so nothing offers it.
+        if self.signing_out {
+            return None;
+        }
         let updates = updates::updates(cx)?.read(cx);
         let Some(waiting) = updates.notice().cloned() else {
             // Put away with the keys on it: they stay in its place, where Enter does
