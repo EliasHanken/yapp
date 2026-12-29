@@ -3,6 +3,7 @@
 //! Each command is one short-lived process over the same local cache that a desktop
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
+mod agent;
 mod app;
 mod inbox;
 mod mcp;
@@ -91,6 +92,9 @@ enum Cmd {
     /// Make, install and run bots.
     #[command(subcommand)]
     App(app::AppCmd),
+    /// Your agents: a bot that your AI tool speaks through, and the pages it reads.
+    #[command(subcommand)]
+    Agent(agent::AgentCmd),
     /// Bridge an AI tool that speaks MCP over stdio to the server's read-only MCP
     /// endpoint. The token comes from YAPP_MCP_TOKEN, or a file only you can read named
     /// in YAPP_MCP_TOKEN_FILE; never a flag. See docs/guides/ai-tools.md.
@@ -519,6 +523,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             netsim_prompt(&cli.server, *listen, preset).await?
         }
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
+        Cmd::Agent(cmd) => {
+            let c = restore(&cli).await?;
+            if !wait_synced(&c, wait).await? {
+                bail!(
+                    "couldn't reach {}; is the server running?",
+                    shown(&cli.server)
+                );
+            }
+            let done = agent::run(&c, &cli.server, cmd).await;
+            c.shutdown().await;
+            println!("{}", terminal_safe(&done?));
+        }
         Cmd::Mcp => return mcp::run(&cli.server).await,
         Cmd::Logout => {
             let left = match logged_in(&cli).await? {
