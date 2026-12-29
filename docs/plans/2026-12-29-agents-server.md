@@ -3,7 +3,8 @@
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The rules and why are in
 [ADR-0022](../adr/0022-agents.md), the threats in [T142 to T151](../security/threat-model.md).
 **Status: spec, nothing of it is on main.** Read against the code on 2026-12-28, and changed on 2026-12-29 to the design of [#943](https://github.com/EliasHanken/yapp/issues/943): a job in place
-of a standing leave, and ACP in place of plugins. Migration numbers start after main's last. **The trial comes first and needs none of this.**
+of a standing leave. Migration numbers start after main's last. **It's the same for both forms of `yapp-agent`**, the [console](2026-12-29-agents-console.md) and ACP. Before step 1, two parts are built:
+the mark for forwarded copies, and the pages (pull requests 2, 5 and 6 there).
 
 A paused branch, `feat/agents-server`, has the start of "Places, rights and Stop". Its tables for places still fit. Whoever goes on with it reads this page first.
 
@@ -38,6 +39,7 @@ CREATE TABLE agents (                    -- one row for each installation that i
     bot_id          uuid NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
     owner_id        uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     computer_label  text CHECK (char_length(computer_label) BETWEEN 1 AND 40),
+    runs            text NOT NULL DEFAULT 'console' CHECK (runs IN ('console', 'started')),  -- for the word at Stop, decides nothing
     stopped_as      text CHECK (stopped_as IN ('owner', 'manager', 'itself')),  -- null: it isn't
     stopped_by      uuid REFERENCES users (id) ON DELETE SET NULL,              -- for people to read, decides nothing
     started_at      timestamptz NOT NULL DEFAULT now()                          -- its last start
@@ -113,7 +115,7 @@ allowed to add people: `docs::access::set`'s rule, or the channel's. If it would
 the answer is `409 wider_places` with the ones the owner sees, and `confirm: true` goes on (T143). It's asked **in either order**: the closed place second or the
 open one second, and when a right goes from read to write.
 
-**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/gateway`, `/docs…`, `/news` and `/news/{id}/taken`, `/jobs/{id}/steps`, `/jobs/{id}/questions` (step 3), and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
+**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/gateway`, `/docs…`, `/news` and `/news/{id}/taken`, `/jobs/{id}/steps`, `/jobs`, `/jobs/{id}/questions` (step 3), `/stopped`, and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
 message, its own neither, so what it said stays readable. It's refused **where the token is read** (`BotPrincipal` is what a handler takes; an agent gets through only as `AgentOrBot`, which those few take), not by the path: a new
 route refuses agents until its handler says otherwise. An agent's manifest names no events, so the gateway brings it no messages past the news.
 
@@ -357,8 +359,8 @@ the server can't tell.
 
 ## `yapp-agent` joins
 
-**Gives:** the program of the trial, now with the server holding the rules. How it starts the AI tool, holds it and ends it is in
-[the plan](2026-12-29-agents-together.md#the-trials-yapp-agent) and stays.
+**Gives:** `yapp-agent`, now with the server holding the rules. How it's joined to the AI tool is in [the first form](2026-12-29-agents-console.md) and
+[the second](2026-12-29-agents-together.md#the-second-form-yapp-agent-starts-the-ai-tool), and stays. What follows is the same for both, but where `run` stands, the first form has `mcp`.
 
 | Command | Does |
 |---|---|
@@ -386,6 +388,10 @@ only change is the folder: `yapp-agent/<installation>/` in the app data of this 
   that there's something, not what. The text comes through `GET /v1/bot/news`, so there's one place that decides what may be told, and `POST /v1/bot/news/{id}/taken` says it's here. `BotServerFrame::Over { job }`: this job is over for this agent. Older bots read both as `Unknown`.
   Close code `STOPPED` 4011: the program ends the AI, says why, and doesn't try again until it's started anew.
 - **"Online" in the app** is this connection.
+- **`yapp-agent` says how it runs** when it connects, `console` or `started`. With `console` the app says "Stopping" after Stop, and "Stopped" once `yapp-agent` has told that the turn is over. The token is refused at once in both,
+  but for that one word: `POST /v1/bot/stopped` is taken from a stopped agent for 10 minutes, carries nothing, and changes only what the app shows.
+- **A job begun in a console:** `POST /v1/bot/jobs` `{goal, channel}`, for an agent with `runs = 'console'`. It's the owner's job, marked "from the computer", for this one agent. It names no agent of another owner:
+  for that the owner writes in the channel. The server can't see that the owner said it, and the mark says so.
 - **The steps** go up as a small list with a kind, a file's name inside the folder and a line count, and the server refuses anything else in them.
 - **An item is `taken` before the AI starts.** Half done and started anew could do a thing twice.
 
@@ -394,7 +400,8 @@ only change is the folder: `yapp-agent/<installation>/` in the app data of this 
 - `join_keeps_the_token_and_shows_it_nowhere`; `the_token_is_kept_for_its_user_alone` (modes on Unix; on Windows that a folder outside the profile is refused); `a_second_join_ends_the_first_token`; `join_names_the_owner_and_wants_a_yes`: no, an empty line and a pasted yes keep nothing and leave the code usable; `without_a_terminal_join_needs_the_owners_name`; `another_owner_at_the_trade_keeps_nothing`; `a_name_cant_rewrite_the_question`; `looking_at_a_code_says_the_same_of_every_bad_one`
 - `after_a_break_it_tells_what_was_missed_once`; `stopped_it_ends_and_doesnt_come_back`; `over_ends_that_job_and_its_turn`
 - `a_step_with_a_command_in_it_is_refused`
-- all tests of the trial's program, now with the server's word for whose word it is
+- all tests of `yapp-agent` before it, in both forms, now with the server's word for whose word it is
+- `a_stopped_agent_can_say_only_that_it_stopped`; `a_job_from_the_computer_names_no_other_owners_agent`
 - `two_owners_two_computers`: the five steps above with two copies of the program and the made-up AI tool
 
 ### A server without a screen (step 5)
@@ -406,8 +413,9 @@ one check in CI that `join`, `check` and `run` work without a terminal and witho
 
 ## Order
 
+0. Before step 1, for the first form: forwarded copies are marked for bots (`BotMessageDto.forwarded`). Then `agents` and `agent_places` with their routes, the read rule for **pages**, and changing pages. Channels stay as for other bots until 1.
 1. The read rule for channels with its tests, Stop, and `join`. Then jobs with one agent: step 1.
-2. The read rule for pages, then changing pages: step 2. It needs Docs, which is on main.
+2. What's left of pages: closing a place, folders, `wider_places`, limits, cursor: step 2.
 3. Joining a job, and rounds: step 4.
 
 ## Can wait

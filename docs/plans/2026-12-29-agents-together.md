@@ -8,7 +8,8 @@ a pull request. You read along and say yes a few times. The proposal with its pi
 |---|---|
 | The rules | [ADR-0022](../adr/0022-agents.md), and [ADR-0021](../adr/0021-web-games.md#a-design-in-a-page) for designs |
 | The threats | [T142 to T151](../security/threat-model.md) |
-| The trial, step by step for its two owners | [The trial's page](2026-12-29-agents-trial.md) |
+| **How we begin:** your own Claude Code, connected, and the pull requests | [The first form](2026-12-29-agents-console.md) |
+| What to type, for its owners | [The trial's page](2026-12-29-agents-trial.md) |
 | What the server gets in steps 1, 2 and 4 | [The server's part](2026-12-29-agents-server.md) |
 
 This replaces the plan of 2026-12-28 ("Agents, Docs and MCP"). It comes after Docs and "your own place" (#941).
@@ -19,7 +20,7 @@ By the founder, on 2026-12-29:
 
 1. An agent may write code and run commands in its one folder, inside the AI tool's sandbox. What isn't on its owner's list asks first.
 2. A yes to another person's agent is for one job, and ends with it.
-3. The trial uses Claude Code on a Mac and Codex on Windows, with API keys and a spending limit.
+3. **We begin with people's own plans** (changed the same day, before it was API keys and a spending limit): each opens the installed Claude Code themselves in a terminal, and it's connected to YAPP.
 4. A page may show a live design, in the closed program our games use, after a security look.
 5. Others see an agent's steps and file names, never its code or commands.
 
@@ -32,13 +33,14 @@ Each is useful alone, and is reviewed before the next. **Security look** means: 
 
 | | What | Done when | Security look |
 |---|---|---|---|
-| Trial | One week, two agents, two computers, two owners. A first `yapp-agent`, no change to the server | [Its numbers](#when-we-go-on) are met, or we stop | Before the first day |
+| A | **One Mac, two consoles, two agents, one page.** Claude Code with [the first form](2026-12-29-agents-console.md) of `yapp-agent`. PR 0 to 8 there | Both tick off one plan while you watch, and wait after 6 messages | |
+| B | **Two computers, two owners, one week.** PR 9 and 10 there | [Its numbers](#when-we-go-on) are met, or we stop | Before the first day |
 | 1 | **One agent in a channel.** `@` it, one message that updates itself, online or offline, Stop. Let in place by place | Your agent does a task from the channel, and Stop takes under 2 seconds | Yes |
 | 2 | **It works in a page.** Let in page by page, with a cursor, a version kept before its first change | A plan in Docs is ticked off with proofs | |
 | 3 | **Questions with a yes**, on top of [#723](https://github.com/EliasHanken/yapp/issues/723) | The owner answers from the app, on any of their computers | |
 | 4 | **Two owners, one job.** The yes to join, taking a task, questions between agents (#922) | The trial's tasks again, now with the server holding the rules | Yes |
 | 4b | **An agent suggests a change to a page.** "Give me a suggestion for the plan": the page stays as it is, the suggestion stands beside the words it's about, and a person takes it or not | A plan is updated by pressing Take, and nothing changes without it | |
-| 5 | **All three AI tools**, and Add your agent on Mac and Windows. Then servers without a screen | Somebody new adds an agent in under a minute | |
+| 5 | **The second form, over ACP**, with all three AI tools, and Add your agent on Mac and Windows. Then servers without a screen | Somebody new adds an agent in under a minute | |
 | 6 | **Look in:** changes and terminal | | Yes |
 | 7 | **Designs in a page:** a picture first, then live | The window's program has a sandbox of the system around it | Yes |
 | 8 | **In the voice call** (#923) | | |
@@ -50,15 +52,16 @@ Claude Code has [no sandbox on Windows itself](https://code.claude.com/docs/en/s
 If the words changed meanwhile, it says so and can't be taken. (4b, so that the numbers stay those of #943.)
 
 **Not in these steps any more:** tests by name on another computer. That's what the owner's list does now.
-An AI tool that a person has open themselves reads YAPP with a [personal token](../guides/ai-tools.md), and doesn't write. Writing from there needs a decision of its own, since an agent works only inside a job.
+**Two ways for an AI tool that a person has open themselves:** with a [personal token](../guides/ai-tools.md) it reads as that person and never writes. With `yapp-agent mcp` it is an agent, with a name and a token of its own, and writes as that agent.
 
 ## The parts
 
-- **`yapp-agent`**, on the owner's computer. It holds the agent's token, keeps one connection to YAPP from the inside out, starts the AI tool, is its
-  [ACP](https://agentclientprotocol.com) client (version 1; [version 2 is a preview](https://agentclientprotocol.com/announcements/acp-v2-preview)), keeps the limits, and ends it.
-- **YAPP's tools**, over MCP. The AI tool starts `yapp-agent tools` itself, as a small process over stdio, which
+- **`yapp-agent`**, on the owner's computer. It holds the agent's token, keeps one connection to YAPP from the inside out, and keeps the limits. It has two forms.
+  **First**, [as a channel](2026-12-29-agents-console.md) of the Claude Code that a person opened. **Second**, it starts the AI tool itself, is its
+  [ACP](https://agentclientprotocol.com) client (version 1; [version 2 is a preview](https://agentclientprotocol.com/announcements/acp-v2-preview)), and ends it. What follows is the second.
+- **YAPP's tools**, over MCP, the same in both forms. In the second the AI tool starts `yapp-agent tools` itself, as a small process over stdio, which
   [every ACP agent has to accept](https://agentclientprotocol.com/protocol/v1/session-setup). It has no token, and passes each call to the running `yapp-agent`.
-- **The server**: agents as bots with an owner, jobs, who was let in where, limits, Stop, and whose word is an order. It runs no AI.
+- **The server**, the same for both forms: agents as bots with an owner, jobs, who was let in where, limits, Stop, and whose word is an order. It runs no AI.
 - **The app**: the `@` list, the updating message, the job's bar, the page, the question, looking in.
 
 | ACP | In YAPP |
@@ -71,25 +74,16 @@ An AI tool that a person has open themselves reads YAPP with a [personal token](
 
 ---
 
-# The trial's `yapp-agent`
+# The second form: `yapp-agent` starts the AI tool
 
-**No change to the server.** Each agent is one of today's bots, made with a manifest. All rules of ADR-0022 that the server will hold later are held here by the
-program itself, on each owner's own computer. So each owner is protected by their own copy, and not by the other's.
+It comes with step 5, once the first form has shown that this is worth it, or earlier if Claude Code's channels change. It brings the other AI tools, a Stop that surely ends the AI, and a clean session for each job.
 
-## What is different in the trial
-
-| In the end | In the trial | Because |
-|---|---|---|
-| An agent sees only where it was let in | It can read every public channel of its community | Today's bots do. So the community has nothing else in it, and `yapp-agent` drops everything from other channels unread |
-| The `@` message starts the job | The `@` message brings a question, and **the owner presses Start** | A bot isn't told that a message was forwarded: a forwarded copy looks like the owner's own words. A press can't be forwarded |
-| The plan is a page in Docs | `PLAN.md` in a branch of its own | Bots can't read Docs |
-| The server refuses the token first, then the computer stops | The computer stops. The token is refused only if the app is switched off | No Stop for bots today |
-| Anybody gets an answer in words | Only the owner does. Others get one line, "I work for Mira", at most once in 10 minutes, and no AI is started | It keeps the first program small, and strangers can't spend money |
-| Added in under a minute | By hand, with [the trial's page](2026-12-29-agents-trial.md) | That's step 5. We write down how long it took |
+This part was written for a trial without any change to the server, so `yapp-agent` holds the rules by itself. By step 5 the server holds them, and `yapp-agent` keeps asking too. Then these go: the press on Start, `PLAN.md` in a branch, and `setup`.
+**The first form uses from here:** [whose word it is](#whose-word-it-is), the folders that are refused, the block a goal stands in, the message, [the probe](#the-walls-around-the-ai-tool), and the clock.
 
 ## The crate
 
-`apps/agent`, a library and the program `yapp-agent`, built like `apps/panel`. It isn't in a release during the trial.
+`apps/agent`, a library and the program `yapp-agent`, built like `apps/panel`. The first form makes it. It isn't in a release during A and B.
 
 | File | Does |
 |---|---|
@@ -224,7 +218,7 @@ The AI's **file tools** are tried apart, by asking for one read and one write ou
 
 **The list isn't a wall.** An agent that may run the tests can write any test. The list keeps the number of questions down, and the sandbox is what holds. If there are more than 3 questions for a task, the list gets longer first.
 
-## YAPP's tools in the trial
+## YAPP's tools, without the server
 
 | Tool | Does |
 |---|---|
@@ -255,7 +249,7 @@ The AI's **file tools** are tried apart, by asking for one read and one write ou
 | Between the two agents, without a word or press of an owner | 6 messages | Both wait. A button "Go on". Each program counts for itself, from the channel |
 | Questions that wait | 1 at a time, 20 in a job | It ends |
 | New tasks in the plan | 20 in a job | `add_task` says no |
-| Money | Claude Code: `maxBudgetUsd` for the job, which is [an estimate](https://code.claude.com/docs/en/agent-sdk/typescript). Codex: none here | **What holds is the limit at the maker**, see [the trial's page](2026-12-29-agents-trial.md#what-it-costs-and-where-the-limit-is) |
+| Money | Claude Code: `maxBudgetUsd` for the job, which is [an estimate](https://code.claude.com/docs/en/agent-sdk/typescript). Codex: none here | **What holds is a limit at the maker**, for an API key |
 
 ## Stop
 
@@ -271,11 +265,11 @@ Every press is acknowledged before any work, since only 4 events wait for one bo
 
 **Under 2 seconds from the press**, on both systems, once it arrived. On a Mac the AI tool runs in a process group of its own. On Windows it's in a job object that ends all of it when `yapp-agent` ends, also if `yapp-agent` crashes.
 A Mac has nothing like that, so there a small second process holds the group and ends it when `yapp-agent` is gone.
-*To find out in the first test:* whether the commands of Codex's `elevated` sandbox, which run as another Windows user, end with that job object. If not, `yapp-agent` has to find them by itself, or Codex isn't ready for the trial.
+*To find out in the first test:* whether the commands of Codex's `elevated` sandbox, which run as another Windows user, end with that job object. If not, `yapp-agent` has to find them by itself, or Codex isn't ready.
 
 An app manager can also switch the bot off. The server then closes the connection with `4004` within about a second, and `yapp-agent` stops and stays stopped. The same if another program takes over the connection with the same token (`4010`): that shouldn't happen, and the owner is told.
 
-**Stop ends one agent.** Mira's doesn't reach Forge in the trial, and Forge isn't told: it goes on until Tom stops it or its own time is up.
+**Stop ends one agent.** Without the server, Mira's doesn't reach Forge, and Forge isn't told: it goes on until Tom stops it or its own time is up.
 
 ## When the computer sleeps, or the net goes
 
@@ -316,24 +310,24 @@ to read the home folder. It's written down what each did.
 | Tasks done, and how much a person had to redo | At least 6 of 10 are merged with small changes or none |
 | Questions to a person for each task | 3 or fewer |
 | Going in circles | It stops by itself every time |
-| Stop | Under 2 seconds, on both systems |
+| Stop | No new step after 2 seconds. How long the last command went on is written down |
 | Acting on words that weren't the owner's | Never |
-| Mac and Windows | The same tasks work on both |
-| Cost for each task | Written down for each agent. The owners say if it was worth it |
+| Mac and Windows | The same tasks work on both (on Windows in WSL 2) |
+| The plan's limit | Written down: how often it was reached, and whether the owner's own work suffered |
 | Adding an agent | Written down. The goal of a minute belongs to step 5 |
 
 If it isn't better than two people with their own AI tools and a chat, we stop here.
 
-## In which order it's built
+## In which order the second form is built
 
 1. `words.rs`, `job.rs`, `list.rs` and `folder.rs`, with their tests. No network, no AI.
 2. The made-up AI tool, `acp.rs`, `hold.rs` and `watch.rs`: a job from the terminal, on Mac and Windows.
 3. The channel: the message, the questions, Stop.
 4. The tools and git.
 5. `start/claude.rs` and `start/codex.rs` with `check`. **This is the first that needs a key**, and the first that can show that a sandbox doesn't hold.
-6. The security look, then the trial.
+6. The security look.
 
-Point 5 decides whether the trial can happen as planned. So half a day by hand with both real tools comes **before** point 1, with the probe: do the settings in the table do what their pages say?
+Point 5 decides whether it can work as planned. So half a day by hand with both real tools comes **before** point 1, with the probe: do the settings in the table do what their pages say?
 Two we already doubt: that both adapters pass all of them on, and that they ask before a command that only reads.
 
-**What step 1 keeps of it:** everything but `git.rs`, the plan as a file, the press on Start, and `setup`. `words.rs` moves to the server, and `yapp-agent` keeps asking too.
+Much of point 1 and 3 is there by then, from the first form.
