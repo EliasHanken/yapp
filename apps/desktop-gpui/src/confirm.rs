@@ -326,6 +326,7 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         let alert = tree.one("AlertDialog");
         assert_eq!(alert.label.as_deref(), Some("Ban Markus from Gamers?"));
+        assert_eq!(alert.description.as_deref(), Some(&*ask().detail));
         let buttons: Vec<_> = tree
             .with_role("Button")
             .iter()

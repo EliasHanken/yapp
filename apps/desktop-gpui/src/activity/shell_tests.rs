@@ -8,8 +8,9 @@ use gpui::{
     Context, Entity, Focusable as _, Modifiers, MouseButton, NavigationDirection, TestAppContext,
     VisualTestContext,
 };
-use yapp_client_core::ClientEvent;
-use yapp_domain::{ChannelId, MessageId, Role};
+use yapp_client_core::{ClientEvent, InboxKey};
+use yapp_domain::{ChannelId, DocCommentId, DocId, DocMentionId, MessageId, Role, WorkspaceId};
+use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::http::{MessageDto, WorkspaceDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
 
@@ -431,7 +432,11 @@ fn what_the_server_refused_is_back_and_said(cx: &mut TestAppContext) {
     let (shell, client) = (o.shell.clone(), o.read(|s| s.client.clone()));
     let id = o.messages[2].id;
     o.rt.block_on(client.set_inbox_done(&[id], false)).unwrap();
-    o.cx.update(|_, cx| shell.update(cx, |s, cx| s.activity_refused(&[id], true, cx)));
+    o.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.activity_refused(&[InboxKey::Message(id)], true, cx)
+        })
+    });
     o.settle();
     assert_eq!(o.rows(), 3);
     assert!(
@@ -440,6 +445,103 @@ fn what_the_server_refused_is_back_and_said(cx: &mut TestAppContext) {
     );
     let toast = o.toast().unwrap();
     assert!(toast.contains("back in Activity"), "{toast}");
+}
+
+/// Mira's two mentions of you in docs of `workspace`: in a page an hour and a half ago, older
+/// than those in design, and in a comment just now.
+fn in_docs(workspace: WorkspaceId) -> [DocMentionDto; 2] {
+    let mention = |line: &str, thread, minutes| DocMentionDto {
+        id: DocMentionId::new(),
+        doc_id: DocId::new(),
+        workspace_id: workspace,
+        title: "Raid plan".into(),
+        thread,
+        by: Some(person("Mira")),
+        line: line.into(),
+        at: time::OffsetDateTime::now_utc() - time::Duration::minutes(minutes),
+        done: false,
+    };
+    [
+        mention("@offline which one?", Some(DocCommentId::new()), 0),
+        mention("@offline brings potions", None, 90),
+    ]
+}
+
+#[gpui::test]
+fn mentions_in_docs_are_counted_and_listed_among_the_others(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    assert!(o.has("Activity, 4 new"));
+    let client = o.read(|s| s.client.clone());
+    client.pretend_doc_mentions(in_docs(o.acme.id).into());
+    o.settle();
+    assert!(o.has("Activity, 6 new"));
+    o.click("open-activity");
+    assert_eq!(o.rows(), 5);
+    assert!(
+        o.on()
+            .starts_with("New: Mira mentioned you in a comment in Raid plan, Acme")
+    );
+    o.press("down down down down");
+    assert!(o.on().ends_with("@offline brings potions"), "the oldest");
+    // The page is another one now, or you lost it.
+    client.pretend_doc_mentions(Vec::new());
+    o.settle();
+    assert!(o.has("Activity, open, 4 new"));
+}
+
+#[gpui::test]
+fn a_mention_in_a_doc_is_done_undone_and_refused_as_one_in_a_message(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let client = o.read(|s| s.client.clone());
+    let mentions = in_docs(o.acme.id);
+    let key = InboxKey::DocMention(mentions[0].id);
+    client.pretend_doc_mentions(mentions.into());
+    o.click("open-activity");
+    o.press("e");
+    o.wait_for_toast();
+    assert_eq!((o.rows(), o.toast().as_deref()), (4, Some("Done")));
+    assert!(o.has("Activity, open, 5 new"));
+    o.press("cmd-z");
+    assert_eq!(o.rows(), 5);
+    assert!(
+        o.on().ends_with("@offline which one?"),
+        "back, and the keys on it"
+    );
+    assert!(o.has("Activity, open, 6 new"));
+
+    o.press("e");
+    assert_eq!(o.rows(), 4);
+    // As client-core does when the server says no.
+    o.rt.block_on(client.set_inbox_rows_done(&[key], false))
+        .unwrap();
+    o.shell(|s, _, cx| s.activity_refused(&[key], true, cx));
+    assert_eq!(o.rows(), 5);
+    assert!(o.toast().unwrap().contains("back in Activity"));
+}
+
+#[gpui::test]
+fn done_with_all_seen_finishes_mentions_in_docs_too_and_so_does_undo(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let client = o.read(|s| s.client.clone());
+    let mentions = in_docs(o.acme.id);
+    client.pretend_doc_mentions(mentions.clone().into());
+    client.saw_doc_mentions(mentions[0].doc_id, mentions[0].thread);
+    let design = o.design;
+    o.rt.block_on(client.mark_read(design)).unwrap();
+    o.settle();
+    o.click("open-activity");
+    assert_eq!(o.rows(), 5);
+    let new = client.inbox().new.len();
+    let seen = client.inbox().seen.len();
+    assert!(seen >= 3, "two in design and one in a comment: {seen}");
+    o.click("activity-finish-seen");
+    o.wait_for_toast();
+    assert_eq!(o.toast(), Some(format!("Done with {seen}")));
+    let now = client.inbox();
+    assert_eq!((now.new.len(), now.seen.len()), (new, 0));
+    o.press("cmd-z");
+    assert_eq!(client.inbox().seen.len(), seen);
+    assert_eq!(o.rows(), 5);
 }
 
 #[gpui::test]

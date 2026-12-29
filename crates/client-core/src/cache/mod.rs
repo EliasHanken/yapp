@@ -5,6 +5,7 @@
 
 mod channel_events;
 mod codec;
+pub(crate) mod docs;
 mod drafts;
 mod follows;
 mod forums;
@@ -59,7 +60,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 39;
+const SCHEMA_VERSION: i64 = 40;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -93,6 +94,8 @@ const DEVICE_TABLES: &[&str] = &[
     "inbox_items",
     "prefs",
     "voice_played",
+    "doc_unsent",
+    "doc_copies",
 ];
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
@@ -493,6 +496,14 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(remembered::TABLE)?;
             tx.pragma_update(None, "user_version", 39)?;
+            tx.commit()?;
+            Ok(())
+        }
+        39 => {
+            // v40: what isn't sent of docs, and copies of it (`docs.live.v1`).
+            let tx = conn.unchecked_transaction()?;
+            docs::add_tables(&tx)?;
+            tx.pragma_update(None, "user_version", 40)?;
             tx.commit()?;
             Ok(())
         }

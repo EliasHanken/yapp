@@ -182,7 +182,7 @@ impl Shell {
             self.person_menu.dismiss();
             self.row_menu.dismiss();
             self.events.menu.dismiss();
-            self.close_pages();
+            self.close_pages(cx);
             let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
             let page = cx.new(|cx| EventsPage::new(rt, client, theme, cx));
             let sub = cx.subscribe_in(&page, window, |this, _, ask, window, cx| match ask {

@@ -8,7 +8,7 @@
 
 use gpui::{
     BoxShadow, Div, InteractiveElement as _, MouseButton, Stateful,
-    StatefulInteractiveElement as _, point, px,
+    StatefulInteractiveElement as _, accesskit, point, px,
 };
 
 use crate::theme::ThemeColors;
@@ -30,6 +30,24 @@ pub fn keeps_focus(el: Stateful<Div>) -> Stateful<Div> {
             window.prevent_default();
         }
     })
+}
+
+/// A screen reader says that `control` can't be used now. How it looks, and whether the keys
+/// reach it, stay the caller's. It takes the place of the control's other
+/// `a11y_synthetic_children`.
+pub fn says_disabled(control: Stateful<Div>) -> Stateful<Div> {
+    control.a11y_synthetic_children(|b| set_disabled(b.parent_node()))
+}
+
+/// Marks `node` as one that can't be used now: GPUI has no disabled state for an element, but
+/// AccessKit has.
+pub(crate) fn set_disabled(node: &mut accesskit::Node) {
+    node.set_disabled();
+    // For tests, as GPUI's dump of the tree leaves it out.
+    #[cfg(any(test, feature = "drawing-bench"))]
+    if node.is_disabled() {
+        node.set_role_description(crate::a11y_tree::DISABLED);
+    }
 }
 
 /// How far out [`ring_around`] goes.

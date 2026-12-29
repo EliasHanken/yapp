@@ -34,7 +34,7 @@ use yapp_protocol::http::UserDto;
 
 pub(crate) use banner::{ROOM as BANNER_ROOM, banner};
 pub(crate) use head::{Under, head, name_size};
-pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, local_time};
+pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, local_time, mentioned};
 pub(crate) use opening::ProfileCards;
 pub(crate) use own::Own;
 pub(crate) use room::Room;

@@ -36,6 +36,7 @@ pub enum Command {
     Requests,
     Activity,
     Events,
+    Docs,
     CatchUp,
     Mentions,
     Threads,
@@ -98,7 +99,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 63] = [
+    pub(crate) const ALL: [Command; 64] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -112,6 +113,7 @@ impl Command {
         Command::Requests,
         Command::Activity,
         Command::Events,
+        Command::Docs,
         Command::CatchUp,
         Command::Mentions,
         Command::Threads,
@@ -180,6 +182,7 @@ impl Command {
             Command::Requests => "Show message requests",
             Command::Activity => "Show Activity: what needs you",
             Command::Events => "Show Events: what’s coming",
+            Command::Docs => "Show Docs: what your workspaces keep",
             Command::CatchUp => "Catch up, one conversation at a time",
             Command::Mentions => "Show your mentions",
             Command::Threads => "Show the threads you follow",
@@ -251,6 +254,7 @@ impl Command {
             Command::Requests => "strangers dm accept",
             Command::Activity => "inbox notifications unread catch up",
             Command::Events => "calendar plans going interested meet",
+            Command::Docs => "documents pages notes wiki markdown guide",
             Command::CatchUp => "unread new read all next triage",
             Command::Mentions => "ping pinged tagged",
             Command::Threads => "replies following",
@@ -337,6 +341,7 @@ impl Command {
             | Command::Requests
             | Command::Activity
             | Command::Events
+            | Command::Docs
             | Command::CatchUp
             | Command::Mentions
             | Command::Threads
@@ -386,6 +391,7 @@ impl Command {
             Command::Requests => Icon::NewMessage,
             Command::Activity => Icon::Bell,
             Command::Events => Icon::Calendar,
+            Command::Docs => Icon::Book,
             Command::CatchUp => Icon::Show,
             Command::Mentions => Icon::AtSign,
             Command::Threads => Icon::Thread,
@@ -485,6 +491,7 @@ impl Command {
             Command::Requests => here.requests,
             Command::Activity => here.activity,
             Command::Events => here.events,
+            Command::Docs => here.docs,
             Command::Threads => here.threads,
             Command::Reminders => here.reminders,
             Command::StatusSentence => here.sentences,

@@ -34,6 +34,7 @@ use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 
+use crate::docs::DocsPage;
 use crate::escape::topmost;
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -43,6 +44,8 @@ use crate::theme::Theme;
 use crate::ui::pill;
 use crate::ui::row::{Row, named};
 use crate::ui::way_back::back_to;
+
+const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
 
 /// Where Activity stands in the shell.
 #[derive(Default)]
@@ -141,30 +144,30 @@ impl Shell {
         for channel in changed {
             self.refresh_unread(channel);
         }
+        self.see_doc_mentions(cx);
         if let Some(open) = &self.activity.open {
             let watched = self.window_active || open.aside;
             open.page.update(cx, |p, cx| p.refresh(watched, cx));
         }
     }
 
-    /// The server refused to finish `messages` (or, not `done`, to put them back): they
+    /// The server refused to finish `rows` (or, not `done`, to put them back): they
     /// are as it has them again.
     pub(crate) fn activity_refused(
         &mut self,
-        messages: &[MessageId],
+        rows: &[InboxKey],
         done: bool,
         cx: &mut Context<Self>,
     ) {
         self.activity_changed(cx);
-        let words = match (done, messages.len()) {
+        let words = match (done, rows.len()) {
             (true, 1) => "The server didn't take that as done, so it's back in Activity.",
             (true, _) => "The server didn't take those as done, so they're back in Activity.",
             (false, 1) => "The server didn't put that back in Activity.",
             (false, _) => "The server didn't put those back in Activity.",
         };
         if done {
-            let keys: Vec<InboxKey> = messages.iter().map(|id| InboxKey::Message(*id)).collect();
-            self.put_back_in_activity(&keys, cx);
+            self.put_back_in_activity(rows, cx);
         }
         self.show_toast(words, None, cx);
     }
@@ -179,6 +182,7 @@ impl Shell {
         self.close_requests();
         self.friends = None;
         self.close_events();
+        self.close_docs(cx);
         self.close_caught_up();
         let page = match &mut self.activity.open {
             Some(open) => {
@@ -201,7 +205,18 @@ impl Shell {
         };
         page.update(cx, |p, cx| p.opened(cx));
         window.focus(&page.focus_handle(cx), cx);
+        self.look_for_doc_mentions();
         cx.notify();
+    }
+
+    /// The server doesn't say when you lose a page that mentions you: ask, now that it matters.
+    fn look_for_doc_mentions(&self) {
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = client.refresh_doc_mentions().await {
+                log::debug!("reading mentions in docs: {e}");
+            }
+        });
     }
 
     /// Back to where you opened this from: the list of requests, or Activity, where you
@@ -269,6 +284,22 @@ impl Shell {
             }
             InboxAbout::FriendRequest { .. } | InboxAbout::Requests { .. } => {
                 self.keeping_activity(cx, |this, cx| this.open_requests(window, cx))
+            }
+            InboxAbout::DocMention { mention, .. } => {
+                if !self.offers_docs() {
+                    // Not connected since the app started: nobody knows if they're there.
+                    return self.show_toast(DOCS_OFFLINE, None, cx);
+                }
+                let (workspace, doc, thread) =
+                    (mention.workspace_id, mention.doc_id, mention.thread);
+                self.keeping_activity(cx, |this, cx| {
+                    this.open_doc_at(workspace, doc, thread, window, cx)
+                });
+                // One in the page itself is seen once the text is there.
+                let is_open = |page: &Entity<DocsPage>| page.read(cx).is_in(doc);
+                if thread.is_some() && self.docs_page().is_some_and(is_open) {
+                    self.client.saw_doc_mentions(doc, thread);
+                }
             }
             // Over the page, which has the keys again once it's closed.
             InboxAbout::Reports { workspace, .. } => self.open_reports(*workspace, window, cx),
@@ -346,14 +377,8 @@ impl Shell {
             if let [key] = asked[..] {
                 return client.finish_inbox_row(key).await;
             }
-            let messages: Vec<MessageId> = (asked.iter())
-                .filter_map(|key| match key {
-                    InboxKey::Message(id) => Some(*id),
-                    _ => None,
-                })
-                .collect();
-            client.set_inbox_done(&messages, true).await?;
-            Ok(Some(InboxUndo::Items(messages)))
+            client.set_inbox_rows_done(&asked, true).await?;
+            Ok(Some(InboxUndo::Items(asked)))
         });
         cx.spawn(async move |this, cx| {
             let finished = job.await;

@@ -13,7 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, Places, Talk, card_more_actions, everyday_actions, mention_text, person_menu,
-    with_aside, with_channel,
+    with_aside, with_channel, with_text,
 };
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
@@ -71,6 +71,8 @@ pub(crate) struct PersonMenuTarget {
     pub place: MenuPlace,
     /// Opened from their profile card's More: it offers what the card has no button for.
     pub from_card: bool,
+    /// Opened over their name in a page's text: it has the text's own menu in it.
+    pub over_text: bool,
     /// The voice room to join them in, if there was one as the menu opened: joining opens
     /// your microphone, so it never turns up under the pointer later.
     pub join: Option<ChannelId>,
@@ -84,6 +86,7 @@ impl PersonMenuTarget {
             user,
             place,
             from_card: false,
+            over_text: false,
             join: None,
             workspace: None,
         }
@@ -141,6 +144,23 @@ impl Shell {
     ) {
         self.look_again_for_menu(user.id, cx);
         let target = self.menu_of(user, MenuPlace::Window);
+        self.person_menu.open_at(target, at, window, cx);
+        cx.notify();
+    }
+
+    /// The same over their name in a page's text.
+    pub(crate) fn open_person_menu_over_text(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = PersonMenuTarget {
+            over_text: true,
+            ..self.menu_of(user, MenuPlace::Window)
+        };
         self.person_menu.open_at(target, at, window, cx);
         cx.notify();
     }
@@ -282,6 +302,11 @@ impl Shell {
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
+            }
+            PersonAction::TheText => {
+                if let Some(page) = self.docs_page().cloned() {
+                    page.update(cx, |p, cx| p.show_text_behind_name(window, cx));
+                }
             }
             PersonAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             PersonAction::Block => self.ask_to_block(&user, window, cx),
@@ -518,6 +543,9 @@ impl Shell {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend, talk),
         };
+        if target.over_text {
+            actions = with_text(actions);
+        }
         if self.offers_volume(target) {
             let [volume, mute] = volume_actions(self.client.person_volume(user.id));
             actions.push(volume);

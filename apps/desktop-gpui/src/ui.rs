@@ -13,6 +13,7 @@
 //! - `choice`: one of a few small things to pick, with a ring round the chosen one.
 //! - `day_grid`: a month to pick a day in, by the keys too.
 //! - [`grid`]: things to pick from in rows or columns, walked with the arrows.
+//! - `list`: one line for each thing, in columns, with groups, a tree, and what's done on hover.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
 //! - `scrollbar`: whatever scrolls up and down, with its bar.
@@ -47,6 +48,7 @@ pub mod icon_button;
 pub(crate) mod in_view;
 pub mod keycap;
 pub(crate) mod keys_to;
+pub(crate) mod list;
 pub mod load_failed;
 pub mod look;
 pub mod menu;

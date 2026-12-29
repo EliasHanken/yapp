@@ -135,7 +135,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             if call.share {
                 let me = client.user_id();
                 client.pretend_share_frame(me, desktop());
-                shell.share_frame_came(me, cx);
+                shell.share_frame_came(me.into(), cx);
             }
             cx.notify();
             Some(with_camera)
