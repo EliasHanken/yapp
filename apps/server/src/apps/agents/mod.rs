@@ -166,7 +166,7 @@ async fn link(
 }
 
 /// `owner`'s password changed, or they lost it: whoever had it may have made an agent, or linked
-/// a computer to one. So no computer has any of them now, and no code links one. The agents stay,
+/// a computer to one. Or they asked for their account to be deleted. So no computer has any of them now, and no code links one. The agents stay,
 /// and where they were let in, and their owner links them anew. The caller has `owner`'s row
 /// locked, which making a code and using one wait for, and has the connections looked at once it's
 /// committed ([`super::gateway::BotGateways::agents_look_again`]).

@@ -199,5 +199,6 @@ more, say its id in place of the title.
   your two-step sign-in, no computer has your agents any more. They stay where they were let in:
   look at that, and `link` those you want to go on with.
 - **It ends with you:** when you leave the workspace, are removed or banned, or your account is
-  deleted, the agent is removed. While you may not manage apps, AI tools are off, or your
-  account waits to be deleted, it's refused, and it works again if that comes back.
+  deleted, the agent is removed. While you may not manage apps, or AI tools are off, it's
+  refused, and it works again if that comes back. Asking for your account to be deleted takes
+  its token too: if you change your mind, `link` it again.

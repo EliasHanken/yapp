@@ -596,6 +596,56 @@ async fn a_recovery_code_takes_your_agents_their_computers(pool: PgPool) {
     agents_lose_their_computers(&Agents::new(pool).await, Way::RecoveryCode).await;
 }
 
+/// A code is used at the very moment the password changes: whichever comes first, no computer has
+/// the agent after it.
+#[sqlx::test]
+async fn a_code_used_while_the_password_changes_links_nothing(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    for (name, code_first) in [("cy", true), ("di", false)] {
+        let (person, token) = a.c.joined(name, a.ws(), "admin").await;
+        let made = a.made(&token, "Claude").await;
+        let mut held = a.c.pool.begin().await.unwrap();
+        let hold = "SELECT 1 FROM users WHERE id = $1 FOR UPDATE";
+        let hold = sqlx::query(hold).bind(person.as_uuid());
+        hold.execute(&mut *held).await.unwrap();
+        let after = async |first: bool| {
+            if !first {
+                a.c.someone_waits().await;
+            }
+        };
+        let trade = async {
+            after(code_first).await;
+            a.trade(&made.link.code).await
+        };
+        let change = async {
+            after(!code_first).await;
+            let new = "another long password";
+            let body = json!({ "current_password": support::PW, "new_password": new });
+            a.c.post_json(&token, "/v1/account/password", &body).await
+        };
+        let go = async {
+            a.c.so_many_wait(2).await;
+            held.commit().await.unwrap();
+        };
+        let (traded, changed, ()) = tokio::join!(trade, change, go);
+        assert_eq!(changed.status(), StatusCode::NO_CONTENT, "{name}");
+        if traded.status() == StatusCode::OK {
+            let traded: TradeCodeResponse = ok(traded).await;
+            let r = a.c.bot_me(&traded.token).await;
+            refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+        } else {
+            refused(traded, StatusCode::NOT_FOUND, "not_found").await;
+        }
+        for left in [
+            "SELECT count(*) FROM bot_tokens",
+            "SELECT count(*) FROM app_link_codes",
+        ] {
+            let n: i64 = sqlx::query_scalar(left).fetch_one(&a.c.pool).await.unwrap();
+            assert_eq!(n, 0, "{name}: {left}");
+        }
+    }
+}
+
 #[sqlx::test]
 async fn the_operators_reset_takes_your_agents_their_computers(pool: PgPool) {
     // Another process does it, so an open connection hears of it at its next poll.
@@ -893,9 +943,11 @@ async fn an_agent_goes_with_its_owner(pool: PgPool) {
             "{how}"
         );
         if how == "deleted" {
-            // It may be taken back for a week, and the agent waits like the account.
+            // From asking on. It may be taken back for a week, and until then the agent is there,
+            // and no computer has it.
             let r = a.c.bot_me(&agent.token).await;
-            refused(r, StatusCode::FORBIDDEN, "app_disabled").await;
+            refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+            assert_eq!(a.list(&a.alice).await.len(), 2);
             let week = "UPDATE account_deletions SET requested_at = now() - interval '8 days'";
             sqlx::query(week).execute(&a.c.pool).await.unwrap();
             let gone = "SELECT deleted_at IS NOT NULL FROM users WHERE id = $1";

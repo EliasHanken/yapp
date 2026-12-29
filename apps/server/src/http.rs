@@ -261,7 +261,7 @@ pub async fn delete_account(
         for id in ended {
             state.revoke_session(SessionId::from_uuid(id));
         }
-        // Their agents wait with them.
+        // Their agents have no token now.
         (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
         Ok(Json(DeleteAccountResponse { delete_at }))
     })

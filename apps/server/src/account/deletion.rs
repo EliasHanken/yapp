@@ -128,6 +128,7 @@ pub async fn request(
     .fetch_all(&mut *tx)
     .await?;
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
+    crate::apps::agents::unlink_all_of(&mut tx, user).await?;
     tx.commit().await?;
     tracing::info!(%user, delete_messages, "account deletion asked for");
     Ok((delete_at, ended))

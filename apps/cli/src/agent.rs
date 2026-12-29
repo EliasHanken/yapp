@@ -277,10 +277,10 @@ fn id_in(page: &str) -> Option<DocId> {
     page.rsplit('/').next()?.parse().ok()
 }
 
-/// By its username, with or without an `@`, or its name.
+/// By its username or its name, with or without an `@`.
 fn is_called(agent: &AgentDto, name: &str) -> bool {
-    same(&agent.bot.display_name, name)
-        || same(&agent.bot.username, name.strip_prefix('@').unwrap_or(name))
+    let name = name.strip_prefix('@').unwrap_or(name);
+    same(&agent.bot.display_name, name) || same(&agent.bot.username, name)
 }
 
 fn same(a: &str, b: &str) -> bool {
