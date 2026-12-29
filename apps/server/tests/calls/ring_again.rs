@@ -24,7 +24,7 @@ impl Ctx {
 
     async fn everyone(&self) -> Four {
         let dave_id = self.group_of_four().await;
-        let four = Four {
+        Four {
             alice: self.login("alice").await,
             bob: self.login("bob").await,
             carol: self.login("carol").await,
@@ -36,8 +36,7 @@ impl Ctx {
                     &[self.s.bob, self.s.carol, dave_id],
                 )
                 .await,
-        };
-        four
+        }
     }
 }
 
