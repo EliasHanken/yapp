@@ -48,6 +48,7 @@ fn message() -> BotMessageDto {
         created_at: datetime!(2026-12-16 10:15:30.123 UTC),
         edited_at: None,
         deleted: false,
+        forwarded: false,
     }
 }
 
@@ -85,6 +86,13 @@ fn golden_bot_api() {
             reply_to: None,
             thread_root: Some(MessageId::from_uuid(uid(40))),
             components: Vec::new(),
+        },
+    );
+    check(
+        "bot_message_forwarded",
+        &BotMessageDto {
+            forwarded: true,
+            ..message()
         },
     );
     check(
@@ -135,4 +143,18 @@ fn a_post_refuses_unknown_fields() {
         "client_message_id": uid(50), "body": "hi", "buttons": []
     }));
     assert!(r.is_err());
+}
+
+/// A server from before `bot.forwarded.v1` says nothing of a copy, which reads as one's own words:
+/// so whoever goes by it looks at `features` first.
+#[test]
+fn an_older_servers_message_reads_as_not_forwarded() {
+    let mut sent = serde_json::to_value(message()).unwrap();
+    assert!(sent.get("forwarded").is_none(), "nor is it said of others");
+    let read: BotMessageDto = serde_json::from_value(sent.clone()).unwrap();
+    assert!(!read.forwarded);
+    sent["forwarded"] = true.into();
+    let read: BotMessageDto = serde_json::from_value(sent).unwrap();
+    assert!(read.forwarded);
+    assert_eq!(yapp_protocol::version::BOT_FORWARDED, "bot.forwarded.v1");
 }

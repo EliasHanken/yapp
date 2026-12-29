@@ -406,7 +406,7 @@ async fn make_picture(client: ClientHandle, id: PictureId, side: u32) -> Option<
 }
 
 /// Frames in RGBA order as a GPUI image, which wants BGRA.
-fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
+pub(crate) fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
     for frame in &mut frames {
         for pixel in frame.buffer_mut().pixels_mut() {
             pixel.0.swap(0, 2);

@@ -15,7 +15,6 @@ use yapp_client_core::call::{
 };
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
-use yapp_protocol::share::ShareSlot;
 use yapp_server::media::livekit::LiveKit;
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
@@ -781,7 +780,10 @@ pub(super) async fn shares_through(
     url: Option<&str>,
 ) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
     let (bo, said) = joins(heard, sources, url).await;
-    let started = bo.share(ShareTarget::Screen(1)).await.unwrap();
+    let started = bo
+        .share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     assert_eq!(started.sound, Some(SoundOf::Computer));
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio), "not asked");
     bo.share_sound(true);
@@ -850,7 +852,7 @@ async fn a_drawn_screens_tone_goes_with_the_share_and_ends_with_it() {
     tokio::time::timeout(T, back).await.expect("back");
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
 
-    bo.stop_sharing().await;
+    bo.stop_sharing(ShareSlot::First).await;
     assert!(!sent_from(&bo, TrackSource::Screenshare));
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
     heard
@@ -909,7 +911,7 @@ async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
         heard.lets_send(&bo, &MUTED).await;
     }
     heard.shares.stays_quiet(quiet, "muted again").await;
-    bo.stop_sharing().await;
+    bo.stop_sharing(ShareSlot::First).await;
     heard.lets_send(&bo, &SHARING).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio), "stopped");
@@ -1024,7 +1026,8 @@ async fn a_reconnect_that_loses_the_picture_ends_the_sound_with_it() {
         }
         let how = SimulateScenario::FullReconnect;
         bo.room.simulate_scenario(how).await.unwrap();
-        let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(_))) {} };
+        let ended =
+            async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(..))) {} };
         tokio::time::timeout(T, ended).await.expect("said");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!sent_from(&bo, ScreenshareAudio), "without {lost:?}");
@@ -1126,7 +1129,9 @@ async fn a_shares_sound_is_turned_on_and_off_without_the_picture() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     // Another share starts without.
-    bo.share(ShareTarget::Screen(2)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(2))
+        .await
+        .unwrap();
     heard.shares.stays_quiet(quiet, "of another share").await;
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
     Box::new(bo).hang_up().await;
@@ -1354,7 +1359,9 @@ async fn shares_with_its_sound_on_its_way(heard: &Heard) -> (LiveKitCall, Stalli
     let (bo, _) = LiveKitCall::connect(engine, pass, controls, people, devices, events)
         .await
         .unwrap();
-    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     captured(&screen, true).await;
     bo.share_sound(true);
     // Past the moment it's asked for.
@@ -1377,7 +1384,7 @@ async fn a_share_stopped_before_its_sound_is_in_ends_at_once_and_leaves_no_sound
         return;
     };
     let (bo, screen) = shares_with_its_sound_on_its_way(&heard).await;
-    let stopping = tokio::spawn(bo.stop_sharing());
+    let stopping = tokio::spawn(bo.stop_sharing(ShareSlot::First));
     captured(&screen, false).await;
     screen.silence.store(false, Ordering::SeqCst);
     tokio::time::timeout(T, stopping).await.unwrap().unwrap();

@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use yapp_domain::UserId;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
-use yapp_protocol::version::{VOICE_COMPANY, VOICE_LISTEN};
+use yapp_protocol::version::{SHARE_SECOND, VOICE_COMPANY, VOICE_LISTEN};
 
 use super::ShareId;
 use crate::client::{ClientEvent, ClientHandle};
@@ -21,6 +21,8 @@ pub(crate) struct Company {
     server_has: AtomicBool,
     /// Likewise sharing only sound, and listening.
     server_has_sounds: AtomicBool,
+    /// Likewise a second share from each person.
+    server_has_second_share: AtomicBool,
     /// What it said last, and in which of your stays ([`crate::voice::Voices::stay`]).
     said: Mutex<Option<Said>>,
 }
@@ -43,6 +45,14 @@ impl Company {
     pub(crate) fn server_has_sounds(&self) -> bool {
         self.server_has_sounds.load(Ordering::Relaxed)
     }
+
+    pub(crate) fn server_has_second_share(&self) -> bool {
+        self.server_has_second_share.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn let_two_share(&self, lets: bool) {
+        self.server_has_second_share.store(lets, Ordering::Relaxed);
+    }
 }
 
 /// After `ready`: note whether the server is one that `has` a feature. What's true now is
@@ -54,6 +64,7 @@ pub(crate) fn connected(sh: &Shared, has: impl Fn(&str) -> bool) {
     let sounds = watching && has(VOICE_LISTEN);
     company.server_has.store(watching, Ordering::Relaxed);
     company.server_has_sounds.store(sounds, Ordering::Relaxed);
+    company.let_two_share(has(SHARE_SECOND));
     *company.said() = None;
 }
 

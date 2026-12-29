@@ -80,7 +80,7 @@ impl PretendShareSound {
     /// Whether your share was told to stop since the last look.
     pub fn was_stopped(&mut self) -> bool {
         std::iter::from_fn(|| self.0.try_recv().ok())
-            .any(|asked| matches!(asked, CallCommand::Stop(_)))
+            .any(|asked| matches!(asked, CallCommand::Stop(..)))
     }
 
     /// Whether the sound you share without a picture was told to stop since the last look.

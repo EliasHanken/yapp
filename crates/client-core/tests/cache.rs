@@ -960,6 +960,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -1066,7 +1067,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 39);
+    assert_eq!(version, 40);
     assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
@@ -1232,6 +1233,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -1554,6 +1556,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
              DROP TABLE voice_played;
              ALTER TABLE messages DROP COLUMN event;
              ALTER TABLE messages DROP COLUMN event_rev;
@@ -1901,6 +1904,7 @@ const BEFORE_VOICE_PLAYED: &str = "
     DROP TABLE section_channels;
     DROP TABLE channel_sections;
     DROP TABLE channel_opened;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
     DROP TABLE voice_played;
     PRAGMA user_version = 34;";
 
@@ -2037,6 +2041,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          ALTER TABLE messages DROP COLUMN event_rev;
          ALTER TABLE workspaces DROP COLUMN standing;
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
          PRAGMA user_version = 35;",
     )
     .unwrap();
@@ -2054,6 +2059,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          ALTER TABLE workspaces DROP COLUMN standing;
          UPDATE workspaces SET role = 'emperor';
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
          PRAGMA user_version = 35;",
     )
     .unwrap();
@@ -2072,4 +2078,39 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     list[0].standing = None;
     cache.upsert_directory(list, vec![]).await.unwrap();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
+}
+
+/// The server lists conversations by when they were begun; who talked last is known here.
+#[tokio::test]
+async fn conversations_are_known_by_who_talked_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+    let ann = user("ann");
+    let [quiet, silent, loud] = [ChannelId::new(), ChannelId::new(), ChannelId::new()];
+    let direct = |id| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "members": [ann], "latest_seq": 0,
+        }))
+        .unwrap()
+    };
+    let directs = vec![direct(quiet), direct(silent), direct(loud)];
+    cache.upsert_directory(Vec::new(), directs).await.unwrap();
+    let mut early = msg(quiet, 1, &ann, "hello");
+    let late = msg(loud, 1, &ann, "hello");
+    early.created_at = late.created_at - time::Duration::hours(1);
+    cache.apply_messages(vec![late, early]).await.unwrap();
+    assert_eq!(cache.directs_lately().unwrap(), [loud, quiet, silent]);
+    assert!(cache.holds_directs().unwrap());
+
+    // The server has two more there than came so far.
+    cache
+        .apply_messages(vec![msg(quiet, 3, &ann, "and?")])
+        .await
+        .unwrap();
+    assert!(!cache.holds_directs().unwrap());
+    cache
+        .apply_messages(vec![msg(quiet, 2, &ann, "you?")])
+        .await
+        .unwrap();
+    assert!(cache.holds_directs().unwrap());
 }

@@ -109,6 +109,10 @@ starred". Editing stickers: Enter asks to delete the one you're on.
    offline line, and what comes to the open channel (#866). Still silent: replies in a thread, posts of a forum, mute,
    and someone joining your call. macOS also needs a value on the node, not only a label
    (`accesskit_macos event.rs:236-299`).
+   The lit row under a search field is silent too: ⌘K, the pickers and Find in Docs keep the keys in the
+   field, and GPUI passes on an active descendant only from inside what has the keys. The rows say that they're chosen
+   and which they are of how many, for whoever goes to them. Speaking them as the arrows move is one job for all of
+   these, with `ui::say` (slice 4).
 5. **Plain text isn't there for a screen reader.** Text without an id has no role (`gpui text.rs:181`). Names, rules,
    warnings and log lines are missing unless someone gave them a role and a name.
 6. **`[` can't be pressed on a Norwegian Mac or Windows keyboard**, where it needs AltGr or ⌥. `KeyBinding::new` uses no

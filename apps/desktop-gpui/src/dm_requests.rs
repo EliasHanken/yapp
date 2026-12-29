@@ -203,6 +203,8 @@ impl Shell {
 
     /// Show the requests page in the main area, or bring it back to its list.
     pub(crate) fn open_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.chose();
+        cx.notify();
         if let Some(open) = &self.requests {
             open.page.update(cx, |p, cx| p.back(cx));
             return;
@@ -217,6 +219,7 @@ impl Shell {
         self.friends = None;
         self.close_activity();
         self.close_events();
+        self.close_docs(cx);
         self.close_caught_up();
         // The keys go to the page, as the Friends page takes them: Tab walks its answers.
         let focus = page.read(cx).focus.clone();

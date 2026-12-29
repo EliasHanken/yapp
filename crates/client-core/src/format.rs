@@ -21,10 +21,12 @@ use std::sync::Arc;
 pub use yapp_domain::{CodeBlock, code_blocks};
 
 /// How a run of text looks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
+    /// Struck through. Only a page has that ([`page_segments`]).
+    pub strike: bool,
     pub code: bool,
     /// In a code block (`code` too): drawn in the block's box rather than on a fill.
     pub block: bool,
@@ -43,7 +45,7 @@ impl Style {
 }
 
 /// A run of text and its look.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Segment {
     pub range: Range<usize>,
     pub style: Style,
@@ -51,6 +53,22 @@ pub struct Segment {
 
 /// `text`, cut into runs of one look each, covering all of it in order (byte ranges).
 pub fn segments(text: &str) -> Vec<Segment> {
+    segments_in(text, In::Message)
+}
+
+/// The same for a page's text, which also has `~~struck~~` words.
+pub fn page_segments(text: &str) -> Vec<Segment> {
+    segments_in(text, In::Page)
+}
+
+/// Where the text is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum In {
+    Message,
+    Page,
+}
+
+fn segments_in(text: &str, place: In) -> Vec<Segment> {
     let mut styles = vec![Style::default(); text.len()];
     let blocks = code_blocks(text);
     for b in &blocks {
@@ -69,7 +87,7 @@ pub fn segments(text: &str) -> Vec<Segment> {
     for line in text.split('\n') {
         while next.next_if(|b| b.range.end < start).is_some() {}
         if !next.peek().is_some_and(|b| b.range.contains(&start)) {
-            mark_line(line, start, &mut styles);
+            mark_line(line, start, &mut styles, place);
         }
         start += line.len() + 1;
     }
@@ -176,9 +194,18 @@ impl Rendered {
 
 /// `text` with its markup taken out.
 pub fn rendered(text: &str) -> Rendered {
+    rendered_in(text, In::Message)
+}
+
+/// The same for a page's text, as [`page_segments`] reads it.
+pub fn page_rendered(text: &str) -> Rendered {
+    rendered_in(text, In::Page)
+}
+
+fn rendered_in(text: &str, place: In) -> Rendered {
     let mut shown = String::with_capacity(text.len());
     let mut out: Vec<Segment> = Vec::new();
-    let segs = segments(text);
+    let segs = segments_in(text, place);
     // Where a byte of `text` lands in what shows.
     let shown_at = |src: usize| -> usize {
         (segs.iter())
@@ -581,8 +608,34 @@ fn splice(text: &str, range: Range<usize>, with: &str) -> String {
     out
 }
 
-/// Find the formatting on one line (starting at byte `base` of the text) and mark it.
-fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
+/// What a pair of markers makes of the words between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairKind {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Link,
+}
+
+/// Markers around words: where each is on the line. A link's second one is `](address)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub kind: PairKind,
+    pub open: Range<usize>,
+    pub close: Range<usize>,
+}
+
+/// The pairs of markers on `line` of a page, one that isn't in a code block.
+pub fn page_pairs(line: &str) -> Vec<Pair> {
+    let mut styles = vec![Style::default(); line.len()];
+    mark_line(line, 0, &mut styles, In::Page)
+}
+
+/// Find the formatting on one line (starting at byte `base` of the text) and mark it. The
+/// pairs of markers it has, as places on the line.
+fn mark_line(line: &str, base: usize, styles: &mut [Style], place: In) -> Vec<Pair> {
+    let mut pairs = Vec::new();
     let b = line.as_bytes();
     // What's taken: code, and a link's markup. Nothing else starts or ends there.
     let mut taken = vec![false; b.len()];
@@ -601,6 +654,11 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
                 style.code = true;
                 style.marker = k == i || k == close;
             }
+            pairs.push(Pair {
+                kind: PairKind::Code,
+                open: i..i + 1,
+                close: close..close + 1,
+            });
             i = close + 1;
             continue;
         }
@@ -621,6 +679,11 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
                         styles[base + k].marker = true;
                     }
                 }
+                pairs.push(Pair {
+                    kind: PairKind::Link,
+                    open: text.start - 1..text.start,
+                    close: text.end..address.end + 1,
+                });
                 i = address.end + 1;
             }
             Err(next) => i = next,
@@ -628,9 +691,28 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
     }
 
     // Bold, then italic in what's left.
-    pair(line, "**", &mut taken, |s| s.bold = true, base, styles);
-    pair(line, "*", &mut taken, |s| s.italic = true, base, styles);
-    pair(line, "_", &mut taken, |s| s.italic = true, base, styles);
+    let mut marks = vec![
+        ("**", PairKind::Bold),
+        ("*", PairKind::Italic),
+        ("_", PairKind::Italic),
+    ];
+    if place == In::Page {
+        marks.push(("~~", PairKind::Strike));
+    }
+    for (m, kind) in marks {
+        let on = |s: &mut Style| match kind {
+            PairKind::Bold => s.bold = true,
+            PairKind::Strike => s.strike = true,
+            _ => s.italic = true,
+        };
+        let two = pair(line, m, &mut taken, on, base, styles);
+        pairs.extend(two.into_iter().map(|(open, close)| Pair {
+            kind,
+            open: open..open + m.len(),
+            close: close..close + m.len(),
+        }));
+    }
+    pairs
 }
 
 /// The link opening at `open` (a `[`): its text and address ranges; or, when there's
@@ -664,7 +746,8 @@ fn link_at(line: &str, open: usize, taken: &[bool]) -> Result<(Range<usize>, Ran
     Ok((open + 1..close, start..start + end))
 }
 
-/// Mark each `m … m` pair on the line not already taken, its markers taken after.
+/// Mark each `m … m` pair on the line not already taken, its markers taken after. Where the
+/// two of each are.
 fn pair(
     line: &str,
     m: &str,
@@ -672,7 +755,8 @@ fn pair(
     on: impl Fn(&mut Style),
     base: usize,
     styles: &mut [Style],
-) {
+) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
     let n = m.len();
     let free = |taken: &[bool], at: usize| taken[at..at + n].iter().all(|t| !*t);
     let underscore = m == "_";
@@ -723,8 +807,10 @@ fn pair(
                 taken[k] = true;
             }
         }
+        found.push((i, close));
         i = close + n;
     }
+    found
 }
 
 /// Whether a single-character marker at `at` is part of a longer run of it (`**`
@@ -781,6 +867,39 @@ mod tests {
         .filter(|(on, _)| *on)
         .map(|(_, c)| *c)
         .collect()
+    }
+
+    #[test]
+    fn only_a_page_strikes_words_through() {
+        assert_eq!(looks("a ~~b~~"), [], "a message stays as it was");
+        let struck = |text| {
+            let runs = page_segments(text).into_iter();
+            let runs = runs.filter(|s| s.style.strike && !s.style.marker);
+            runs.map(|s| text[s.range].to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(struck("a ~~b c~~ d"), ["b c"]);
+        assert_eq!(struck("~~ a ~~ `~~b~~`"), [] as [&str; 0]);
+        assert_eq!(page_rendered("~~a~~ b").text, "a b");
+        assert_eq!(rendered("~~a~~ b").text, "~~a~~ b");
+    }
+
+    #[test]
+    fn a_line_tells_its_pairs_of_markers() {
+        let line = "**a** `b` [c](https://a.example) ~~d~~ _e_";
+        let mut pairs: Vec<_> = (page_pairs(line).into_iter())
+            .map(|p| (p.kind, &line[p.open], &line[p.close]))
+            .collect();
+        pairs.sort_by_key(|(_, open, _)| open.as_ptr());
+        assert_eq!(
+            pairs,
+            [
+                (PairKind::Bold, "**", "**"),
+                (PairKind::Code, "`", "`"),
+                (PairKind::Link, "[", "](https://a.example)"),
+                (PairKind::Strike, "~~", "~~"),
+                (PairKind::Italic, "_", "_"),
+            ]
+        );
     }
 
     #[test]
