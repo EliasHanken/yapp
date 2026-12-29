@@ -8,6 +8,8 @@
 //!   share. In all there are [`MAX_DOC_VERSIONS`], a quarter of them for those older than a day:
 //!   when either part is full, one goes of whoever has the most in it. Each is counted for one
 //!   person, whoever saved it.
+//! - **The one before an agent's first change of a day** stays for a week, whatever the others do, and
+//!   isn't counted among them ([`keep_before`]).
 //! - **Everybody who wrote** since the version before is one of its authors. They're noted as
 //!   they write ([`wrote`]), under the number the next version will have. Those of a version that
 //!   goes are the next one's.
@@ -225,12 +227,54 @@ pub(super) async fn add(
     Ok(authors.into_iter().map(UserId::from_uuid).collect())
 }
 
+/// Whether the version before the agent `bot`'s first change of the last day to `doc` is kept.
+pub(super) async fn kept_before_today(
+    db: &mut PgConnection,
+    doc: DocId,
+    bot: UserId,
+) -> Result<bool, AppError> {
+    let kept = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_doc_versions WHERE doc_id = $1 \
+         AND before_agent = $2 AND before_agent_at > now() - interval '1 day')",
+    )
+    .bind(doc.as_uuid())
+    .bind(bot.as_uuid())
+    .fetch_one(db)
+    .await?;
+    Ok(kept)
+}
+
+/// The newest version of `doc` is the one before the agent `bot`'s first change of a day: it stays
+/// for a week. One a day for each agent, so they can't fill the list.
+pub(super) async fn keep_before(
+    db: &mut PgConnection,
+    doc: DocId,
+    bot: UserId,
+) -> Result<(), AppError> {
+    let version = super::live::hold(&mut *db, doc).await?;
+    sqlx::query(
+        "UPDATE workspace_doc_versions SET before_agent = $3, before_agent_at = now() \
+         WHERE doc_id = $1 AND version = $2",
+    )
+    .bind(doc.as_uuid())
+    .bind(version)
+    .bind(bot.as_uuid())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A version, when it was made, who wrote it, who saved it, and whether it stays for being the one
+/// before an agent ([`keep_before`]).
+type KeptRow = (i32, i64, Vec<Uuid>, Option<Uuid>, bool);
+
 async fn thin(db: &mut PgConnection, doc: DocId) -> Result<(), AppError> {
-    let kept: Vec<(i32, i64, Vec<Uuid>, Option<Uuid>)> = sqlx::query_as(
+    let kept: Vec<KeptRow> = sqlx::query_as(
         "SELECT v.version, extract(epoch FROM v.changed_at)::bigint, ARRAY( \
              SELECT a.user_id FROM workspace_doc_authors a \
              WHERE a.doc_id = v.doc_id AND a.version = v.version AND NOT a.of_older \
-             ORDER BY a.user_id), v.changed_by \
+             ORDER BY a.user_id), v.changed_by, \
+             coalesce(v.before_agent_at > now() - interval '7 days', false) \
          FROM workspace_doc_versions v WHERE v.doc_id = $1 ORDER BY v.version DESC",
     )
     .bind(doc.as_uuid())
@@ -239,21 +283,23 @@ async fn thin(db: &mut PgConnection, doc: DocId) -> Result<(), AppError> {
     let now: i64 = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
         .fetch_one(&mut *db)
         .await?;
-    let kept = kept.into_iter();
-    let kept: Vec<Kept> = kept
-        .map(|(version, at, by, saved_by)| Kept {
+    let versions: Vec<i32> = kept.iter().map(|(version, ..)| *version).collect();
+    // Those from before an agent stay, and count for nothing among the others.
+    let others = kept.into_iter().filter(|(.., before_agent)| !before_agent);
+    let others: Vec<Kept> = others
+        .map(|(version, at, by, saved_by, _)| Kept {
             version,
             at,
             by,
             saved_by,
         })
         .collect();
-    let going = too_many(&kept, now);
+    let going = too_many(&others, now);
     if going.is_empty() {
         return Ok(());
     }
     let (mut gone, mut into, mut stays) = (Vec::new(), Vec::new(), None);
-    for version in kept.iter().map(|kept| kept.version) {
+    for version in versions {
         match (going.contains(&version), stays) {
             (true, Some(next)) => {
                 gone.push(version);

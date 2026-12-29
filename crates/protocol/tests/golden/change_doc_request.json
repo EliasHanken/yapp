@@ -1,0 +1,27 @@
+{
+  "changes": [
+    {
+      "replace": {
+        "new": "Bring both maps",
+        "old": "Bring the map"
+      }
+    },
+    {
+      "append": {
+        "text": "- [ ] Bring water"
+      }
+    },
+    {
+      "take": {
+        "task": "Bring water"
+      }
+    },
+    {
+      "tick": {
+        "proof": "two bottles",
+        "task": "Bring water"
+      }
+    }
+  ],
+  "request_id": "00000000-0000-0000-0000-00000000001f"
+}

@@ -22,6 +22,11 @@ impl ClientHandle {
         self.shared.server_agents.load(Ordering::Relaxed)
     }
 
+    /// Whether agents can be let in to write there (`agents.write.v1`), as [`Self::server_has_agents`].
+    pub fn server_agents_write(&self) -> bool {
+        self.shared.server_agents_write.load(Ordering::Relaxed)
+    }
+
     /// Make an agent of yours in `workspace`, with your password in `request`, and your two-step
     /// code if the account has that ([`ClientError::TwoFactorRequired`] without). The answer has
     /// the code that links its computer.
@@ -55,12 +60,18 @@ impl ClientHandle {
         Ok(all.agents)
     }
 
-    /// Let `agent`, which is yours, read `doc` and what's in it.
-    pub async fn let_agent_in(&self, agent: UserId, doc: DocId) -> Result<AgentDto, ClientError> {
-        let request = LetAgentInRequest {
-            doc_id: doc,
-            may: AgentMay::Read,
-        };
+    /// Let `agent`, which is yours, read `doc` and what's in it, or change it too. It's as said last.
+    /// To write needs [`Self::server_agents_write`].
+    pub async fn let_agent_in(
+        &self,
+        agent: UserId,
+        doc: DocId,
+        may: AgentMay,
+    ) -> Result<AgentDto, ClientError> {
+        if may == AgentMay::Write && !self.server_agents_write() {
+            return Err(ClientError::ServerOutdated);
+        }
+        let request = LetAgentInRequest { doc_id: doc, may };
         let path = format!("/v1/agents/{agent}/places");
         Ok((self.shared.api)
             .ask_json(Method::PUT, &path, &request)
