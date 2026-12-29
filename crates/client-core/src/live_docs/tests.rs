@@ -530,3 +530,18 @@ fn whats_written_goes_before_whats_said_about_the_page() {
         "whatever became of that"
     );
 }
+
+#[test]
+fn a_page_knows_who_wrote_in_it_last_since_it_was_opened() {
+    let mut going = Going::new(true);
+    going.was_opened(0, Ok(set_back(3)));
+    assert_eq!(going.now().wrote, None, "what's said of the doc says it");
+    let (first, last) = (typed(4), typed(5));
+    going.hear(vec![first.clone(), last.clone()]).unwrap();
+    assert_eq!(going.now().wrote.map(|w| w.by), Some(last.user_id));
+    // Told twice.
+    going.hear(vec![first]).unwrap();
+    assert_eq!(going.now().wrote.map(|w| w.by), Some(last.user_id));
+    going.was_opened(0, Ok(set_back(5)));
+    assert_eq!(going.now().wrote, None);
+}

@@ -2,7 +2,7 @@
 //! of a doc.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
@@ -12,13 +12,16 @@ use yapp_protocol::docs::DocSummaryDto;
 use super::super::editor::Subject;
 use super::super::here;
 use super::super::naming::Naming;
+use super::super::person::{Someone, Wants, is_someone};
 use super::super::tree::{self, Line};
-use super::super::{Spot, is_folder, who_and_when};
+use super::super::{Spot, authors, is_folder, who_and_when};
 use super::{DocsAsk, DocsPage, Inside, Place};
+use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::load_failed::retry_button;
 use crate::ui::pill;
@@ -70,7 +73,7 @@ impl DocsPage {
     }
 
     /// `name` over `under`.
-    fn two_lines(&self, name: String, under: String) -> Div {
+    fn two_lines(&self, name: String, under: impl IntoElement) -> Div {
         let (t, c) = (self.theme, self.theme.colors);
         div()
             .flex_1()
@@ -347,18 +350,26 @@ impl DocsPage {
                     0 => format!("Version {}, the newest", version.version),
                     _ => format!("Version {}", version.version),
                 };
-                let mut under = who_and_when(version, now, &self.tz);
                 // Only when it was called something else.
-                if version.title != inside.about.title {
-                    under = format!("{under} · {}", version.title);
-                }
+                let called = version.title.as_str();
+                let called = (called != inside.about.title).then_some(called);
+                let says = who_and_when(version, now, &self.tz);
+                let says = match called {
+                    Some(called) => format!("{name}. {says} · {called}"),
+                    None => format!("{name}. {says}"),
+                };
+                let under = self.render_who(version, called, false, cx);
                 let id = format!("doc-version-{}", version.version);
                 let selector = id.clone();
-                let says = format!("{name}. {under}");
                 let version: DocSummaryDto = version.clone();
                 let row = (self.row(id.into(), Role::ListItem, says, chosen, window))
                     .debug_selector(move || selector.clone())
                     .child(self.two_lines(name, under))
+                    .when(chosen, |row| {
+                        let at = self.version_at.clone();
+                        let drawn = gpui::canvas(move |now, _, _| at.set(now), |_, _, _, _| {});
+                        row.relative().child(drawn.absolute().inset_0())
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(inside) = &mut this.inside {
                             inside.at = ix;
@@ -376,5 +387,79 @@ impl DocsPage {
             .children(rows)
             .scrolls_with(&self.list_scroll, &t)
             .into_any_element()
+    }
+
+    /// Who wrote `version` and when, then `more`: each of them someone to press. The keys get to
+    /// them if they're `reachable`; in a list, its row has the first one's menu.
+    pub(super) fn render_who(
+        &self,
+        version: &DocSummaryDto,
+        more: Option<&str>,
+        by_key: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let number = version.version;
+        let names = authors(version).iter().enumerate().map(|(ix, author)| {
+            let name = shown_name(author).to_owned();
+            let selector = format!("doc-by: {name}");
+            let shown = div()
+                .id(SharedString::from(format!("doc-by-{number}-{ix}")))
+                .debug_selector(move || selector)
+                .min_w_0()
+                .truncate()
+                .hover(|s| s.underline())
+                .child(name.clone());
+            let shown = match by_key {
+                true => reachable(shown)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{name}’s profile")))
+                    .focus_visible(|s| s.underline()),
+                false => shown,
+            };
+            let page = cx.entity().downgrade();
+            let shown = is_someone(shown, author, move |someone, _, cx| {
+                let _ = page.update(cx, |_, cx| cx.emit(DocsAsk::Someone(someone)));
+            });
+            div()
+                .min_w_0()
+                .flex()
+                .when(ix > 0, |d| d.child(",\u{a0}"))
+                .child(shown)
+        });
+        let names: Vec<Div> = names.collect();
+        // What's after the names, or in place of them.
+        let whole = who_and_when(version, OffsetDateTime::now_utc(), &self.tz);
+        let named: Vec<&str> = authors(version).iter().map(shown_name).collect();
+        let rest = whole.strip_prefix(&named.join(", ")).unwrap_or(&whole);
+        let rest = match more {
+            Some(more) => format!("{rest} · {more}"),
+            None => rest.to_owned(),
+        };
+        div().min_w_0().flex().children(names).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(kept_together(rest)),
+        )
+    }
+
+    /// The Menu key in the versions: the menu of who wrote the one it's on.
+    pub(super) fn show_author(&mut self, cx: &mut Context<Self>) {
+        let inside = self.inside.as_ref();
+        let version = inside.and_then(|i| i.versions.loaded()?.versions.get(i.at));
+        let author = version.and_then(|version| authors(version).first());
+        if let Some(user) = author.cloned() {
+            let wants = Wants::Menu(self.version_at.get().bottom_left());
+            cx.emit(DocsAsk::Someone(Someone { user, wants }));
+        }
+    }
+}
+
+/// `text`, with a space at its start that isn't lost.
+fn kept_together(text: String) -> String {
+    match text.strip_prefix(' ') {
+        Some(rest) => format!("\u{a0}{rest}"),
+        None => text,
     }
 }
