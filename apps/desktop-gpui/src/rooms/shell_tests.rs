@@ -28,7 +28,7 @@ pub(crate) struct Opened<'a> {
     pub(crate) shell: Entity<Shell>,
     pub(crate) cx: &'a mut VisualTestContext,
     pub(crate) rt: tokio::runtime::Runtime,
-    dir: tempfile::TempDir,
+    pub(crate) dir: tempfile::TempDir,
 }
 
 pub(crate) fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> ChannelDto {
@@ -102,6 +102,18 @@ pub(crate) fn two_workspaces(
 }
 
 impl<'a> Opened<'a> {
+    /// Lay the sidebar over the page, in a window too small to have it beside.
+    pub(crate) fn lay_sidebar_over(&mut self) {
+        let shell = self.shell.clone();
+        self.cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                assert_eq!(s.sidebar_is(), crate::sidebar::Sits::Away);
+                s.toggle_sidebar(window, cx);
+            })
+        });
+        self.cx.run_until_parked();
+    }
+
     /// The shell with `list` as its workspaces, showing the last channel of the last one.
     pub(crate) fn at(
         cx: &'a mut TestAppContext,

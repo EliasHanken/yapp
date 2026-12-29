@@ -42,6 +42,7 @@ use crate::ui::keys_to::KeysTo;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::way_back::{self, back_to};
 
@@ -545,12 +546,12 @@ impl RequestsPage {
             .id("requests")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p(Theme::space(3))
             .flex()
             .flex_col()
             .gap(Theme::space(4))
             .children(sections)
+            .scrolls(&self.theme)
             .into_any_element()
     }
 
@@ -792,14 +793,13 @@ impl RequestsPage {
             .id("request-messages")
             .role(Role::List)
             .aria_label("Messages")
-            .track_scroll(&self.scroll)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .pb(Theme::space(3))
             .flex()
             .flex_col()
             .children(rows)
+            .scrolls_with(&self.scroll, &self.theme)
             .into_any_element()
     }
 

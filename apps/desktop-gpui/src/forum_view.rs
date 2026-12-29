@@ -27,6 +27,7 @@ use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// The most posts listed from the cache at once.
 const LISTED: usize = 200;
@@ -362,11 +363,11 @@ impl Shell {
                 .aria_label("Posts")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .children(rows)
                 .children(more)
+                .scrolls(&t)
                 .into_any_element()
         };
         Some(

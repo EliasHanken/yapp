@@ -18,6 +18,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::row::Row;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
 pub(crate) const KEY_CONTEXT: &str = "Forward";
@@ -198,8 +199,6 @@ impl Render for ForwardPicker {
                     .flex()
                     .flex_col()
                     .p(Theme::space(2))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .children(rows)
                     .when(empty, |d| {
                         d.child(
@@ -210,7 +209,8 @@ impl Render for ForwardPicker {
                                 .text_color(c.muted)
                                 .child("No channel or conversation matches"),
                         )
-                    }),
+                    })
+                    .scrolls_with(&self.scroll, &t),
             )
     }
 }

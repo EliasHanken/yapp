@@ -25,7 +25,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
-use crate::voice::tone_color;
+use crate::voice::{Tone, tone_color};
 
 /// What the chip's menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,18 @@ enum ChipAction {
     Remove(UserId),
     SetKey,
     ClearKey,
+}
+
+/// What your bar says of talking aside.
+pub(crate) struct AsideInWords {
+    /// Each a sentence, without its full stop.
+    pub(crate) says: Vec<String>,
+    /// The room doesn't hear you: a key, the mouse or Enter holds the chip.
+    pub(crate) held: bool,
+    /// Someone talks aside to you.
+    pub(crate) to_you: bool,
+    /// Someone doesn't hear someone.
+    pub(crate) wrong: bool,
 }
 
 /// While the next key pressed becomes the one to hold.
@@ -51,7 +63,6 @@ impl Shell {
         let call = self.aside_call()?;
         let t = self.theme;
         let c = t.colors;
-        let me = self.client.user_id();
         let seats = self.client.voice_in(call);
         let mut lines: Vec<AnyElement> = Vec::new();
         if let Some(yours) = self.client.talking_aside() {
@@ -61,18 +72,8 @@ impl Shell {
                 .map(|says| status("aside-deaf", says, c.muted, &t).into_any_element());
             lines.extend(deaf);
         }
-        for seat in &seats {
-            let to_you =
-                |aside: &&yapp_protocol::aside::AsideDto| aside.talking && aside.to.has(me);
-            let Some(aside) = seat.aside.as_ref().filter(to_you) else {
-                continue;
-            };
-            let others: Vec<String> = (aside.to.people())
-                .filter(|one| *one != me)
-                .map(|one| self.aside_name(one))
-                .collect();
-            let says = words::talks_to_you(&self.aside_name(seat.user_id), &others);
-            let id = SharedString::from(format!("aside-from-{}", seat.user_id));
+        for (from, says) in self.asides_to_you(&seats) {
+            let id = SharedString::from(format!("aside-from-{from}"));
             lines.push(
                 div()
                     .flex()
@@ -87,10 +88,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let unheard: Vec<String> = (self.client.unheard().into_iter())
-            .map(|one| self.aside_name(one))
-            .collect();
-        let unheard = words::unheard(&unheard);
+        let unheard = self.unheard_in_words();
         lines.extend(
             unheard.map(|says| status("aside-unheard", says, c.warning, &t).into_any_element()),
         );
@@ -108,6 +106,71 @@ impl Shell {
                 .children(lines)
                 .into_any_element(),
         )
+    }
+
+    /// Who talks aside to you, and that in words.
+    fn asides_to_you(&self, seats: &[VoiceStateDto]) -> Vec<(UserId, String)> {
+        let me = self.client.user_id();
+        let to_you = seats.iter().filter_map(|seat| {
+            let aside = seat.aside.as_ref()?;
+            if !aside.talking || !aside.to.has(me) {
+                return None;
+            }
+            let others = aside.to.people().filter(|one| *one != me);
+            let others: Vec<String> = others.map(|one| self.aside_name(one)).collect();
+            let name = self.aside_name(seat.user_id);
+            Some((seat.user_id, words::talks_to_you(&name, &others)))
+        });
+        to_you.collect()
+    }
+
+    fn unheard_in_words(&self) -> Option<String> {
+        let unheard = self.client.unheard().into_iter();
+        let names: Vec<String> = unheard.map(|one| self.aside_name(one)).collect();
+        words::unheard(&names)
+    }
+
+    /// All that [`Self::render_aside`] says, for where there's only room for a sign.
+    pub(crate) fn aside_in_words(&self) -> Option<AsideInWords> {
+        let seats = self.client.voice_in(self.aside_call()?);
+        let yours = self.client.talking_aside();
+        let mut says = Vec::new();
+        let mut wrong = false;
+        if let Some(yours) = &yours {
+            let (deaf, _) = self.deafened_or_not(yours, &seats);
+            let chip = self.chip_in_words(yours, &seats);
+            wrong = matches!(chip.tone, Tone::Warn | Tone::Bad);
+            says.push(format!("{}. {}", chip.heading, chip.line));
+            says.extend(words::deafened(&deaf));
+        }
+        let to_you = self.asides_to_you(&seats);
+        let to_you_now = !to_you.is_empty();
+        says.extend(to_you.into_iter().map(|(_, says)| says));
+        let unheard = self.unheard_in_words();
+        wrong |= unheard.is_some();
+        says.extend(unheard);
+        (!says.is_empty()).then(|| AsideInWords {
+            says,
+            held: yours.is_some_and(|yours| yours.held) || self.aside.holds.is_locked(),
+            to_you: to_you_now,
+            wrong,
+        })
+    }
+
+    /// Your chip's words now.
+    fn chip_in_words(&self, yours: &TalkingAside, seats: &[VoiceStateDto]) -> words::Chip {
+        let names: Vec<String> = yours.to.iter().map(|one| self.aside_name(*one)).collect();
+        let (_, hearing) = self.deafened_or_not(yours, seats);
+        let key = self.aside_key().map(|key| key_label(&key));
+        words::chip(yours, &names, &hearing, self.holding(key.as_deref()))
+    }
+
+    fn holding<'a>(&self, key: Option<&'a str>) -> Holding<'a> {
+        Holding {
+            key,
+            locked: self.aside.holds.is_locked(),
+            deafened: self.client.voice_choice().self_deaf,
+        }
     }
 
     /// The names of those you chose who are deafened, and of those who aren't.
@@ -133,12 +196,8 @@ impl Shell {
         let names: Vec<String> = yours.to.iter().map(|one| self.aside_name(*one)).collect();
         let (_, hearing) = self.deafened_or_not(yours, seats);
         let key = self.aside_key().map(|key| key_label(&key));
-        let holding = Holding {
-            key: key.as_deref(),
-            locked: self.aside.holds.is_locked(),
-            deafened: self.client.voice_choice().self_deaf,
-        };
-        let says = words::chip(yours, &names, &hearing, holding);
+        let holding = self.holding(key.as_deref());
+        let says = self.chip_in_words(yours, seats);
         let line = match self.aside.setting_key {
             true => PRESS_A_KEY.to_owned(),
             false => says.line,

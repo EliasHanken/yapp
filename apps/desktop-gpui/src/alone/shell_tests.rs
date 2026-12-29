@@ -155,6 +155,7 @@ fn readable(o: &mut Opened<'_>, name: &'static str) -> Bounds<Pixels> {
 fn both_fit_the_smallest_window(cx: &mut TestAppContext) {
     let (mut o, lounge) = in_the_lounge(cx);
     o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    o.lay_sidebar_over();
     leaving(&mut o, SOON);
     readable(&mut o, "leaving-alone");
     left(&mut o, lounge);
@@ -227,4 +228,56 @@ fn leaving_by_yourself_is_not_being_taken_out(cx: &mut TestAppContext) {
     });
     left(&mut o, lounge);
     assert!(o.shell(|s, _, _| s.toasts.showing().is_none()));
+}
+
+/// Your bar went with it, so the page has the same line, once, and it moves nothing as the
+/// sidebar is laid over it.
+#[gpui::test]
+fn with_the_sidebar_away_the_page_says_it_and_has_stay(cx: &mut TestAppContext) {
+    let (mut o, lounge) = in_the_lounge(cx);
+    leaving(&mut o, SOON);
+    assert!(o.cx.debug_bounds("alone-bar").is_none(), "your bar has it");
+    o.press("cmd-shift-b");
+    assert!(said(&mut o, LEAVING));
+    let title = o.cx.debug_bounds("channel-title").expect("the header");
+    let stays = |o: &mut Opened<'_>| {
+        let tree = tree(o.cx);
+        let stays = tree.with_role("Button").into_iter();
+        stays.filter(|b| b.label.as_deref() == Some(STAY)).count()
+    };
+    let at = o.cx.debug_bounds("sidebar-button").expect("the button");
+    o.cx.simulate_click(at.center(), gpui::Modifiers::none());
+    o.cx.run_until_parked();
+    assert_eq!(stays(&mut o), 1, "only your bar's");
+    assert_eq!(o.cx.debug_bounds("channel-title"), Some(title));
+    o.press("escape");
+    assert_eq!(stays(&mut o), 1, "only the page's");
+    o.tab_to(STAY);
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(!said(&mut o, LEAVING), "you stay");
+
+    left(&mut o, lounge);
+    assert!(said(&mut o, LEFT), "and that you left, and why");
+    o.tab_to("OK");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(!said(&mut o, LEFT));
+}
+
+/// What the rail says of the end hides nothing else it says.
+#[gpui::test]
+fn in_the_rail_the_end_is_said_beside_the_rest(cx: &mut TestAppContext) {
+    let (mut o, _) = in_the_lounge(cx);
+    leaving(&mut o, SOON);
+    o.shell(|s, _, cx| {
+        s.client.pretend_mute_not_told();
+        cx.notify();
+    });
+    o.press("cmd-shift-b");
+    let tree = tree(o.cx);
+    let room = tree.labelled("Show the call in the sidebar");
+    let hint = room.description.clone().expect("why");
+    assert!(hint.starts_with(LEAVING), "{hint}");
+    assert!(hint.contains("they may see you unmuted"), "{hint}");
 }

@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, InstallationId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status,
-    UserId, WorkspaceId,
+    ChannelId, DocId, InstallationId, InteractionId, MessageId, Presence, ReactionEmoji, Seq,
+    Status, UserId, WorkspaceId,
 };
 
 use crate::channel_events::EventChange;
+use crate::docs_live::{DocCursors, DocEdited, DocPeopleChanged, DocsOpen};
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
@@ -493,6 +494,42 @@ pub enum ServerFrame {
         /// an app keeps the one with the highest number, and drops the others.
         watching_rev: u64,
     },
+    /// New edits in a doc this device has open (`docs.live.v1`, [`crate::docs_live`]).
+    #[serde(rename = "doc.edited")]
+    DocEdited(DocEdited),
+    /// Where others are in a doc this device has open.
+    #[serde(rename = "doc.cursors")]
+    DocCursors(DocCursors),
+    /// Who has a doc open that this device has open.
+    #[serde(rename = "doc.people")]
+    DocPeople(DocPeopleChanged),
+    /// This device doesn't have the doc open any more: what you may do changed, or the doc is
+    /// gone. Open it again; the answer says whether you still may.
+    #[serde(rename = "doc.over")]
+    DocOver { doc_id: DocId },
+    /// Which docs somebody has open, for a device that shows a workspace's list.
+    #[serde(rename = "docs.open")]
+    DocsOpen(DocsOpen),
+    /// What a doc says changed, for a device that shows the list: once a pause in writing. One
+    /// that has the doc open hears of a new title.
+    #[serde(rename = "doc.changed")]
+    DocChanged {
+        workspace_id: WorkspaceId,
+        doc_id: DocId,
+        /// If it has another one now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// Which docs there are changed, or what you may do with them, for a device that shows the
+    /// list: it isn't told more until it says again that it does. Ask for the list again.
+    #[serde(rename = "doc.comments")]
+    DocComments { doc_id: DocId },
+    /// Where this person was mentioned in docs isn't what it was
+    /// ([`crate::docs_comments::DocMentionsResponse`]).
+    #[serde(rename = "doc.mentions")]
+    DocMentions,
+    #[serde(rename = "docs.changed")]
+    DocsChanged { workspace_id: WorkspaceId },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -659,6 +696,15 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "panel.changed",
     "panel.lines",
     "panel.watching",
+    "doc.edited",
+    "doc.cursors",
+    "doc.people",
+    "doc.over",
+    "docs.open",
+    "doc.changed",
+    "docs.changed",
+    "doc.comments",
+    "doc.mentions",
     "channel.reset",
     "channel.unavailable",
     "resync_required",
