@@ -187,6 +187,18 @@ fn a_restore_someone_was_before_opens_no_other_pages_history(cx: &mut TestAppCon
     assert_eq!(f.texts()[0], "newer");
 }
 
+#[gpui::test]
+fn a_restore_someone_was_before_is_said_where_you_went(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_the_first();
+    f.meanwhile("newer");
+    f.slow();
+    f.click("docs-restore");
+    f.goes_to(0);
+    f.answers();
+    f.is_told("House rules isn’t restored: someone saved it meanwhile.");
+}
+
 /// House rules, open, with who sees it over it: closed to all but Raiders, and not saved.
 fn closing_rules(cx: &mut TestAppContext) -> Fx<'_> {
     let mut f = gamers(cx, true);

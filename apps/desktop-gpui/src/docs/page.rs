@@ -1,6 +1,7 @@
-//! The Docs page of a community: its docs, under its name, as a tree. ↑ ↓ Home End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
-//! House rules"), and from there its history ([`history`]). Escape and the back key lead back a
-//! step at a time. How the list is drawn, and its other two ways, are in [`overview`].
+//! The Docs page of a community: its docs, under its name, as a tree. ↑ ↓ Home End move, → and ←
+//! show and hide what's inside, Enter opens one, inside this page ("‹ Docs › House rules"), and
+//! from there its history ([`history`]). Escape and the back key lead back a step at a time. How
+//! the list is drawn, and its other two ways, are in [`overview`].
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
@@ -35,7 +36,7 @@ use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use self::copies::Seeing;
 use self::history::History;
-pub(crate) use self::moves::Moved;
+pub(crate) use self::moves::{Moved, NOT_IN_IT};
 pub(crate) use self::overview::FIND_CONTEXT;
 use self::overview::{Overview, Shows};
 use self::text_menu::TextSpot;
@@ -111,6 +112,8 @@ pub(crate) enum DocsAsk {
     DeleteComment(WeakEntity<Comments>, DocCommentId, usize),
     /// Ask first, then [`DocsPage::stop_writing`].
     Discard,
+    /// The editor was left: nothing is unsaved here any more.
+    LeftWriting,
     Say(SharedString),
     /// Say that a doc of a workspace is deleted, with Undo: [`DocsPage::undo_delete`].
     Deleted(SharedString, DocId, WorkspaceId),
@@ -268,7 +271,10 @@ pub(crate) struct DocsPage {
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
-    /// The page people type in that was open when something else took the main area.
+    /// Something else has the main area: nobody sees this one, and you're in none of its docs.
+    is_aside: bool,
+    /// The page people type in that was open when something else took the main area, or that was
+    /// saved since.
     was_in: Option<DocSummaryDto>,
     /// Over what's inside, or over the list.
     writing: Option<(Entity<DocEditor>, Subscription)>,
@@ -345,6 +351,7 @@ impl DocsPage {
             text_menu: ContextMenu::new(cx),
             behind_name: None,
             inside: None,
+            is_aside: false,
             was_in: None,
             writing: None,
             copies: Vec::new(),
@@ -381,6 +388,7 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
+        self.is_aside = true;
         self.place.iter_mut().for_each(Place::stop_watching);
         self.seeing = None;
         self.cover_live(cx);
@@ -402,6 +410,7 @@ impl DocsPage {
     /// Docs was chosen in the sidebar: the list, as it is now, unless something is being
     /// written, or you come back to the page you were in.
     pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+        self.is_aside = false;
         if self.writing.is_none() {
             (self.inside, self.went_wrong) = (None, None);
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
@@ -425,6 +434,7 @@ impl DocsPage {
         thread: Option<DocCommentId>,
         cx: &mut Context<Self>,
     ) {
+        self.is_aside = false;
         let editor = self.writing.as_ref().map(|(editor, _)| editor.read(cx));
         if editor.is_some_and(|editor| editor.has_unsaved(cx) || editor.is_saving()) {
             let says = "You’re still writing this. Save it or leave it, then open the page again.";
@@ -818,6 +828,12 @@ impl DocsPage {
         place.is_some_and(|p| p.asked == Asked::Answered)
     }
 
+    /// Whether others see you in a page.
+    #[cfg(test)]
+    pub(crate) fn is_seen_for_tests(&self) -> bool {
+        self.inside.as_ref().is_some_and(|i| i.live.is_some())
+    }
+
     /// How many pictures of the open page are in memory.
     #[cfg(test)]
     pub(crate) fn pictures_here(&self, cx: &App) -> usize {
@@ -997,14 +1013,22 @@ impl DocsPage {
         }
     }
 
-    /// `doc` is what the server has now: show it, under what's being written.
+    /// `doc` is what the server has now: show it, under what's being written. Put aside, it's
+    /// opened for typing once you're back: the others see who's there.
     fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
         // Until the list says so too, a new one isn't in it.
         self.go_on(doc.summary.id);
         self.opened.extend(doc.summary.parent);
         let id = doc.summary.id;
         let open = self.inside.take().filter(|i| i.about.id == id);
-        let live = open.and_then(|i| i.live).or_else(|| self.open_live(id, cx));
+        let live = open.and_then(|i| i.live);
+        let live = match self.is_aside {
+            true => {
+                self.was_in = Some(doc.summary.clone());
+                live
+            }
+            false => live.or_else(|| self.open_live(id, cx)),
+        };
         let reader =
             (self.pictures).update(cx, |pictures, cx| read_with(pictures, id, &doc.text, cx));
         self.inside = Some(Inside {
@@ -1033,7 +1057,10 @@ impl DocsPage {
     pub(crate) fn stop_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.writing = None;
         self.turned(cx);
+        // What was saved so far may not be open for typing yet.
+        self.follow_server(cx);
         window.focus(&self.focus_handle(cx), cx);
+        cx.emit(DocsAsk::LeftWriting);
     }
 
     /// Back a step. Says whether there was one.
@@ -1114,12 +1141,13 @@ impl DocsPage {
 
     /// Delete `doc`: whoever calls this asked first, and said that `inside` others go too.
     pub(crate) fn delete(&mut self, doc: &DocSummaryDto, inside: usize, cx: &mut Context<Self>) {
-        if self.is_asking(&format!("{} isn’t deleted", doc.title), cx) {
+        let not = format!("{} isn’t deleted", doc.title);
+        if self.is_asking(&not, cx) {
             return;
         }
         let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
         let job = (self.rt).spawn(async move { client.delete_doc(id, inside).await });
-        self.carry_out(job, cx, move |this, (), cx| {
+        self.carry_out(not, job, cx, move |this, (), cx| {
             let gone = this.inside.take_if(|i| i.about.id == id);
             if gone.is_some() {
                 this.turned(cx);
@@ -1140,12 +1168,13 @@ impl DocsPage {
         workspace: WorkspaceId,
         cx: &mut Context<Self>,
     ) {
-        if self.is_asking("It isn’t back", cx) {
+        let not = "It isn’t back".to_owned();
+        if self.is_asking(&not, cx) {
             return;
         }
         let client = self.client.clone();
         let job = (self.rt).spawn(async move { client.take_out_of_bin(doc).await });
-        self.carry_out(job, cx, move |this, (), cx| {
+        self.carry_out(not, job, cx, move |this, (), cx| {
             this.reload(workspace, cx);
             cx.emit(DocsAsk::Say("It’s back.".into()));
         });
@@ -1153,6 +1182,9 @@ impl DocsPage {
 
     /// That older version of `doc` is what's shown, with nothing being written over it.
     fn shows_old(&self, doc: DocId, version: u32) -> bool {
+        if self.is_aside {
+            return false;
+        }
         let old = self.history().filter(|_| self.writing.is_none());
         let old = old.and_then(History::to_restore).map(|old| &old.summary);
         old.is_some_and(|old| old.id == doc && old.version == version)
@@ -1175,7 +1207,8 @@ impl DocsPage {
         let job = self
             .rt
             .spawn(async move { client.restore_doc(&old, newest).await });
-        self.carry_out(job, cx, move |this, saved, cx| match saved {
+        let not = format!("{} isn’t restored", about.title);
+        self.carry_out(not, job, cx, move |this, saved, cx| match saved {
             _ if !this.shows_old(id, version) => {
                 this.reload(workspace, cx);
                 // The page itself, or its history.
@@ -1190,7 +1223,7 @@ impl DocsPage {
                     )),
                     DocSaved::ChangedMeanwhile => {
                         let why = "someone saved it meanwhile. Their version is the newest now.";
-                        this.went_wrong = Some(format!("{title} isn’t restored: {why}"));
+                        this.say_wrong(format!("{title} isn’t restored: {why}"), cx);
                     }
                 }
             }
@@ -1221,9 +1254,19 @@ impl DocsPage {
         asking
     }
 
-    /// Wait for `job`, one at a time, then do `then` with what came of it or say why not.
+    /// Say what went wrong: over the list or the page, or where you are if this one is put aside.
+    fn say_wrong(&mut self, says: String, cx: &mut Context<Self>) {
+        match self.is_aside {
+            true => cx.emit(DocsAsk::Say(says.into())),
+            false => self.went_wrong = Some(says),
+        }
+    }
+
+    /// Wait for `job`, one at a time, then do `then` with what came of it or say why not. `not`
+    /// says what wasn't done then, for who doesn't see where it was asked any more.
     fn carry_out<T: 'static>(
         &mut self,
+        not: String,
         job: Answer<Result<T, ClientError>>,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
@@ -1236,7 +1279,11 @@ impl DocsPage {
                 match result {
                     Remote::Loaded(done) => then(this, done, cx),
                     Remote::Failed(why) => {
-                        this.went_wrong = Some(why);
+                        let says = match this.is_aside {
+                            true => format!("{not}. {why}"),
+                            false => why,
+                        };
+                        this.say_wrong(says, cx);
                         // It was asked from a list that may be old by now.
                         this.load_place(cx);
                     }

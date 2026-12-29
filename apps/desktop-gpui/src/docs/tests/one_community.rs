@@ -1,10 +1,11 @@
 //! Each community has its own docs: what's shown and made is of the one whose channels are in the
 //! sidebar.
 
-use gpui::TestAppContext;
+use gpui::{Focusable as _, TestAppContext};
 use yapp_domain::{DocKind, WorkspaceId};
 
 use super::{Fx, RULES, gamers};
+use crate::composer::ComposeTarget;
 
 /// In Gamers and Work, and each has a page. You stand in Gamers; Work is first in the rail.
 fn in_both(cx: &mut TestAppContext) -> (Fx<'_>, WorkspaceId) {
@@ -16,8 +17,36 @@ fn in_both(cx: &mut TestAppContext) -> (Fx<'_>, WorkspaceId) {
 
 impl Fx<'_> {
     /// Choose the community at that place in the rail.
-    fn goes_to(&mut self, index: usize) {
+    pub(super) fn goes_to(&mut self, index: usize) {
         self.shell(|s, _, cx| s.switch_workspace(index, cx));
+    }
+
+    /// Leave the editor without what's written in it.
+    fn discards(&mut self) {
+        self.keys("escape");
+        assert!(self.o.says("Discard what you wrote?"));
+        self.keys("tab enter");
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        (self.o.cx).simulate_event(gpui::KeyUpEvent { keystroke });
+        self.o.cx.run_until_parked();
+    }
+
+    /// You're not in Gamers any more.
+    pub(super) fn loses_gamers(&mut self) {
+        self.shell(|s, _, cx| {
+            s.workspaces.truncate(1);
+            s.ws_ix = 0;
+            s.docs_changed(cx);
+        });
+    }
+
+    /// Whether others see you in a page of `workspace`.
+    fn is_seen_in(&mut self, workspace: WorkspaceId) -> bool {
+        self.shell(|s, _, cx| {
+            let pages = &s.docs.as_ref().unwrap().pages;
+            let page = pages.get(&Some(workspace)).unwrap().0.read(cx);
+            page.is_seen_for_tests()
+        })
     }
 
     fn stands_in(&mut self) -> Option<WorkspaceId> {
@@ -197,29 +226,17 @@ fn docs_go_with_their_community_where_the_next_has_no_channel(cx: &mut TestAppCo
 #[gpui::test]
 fn what_you_wrote_in_a_community_you_lost_is_there_until_you_let_it_go(cx: &mut TestAppContext) {
     let (mut f, _) = in_both(cx);
-    let lost = |f: &mut Fx| {
-        f.shell(|s, _, cx| {
-            s.workspaces.truncate(1);
-            s.ws_ix = 0;
-            s.docs_changed(cx);
-        })
-    };
     f.at_docs();
     f.makes("Page");
     f.types("Raid night");
-    lost(&mut f);
+    f.loses_gamers();
     assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
     // Also once something else was shown.
     f.shell(|s, _, cx| s.close_docs(cx));
     f.click("open-docs");
     assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
 
-    f.keys("escape");
-    assert!(f.o.says("Discard what you wrote?"));
-    f.keys("tab enter");
-    let keystroke = gpui::Keystroke::parse("enter").unwrap();
-    f.o.cx.simulate_event(gpui::KeyUpEvent { keystroke });
-    f.o.cx.run_until_parked();
+    f.discards();
     assert!(!f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
     f.click("open-docs");
     f.sees("TreeItem", "Handbook. Ada, just now");
@@ -248,4 +265,88 @@ fn what_you_read_in_one_community_stays_read_when_you_read_in_another(cx: &mut T
     f.click("open-docs");
     f.sees("TreeItem", "Handbook. Tom, just now");
     assert!(f.o.cx.debug_bounds("doc-new-Handbook").is_none());
+}
+
+#[gpui::test]
+fn nothing_is_left_of_a_lost_community_once_you_emptied_what_you_wrote(cx: &mut TestAppContext) {
+    let (mut f, _) = in_both(cx);
+    f.at_docs();
+    f.makes("Page");
+    f.types("R");
+    f.loses_gamers();
+    assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
+    f.keys("backspace escape");
+    assert!(!f.shell(|s, _, _| s.docs_open()), "{:#?}", f.named());
+    let has_keys = f.shell(|s, window, cx| {
+        let composer = s.composer(ComposeTarget::Channel).unwrap();
+        composer.input.focus_handle(cx).is_focused(window)
+    });
+    assert!(has_keys, "you can write in the channel right away");
+    f.click("open-docs");
+    f.sees("TreeItem", "Handbook. Ada, just now");
+}
+
+#[gpui::test]
+fn a_page_saved_once_youre_elsewhere_has_nobody_in_it(cx: &mut TestAppContext) {
+    let (mut f, _) = in_both(cx);
+    let gamers = f.ws;
+    f.pretend_live();
+    f.at_docs();
+    f.makes("Page");
+    f.types("Raid night");
+    f.slow();
+    f.keys("cmd-s");
+    f.did(|kept| kept.docs.len() == 3);
+    f.goes_to(0);
+    f.click("open-docs");
+    f.sees("TreeItem", "Handbook. Ada, just now");
+    let asked = f.kept.lock().unwrap().lists_asked;
+    f.answers();
+    // Once it's saved, its list is asked for again.
+    f.did(|kept| kept.lists_asked > asked);
+    assert!(!f.is_seen_in(gamers));
+
+    f.goes_to(1);
+    f.click("open-docs");
+    assert!(f.has("Heading", "Raid night"), "{:#?}", f.named());
+    assert!(f.is_seen_in(gamers));
+}
+
+#[gpui::test]
+fn whats_saved_so_far_opens_once_youre_back_and_leave_the_rest(cx: &mut TestAppContext) {
+    let (mut f, _) = in_both(cx);
+    let gamers = f.ws;
+    f.pretend_live();
+    f.at_docs();
+    f.makes("Page");
+    f.types("Raid night");
+    f.slow();
+    f.keys("cmd-s");
+    f.did(|kept| kept.docs.len() == 3);
+    f.types("s");
+    f.goes_to(0);
+    f.answers();
+    f.is_told("Saved, without what you wrote since.");
+    assert!(!f.is_seen_in(gamers));
+
+    f.goes_to(1);
+    f.click("open-docs");
+    f.sees("Heading", "Edit Raid night");
+    f.discards();
+    assert!(f.has("Heading", "Raid night"), "{:#?}", f.named());
+    assert!(f.is_seen_in(gamers));
+}
+
+#[gpui::test]
+fn whats_refused_once_youre_elsewhere_is_said_there(cx: &mut TestAppContext) {
+    let (mut f, _) = in_both(cx);
+    f.at_rules();
+    f.click("docs-delete");
+    f.slow();
+    f.kept.lock().unwrap().lost = true;
+    f.keys("enter");
+    f.did(|kept| kept.docs.len() == 1);
+    f.goes_to(0);
+    f.answers();
+    f.is_told("House rules isn’t deleted. ");
 }

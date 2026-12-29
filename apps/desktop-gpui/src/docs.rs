@@ -67,13 +67,13 @@ pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
 pub(crate) use self::moving::pretend_moving;
 #[cfg(test)]
 pub(crate) use self::naming::pretend_naming;
-use self::page::DocsAsk;
 pub(crate) use self::page::DocsPage;
 pub(crate) use self::page::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FIND_CONTEXT, FindDoc, FirstDoc,
     LIST_CONTEXT, LastDoc, NewDoc, NewDocFolder, NextDoc, OVERVIEW_CONTEXT, OpenBranch, OpenDoc,
     PAGE_CONTEXT, PreviousDoc, RenameDoc,
 };
+use self::page::{DocsAsk, NOT_IN_IT};
 use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
@@ -432,22 +432,29 @@ impl Shell {
             DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
             DocsAsk::Deleted(words, doc, workspace) => {
                 let (doc, workspace) = (*doc, *workspace);
-                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
-                    let _ = page.update(cx, |p, cx| p.undo_delete(doc, workspace, cx));
+                let undo: OnUndo<Self> = Rc::new(move |this, _, cx| {
+                    let undone = page.update(cx, |p, cx| p.undo_delete(doc, workspace, cx));
+                    // It went with its community.
+                    if undone.is_err() {
+                        this.show_toast(format!("It isn’t back: {NOT_IN_IT}."), None, cx);
+                    }
                 });
                 self.show_toast(words.clone(), Some(undo), cx);
             }
             DocsAsk::Discard => {
-                let sure = Confirmation::new(
-                    asks::discard_doc(),
-                    cx,
-                    move |this: &mut Self, window, cx| {
+                let sure =
+                    Confirmation::new(asks::discard_doc(), cx, move |_: &mut Self, window, cx| {
                         let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
-                        this.docs_go_by_where_you_are(cx);
-                    },
-                )
-                .or_stay("Keep writing");
+                    })
+                    .or_stay("Keep writing");
                 self.ask(sure, window, cx);
+            }
+            DocsAsk::LeftWriting => {
+                self.docs_go_by_where_you_are(cx);
+                // Its community is gone, and the channel has the main area again.
+                if !self.docs_open() {
+                    self.focus_composer(window, cx);
+                }
             }
             DocsAsk::DiscardCopy(copy) => {
                 let (ask, id) = (asks::discard_doc_copy(&copy.title), copy.id);
@@ -475,8 +482,11 @@ impl Shell {
             }
             DocsAsk::Moved(words, moved) => {
                 let moved = moved.clone();
-                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
-                    let _ = page.update(cx, |p, cx| p.undo_move(moved.clone(), cx));
+                let undo: OnUndo<Self> = Rc::new(move |this, _, cx| {
+                    let undone = page.update(cx, |p, cx| p.undo_move(moved.clone(), cx));
+                    if undone.is_err() {
+                        this.show_toast(moved.is_out_of_reach(), None, cx);
+                    }
                 });
                 self.show_toast(words.clone(), Some(undo), cx);
             }

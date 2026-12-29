@@ -374,6 +374,7 @@ fn where_others_see_it_its_asked_in_the_words_of_move(cx: &mut TestAppContext) {
     f.has_its_strip();
     f.drags("doc-House rules", "doc-Raids");
     assert!(f.warns("Whoever sees the new place sees it there"));
+    assert_eq!(f.in_what("House rules"), None, "nobody said yes yet");
 }
 
 /// Who doesn't manage the workspace opens nothing up, also not what they closed off.
@@ -409,13 +410,38 @@ fn undo_is_there_after_move_from_the_menu(cx: &mut TestAppContext) {
     assert_eq!(f.in_what("House rules"), None);
 }
 
-/// Bosses was moved from Raids to the top; then `meanwhile` happens, and Undo is pressed.
-fn undone_too_late(cx: &mut TestAppContext, meanwhile: impl FnOnce(&mut Fx), says: &str) {
+/// Bosses was moved from Raids to the top, and Undo is still there.
+fn moved_to_the_top(cx: &mut TestAppContext) -> Fx<'_> {
     let mut f = with_raids(cx, true);
     f.at_docs();
     f.keys("down right");
     f.drags("doc-Bosses", "docs-top-Gamers");
     f.is_told("Moved to the top of Gamers.");
+    f
+}
+
+#[gpui::test]
+fn an_undo_thats_refused_once_youre_elsewhere_says_so(cx: &mut TestAppContext) {
+    let mut f = moved_to_the_top(cx);
+    f.goes_to(0);
+    f.click("open-docs");
+    f.sees("Group", "Work");
+    f.kept.lock().unwrap().lost = true;
+    f.undoes();
+    f.is_told("Bosses isn’t moved back. ");
+}
+
+#[gpui::test]
+fn an_undo_in_a_community_you_lost_says_so(cx: &mut TestAppContext) {
+    let mut f = moved_to_the_top(cx);
+    f.loses_gamers();
+    f.undoes();
+    f.is_told("Bosses isn’t moved back: you’re not in its community any more.");
+}
+
+/// Bosses was moved from Raids to the top; then `meanwhile` happens, and Undo is pressed.
+fn undone_too_late(cx: &mut TestAppContext, meanwhile: impl FnOnce(&mut Fx), says: &str) {
+    let mut f = moved_to_the_top(cx);
     meanwhile(&mut f);
     f.undoes();
     f.is_told(&format!("Bosses isn’t moved back: {says}."));
