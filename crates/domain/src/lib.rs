@@ -10,6 +10,7 @@ mod custom_emoji;
 mod direct;
 mod dm_safety;
 mod doc;
+mod doc_change;
 mod doc_comment;
 mod doc_edit;
 mod file_name;
@@ -61,6 +62,10 @@ pub use doc::{
     MAX_DOC_DEPTH, MAX_DOC_LINES, MAX_DOC_PEOPLE, MAX_DOC_TITLE_CHARS, MAX_DOC_VERSIONS,
     MAX_DOC_VERSIONS_A_DAY, MAX_DOCS, MAX_DOCS_EACH, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN,
     MAX_DOCS_IN_BIN_EACH,
+};
+pub use doc_change::{
+    DocChange, DocChangeError, MAX_DOC_CHANGES, MAX_DOC_CHANGES_BYTES, MAX_PROOF_CHARS, change_doc,
+    check_changes, nearest,
 };
 pub use doc_comment::{
     DocCommentError, DocCommentText, MAX_DOC_COMMENT_CHARS, MAX_DOC_COMMENT_LINES,

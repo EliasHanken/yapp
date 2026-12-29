@@ -106,6 +106,13 @@ pub enum AppError {
     /// It was done already, such as closing a report that's closed (beta slice 5a).
     #[error("{0}")]
     Conflict(&'static str),
+    /// Words an agent named don't stand in the page exactly once (`agents.write.v1`), and the
+    /// lines that come nearest.
+    #[error("{message}")]
+    WordsChanged { message: String, near: Vec<String> },
+    /// Somebody else has the task an agent wanted: the sentence says who.
+    #[error("{0}")]
+    TaskTaken(String),
     /// Closing a channel this way would take it from these people, who stand above whoever
     /// asks (`channel.access.v1`). All of them read it, as whoever asks does.
     #[error(
@@ -264,6 +271,8 @@ impl AppError {
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
             AppError::Conflict(_) | AppError::ShutsOut(_) => ErrorCode::Conflict,
+            AppError::WordsChanged { .. } => ErrorCode::WordsChanged,
+            AppError::TaskTaken(_) => ErrorCode::TaskTaken,
             AppError::TimedOut(_) => ErrorCode::TimedOut,
             AppError::VoiceMuted(_) => ErrorCode::VoiceMuted,
             AppError::Filtered(_) | AppError::Held(_) => ErrorCode::Filtered,
@@ -335,6 +344,8 @@ impl AppError {
             AppError::PollClosed
             | AppError::PollLocked
             | AppError::Conflict(_)
+            | AppError::WordsChanged { .. }
+            | AppError::TaskTaken(_)
             | AppError::ShutsOut(_)
             | AppError::AlreadyFriends
             | AppError::TooManyRequestsOut
@@ -377,6 +388,10 @@ impl IntoResponse for AppError {
             AppError::InvalidPage(problems) => problems.clone(),
             _ => Vec::new(),
         };
+        let near = match &self {
+            AppError::WordsChanged { near, .. } => near.clone(),
+            _ => Vec::new(),
+        };
         let facts = ErrorFacts {
             code: self.code(),
             detail: match &self {
@@ -392,6 +407,7 @@ impl IntoResponse for AppError {
                 limit,
                 user_id,
                 problems,
+                near,
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();
