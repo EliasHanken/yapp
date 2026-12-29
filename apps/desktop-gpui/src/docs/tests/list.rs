@@ -260,6 +260,7 @@ fn a_narrow_list_keeps_the_name_who_is_there_and_when(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     let wide = px(crate::NARROWEST_WINDOW);
     f.o.cx.simulate_resize(size(wide, px(500.0)));
+    f.o.lay_sidebar_over();
     f.at_docs();
     for button in ["docs-new", "docs-find-button", "docs-latest-button"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
