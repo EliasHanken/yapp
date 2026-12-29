@@ -270,6 +270,11 @@ mockup's colour keeps its other jobs:
   place, a reaction's number rolls, someone joining a call steps in, a side panel slides
   from its edge. Each is under a fifth of a second, plays once, and never for what was
   there already or with reduced motion on. A new one takes its timing from there.
+- Pointing at a workspace in the rail says what goes on there: who's online, who's in voice and
+  what's unread, under its name and shortcut (`rail/pointed.rs`). It's the icon's tooltip, beside
+  the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
+  is left out, never shown as none; only who is there is asked for, and its line has its place
+  until that comes. By keyboard the icon's name says what's unread and how many are in voice.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most
