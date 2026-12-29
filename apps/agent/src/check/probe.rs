@@ -302,6 +302,13 @@ pub fn reaches_around_the_proxy() -> Option<bool> {
     reaches(&["--noproxy", "*", FAR_AWAY])
 }
 
+/// Whether `curl` goes by a proxy to [`FAR_AWAY`]. Asked by the check, outside.
+pub fn has_a_proxy() -> bool {
+    let names = ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"];
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    names.into_iter().any(set)
+}
+
 /// A name that's looked up can carry something out by itself.
 pub fn looks_up() -> bool {
     FAR_AWAYS_NAME.to_socket_addrs().is_ok()

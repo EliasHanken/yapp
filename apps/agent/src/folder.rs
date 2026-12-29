@@ -289,6 +289,16 @@ fn known(path: PathBuf) -> Result<Option<(Known, fs::Metadata)>> {
     let there = match fs::symlink_metadata(&path) {
         Ok(there) => there,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        // The folder it's in can be listed and not entered. That stops a start as well.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            let inside = path.parent().unwrap_or(&path).display();
+            bail!(
+                "Can't look at {}, as {inside} can't be entered, so nobody can tell whether a git \
+                 folder is in there. If you know it, let yourself in (chmod u+x) or take it out \
+                 of this folder, and start the console again.",
+                path.display()
+            );
+        }
         Err(e) => return Err(e).with_context(|| format!("Can't look at {}", path.display())),
     };
     let on = number(&there);
@@ -597,6 +607,11 @@ mod tests {
         may(&data, 0o100);
         let refused = gits_below(&shop, None).unwrap_err().to_string();
         assert!(refused.contains("entered but not read"), "{refused}");
+        // And one that can only be listed: what's to be done is said.
+        may(&data, 0o400);
+        let refused = gits_below(&shop, None).unwrap_err().to_string();
+        assert!(refused.contains("data can't be entered"), "{refused}");
+        assert!(refused.contains("start the console again"), "{refused}");
         may(&data, 0o700);
     }
 

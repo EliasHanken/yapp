@@ -134,7 +134,8 @@ impl Guard {
                 let why = format!(
                     "{} can't be read, and that's new since this console was started. A git \
                      folder could be in there, and git takes the programs it starts from one. \
-                     Tell your person: don't run git in this folder, and look what's in there.",
+                     Tell your person: don't run git in this folder, and look what's in there. If you \
+                     know it, start the console again.",
                     folder.display()
                 );
                 (why, CLOSED)
@@ -466,6 +467,7 @@ mod tests {
         may(0o000).unwrap();
         let asked = step(&guard, "Read", "default");
         refused(&guard, &asked, "old can't be read");
+        refused(&guard, &asked, "If you know it, start the console again.");
         std::fs::create_dir_all(vendor.join(".git")).unwrap();
         refused(&guard, &asked, "vendor/.git is new");
         may(0o700).unwrap();

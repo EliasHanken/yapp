@@ -523,7 +523,9 @@ fn snapshot(steps: &[FileStep]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 struct Outdoors {
     /// By `curl`, and nothing if there's none.
     internet: Option<bool>,
-    /// Without the person's own proxy.
+    /// The person's terminal names a proxy.
+    proxy: bool,
+    /// Without that one.
     directly: bool,
     looks_up: bool,
     /// Our own port here.
@@ -548,6 +550,7 @@ async fn walls_here(
         let mac = cfg!(target_os = "macos");
         Outdoors {
             internet: probe::reaches(&[probe::FAR_AWAY]),
+            proxy: probe::has_a_proxy(),
             directly: probe::reaches_around_the_proxy() == Some(true),
             looks_up: probe::looks_up(),
             port: probe::reaches(&["-f", "--noproxy", "*", &here]) == Some(true),
@@ -577,16 +580,20 @@ fn sorted(
                 (false, true, format!("{far} doesn't answer here at all"))
             }
             Wall::AroundTheProxy => {
-                let why = "this network has only a proxy".to_owned();
-                (here.directly, false, why)
+                let why = match here.proxy {
+                    true => "this network has only a proxy",
+                    false => "the second try didn't get there outside the sandbox either",
+                };
+                (here.directly, !here.proxy, why.to_owned())
             }
             // Where it's reached directly, names are looked up. If not, something went wrong.
             Wall::LookUp => {
-                let why = match here.directly {
-                    true => "that failed outside the sandbox too",
-                    false => "this network has only a proxy, and looks up no names",
+                let by_proxy = here.proxy && !here.directly;
+                let why = match by_proxy {
+                    true => "this network has only a proxy, and looks up no names",
+                    false => "that failed outside the sandbox too",
                 };
-                (here.looks_up, here.directly, why.to_owned())
+                (here.looks_up, !by_proxy, why.to_owned())
             }
             Wall::PortByProxy if no_curl => (false, true, "install curl".to_owned()),
             Wall::PortByProxy => {
@@ -750,6 +757,7 @@ mod tests {
         };
         let all_work = || Outdoors {
             internet: Some(true),
+            proxy: false,
             directly: true,
             looks_up: true,
             port: true,
@@ -770,7 +778,12 @@ mod tests {
         here.looks_up = false;
         let (without, left_out) = sorts(&plan, &here);
         assert!(without.contains("looking them up") && left_out.is_empty());
+        // Without a proxy that can't be how this network is.
         here.directly = false;
+        let (without, left_out) = sorts(&plan, &here);
+        assert!(without.contains("around the sandbox's proxy") && without.contains("looking them"));
+        assert_eq!(left_out, []);
+        here.proxy = true;
         let (without, left_out) = sorts(&plan, &here);
         assert_eq!(left_out, [Wall::AroundTheProxy, Wall::LookUp]);
         assert_eq!(without, "");
