@@ -39,7 +39,7 @@ use crate::escape::topmost;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::search::{Reply, Target};
-use crate::shell::Shell;
+use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -221,7 +221,9 @@ impl Shell {
     /// Back to where you opened this from: the list of requests, or Activity, where you
     /// left it. First out of what's open over it.
     pub(crate) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_covered() {
+        if self.modal_is(ModalKind::Settings) && self.confirming.is_none() {
+            self.leave_modal(window, cx);
+        } else if self.window_covered() {
             cx.propagate();
         } else if let Some(over) = topmost(|l| self.is_open(l, cx)).filter(|l| l.is_over_the_page())
         {
