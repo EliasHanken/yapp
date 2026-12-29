@@ -212,19 +212,30 @@ async fn a_console_without_the_walls_gets_no_order(pool: PgPool) {
     team.console = None;
 
     let shop = team.env.home.shop();
-    for (folder, version) in [(team.env.home.path.join("agents"), NOW), (shop, "2.1.340")] {
+    for (folder, version, why) in [
+        (
+            team.env.home.path.join("agents"),
+            NOW,
+            "This agent works in",
+        ),
+        (shop, "2.1.340", "2.1.341"),
+    ] {
         let console = Console::open(&team.env.home, &team.own, &folder, version);
         assert_eq!(console.hello["capabilities"], json!({ "tools": {} }));
         team.console = Some(console);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         team.write(&team.env.session, "@atlas look", None).await;
         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-        team.with(|console| {
-            console.nothing_came();
-            let hi = json!({ "text": "hi" });
-            console.call_ours("say", &hi).unwrap_err();
-        })
-        .await;
+        let said = team
+            .with(|console| {
+                console.nothing_came();
+                let hi = json!({ "text": "hi" });
+                console.call_ours("say", &hi).unwrap_err()
+            })
+            .await;
+        assert!(said.contains(why), "{said}");
         team.console = None;
     }
+    let (_, told, _) = team.last(&pool, "@atlas look").await;
+    assert!(told.contains("isn't set up right"), "{told}");
 }

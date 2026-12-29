@@ -261,11 +261,13 @@ impl Console {
     fn called(&mut self, id: &Value, tool: &str, with: &Value) -> Vec<Value> {
         let now = Instant::now();
         let text = |name: &str| with[name].as_str().unwrap_or_default();
+        if let Some(wrong) = self.guard.wrong_from_the_start() {
+            return vec![answer(id, &told(&wrong, true))];
+        }
         let Some(channel) = &mut self.channel else {
-            let wrong = self.guard.wrong_from_the_start();
-            let why = wrong.or_else(|| self.closed.clone());
-            let why = why.unwrap_or_else(|| "There's no way to YAPP yet.".to_owned());
-            return vec![answer(id, &told(&why, true))];
+            let why = self.closed.as_deref();
+            let why = why.unwrap_or("There's no way to YAPP yet.");
+            return vec![answer(id, &told(why, true))];
         };
         let (called, then) = match tool {
             HELLO => channel.hello(now),
@@ -343,11 +345,10 @@ impl Console {
 
     /// Claude Code is ready, and so is the way to YAPP: what waits goes in.
     fn open(&mut self) -> Vec<Value> {
-        if self.ready && self.guard.wrong_from_the_start().is_some() {
-            self.channel = None;
-        }
+        // In one that isn't right it never opens, so nothing goes in. Whoever writes is told.
+        let right = self.ready && self.guard.wrong_from_the_start().is_none();
         match &mut self.channel {
-            Some(channel) if self.ready => {
+            Some(channel) if right => {
                 let then = channel.ready(Instant::now());
                 self.all(then)
             }
