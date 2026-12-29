@@ -18,6 +18,7 @@
 //! on top.
 
 mod bar;
+mod dropping;
 mod element;
 mod flags;
 mod input;
@@ -38,8 +39,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use yapp_client_core::composer::ListKey;
@@ -816,6 +817,10 @@ impl Render for TextEditor {
             .on_action(cx.listener(|this, _: &FormatLink, _, cx| this.mark(Markup::Link, cx)))
             .on_action(cx.listener(|this, _: &FormatStrike, _, cx| this.mark(Markup::Strike, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                let at = window.mouse_position();
+                this.dropped(files, Some(at), window, cx);
+            }))
             .relative()
             .child(element::Text(cx.entity()));
         let element = self.over_names(element).children(bar);

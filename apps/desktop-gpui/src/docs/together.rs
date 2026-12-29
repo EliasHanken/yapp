@@ -17,10 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
@@ -260,11 +260,6 @@ impl Together {
     /// Something you wrote isn't on the server yet.
     pub(crate) fn has_unsent(&self) -> bool {
         self.now.unsent
-    }
-
-    /// There's no connection: what's written waits here.
-    pub(super) fn is_offline(&self) -> bool {
-        self.now.state == LiveState::Offline
     }
 
     pub(crate) fn went_wrong(&self) -> Option<&String> {
@@ -735,12 +730,15 @@ impl Together {
         let offered = self.render_offered(editor, window, cx);
         let t = self.theme;
         let under = {
-            let editor = editor.clone();
+            let (editor, takes) = (editor.clone(), editor.clone());
             div()
                 .id("doc-under-text")
                 .debug_selector(|| "doc-under-text".to_owned())
                 .h(px(UNDER_THE_TEXT))
                 .cursor_text()
+                .on_drop(move |files: &ExternalPaths, window, cx| {
+                    takes.update(cx, |e, cx| e.dropped(files, None, window, cx))
+                })
                 .on_click(cx.listener(move |_, _, window, cx| {
                     window.focus(&editor.focus_handle(cx), cx);
                     editor.update(cx, |e, cx| e.go_to_the_end(cx));

@@ -3,6 +3,7 @@
 
 mod comments;
 mod mentions;
+mod pictures;
 mod right_click;
 
 use gpui::TestAppContext;
@@ -331,7 +332,7 @@ fn a_picture_added_in_a_live_page_is_there_for_who_reads(cx: &mut TestAppContext
     let dir = tempfile::tempdir().unwrap();
     let chosen = dir.path().join("cave_map.png");
     std::fs::write(&chosen, plain(Kind::Png)).unwrap();
-    f.click("docs-add-picture");
+    f.inserts_a_picture();
     f.o.cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
     let to = picture_address(PICTURE);
     f.comes_to(&format!("![cave map]({to})\n{RULES}"));
@@ -394,8 +395,8 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
     assert!(f.has("Status", says), "{:#?}", f.named());
     f.types("On ");
     assert_eq!(f.page(), format!("On {RULES}"));
-    f.click("docs-add-picture");
-    assert!(!f.o.cx.did_prompt_for_paths());
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
     let says = "A picture needs the connection. Add it when you’re connected again.";
     let named = f.named();
     assert!(named.iter().any(|n| n.contains(says)), "{named:#?}");
@@ -416,7 +417,6 @@ fn a_live_pages_buttons_are_icons_in_a_wide_window_too(cx: &mut TestAppContext) 
     f.o.cx
         .simulate_resize(gpui::size(gpui::px(1600.), gpui::px(800.)));
     for (button, name) in [
-        ("docs-add-picture", "Add a picture"),
         ("docs-preview", "Preview"),
         ("docs-more", "Menu for House rules"),
     ] {
@@ -436,7 +436,7 @@ fn in_the_narrowest_window_a_live_pages_buttons_are_inside_it(cx: &mut TestAppCo
     let mut f = at_rules_live(cx, true);
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     f.o.cx.simulate_resize(gpui::size(wide, gpui::px(400.0)));
-    for button in ["docs-add-picture", "docs-preview", "docs-more"] {
+    for button in ["docs-preview", "docs-more"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
         assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
     }
@@ -701,23 +701,6 @@ fn a_page_that_opens_to_you_while_you_read_can_be_typed_in_where_you_are(cx: &mu
     assert_eq!(scroll.offset(), place);
 }
 
-#[gpui::test]
-fn no_picture_is_added_without_a_connection(cx: &mut TestAppContext) {
-    let mut f = at_rules_live(cx, true);
-    let is_off = |f: &mut Fx<'_>| {
-        let tree = crate::a11y_tree::tree(f.o.cx);
-        let mut nodes = tree.nodes.iter();
-        let button = nodes.find(|n| n.label.as_deref() == Some("Add a picture"));
-        button.unwrap().description.as_deref() == Some("Needs a connection")
-    };
-    assert!(!is_off(&mut f));
-    f.client().pretend_docs_disconnected();
-    f.o.cx.run_until_parked();
-    assert!(is_off(&mut f));
-    f.opened(true, 1, RULES);
-    assert!(!is_off(&mut f));
-}
-
 impl Fx<'_> {
     /// What was written in `title`, another page than House rules, couldn't be joined with it.
     fn copied_beside_another(&mut self, title: &str) {
@@ -849,7 +832,7 @@ fn a_live_pages_header_fits_in_every_window(cx: &mut TestAppContext) {
             f.o.cx.simulate_resize(gpui::size(wide, gpui::px(600.)));
             f.o.cx.run_until_parked();
             let mut high = Vec::new();
-            for button in ["docs-add-picture", "docs-preview", "docs-more"] {
+            for button in ["docs-preview", "docs-more"] {
                 let at = f.o.cx.debug_bounds(button).expect(button);
                 assert!(
                     at.right() <= wide,

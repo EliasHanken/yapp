@@ -12,7 +12,7 @@ use crate::shell_fixture::person;
 impl Fx<'_> {
     /// The right button at `letters` further right than the start of the line `down` lines
     /// under the first, in the text that's written.
-    fn right_in_text(&mut self, down: usize, byte: usize) {
+    pub(super) fn right_in_text(&mut self, down: usize, byte: usize) {
         let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
         let editor = page.read_with(self.o.cx, |p, cx| p.editor_for_tests(cx).unwrap());
         let at = editor.update_in(self.o.cx, |e, window, _| {
@@ -41,12 +41,12 @@ impl Fx<'_> {
         items.filter_map(|n| n.label).collect()
     }
 
-    fn offers(&mut self, label: &str) -> bool {
+    pub(super) fn offers(&mut self, label: &str) -> bool {
         self.offered().iter().any(|item| item == label)
     }
 
     /// Press the menu's item `label`.
-    fn choose(&mut self, label: &str) {
+    pub(super) fn choose(&mut self, label: &str) {
         let selector: &'static str = format!("menu: {label}").leak();
         let at = self.o.cx.debug_bounds(selector);
         let at = at.unwrap_or_else(|| panic!("no {label}: {:#?}", self.offered()));

@@ -3,10 +3,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Pixels, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
+    Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
@@ -98,7 +98,6 @@ impl DocsPage {
             Some(live) => live.read(cx).about().is_some(),
             None => inside.text.loaded().is_some(),
         };
-        let adds_pictures = may_write && read && self.client.server_has_doc_pictures();
         let title = inside.about.title.clone();
         let wide = window.viewport_size().width;
         let small = wide < px(NAME_FROM);
@@ -139,25 +138,6 @@ impl DocsPage {
                 )
                 .children(live.and_then(|live| self.render_people(live, wide, cx)))
                 .when(read && !in_menu, |d| d.child(copy()))
-                .children(
-                    live.filter(|live| adds_pictures && !live.read(cx).reads())
-                        .map(|live| {
-                            let is_offline = live.read(cx).is_offline();
-                            let live = live.clone();
-                            icon_button("docs-add-picture", Icon::Picture, "Add a picture", &t)
-                                .debug_selector(|| "docs-add-picture".to_owned())
-                                // Its press says so too.
-                                .when(is_offline, |d| {
-                                    d.opacity(0.5)
-                                        .cursor_default()
-                                        .aria_description("Needs a connection")
-                                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
-                                })
-                                .on_click(move |_, window, cx| {
-                                    live.update(cx, |l, cx| l.add_picture(window, cx))
-                                })
-                        }),
-                )
                 .children(
                     live.filter(|_| read)
                         .and_then(|live| self.render_comments_button(live, cx)),
@@ -819,6 +799,11 @@ impl Render for DocsPage {
                 }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_clicked))
+            // Not into the channel behind it. The text you write in takes its own.
+            .on_drop(cx.listener(|_, _: &ExternalPaths, _, cx| {
+                let says = "Drop a picture on the text of a page you can write in.";
+                cx.emit(DocsAsk::Say(says.into()));
+            }))
             .on_action(cx.listener(Self::show_text_menu))
             .children(shown)
             .children(wrong)
