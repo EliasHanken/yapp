@@ -89,9 +89,11 @@ struct Who {
 /// What an agent goes by.
 #[derive(Debug, Clone, Default)]
 struct Agent {
-    /// The docs it was let into.
-    let_into: HashSet<DocId>,
+    /// The docs it was let into, and whether to write there.
+    let_into: HashMap<DocId, bool>,
     owner: Who,
+    /// What its owner may do in the workspace.
+    standing: Option<Standing>,
 }
 
 impl Who {
@@ -202,7 +204,7 @@ impl Tree {
     /// of its own: whoever let it in outside said nothing of that.
     fn let_into(&self, agent: &Agent, doc: DocId) -> Option<DocId> {
         for at in self.up_from(doc) {
-            if agent.let_into.contains(&at) {
+            if agent.let_into.contains_key(&at) {
                 return Some(at);
             }
             if self.items.get(&at)?.seen_by.is_some() {
@@ -338,16 +340,20 @@ impl View {
                 .fetch_optional(&mut *db)
                 .await?;
         let owner = UserId::from_uuid(owner.ok_or(AppError::NotFound)?);
-        let (_, owner, _) = View::member(&mut *db, owner, workspace).await?;
-        let let_into: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT doc_id FROM agent_places WHERE bot_id = $1 AND doc_id IS NOT NULL",
+        let (owners, owner, _) = View::member(&mut *db, owner, workspace).await?;
+        let let_into: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT doc_id, may = 'write' FROM agent_places \
+             WHERE bot_id = $1 AND doc_id IS NOT NULL",
         )
         .bind(user.as_uuid())
         .fetch_all(db)
         .await?;
         let agent = Agent {
-            let_into: let_into.into_iter().map(DocId::from_uuid).collect(),
+            let_into: (let_into.into_iter())
+                .map(|(doc, writes)| (DocId::from_uuid(doc), writes))
+                .collect(),
             owner,
+            standing: Some(owners),
         };
         let who = Who {
             id: user.as_uuid(),
@@ -457,9 +463,8 @@ impl View {
         self.seen.iter().copied()
     }
 
-    /// They always see and change every doc.
-    pub(super) fn runs_it(&self) -> bool {
-        self.who.runs_it
+    pub(super) fn is_agent(&self) -> bool {
+        self.who.agent.is_some()
     }
 
     /// They may change the workspace's settings.
@@ -492,28 +497,50 @@ impl View {
     }
 
     /// They may change `doc`: its title, its text and what's directly in it. `None` is the top
-    /// of the tree.
+    /// of the tree. Never an agent, which has [`Self::agent_may_change`].
     pub(super) fn may_change(&self, doc: Option<DocId>) -> Result<(), AppError> {
-        let nearest = match doc {
-            Some(doc) => {
-                self.item(doc)?;
-                self.tree.changers(doc)
-            }
-            None => None,
-        };
-        if self.who.agent.is_some() {
-            return Err(AppError::Forbidden);
+        if let Some(doc) = doc {
+            self.item(doc)?;
         }
+        match self.who.agent {
+            Some(_) => Err(AppError::Forbidden),
+            None => self.may_change_as(&self.who, &self.standing, doc),
+        }
+    }
+
+    /// If this is an agent's: it may change what the page `doc` says. It was let in to write, by the
+    /// nearest place it was let into, and its owner may change that page themselves.
+    pub(super) fn agent_may_change(&self, doc: DocId) -> Result<(), AppError> {
+        let kind = self.item(doc)?.kind;
+        let agent = self.who.agent.as_deref().ok_or(AppError::Forbidden)?;
+        // It isn't told of folders.
+        if !kind.is_page() {
+            return Err(AppError::NotFound);
+        }
+        let place = self.tree.let_into(agent, doc);
+        let writes = place.and_then(|place| agent.let_into.get(&place));
+        match (writes, &agent.standing) {
+            (Some(true), Some(owners)) => self.may_change_as(&agent.owner, owners, Some(doc)),
+            _ => Err(AppError::Forbidden),
+        }
+    }
+
+    /// `who`, with this `standing`, may change `doc`, which they see.
+    fn may_change_as(
+        &self,
+        who: &Who,
+        standing: &Standing,
+        doc: Option<DocId>,
+    ) -> Result<(), AppError> {
+        let nearest = doc.and_then(|doc| self.tree.changers(doc));
         let changers = nearest.map_or(DocChangers::Everyone, |item| item.changers);
         match (changers, nearest) {
             // Whatever is said there.
-            _ if self.runs_it() => self.standing.may_act(),
-            (DocChangers::Everyone, _) => self.standing.may_act_as_anyone(),
-            (DocChangers::Some, Some(item)) if self.is_among(&item.changed_by) => {
-                self.standing.may_act()
-            }
+            _ if who.runs_it => standing.may_act(),
+            (DocChangers::Everyone, _) => standing.may_act_as_anyone(),
+            (DocChangers::Some, Some(item)) if who.is_among(&item.changed_by) => standing.may_act(),
             (DocChangers::AsAbove | DocChangers::Managers, _) => {
-                self.standing.may(Power::ManageSettings)
+                standing.may(Power::ManageSettings)
             }
             (DocChangers::Some | DocChangers::Unknown, _) => Err(AppError::Forbidden),
         }
@@ -839,9 +866,14 @@ mod tests {
     }
 
     fn agent(let_into: &[u128], owner: Who) -> Who {
-        let let_into = let_into.iter().map(|n| doc(*n)).collect();
+        let let_into = let_into.iter().map(|n| (doc(*n), false)).collect();
+        let agent = Agent {
+            let_into,
+            owner,
+            standing: None,
+        };
         Who {
-            agent: Some(Box::new(Agent { let_into, owner })),
+            agent: Some(Box::new(agent)),
             ..who(90)
         }
     }

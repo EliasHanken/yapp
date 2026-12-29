@@ -8,6 +8,8 @@
 //! - Someone who can't see it isn't told, and may be later: a page is looked at again at its next
 //!   pause. Who wrote their name is kept until then ([`in_page`]). If that isn't known, nobody is
 //!   told.
+//! - An agent's owner's blocks are its own, and what it writes tells [`TOLD_BY_AN_AGENT`] people a
+//!   day at most.
 
 mod written;
 
@@ -44,6 +46,8 @@ use written::{MOST_WORK, Written, written};
 const MOST_PLACES: usize = 100;
 /// How much of the line is kept.
 const MOST_LINE: usize = 200;
+/// So many people are told in a day by what one agent writes. The others may be at a later look.
+const TOLD_BY_AN_AGENT: i64 = 10;
 /// The newest so many are listed.
 const LISTED: i64 = 200;
 
@@ -178,8 +182,11 @@ async fn tell(
         };
         let added: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO doc_mentions (id, doc_id, user_id, comment_id, by_id, line) \
-             SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM user_blocks \
-             WHERE (blocker_id = $3 AND blocked_id = $5) OR (blocker_id = $5 AND blocked_id = $3)) \
+             SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM user_blocks, \
+             LATERAL (SELECT $5 UNION SELECT owner_id FROM agents WHERE bot_id = $5) AS w(id) \
+             WHERE (blocker_id = $3 AND blocked_id = w.id) OR (blocker_id = w.id AND blocked_id = $3)) \
+             AND (NOT EXISTS (SELECT 1 FROM agents WHERE bot_id = $5) OR $7 > ( \
+             SELECT count(*) FROM doc_mentions WHERE by_id = $5 AND at > now() - interval '1 day')) \
              ON CONFLICT (doc_id, user_id, comment_id) DO NOTHING RETURNING user_id",
         )
         .bind(DocMentionId::new().as_uuid())
@@ -188,6 +195,7 @@ async fn tell(
         .bind(comment.map(|id| id.as_uuid()))
         .bind(by.as_uuid())
         .bind(line)
+        .bind(TOLD_BY_AN_AGENT)
         .fetch_optional(&mut *db)
         .await?;
         told.extend(added.map(UserId::from_uuid));
@@ -338,7 +346,8 @@ pub(super) async fn in_page(
     Ok(told)
 }
 
-/// Those of `pairs` with a block between the two, whoever made it.
+/// Those of `pairs`, someone and who named them, with a block between the two, whoever made it. An
+/// agent's owner counts as it does.
 async fn blocks_between(
     db: &mut PgConnection,
     pairs: HashSet<(UserId, UserId)>,
@@ -347,8 +356,10 @@ async fn blocks_between(
     let (these, those): (Vec<Uuid>, Vec<Uuid>) = pairs.into_iter().map(ids).unzip();
     let apart: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT p.a, p.b FROM unnest($1::uuid[], $2::uuid[]) AS p(a, b) \
-         WHERE EXISTS (SELECT 1 FROM user_blocks WHERE (blocker_id = p.a AND blocked_id = p.b) \
-         OR (blocker_id = p.b AND blocked_id = p.a))",
+         WHERE EXISTS (SELECT 1 FROM user_blocks, \
+         LATERAL (SELECT p.b UNION SELECT owner_id FROM agents WHERE bot_id = p.b) AS w(id) \
+         WHERE (blocker_id = p.a AND blocked_id = w.id) \
+         OR (blocker_id = w.id AND blocked_id = p.a))",
     )
     .bind(these)
     .bind(those)
