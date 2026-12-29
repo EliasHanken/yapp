@@ -12,6 +12,7 @@ use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 
 use super::super::here::{face, name_of};
 use super::super::nameable::Nameable;
+use super::super::person::is_someone;
 use super::{Asked, Comments, CommentsEvent, Place};
 use crate::form::link;
 use crate::icons::{Icon, icon};
@@ -250,6 +251,39 @@ impl Comments {
             }))
     }
 
+    /// Who wrote `comment`, with their card and their menu.
+    fn render_author(&self, comment: &DocCommentDto, cx: &mut Context<Self>) -> AnyElement {
+        let (t, who) = (self.theme, author_of(comment));
+        let selector = format!("doc-comment-by: {who}");
+        let shown = div()
+            .id(id("doc-comment-by", comment.id))
+            .debug_selector(move || selector)
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .child(face(comment.author.as_ref(), FACE, &self.images, &t))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(who.clone()),
+            );
+        let Some(author) = &comment.author else {
+            return shown.into_any_element();
+        };
+        let this = cx.entity().downgrade();
+        is_someone(reachable(shown), author, move |someone, _, cx| {
+            let _ = this.update(cx, |_, cx| cx.emit(CommentsEvent::Someone(someone)));
+        })
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("{who}’s profile")))
+        .hover(|s| s.underline())
+        .focus_visible(|s| s.underline())
+        .into_any_element()
+    }
+
     fn render_comment(
         &self,
         thread: DocCommentId,
@@ -316,14 +350,7 @@ impl Comments {
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .child(face(comment.author.as_ref(), FACE, &self.images, &t))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(who.clone()),
-                    )
+                    .child(self.render_author(comment, cx))
                     .child(
                         div()
                             .flex_1()

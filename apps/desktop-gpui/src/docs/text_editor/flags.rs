@@ -2,10 +2,12 @@
 //! and else a small mark in their colour.
 
 use gpui::{
-    App, Bounds, DispatchPhase, Entity, Hsla, MouseMoveEvent, Pixels, ShapedLine, SharedString,
-    TextAlign, Window, fill, point, px, size, white,
+    App, Bounds, CursorStyle, DispatchPhase, Entity, Hitbox, HitboxBehavior, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, ShapedLine, SharedString, TextAlign, Window, fill,
+    point, px, size, white,
 };
 
+use super::super::person::Wants;
 use super::{Other, TextEditor};
 use crate::text_layout::runs_for;
 
@@ -26,7 +28,12 @@ pub(super) struct Flag {
     fill: Hsla,
     /// The name and where it stands, if it's shown.
     name: Option<(Bounds<Pixels>, ShapedLine)>,
+    /// The pointer is on the name.
+    hit: Option<Hitbox>,
 }
+
+/// The name at the cursor of this one was pressed, for whose it is.
+pub(crate) struct PressedOther(pub u32, pub Wants);
 
 impl Flag {
     #[cfg(test)]
@@ -42,7 +49,11 @@ impl Flag {
     }
 
     fn is_near(&self, at: gpui::Point<Pixels>) -> bool {
-        self.caret.dilate(px(NEAR)).contains(&at)
+        let on_name = self
+            .name
+            .as_ref()
+            .is_some_and(|(name, _)| name.contains(&at));
+        on_name || self.caret.dilate(px(NEAR)).contains(&at)
     }
 }
 
@@ -72,7 +83,40 @@ impl TextEditor {
             caret,
             fill: other.fill,
             name,
+            hit: None,
         }
+    }
+}
+
+/// The names are where [`arrange`] put them: they can be pressed there.
+pub(super) fn can_be_pressed(flags: &mut [Flag], window: &mut Window) {
+    for flag in flags {
+        let at = flag.name.as_ref().map(|(at, _)| *at);
+        flag.hit = at.map(|at| window.insert_hitbox(at, HitboxBehavior::Normal));
+    }
+}
+
+/// A press on a name is for the person, and leaves the caret where it is.
+fn hear_presses(editor: &Entity<TextEditor>, flags: &[Flag], window: &mut Window) {
+    for flag in flags {
+        let (Some(hit), Some((at, _))) = (flag.hit.clone(), &flag.name) else {
+            continue;
+        };
+        window.set_cursor_style(CursorStyle::PointingHand, &hit);
+        let (editor, id, under) = (editor.clone(), flag.id, at.bottom_left());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !hit.is_hovered(window) {
+                return;
+            }
+            let wants = match event.button {
+                MouseButton::Left => Wants::Card(under, Some(event.position)),
+                MouseButton::Right => Wants::Menu(event.position),
+                _ => return,
+            };
+            window.prevent_default();
+            cx.stop_propagation();
+            editor.update(cx, |_, cx| cx.emit(PressedOther(id, wants)));
+        });
     }
 }
 
@@ -128,6 +172,7 @@ pub(super) fn paint(
             None => window.paint_quad(fill(flag.mark(), flag.fill).corner_radii(px(1.5))),
         }
     }
+    hear_presses(editor, &flags, window);
     let was = editor.read(cx).pointed;
     if flags.is_empty() && was.is_none() {
         return;

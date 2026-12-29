@@ -12,7 +12,7 @@ use crate::shell_fixture::person;
 impl Fx<'_> {
     /// The right button at `letters` further right than the start of the line `down` lines
     /// under the first, in the text that's written.
-    fn right_in_text(&mut self, down: usize, byte: usize) {
+    pub(super) fn right_in_text(&mut self, down: usize, byte: usize) {
         let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
         let editor = page.read_with(self.o.cx, |p, cx| p.editor_for_tests(cx).unwrap());
         let at = editor.update_in(self.o.cx, |e, window, _| {
@@ -21,32 +21,32 @@ impl Fx<'_> {
         self.right_at(at);
     }
 
-    fn right_at(&mut self, at: gpui::Point<gpui::Pixels>) {
+    pub(super) fn right_at(&mut self, at: gpui::Point<gpui::Pixels>) {
         (self.o.cx).simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
         (self.o.cx).simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
         self.o.cx.run_until_parked();
     }
 
     /// The right button in the middle of what's drawn as `what`, or at its left.
-    fn right_on(&mut self, what: &'static str) {
+    pub(super) fn right_on(&mut self, what: &'static str) {
         let at = self.o.cx.debug_bounds(what).expect(what);
         let right = gpui::px(30.).min(at.size.width / 2.);
         self.right_at(at.origin + gpui::point(right, at.size.height / 2.));
     }
 
     /// The menu's items that can be chosen.
-    fn offered(&mut self) -> Vec<String> {
+    pub(super) fn offered(&mut self) -> Vec<String> {
         let nodes = crate::a11y_tree::tree(self.o.cx).nodes.into_iter();
         let items = nodes.filter(|n| n.role.starts_with("MenuItem"));
         items.filter_map(|n| n.label).collect()
     }
 
-    fn offers(&mut self, label: &str) -> bool {
+    pub(super) fn offers(&mut self, label: &str) -> bool {
         self.offered().iter().any(|item| item == label)
     }
 
     /// Press the menu's item `label`.
-    fn choose(&mut self, label: &str) {
+    pub(super) fn choose(&mut self, label: &str) {
         let selector: &'static str = format!("menu: {label}").leak();
         let at = self.o.cx.debug_bounds(selector);
         let at = at.unwrap_or_else(|| panic!("no {label}: {:#?}", self.offered()));
