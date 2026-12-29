@@ -51,7 +51,7 @@ impl Together {
         Some(format!("Saved {when} by {by}. Version {version}{since}."))
     }
 
-    /// Ask which version it is by now: the server makes one once writing pauses, and doesn't tell.
+    /// Ask which version it is by now, as the page opens and when it's pointed at: the server makes one once writing pauses, and doesn't tell.
     pub(in crate::docs) fn ask_version(&mut self, cx: &mut Context<Self>) {
         let (client, doc, wrote) = (self.client.clone(), self.id(), self.now.wrote);
         let asked = self.rt.spawn(async move { client.doc_versions(doc).await });

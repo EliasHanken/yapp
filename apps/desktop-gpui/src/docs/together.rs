@@ -351,6 +351,9 @@ impl Together {
             // Those that couldn't be had without a connection are asked for again.
             self.named.clear();
             self.get_pictures(cx);
+            if !self.reads() {
+                self.ask_version(cx);
+            }
             if let Some(workspace) = self.about().map(|about| about.workspace_id) {
                 nameable::ask(workspace, &self.client, &self.rt, cx);
             }

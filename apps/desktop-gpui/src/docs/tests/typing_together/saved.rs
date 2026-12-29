@@ -103,6 +103,19 @@ fn what_was_written_since_is_said_with_who_wrote_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_was_written_since_before_you_came_is_said_without_pointing(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    f.kept.lock().unwrap().typing = true;
+    f.client().pretend_docs_disconnected();
+    f.o.cx.run_until_parked();
+    f.opened(true, 1, RULES);
+    f.sees(
+        "Button",
+        "Saved just now by Ada. Version 1, with changes since.",
+    );
+}
+
+#[gpui::test]
 fn what_you_wrote_was_saved_by_you(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     let me = f.shell(|s, _, _| s.client.user());
