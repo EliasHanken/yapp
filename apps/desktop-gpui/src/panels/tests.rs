@@ -1103,6 +1103,24 @@ fn a_bot_that_needs_longer_says_so_on_the_panel_until_it_answers(cx: &mut TestAp
     assert!(says(&mut o, "First to 11."));
 }
 
+/// It isn't said when the time is over, only once the server has said so.
+#[gpui::test]
+fn that_a_bot_didnt_answer_shows_once_its_known(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    let channel_id = pressed(&mut o, None);
+    assert!(says(&mut o, "waiting for Game night"));
+    o.shell(|s, _, cx| {
+        let button = the_button(s);
+        s.client.pretend_not_answered(button, "Game night");
+        s.interactions_redraw = None;
+        s.on_event(Some(ClientEvent::InteractionsChanged { channel_id }), cx);
+        assert!(s.interactions_redraw.is_some(), "it goes by itself");
+    });
+    assert!(says(&mut o, "Game night didn't answer"));
+}
+
 /// While you try a panel out, an answer meant for everyone comes only to you.
 #[gpui::test]
 fn a_trials_answer_for_everyone_stays_on_the_panel(cx: &mut TestAppContext) {

@@ -479,6 +479,8 @@ pub struct Shell {
     pub(crate) answer_cards_held: bool,
     /// Redraws when the next answer card fades (see `app_components.rs`).
     pub(crate) answer_card_fade: Option<Task<()>>,
+    /// Redraws when what shows of a use of an app changes by itself.
+    pub(crate) interactions_redraw: Option<Task<()>>,
     /// Apps' widgets in each channel opened, for the Details panel (see `app_widgets.rs`).
     pub(crate) channel_widgets: HashMap<ChannelId, Vec<yapp_protocol::widgets::WidgetDto>>,
     /// The panels bots keep in the open channel, and the one that's open.
@@ -851,6 +853,7 @@ impl Shell {
             open_select: None,
             answer_cards_held: false,
             answer_card_fade: None,
+            interactions_redraw: None,
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
@@ -1346,6 +1349,7 @@ impl Shell {
             // An answer card may have come: it fades by itself.
             Some(ClientEvent::InteractionsChanged { channel_id }) => {
                 self.fade_answer_cards(cx);
+                self.redraw_when_interactions_change(cx);
                 self.press_goes_on(channel_id, cx);
             }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
