@@ -115,6 +115,11 @@ tokens! {
     danger_strong => DangerStrong,
     /// Behind the icon of what you've cut off: muted, deafened.
     danger_pill => DangerPill,
+    /// Behind words that came, where two versions of a page are compared. The same on the page
+    /// and on code's box, so that the words on it read as well on both.
+    added_pill => AddedPill,
+    /// Behind words that went.
+    removed_pill => RemovedPill,
     /// Done, connected, online.
     success => Success,
     /// Needs attention soon: idle, reconnecting.

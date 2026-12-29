@@ -16,7 +16,7 @@ use super::table::{self, Table};
 const DEEPEST: usize = 5;
 
 /// What an item starts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Mark {
     /// `- `, `* ` or `+ `.
     Point,
@@ -26,7 +26,7 @@ pub(crate) enum Mark {
     Tick(bool),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     /// `# ` to `###### `: 1 is the largest.
     Heading(u8),

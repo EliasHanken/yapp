@@ -15,7 +15,7 @@ pub(super) const MAX_COLUMNS: usize = 20;
 const MAX_CELLS: usize = 2_000;
 
 /// Which side of its column a cell's text stands at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Side {
     Left,
     Middle,

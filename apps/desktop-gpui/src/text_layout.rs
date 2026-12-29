@@ -10,7 +10,8 @@ use gpui::{
 };
 
 use crate::flags;
-use crate::text_model::{line_for_offset, line_starts};
+use crate::rich_text::steps;
+use crate::text_model::line_starts;
 
 /// One hard line as laid out in the last frame.
 pub struct LaidLine {
@@ -31,8 +32,8 @@ pub struct Layout {
 impl Layout {
     /// Content-coordinate position of the top-left of the row holding `offset`.
     pub fn position_for(&self, offset: usize) -> Point<Pixels> {
-        let starts: Vec<usize> = self.lines.iter().map(|l| l.start).collect();
-        let Some(laid) = self.lines.get(line_for_offset(&starts, offset)) else {
+        let after = self.lines.partition_point(|l| l.start <= offset);
+        let Some(laid) = self.lines.get(after.saturating_sub(1)) else {
             return point(px(0.), px(0.));
         };
         let local = offset.saturating_sub(laid.start).min(laid.line.len());
@@ -245,6 +246,87 @@ pub fn selection_quads(
     quads
 }
 
+/// Where the letters of `ranges` (in order) are, in the layout's own place, each with which of them
+/// it is: a box for each row, as wide as its letters and a little lower than the row. There are more
+/// where the text goes both ways, as letters beside each other in it may then be apart. An empty
+/// range at an empty line is that line, and has a narrow box.
+///
+/// The letters are gone through once for all of them: a long text may have thousands.
+pub fn rows_of_words<T>(
+    layout: &Layout,
+    ranges: &[(Range<usize>, T)],
+) -> Vec<(usize, Bounds<Pixels>)> {
+    let height = layout.line_height;
+    let inset = height * 0.1;
+    let mut boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+    for laid in &layout.lines {
+        let (from, to) = (laid.start, laid.start + laid.line.len());
+        let first = ranges.partition_point(|(range, _)| range.end < from);
+        let here = &ranges[first..];
+        let here = &here[..here.partition_point(|(range, _)| range.start <= to)];
+        if here.is_empty() {
+            continue;
+        }
+        if from == to {
+            let is_it = |(range, _): &(Range<usize>, T)| *range == (from..from);
+            if let Some(n) = here.iter().position(is_it) {
+                let narrow = point(height * 0.4, laid.y + height - inset);
+                let at = Bounds::from_corners(point(px(0.), laid.y + inset), narrow);
+                boxes.push((first + n, at));
+            }
+            continue;
+        }
+        let shaped = &laid.line.unwrapped_layout;
+        let glyphs = (shaped.runs.iter().enumerate()).flat_map(|(run, of)| {
+            of.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(n, g)| ((run, n), g))
+        });
+        let mut glyphs = glyphs.peekable();
+        let mut breaks = laid.line.wrap_boundaries().iter().peekable();
+        let (mut top, mut starts) = (laid.y, px(0.));
+        // The range the letter before is in, and on the same row, so in the last box.
+        let mut goes_on = None;
+        // The range last looked at: the next letter is mostly in that one too, or the one after.
+        let mut near = 0;
+        while let Some((at, glyph)) = glyphs.next() {
+            steps::take(1);
+            let left = glyph.position.x;
+            if breaks.next_if(|b| (b.run_ix, b.glyph_ix) == at).is_some() {
+                (top, starts, goes_on) = (top + height, left, None);
+            }
+            let right = glyphs.peek().map_or(shaped.width, |(_, g)| g.position.x);
+            let letter = from + glyph.index;
+            let is_near = here.get(near).is_some_and(|(range, _)| letter < range.end)
+                && (near == 0 || here[near - 1].0.end <= letter);
+            if !is_near {
+                near = here.partition_point(|(range, _)| range.end <= letter);
+            }
+            let is_in = here
+                .get(near)
+                .is_some_and(|(range, _)| range.contains(&letter));
+            if !is_in {
+                goes_on = None;
+                continue;
+            }
+            let right_bottom = point(right - starts, top + height - inset);
+            match boxes.last_mut() {
+                Some((_, last)) if goes_on == Some(near) => {
+                    *last = Bounds::from_corners(last.origin, right_bottom);
+                }
+                _ => {
+                    let left_top = point(left - starts, top + inset);
+                    let at = Bounds::from_corners(left_top, right_bottom);
+                    boxes.push((first + near, at));
+                }
+            }
+            goes_on = Some(near);
+        }
+    }
+    boxes
+}
+
 /// A box behind the whole rows `range` is on, `width` wide, with the layout drawn at
 /// `origin`: a code block's while it's written.
 pub fn block_quad(
@@ -330,5 +412,46 @@ mod tests {
         let got: Vec<_> = runs.iter().map(|r| (r.len, r.color)).collect();
         assert_eq!(got, [(6, ink), (2, accent), (2, ink)]);
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 10);
+    }
+
+    #[gpui::test]
+    fn many_ranges_have_the_boxes_each_has_by_itself(cx: &mut gpui::TestAppContext) {
+        let text = "one two three four five\n\nשלום לכל החברים six\nseven 👩‍👩‍👧 eight";
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let metrics = TextMetrics {
+                font_size: px(14.),
+                line_height: px(20.),
+            };
+            let runs = colored_runs(text.len(), font("Inter"), hsla(0., 0., 0., 1.), &[]);
+            let (lines, height) = lay_out(text.into(), &runs, Some(px(60.)), metrics, window);
+            assert!(height > px(4. * 20.), "it's wrapped");
+            let layout = Layout {
+                lines,
+                line_height: metrics.line_height,
+                height,
+            };
+            // Every second word, and the empty line.
+            let mut words: Vec<(Range<usize>, ())> = Vec::new();
+            let mut at = 0;
+            for (n, word) in text.split([' ', '\n']).enumerate() {
+                if n % 2 == 0 || word.is_empty() {
+                    words.push((at..at + word.len(), ()));
+                }
+                at += word.len() + 1;
+            }
+            let each = words.iter().enumerate().flat_map(|(n, word)| {
+                let rows = rows_of_words(&layout, std::slice::from_ref(word));
+                assert!(!rows.is_empty(), "{:?}", &text[word.0.clone()]);
+                rows.into_iter().map(move |(_, at)| (n, at))
+            });
+            let mut each: Vec<_> = each.collect();
+            let mut all = rows_of_words(&layout, &words);
+            // Right to left the later ones come first on a row.
+            let order = |(n, at): &(usize, Bounds<Pixels>)| (*n, at.top(), at.left());
+            each.sort_by(|a, b| order(a).partial_cmp(&order(b)).unwrap());
+            all.sort_by(|a, b| order(a).partial_cmp(&order(b)).unwrap());
+            assert_eq!(all, each);
+        });
     }
 }

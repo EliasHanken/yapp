@@ -1011,6 +1011,23 @@ pub const COMMENT_ON_DOC: Key = Key::new(
     || Box::new(docs::CommentOnDoc),
 );
 
+/// The list of pages, with what's over it.
+const fn over_docs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, docs::OVERVIEW_CONTEXT, action)
+}
+
+pub const OPEN_DOC: Key = in_docs(&["enter"], "Open it", || Box::new(docs::OpenDoc));
+pub const FIND_DOC: Key = over_docs(&["mod-f"], "Find a page by its name, in Docs", || {
+    Box::new(docs::FindDoc)
+});
+pub const NEW_DOC: Key = over_docs(&["mod-n"], "New page, in Docs", || Box::new(docs::NewDoc));
+pub const NEW_DOC_FOLDER: Key = over_docs(&["mod-shift-n"], "New folder, in Docs", || {
+    Box::new(docs::NewDocFolder)
+});
+pub const RENAME_DOC: Key = over_docs(&["f2"], "Rename the page or folder, in Docs", || {
+    Box::new(docs::RenameDoc)
+});
+
 const USUAL_IN_LISTS: &[Key] = &[
     PICK,
     in_grid(&["up"], "Up", || Box::new(grid::Up)).goes_on(),
@@ -1084,7 +1101,11 @@ const USUAL_IN_LISTS: &[Key] = &[
         Box::new(docs::CloseBranch)
     })
     .goes_on(),
-    in_docs(&["enter"], "Open it", || Box::new(docs::OpenDoc)),
+    OPEN_DOC,
+    FIND_DOC,
+    NEW_DOC,
+    NEW_DOC_FOLDER,
+    RENAME_DOC,
     Key::new(
         &["escape"],
         "Back a step, in Docs",
@@ -1185,6 +1206,8 @@ const USUAL_IN_LISTS: &[Key] = &[
     found_below(crate::forward::KEY_CONTEXT),
     found_above(docs::MOVE_CONTEXT),
     found_below(docs::MOVE_CONTEXT),
+    found_above(docs::FIND_CONTEXT),
+    found_below(docs::FIND_CONTEXT),
     found_above(paged::FINDER_CONTEXT),
     found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),

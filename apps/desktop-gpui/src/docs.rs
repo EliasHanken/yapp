@@ -13,8 +13,10 @@
 mod access;
 mod adding;
 mod cells;
+mod changes;
 mod comments;
 mod editor;
+mod find;
 mod here;
 mod in_place;
 mod markdown;
@@ -27,6 +29,7 @@ mod page;
 mod person;
 mod pictures;
 mod reader;
+mod said;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -34,6 +37,7 @@ pub(crate) mod text_editor;
 mod together;
 mod tree;
 mod under;
+mod when;
 
 use std::rc::Rc;
 
@@ -60,8 +64,9 @@ pub(crate) use self::naming::pretend_naming;
 use self::page::DocsAsk;
 pub(crate) use self::page::DocsPage;
 pub(crate) use self::page::{
-    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc,
-    OpenBranch, OpenDoc, PAGE_CONTEXT, PreviousDoc,
+    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FIND_CONTEXT, FindDoc, FirstDoc,
+    LIST_CONTEXT, LastDoc, NewDoc, NewDocFolder, NextDoc, OVERVIEW_CONTEXT, OpenBranch, OpenDoc,
+    PAGE_CONTEXT, PreviousDoc, RenameDoc,
 };
 use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
@@ -234,7 +239,7 @@ impl Shell {
     /// Which docs there are in `workspace`, or who sees them, changed.
     pub(crate) fn doc_list_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
-            page.update(cx, |p, cx| p.reload(workspace, cx));
+            page.update(cx, |p, cx| p.list_changed(workspace, cx));
         }
     }
 
@@ -256,6 +261,13 @@ impl Shell {
             return cx.notify();
         }
         self.tell_docs_where(cx);
+    }
+
+    /// The connection is back: what the list missed is fetched.
+    pub(crate) fn docs_connected(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.connected_again(cx));
+        }
     }
 
     fn tell_docs_where(&self, cx: &mut Context<Self>) {

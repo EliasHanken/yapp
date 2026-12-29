@@ -152,7 +152,13 @@ impl DocAccess {
             let here = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
                 match here {
-                    Remote::Loaded(here) => this.arrived(here),
+                    Remote::Loaded(here) => {
+                        let about = (this.target.doc.workspace_id, this.target.doc.id);
+                        let _ = this.page.update(cx, |page, cx| {
+                            page.heard_access(about, &here.access, &here.roles, cx)
+                        });
+                        this.arrived(here)
+                    }
                     // What's shown stays.
                     Remote::Failed(why) if this.here.loaded().is_some() => {
                         this.notice.get_or_insert(Err(why));
@@ -239,7 +245,12 @@ impl DocAccess {
         // Left to run: it's saved though the dialog is closed, and then the page says so.
         cx.spawn(async move |this, cx| {
             let now = Remote::from_result(job.await);
-            let _ = page.update(cx, |page, cx| page.access_changed(about.workspace_id, cx));
+            let _ = page.update(cx, |page, cx| {
+                if let Remote::Loaded(access) = &now {
+                    page.heard_access((about.workspace_id, about.id), access, &[], cx);
+                }
+                page.access_changed(about.workspace_id, cx)
+            });
             if this.upgrade().is_none() {
                 match now {
                     Remote::Failed(why) => {
