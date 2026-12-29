@@ -253,6 +253,13 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         self
     }
 
+    /// The menu's name as its first line, where it lies over what it was opened on.
+    pub fn headed(mut self, color: Hsla) -> Self {
+        self.entries
+            .insert(0, Entry::Note(self.name.clone(), color));
+        self
+    }
+
     /// A hairline between groups of items.
     pub fn separator(mut self) -> Self {
         self.entries.push(Entry::Separator);
@@ -402,8 +409,10 @@ impl Menu<Action> {
                 Entry::Note(text, color) => {
                     // The menu's own name is said already.
                     let says_more = text != name;
+                    let selector = format!("{id}-note");
                     let words = div()
-                        .id(SharedString::from(format!("{id}-note")))
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector.clone())
                         .when(says_more, |d| d.role(Role::Label).aria_value(text.clone()))
                         .px(Theme::space(2))
                         .py(px(4.0))

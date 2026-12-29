@@ -227,7 +227,7 @@ pub(super) fn row(
                 .id("doc-people-more")
                 .debug_selector(|| "doc-people-more".to_owned())
                 .role(Role::Label)
-                .aria_label(rest.clone())
+                .aria_value(rest.clone())
                 .tooltip(Tooltip::builder(rest, *t))
                 .px(Theme::space(1))
                 .text_size(px(t.size.small))

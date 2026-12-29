@@ -593,6 +593,7 @@ impl DocsPage {
             true => ("doc-not-connected", Role::Status),
             false => ("doc-status", Role::Label),
         };
+        let words = says.clone();
         let shown = match narrow {
             true => short.into(),
             false => says.clone(),
@@ -602,7 +603,10 @@ impl DocsPage {
             .id(id)
             .debug_selector(move || selector)
             .role(role)
-            .aria_label(says.clone())
+            .map(|d| match role {
+                Role::Label => d.aria_value(words),
+                _ => d.aria_label(words),
+            })
             .flex_none()
             .px(Theme::space(1))
             .flex()

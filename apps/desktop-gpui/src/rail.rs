@@ -1,6 +1,7 @@
 //! The rail: your workspaces' icons down the window's left edge, and a button for a new
 //! one. The open one has a ring around it, and what's unread or mentions you sits on an
-//! icon's corner.
+//! icon's corner. The people you talk with are under them (`faces.rs`), and your call while
+//! the sidebar is away (`sidebar.rs`).
 
 use gpui::{
     App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
@@ -40,6 +41,11 @@ pub(crate) struct Rail {
 }
 
 impl Rail {
+    /// Whether an icon has the keys, or the button for a new workspace.
+    pub(crate) fn has_keys(&self, window: &Window) -> bool {
+        self.keys.iter().any(|keys| keys.is_focused(window))
+    }
+
     /// Before each draw: bring the icon that has the keys into view, or else the open one,
     /// once that's another. Until then the rail stays where it was scrolled, as it does
     /// while an icon's menu is open (`held`), which has the icon's keys.
@@ -97,16 +103,13 @@ impl Shell {
         let icons: Vec<_> = (0..self.workspaces.len())
             .map(|i| self.render_rail_icon(i, cx))
             .collect();
-        div()
+        let icons = div()
             .id("rail")
             .role(Role::Navigation)
             .aria_label("Workspaces")
-            .flex_none()
-            .w(px(t.layout.rail_width))
-            .h_full()
-            .bg(c.rail)
-            .border_r_1()
-            .border_color(c.line)
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
@@ -128,7 +131,29 @@ impl Shell {
                 )
             })
             .scrolls_with(&self.rail.scroll, &t)
-            .slim()
+            .slim();
+        let on_nothing = self.focus.clone();
+        div()
+            .id("the-rail")
+            .track_focus(&self.faces.around)
+            // A press on nothing in it gives the window the keys, as everywhere.
+            .on_any_mouse_down(move |_, window, cx| {
+                if !window.default_prevented() {
+                    window.focus(&on_nothing, cx);
+                    window.prevent_default();
+                }
+            })
+            .flex_none()
+            .w(px(t.layout.rail_width))
+            .h_full()
+            .bg(c.rail)
+            .border_r_1()
+            .border_color(c.line)
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(icons)
+            .children(self.render_foot_of_rail(cx))
     }
 
     /// Start fetching the pictures on icons, so they show.

@@ -168,3 +168,38 @@ apps/cli`), or put its full path in `command`.
 
 Revoked and expired tokens are deleted after 30 days. If you think a token leaked,
 revoke it first, then make a new one.
+
+## An agent of your own (first part)
+
+A token lets your AI tool read as you. An **agent** is a bot of its own that your AI tool speaks
+through, with a name that others see, and yours beside it. The server needs both `--mcp` and
+`--docs`, the workspace AI tools turned on, and you the right to manage apps there.
+
+```sh
+yapp-cli agent new Atlas "My workspace" --dir ~/agents/atlas   # its token goes in there
+yapp-cli agent let-in Atlas "Checkout"                         # the page, and what's in it
+yapp-cli agent take-out Atlas "Checkout"
+yapp-cli agent link Atlas --dir ~/agents/atlas                 # a new token
+```
+
+`new` and `link` ask for your password (or take `YAPP_PASSWORD`), and for your two-step code
+(or `YAPP_CODE`) if you use that. Where two pages have the same title, or you don't see a page any
+more, say its id in place of the title.
+
+- **Docs:** it sees no page until you let it in, and of those only what you see yourself. A page
+  inside with a setting of its own needs letting in by itself. It reads them with
+  `GET /v1/bot/docs` and `GET /v1/bot/docs/{id}`; it can't write in them yet.
+- **Channels:** for now it's like any other bot: it reads the public ones and can post there.
+  So it can say there what it read in a page only some people see.
+- **It knows whose it is:** `GET /v1/bot/me` has `owner`, your id, username and name.
+- **Others** see the agent and its owner. Whoever says who sees a page finds the agents in it
+  there, can take them out, and it's in the audit log.
+- **Closing a page doesn't take agents out yet:** one that's in goes on reading it as long as its
+  owner sees the page, and the app doesn't show that yet. `take-out` ends it.
+- **When you change your password** or use a recovery code, or the server's operator turns off
+  your two-step sign-in, no computer has your agents any more. They stay where they were let in:
+  look at that, and `link` those you want to go on with.
+- **It ends with you:** when you leave the workspace, are removed or banned, or your account is
+  deleted, the agent is removed. While you may not manage apps, or AI tools are off, it's
+  refused, and it works again if that comes back. Asking for your account to be deleted takes
+  its token too: if you change your mind, `link` it again.
