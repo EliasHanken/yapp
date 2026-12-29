@@ -308,6 +308,7 @@ mod tests {
             slow_mode_s: slow,
             room: None,
             access: Default::default(),
+            repository: None,
         };
         let workspace = WorkspaceDto {
             id: ws,
