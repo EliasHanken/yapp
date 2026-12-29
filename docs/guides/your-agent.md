@@ -32,8 +32,9 @@ folder is somewhere else. The start looks at all of it again.
 - Read and write in its folder, and run what's on the list. For the rest it asks you, in the
   console. **Press the plain Yes.** "Yes, and don't ask again" may write a settings file into the
   project, and then the agent refuses every step until you take that file away.
-- It never writes in `.git`, `.github`, `.claude`, `.vscode`, `.idea`, `.mcp.json`, `CLAUDE.md`,
-  `CLAUDE.local.md` or `AGENTS.md`. So **it doesn't commit**: you do, after you've read the changes.
+- It never writes in `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`,
+  `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. So **it doesn't commit**: you
+  do, after you've read the changes.
 - In another mode than the one that asks, in another folder, or when `yapp-agent` doesn't answer,
   every step is refused.
 
