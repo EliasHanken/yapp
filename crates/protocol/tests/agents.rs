@@ -1,0 +1,164 @@
+//! Golden fixtures for agents (docs/plans/2026-12-29-agents-server.md): server and app agree on this JSON.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use time::macros::datetime;
+use uuid::Uuid;
+use yapp_domain::{DocId, InstallationId};
+use yapp_protocol::agents::*;
+use yapp_protocol::docs::DocAccessResponse;
+use yapp_protocol::http::{AuditAction, UserDto};
+use yapp_protocol::making::LinkCodeDto;
+
+fn user(id: u128, username: &str, name: &str) -> UserDto {
+    serde_json::from_value(json!({
+        "id": Uuid::from_u128(id), "username": username, "display_name": name,
+    }))
+    .unwrap()
+}
+
+fn doc(id: u128) -> DocId {
+    DocId::from_uuid(Uuid::from_u128(id))
+}
+
+fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(name: &str, value: &T) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.json"));
+    let actual = serde_json::to_value(value).unwrap();
+    let back: T = serde_json::from_value(actual.clone()).unwrap();
+    assert_eq!(&back, value, "{name} round-trips");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let mut text = serde_json::to_string_pretty(&actual).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let expected: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}")),
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "golden mismatch for {name}");
+}
+
+fn agent() -> AgentDto {
+    AgentDto {
+        bot: user(2, "claude", "Claude"),
+        installation_id: InstallationId::from_uuid(Uuid::from_u128(21)),
+        owner: user(1, "ada", "Ada"),
+        connected: true,
+        heard_at: Some(datetime!(2026-12-28 20:52:00 UTC)),
+        off: false,
+        computer_label: Some("The one in the attic".into()),
+        places: vec![AgentPlaceDto {
+            doc_id: Some(doc(11)),
+            may: AgentMay::Read,
+        }],
+    }
+}
+
+#[test]
+fn golden_agents() {
+    check(
+        "make_agent_request",
+        &MakeAgentRequest {
+            name: "Claude".into(),
+            computer_label: Some("The one in the attic".into()),
+            scopes: vec!["docs:read".into(), "messages:write".into()],
+            password: "correct horse battery staple".into(),
+            code: Some("123456".into()),
+        },
+    );
+    check(
+        "link_agent_request",
+        &LinkAgentRequest {
+            password: "correct horse battery staple".into(),
+            code: None,
+        },
+    );
+    check(
+        "made_agent_response",
+        &MadeAgentResponse {
+            agent: agent(),
+            link: LinkCodeDto {
+                code: "K7QM-4M2B".into(),
+                runs_out_at: datetime!(2026-12-28 20:52:00 UTC),
+            },
+        },
+    );
+    let off = AgentDto {
+        connected: false,
+        heard_at: None,
+        off: true,
+        computer_label: None,
+        places: Vec::new(),
+        ..agent()
+    };
+    let agents = vec![agent(), off];
+    check("agents_response", &AgentsResponse { agents });
+    check(
+        "let_agent_in_request",
+        &LetAgentInRequest {
+            doc_id: doc(11),
+            may: AgentMay::Read,
+        },
+    );
+    check(
+        "agent_here",
+        &AgentHereDto {
+            bot: user(2, "claude", "Claude"),
+            owner: user(1, "ada", "Ada"),
+            let_into: doc(11),
+            may: AgentMay::Read,
+        },
+    );
+    let page = AgentDocDto {
+        id: doc(11),
+        title: "Tuesday".into(),
+        changed_at: datetime!(2026-12-28 20:52:00 UTC),
+    };
+    check(
+        "agent_docs_response",
+        &AgentDocsResponse {
+            docs: vec![page.clone()],
+        },
+    );
+    check(
+        "agent_doc_response",
+        &AgentDocResponse {
+            doc: page,
+            text: "- [ ] Bring the map\n".into(),
+        },
+    );
+    check(
+        "audit_actions_agents",
+        &[
+            AuditAction::AgentAdded,
+            AuditAction::AgentLetIn,
+            AuditAction::AgentTakenOut,
+        ],
+    );
+}
+
+/// What a newer server says still reads, and a server takes no more than it knows.
+#[test]
+fn newer_values_read() {
+    let place = json!({ "channel_id": Uuid::from_u128(3), "may": "write" });
+    let place: AgentPlaceDto = serde_json::from_value(place).unwrap();
+    assert_eq!((place.doc_id, place.may), (None, AgentMay::Unknown));
+    let asked = json!({ "doc_id": Uuid::from_u128(3), "may": "read", "sure": true });
+    assert!(serde_json::from_value::<LetAgentInRequest>(asked).is_err());
+    let asked = json!({ "name": "Claude", "scopes": [], "owner": Uuid::from_u128(3) });
+    assert!(serde_json::from_value::<MakeAgentRequest>(asked).is_err());
+}
+
+/// A server from before agents names none on a page.
+#[test]
+fn a_pages_access_need_not_name_agents() {
+    let said = json!({ "version": 1, "everyone": true });
+    let access: DocAccessResponse = serde_json::from_value(said.clone()).unwrap();
+    assert!(access.agents.is_empty());
+    assert_eq!(serde_json::to_value(&access).unwrap(), said);
+}
