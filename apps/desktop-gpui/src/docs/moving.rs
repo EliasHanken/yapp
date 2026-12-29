@@ -27,8 +27,9 @@ use crate::ui::section_label::section_label;
 
 pub(crate) const KEY_CONTEXT: &str = "MoveDoc";
 
+use self::places::Seen;
 pub(crate) use self::places::Target;
-pub(super) use self::places::{Cant, Going, opens_and_hides_nothing, same_see_it, targets};
+pub(super) use self::places::{Cant, Going, closed_over, opens_and_hides_nothing, targets};
 
 /// Those of `targets` with every word of `query` in their name or place, case ignored.
 fn matching(targets: &[Target], query: &str) -> Vec<usize> {
@@ -155,7 +156,7 @@ impl Render for MovePicker {
             _ => None,
         };
         let chosen = self.shown.get(self.selected).map(|&i| &self.targets[i]);
-        let says = places::who_sees_it_there(chosen.and_then(|to| to.everyones.as_deref()));
+        let says = chosen.map_or_else(|| Seen::default().in_words(), Target::who_sees_it);
         let says = SharedString::from(says);
         let line = || div().px(Theme::space(4)).flex_none();
         form::trap_focus(div().id("move-doc"), &self.focus)

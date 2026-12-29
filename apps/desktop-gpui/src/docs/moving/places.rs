@@ -16,24 +16,59 @@ pub(crate) struct Target {
     /// What it stands in itself: "Raids › Bosses".
     pub(super) under: String,
     pub(super) kind: DocKind,
-    /// The workspace, if this is its top and everyone there writes at it.
-    pub(super) everyones: Option<String>,
+    /// What the move does to who sees it, as it was when this was offered.
+    pub(super) seen: Seen,
+}
+
+/// What a move does to who sees the doc and changes it, as far as that's known here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Seen {
+    /// The workspace, if it goes to its top and everyone writes there.
+    everyones: Option<String>,
+    /// The closed places around where it is, and around where it goes.
+    from: HashSet<DocId>,
+    into: HashSet<DocId>,
+}
+
+impl Seen {
+    /// That in words. Of no particular place it's what's always so.
+    pub(super) fn in_words(&self) -> String {
+        let there = match &self.everyones {
+            Some(workspace) => format!("Everyone in {workspace} sees it there and can change it"),
+            None => {
+                "Whoever sees the new place sees it there, and whoever changes that can change it"
+                    .to_owned()
+            }
+        };
+        let hides = match self.into.is_subset(&self.from) {
+            true => "",
+            false => " Whoever doesn’t see the new place can’t see it any more.",
+        };
+        format!("What’s inside goes along. {there}, unless its own access says otherwise.{hides}")
+    }
 }
 
 impl Target {
-    /// `to` among `docs`, or with `None` the top of `workspace`, where everyone may write or not.
+    /// `to` among `docs`, for `doc`, or with `None` the top of `workspace`, where everyone may
+    /// write or not.
     pub(in crate::docs) fn of(
         docs: &[DocSummaryDto],
+        doc: &DocSummaryDto,
         to: Option<&DocSummaryDto>,
         (workspace, is_everyones): (&str, bool),
     ) -> Target {
+        let seen = Seen {
+            everyones: (to.is_none() && is_everyones).then(|| workspace.to_owned()),
+            from: closed_over(docs, doc),
+            into: closed_around(docs, to),
+        };
         let Some(to) = to else {
             return Target {
                 into: None,
                 name: format!("The top of {workspace}"),
                 under: String::new(),
                 kind: DocKind::Folder,
-                everyones: is_everyones.then(|| workspace.to_owned()),
+                seen,
             };
         };
         let over = tree::way_to(docs, to.id);
@@ -43,7 +78,7 @@ impl Target {
             name: to.title.clone(),
             under: over.join(" › "),
             kind: to.kind,
-            everyones: None,
+            seen,
         }
     }
 
@@ -56,7 +91,23 @@ impl Target {
     }
 
     pub(super) fn who_sees_it(&self) -> String {
-        who_sees_it_there(self.everyones.as_deref())
+        self.seen.in_words()
+    }
+
+    /// Whoever sees the doc where it is sees it there as well, and nobody else, as far as that's
+    /// known here: two closed places may be for just the same people.
+    pub(in crate::docs) fn same_see_it(&self) -> bool {
+        self.seen.from == self.seen.into
+    }
+
+    /// Whether a move there does to who sees it what one to `other` does.
+    pub(in crate::docs) fn is_seen_like(&self, other: &Target) -> bool {
+        self.seen == other.seen
+    }
+
+    /// The closed places around what's there.
+    pub(in crate::docs) fn closed(&self) -> &HashSet<DocId> {
+        &self.seen.into
     }
 
     #[cfg(test)]
@@ -66,20 +117,9 @@ impl Target {
             name: name.into(),
             under: under.into(),
             kind: DocKind::Folder,
-            everyones: None,
+            seen: Seen::default(),
         }
     }
-}
-
-/// What a move does to who sees and changes the doc. `everyones` is the workspace whose top it
-/// goes to, if everyone writes there.
-pub(super) fn who_sees_it_there(everyones: Option<&str>) -> String {
-    let there = match everyones {
-        Some(workspace) => format!("Everyone in {workspace} sees it there and can change it"),
-        None => "Whoever sees the new place sees it there, and whoever changes that can change it"
-            .to_owned(),
-    };
-    format!("What’s inside goes along. {there}, unless its own access says otherwise.")
 }
 
 /// Why a doc can't go somewhere.
@@ -184,7 +224,7 @@ pub(in crate::docs) fn targets(
     let can = std::iter::once(None)
         .chain(into)
         .filter(|to| going.to(*to, &refuses).is_ok());
-    can.map(|to| Target::of(docs, to, workspace)).collect()
+    can.map(|to| Target::of(docs, doc, to, workspace)).collect()
 }
 
 /// The closed ones around whatever is in `place`, or at the top.
@@ -195,19 +235,9 @@ fn closed_around(docs: &[DocSummaryDto], place: Option<&DocSummaryDto>) -> HashS
 }
 
 /// The same for `doc`, where it is.
-fn closed_over(docs: &[DocSummaryDto], doc: &DocSummaryDto) -> HashSet<DocId> {
+pub(in crate::docs) fn closed_over(docs: &[DocSummaryDto], doc: &DocSummaryDto) -> HashSet<DocId> {
     let way = tree::way_to(docs, doc.id).into_iter();
     way.filter(|d| d.closed).map(|d| d.id).collect()
-}
-
-/// Whoever sees `doc` where it is sees it in `to` as well (`None`: the top), and nobody else, as
-/// far as that's known here: two closed places may be for just the same people.
-pub(in crate::docs) fn same_see_it(
-    docs: &[DocSummaryDto],
-    doc: &DocSummaryDto,
-    to: Option<&DocSummaryDto>,
-) -> bool {
-    closed_over(docs, doc) == closed_around(docs, to)
 }
 
 /// Nobody who doesn't see `doc` where it is would in `to` (`None`: the top), and nobody loses what
@@ -330,11 +360,20 @@ mod tests {
             doc(6, None),
         ];
         (docs[0].closed, docs[5].closed) = (true, true);
-        let same =
-            |ix: usize, to: Option<usize>| same_see_it(&docs, &docs[ix], to.map(|to| &docs[to]));
+        let there = |ix: usize, to: Option<usize>| {
+            Target::of(&docs, &docs[ix], to.map(|to| &docs[to]), ("Home", true))
+        };
+        let same = |ix: usize, to: Option<usize>| there(ix, to).same_see_it();
         assert!(same(3, Some(0)) && same(1, Some(2)));
         assert!(!same(1, None) && !same(1, Some(5)) && !same(4, Some(2)));
         // Its own setting goes along with it.
         assert!(same(5, Some(4)) && same(4, None));
+        // Some lose sight of it only where it gets into something closed.
+        let hides = |ix: usize, to: Option<usize>| {
+            let says = there(ix, to).who_sees_it();
+            says.ends_with("can’t see it any more.")
+        };
+        assert!(hides(4, Some(2)) && hides(1, Some(5)));
+        assert!(!hides(1, None) && !hides(3, Some(0)) && !hides(4, None));
     }
 }

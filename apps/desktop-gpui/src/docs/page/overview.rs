@@ -526,6 +526,7 @@ impl DocsPage {
     ) -> AnyElement {
         let (t, now) = (self.theme, OffsetDateTime::now_utc());
         self.bring_cursor(f32::from(high), now);
+        self.frame_under_carried(cx);
         self.menu.to_be_drawn();
         cx.defer_in(window, |this, window, cx| {
             // Its row went out of sight, and it with it.
@@ -590,6 +591,7 @@ impl DocsPage {
             .px(Theme::space(2))
             .children(drawn)
             .children(hint)
+            .children(self.called_off_by_a_press(cx))
             .child(div().flex_none().h(px(UNDER_ALL)))
             .scrolls_with(&self.list_scroll, &t)
             .into_any_element()

@@ -1,6 +1,8 @@
 //! Moving a doc, with what's in it: to a place chosen from a list, or where it's let go. Undo puts
 //! it back, unless somebody did something else with it meanwhile.
 
+use std::collections::HashSet;
+
 use gpui::Context;
 use yapp_domain::{DocId, WorkspaceId};
 use yapp_protocol::docs::{DocSummaryDto, DocsResponse};
@@ -17,6 +19,8 @@ pub(crate) struct Moved {
     workspace: WorkspaceId,
     from: Option<DocId>,
     into: Option<DocId>,
+    /// The closed places it was in: only those they're for saw it.
+    closed: HashSet<DocId>,
 }
 
 impl DocsPage {
@@ -60,23 +64,45 @@ impl DocsPage {
             return;
         };
         let into = to.and_then(|to| self.find(to));
-        let target = Target::of(place.docs(), into, place.top());
-        match moving::same_see_it(place.docs(), &doc, into) {
+        let target = Target::of(place.docs(), &doc, into, place.top());
+        match target.same_see_it() {
             true => self.move_to(&doc, &target, cx),
             false => cx.emit(DocsAsk::MoveSeen(Box::new(doc), target)),
         }
     }
 
-    /// Put `doc` where someone chose, with what's in it.
+    /// `to` as it is by now, if a move there of `doc` does something else to who sees it than was
+    /// said when it was chosen.
+    fn asks_anew(&self, doc: &DocSummaryDto, to: &Target) -> Option<Target> {
+        let place = self.place(doc.workspace_id)?;
+        // What's gone the server has a word for.
+        self.find(doc.id)?;
+        let into = match to.into {
+            Some(into) => Some(self.find(into)?),
+            None => None,
+        };
+        let now = Target::of(place.docs(), doc, into, place.top());
+        (!now.is_seen_like(to) && !now.same_see_it()).then_some(now)
+    }
+
+    /// Put `doc` where someone chose, with what's in it. If others would see it there by now than
+    /// they were told, they're asked again.
     pub(crate) fn move_to(&mut self, doc: &DocSummaryDto, to: &Target, cx: &mut Context<Self>) {
         // As the list has it now: it may have been moved since that was asked.
         let doc = self.find(doc.id).unwrap_or(doc).clone();
+        if let Some(now) = self.asks_anew(&doc, to) {
+            cx.emit(DocsAsk::MoveSeen(Box::new(doc), now));
+            return;
+        }
         let undo = self.may_put_back(&doc, to.into).then(|| Moved {
             doc: doc.id,
             title: doc.title.clone(),
             workspace: doc.workspace_id,
             from: doc.parent,
             into: to.into,
+            closed: (self.place(doc.workspace_id))
+                .map(|place| moving::closed_over(place.docs(), &doc))
+                .unwrap_or_default(),
         });
         let words = format!("Moved to {}.", to.in_words());
         let said = match undo {
@@ -145,6 +171,10 @@ impl DocsPage {
         let job = (self.rt).spawn(async move { client.docs(workspace).await });
         self.carry_out(job, cx, move |this, now, cx| {
             match this.way_back(&moved, now) {
+                // It's for others there by now than it was.
+                Ok((doc, back)) if *back.closed() != moved.closed && !back.same_see_it() => {
+                    cx.emit(DocsAsk::MoveSeen(Box::new(doc), back));
+                }
                 Ok((doc, back)) => {
                     let said = format!("Moved back to {}.", back.in_words());
                     this.put(&doc, back.into, DocsAsk::Say(said.into()), cx);
@@ -189,6 +219,9 @@ impl DocsPage {
             Err(Cant::WhoSees) => return Err("you can’t change who sees it"),
             Err(Cant::Change | Cant::OutOf(_)) => return Err("you can’t put it there any more"),
         }
-        Ok((doc.clone(), Target::of(place.docs(), from, place.top())))
+        Ok((
+            doc.clone(),
+            Target::of(place.docs(), doc, from, place.top()),
+        ))
     }
 }

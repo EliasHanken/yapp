@@ -3,16 +3,18 @@
 //! dimmed and says why with the pointer over it. Held over something that's closed, that opens;
 //! held at the top or the bottom of the list, that scrolls. Let go anywhere else, or with Escape,
 //! nothing happens, and a press that slips a little is still a press.
+//! It goes into what had the frame when it was let go, and else nowhere: the list may move under a
+//! pointer at rest.
 //!
 //! Only by mouse and only in folders: Move… in its menu does the same from everywhere.
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Div, DragMoveEvent, InteractiveElement as _,
-    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Bounds, Context, DispatchPhase, Div, DragMoveEvent,
+    InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Point, Stateful, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
+    Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_domain::{DocId, WorkspaceId};
@@ -51,6 +53,8 @@ pub(super) struct Carrying {
     /// What's drawn under the pointer: gone once it's let go, wherever that was.
     drawn: WeakEntity<Carried>,
     over: Option<Over>,
+    /// What had the frame at the last draw: only that takes it.
+    framed: Option<Over>,
     /// Since when it's over that.
     since: Instant,
     /// What was opened by holding it there.
@@ -109,6 +113,7 @@ impl DocsPage {
                         far: false,
                         drawn: drawn.downgrade(),
                         over: None,
+                        framed: None,
                         since: cx.background_executor().now(),
                         opened: Vec::new(),
                         _goes_on: Self::go_on_carrying(cx),
@@ -131,9 +136,35 @@ impl DocsPage {
                 carrying.at = e.event.position;
                 carrying.far |= far(carrying.start, carrying.at);
                 this.look_under_carried(cx);
+                cx.notify();
             }
         }))
         .on_drop(cx.listener(|this, _: &DocDrag, window, cx| this.let_go_in_list(window, cx)))
+    }
+
+    /// Another button calls it off, wherever the pointer is, and does nothing else.
+    pub(super) fn called_off_by_a_press(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.carries() {
+            return None;
+        }
+        let page = cx.weak_entity();
+        let listens = canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                window.on_mouse_event(move |press: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || press.button == MouseButton::Left {
+                        return;
+                    }
+                    let _ = page.update(cx, |this, cx| {
+                        if this.carries() {
+                            this.put_back(window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                });
+            },
+        );
+        Some(listens.absolute().size_0().into_any_element())
     }
 
     /// Whether something is being dragged, for Escape to call off.
@@ -226,10 +257,26 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// See what the pointer is over now.
-    fn look_under_carried(&mut self, cx: &mut Context<Self>) {
+    /// Before the list is drawn: what's under the pointer now is what gets the frame.
+    pub(super) fn frame_under_carried(&mut self, cx: &mut Context<Self>) {
+        self.look_under_carried(cx);
+        let framed = self.may_go_on();
+        if let Some(carrying) = &mut self.overview.carrying {
+            carrying.framed = framed;
+        }
+    }
+
+    /// What it's over, if that takes it.
+    fn may_go_on(&self) -> Option<Over> {
+        let cargo = self.cargo()?;
+        let over = cargo.over?;
+        self.takes(&cargo, over).is_ok().then_some(over)
+    }
+
+    /// See what the pointer is over now, and whether that's something else than before.
+    fn look_under_carried(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(carrying) = &self.overview.carrying else {
-            return;
+            return false;
         };
         // As it's drawn now: it gets shorter when a strip comes over or under it.
         let list = self.list_scroll.bounds();
@@ -241,8 +288,9 @@ impl DocsPage {
             && carrying.over != over
         {
             (carrying.over, carrying.since) = (over, now);
+            return true;
         }
-        cx.notify();
+        false
     }
 
     /// What stands `down` from the top of the whole list.
@@ -287,6 +335,10 @@ impl DocsPage {
             cx.notify();
             return false;
         }
+        // The list may have scrolled, or changed.
+        if self.look_under_carried(cx) {
+            cx.notify();
+        }
         let now = cx.background_executor().now();
         let Some(carrying) = self.overview.carrying.as_ref().filter(|c| c.far) else {
             return true;
@@ -303,7 +355,7 @@ impl DocsPage {
             let to = (down + by).clamp(0.0, most.max(0.0));
             if to != down {
                 self.list_scroll.set_offset(point(px(0.0), px(-to)));
-                self.look_under_carried(cx);
+                cx.notify();
             }
         }
         if let Some(doc) = held
@@ -328,10 +380,8 @@ impl DocsPage {
             carrying.far |= far(carrying.start, at);
         }
         self.look_under_carried(cx);
-        let over = self.cargo().and_then(|cargo| {
-            let over = cargo.over?;
-            self.takes(&cargo, over).is_ok().then_some(over)
-        });
+        let framed = self.overview.carrying.as_ref().and_then(|c| c.framed);
+        let over = self.may_go_on().filter(|over| framed == Some(*over));
         let keep: Vec<DocId> = match over {
             Some(Over::Doc(to)) => {
                 let way = self.find(to).map(|to| self.way_to(to));

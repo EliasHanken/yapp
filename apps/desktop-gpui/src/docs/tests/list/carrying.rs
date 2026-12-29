@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
+use gpui::{
+    Modifiers, MouseButton, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, point, px, size,
+};
 use yapp_domain::{DocId, DocKind};
 
 use super::super::{Fx, with_raids};
@@ -59,6 +62,12 @@ impl Fx<'_> {
     fn holds_for(&mut self, time: Duration) {
         self.o.cx.executor().advance_clock(time);
         self.o.cx.run_until_parked();
+    }
+
+    /// The strip that says there's no connection is over the list from here on, and moves nothing
+    /// under a pointer at rest.
+    fn has_its_strip(&mut self) {
+        self.holds_for(Duration::from_secs(5));
     }
 
     /// The place says this with the pointer over it.
@@ -230,6 +239,7 @@ fn a_folder_with_no_room_for_all_of_it_says_so(cx: &mut TestAppContext) {
 fn held_over_a_closed_folder_it_opens_and_closes_again_after(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.at_docs();
+    f.has_its_strip();
     f.picks("doc-House rules");
     f.carries_over("doc-Raids");
     assert!(!f.o.says("Bosses. Ada"), "not at once");
@@ -468,4 +478,203 @@ fn a_page_that_went_away_while_its_carried_goes_nowhere(cx: &mut TestAppContext)
     let tree = a11y_tree::tree(f.o.cx);
     assert!(tree.with_role("AlertDialog").is_empty());
     assert!(!f.o.says("Moved"), "{:#?}", f.named());
+}
+
+impl Fx<'_> {
+    /// Besides what's there, the folder Officers and the page Goer.
+    fn has_officers_and_goer(&mut self) {
+        let mut kept = self.kept.lock().unwrap();
+        kept.add_in(self.ws, None, DocKind::Folder, "Officers", "");
+        kept.add_in(self.ws, None, DocKind::Page, "Goer", "");
+    }
+
+    /// The button comes up where it is.
+    fn lets_go_there(&mut self, at: Point<Pixels>) {
+        (self.o.cx).simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.o.cx.run_until_parked();
+    }
+
+    /// The row that says "Move here".
+    fn framed(&mut self, rows: &[&'static str]) -> Option<&'static str> {
+        let note = self.o.cx.debug_bounds(HERE)?.center();
+        let mut rows = rows.iter().copied();
+        rows.find(|row| {
+            let at = self.o.cx.debug_bounds(row);
+            at.is_some_and(|at| at.contains(&note))
+        })
+    }
+
+    /// The button goes down in the middle of `what`, slips a little and comes up.
+    fn slips_on(&mut self, what: &'static str) {
+        let at = self.middle(what);
+        (self.o.cx).simulate_mouse_move(at, None, Modifiers::none());
+        (self.o.cx).simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        let slipped = at + point(px(4.0), px(0.0));
+        self.moves_to(slipped);
+        self.lets_go_there(slipped);
+    }
+}
+
+#[gpui::test]
+fn as_rows_go_the_frame_is_on_what_came_under_the_pointer_and_there_it_goes(
+    cx: &mut TestAppContext,
+) {
+    let mut f = with_raids(cx, true);
+    f.has_officers_and_goer();
+    f.at_docs();
+    f.has_its_strip();
+    f.picks("doc-Goer");
+    let at = f.middle("doc-Raids");
+    f.moves_to(at);
+    let rows = ["doc-Raids", "doc-Officers"];
+    assert_eq!(f.framed(&rows), Some("doc-Raids"));
+    // Someone deletes the row over it.
+    f.kept.lock().unwrap().docs.remove(0);
+    f.hears_of_it();
+    f.gone("TreeItem", "House rules. Ada, just now");
+    assert_eq!(f.framed(&rows), Some("doc-Officers"));
+    f.lets_go_there(at);
+    f.comes_to_be_in("Goer", Some("Officers"));
+}
+
+#[gpui::test]
+fn it_goes_nowhere_if_the_list_moved_since_it_was_drawn(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.has_officers_and_goer();
+    for n in 0..60 {
+        let title = format!("Page {n}");
+        (f.kept.lock().unwrap()).add_in(f.ws, None, DocKind::Page, &title, "");
+    }
+    f.at_docs();
+    f.has_its_strip();
+    f.picks("doc-Goer");
+    let at = f.middle("doc-Raids");
+    f.moves_to(at);
+    // One row further, and the button comes up before that's on the screen.
+    f.o.cx.update(|window, cx| {
+        let wheel = ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-32.0))),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    f.o.cx.run_until_parked();
+    // Nothing was on its way to the server: the next is moved, and only that.
+    f.drags("doc-Page 5", "doc-Raids");
+    f.comes_to_be_in("Page 5", Some("Raids"));
+    assert_eq!(f.in_what("Goer"), None);
+}
+
+#[gpui::test]
+fn a_press_that_slips_on_the_arrow_or_the_button_is_theirs(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down right");
+    f.slips_on("doc-arrow-Bosses");
+    f.sees("TreeItem", "The first. Ada, just now");
+    f.slips_on("doc-more-Bosses");
+    assert!(f.has("Menu", "Bosses"), "{:#?}", f.named());
+    f.keys("escape");
+    // And the keys are in the list after it.
+    f.slips_on("doc-arrow-Bosses");
+    f.keys("home");
+    assert_eq!(f.at().as_deref(), Some("House rules. Ada, just now"));
+}
+
+#[gpui::test]
+fn another_button_calls_the_drag_off_and_opens_no_menu(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.picks("doc-House rules");
+    let at = f.middle("doc-Raids");
+    f.moves_to(at);
+    (f.o.cx).simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    (f.o.cx).simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    f.o.cx.run_until_parked();
+    assert!(!f.notes("Move here"));
+    f.lets_go_there(at);
+    f.holds_for(OPENS);
+    let tree = a11y_tree::tree(f.o.cx);
+    assert!(tree.with_role("Menu").is_empty(), "{:#?}", f.named());
+    assert_eq!(f.in_what("House rules"), None);
+    assert!(!f.o.says("Moved"), "{:#?}", f.named());
+}
+
+/// Raids and Officers are closed, and Raids is open in the list.
+fn with_two_closed(cx: &mut TestAppContext) -> Fx<'_> {
+    let mut f = with_raids(cx, true);
+    f.has_officers_and_goer();
+    f.on_the_server("Raids", |doc| doc.closed = true);
+    f.on_the_server("Officers", |doc| doc.closed = true);
+    f.at_docs();
+    f.keys("down right");
+    f
+}
+
+#[gpui::test]
+fn undo_asks_first_where_more_would_see_the_page_than_did(cx: &mut TestAppContext) {
+    let mut f = with_two_closed(cx);
+    f.drags("doc-Bosses", "doc-Officers");
+    f.keys("enter");
+    f.is_told("Moved to Officers.");
+    f.on_the_server("Raids", |doc| doc.closed = false);
+    f.undoes();
+    f.sees("AlertDialog", "Move Bosses to Raids?");
+    assert_eq!(f.in_what("Bosses").as_deref(), Some("Officers"));
+    f.keys("enter");
+    f.comes_to_be_in("Bosses", Some("Raids"));
+}
+
+#[gpui::test]
+fn undo_asks_nothing_where_its_as_it_was(cx: &mut TestAppContext) {
+    let mut f = with_two_closed(cx);
+    f.drags("doc-Bosses", "doc-Officers");
+    f.keys("enter");
+    f.is_told("Moved to Officers.");
+    f.undoes();
+    f.is_told("Moved back to Raids.");
+    assert_eq!(f.in_what("Bosses").as_deref(), Some("Raids"));
+}
+
+#[gpui::test]
+fn a_question_thats_out_of_date_is_asked_anew(cx: &mut TestAppContext) {
+    let mut f = with_two_closed(cx);
+    f.drags("doc-Bosses", "doc-Officers");
+    let loses = "Whoever doesn’t see the new place can’t see it any more.";
+    assert!(f.warns(loses));
+    // By the time it's answered everyone sees Officers.
+    f.on_the_server("Officers", |doc| doc.closed = false);
+    f.hears_of_it();
+    f.sees("TreeItem", "Officers. Folder, Empty");
+    f.keys("enter");
+    f.holds_for(OPENS);
+    assert_eq!(f.in_what("Bosses").as_deref(), Some("Raids"), "not yet");
+    assert!(f.has("AlertDialog", "Move Bosses to Officers?"));
+    assert!(!f.warns(loses));
+    f.keys("enter");
+    f.comes_to_be_in("Bosses", Some("Officers"));
+}
+
+#[gpui::test]
+fn a_place_chosen_in_the_list_that_opened_up_meanwhile_is_asked_about(cx: &mut TestAppContext) {
+    let mut f = with_two_closed(cx);
+    f.keys("down shift-f10");
+    f.click("menu: Move…");
+    f.types("officers");
+    let tree = a11y_tree::tree(f.o.cx);
+    let says = tree.one("Dialog").description.clone().unwrap_or_default();
+    assert!(says.ends_with("Whoever doesn’t see the new place can’t see it any more."));
+    f.on_the_server("Officers", |doc| doc.closed = false);
+    f.hears_of_it();
+    f.keys("enter");
+    f.sees("AlertDialog", "Move Bosses to Officers?");
+    assert_eq!(f.in_what("Bosses").as_deref(), Some("Raids"));
 }
