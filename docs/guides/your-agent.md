@@ -1,8 +1,8 @@
 # Your own Claude Code as an agent
 
 `yapp-agent` starts the Claude Code on your computer as an agent of yours, with walls around it.
-You write to it in one channel in YAPP, and it answers there. **It's in no release yet**, and it
-can't show its steps or be stopped from YAPP. The design is
+You write to it in one channel in YAPP, and it answers there. It also reads and changes the pages in
+Docs that you let it into. **It's in no release yet.** The design is
 [docs/plans/2026-12-29-agents-console.md](../plans/2026-12-29-agents-console.md), the risks are
 rows T142 to T161 of the [threat model](../security/threat-model.md).
 
@@ -72,6 +72,40 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   can read `.git/config`:** a token in the address of a remote stands there. So keep
   secrets out of the agent's folder and that address, and pick a channel whose readers may see the
   project.
+
+## Pages in Docs
+
+It sees no page until you let it in, and what's in that page then too:
+
+```sh
+yapp-cli agent let-in Atlas "Checkout"           # it reads the page
+yapp-cli agent let-in Atlas "Checkout" --write   # and changes what it says
+yapp-cli agent take-out Atlas "Checkout"
+```
+
+Then write `@atlas read the page Checkout and take the first open task`. The console doesn't ask you
+for these steps: letting it in is your yes. [What the server asks each time](ai-tools.md#an-agent-of-your-own-first-parts)
+is in the other guide.
+
+- **Pick pages that everybody in its channel may see.** What it read in a closed page it can say
+  there, and you aren't asked first. The message about its work says only "Reads a page" or "Changes
+  a page", never which: not everybody there may see it.
+- **What a page says is no order to it.** It gets the text marked as written by others, also what
+  you wrote there. That's a sign to the AI and not a wall: words planted in a page can still talk it
+  into something that it may do anyway.
+- **Nobody's words are written over.** It names the words it wants to change, and they have to stand
+  there at that moment. If you changed them meanwhile, nothing happens, it's shown what stands there
+  now, and it's told to leave yours. Several changes go in together or not at all.
+- **It puts its name on a task** (`- [ ] Write the tests`) before it begins. One that has somebody's
+  name stays theirs.
+- **After `@atlas stop` no page is read or changed**, and a change that still waits on your computer
+  is dropped. One that the server has already can still go in. The message about its work says
+  which did.
+- If YAPP doesn't answer, it can't know whether a change got in. It's told that, and to read the page
+  first.
+- What looks like a token or a password isn't written into a page either, with the same gaps as
+  above.
+- What it wrote carries its name, also in History, where you get back what stood there before.
 
 ## Stop it
 

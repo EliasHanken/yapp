@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::settings::{EDIT_PAGE, READ_PAGE, TAKE_TASK, ours};
 use crate::tokens;
 
 /// How many are shown.
@@ -18,6 +19,9 @@ enum Kind {
     Change,
     Write,
     Run,
+    /// A page in Docs. Never which one: not everybody in the channel may see it.
+    ReadPage,
+    ChangePage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,8 +97,20 @@ impl Steps {
 
     pub fn ended(&mut self, id: &str, well: bool) {
         let how = if well { How::Done } else { How::Failed };
-        if let Some(step) = self.steps.iter_mut().find(|step| step.id == id) {
+        let step = self.steps.iter_mut().find(|step| step.id == id);
+        // Of a step with a page we know better how it went.
+        if let Some(step) = step.filter(|step| step.how != How::Failed) {
             step.how = how;
+        }
+    }
+
+    /// What `tool` was to do with a page is done, or wasn't: the first of those that are open.
+    pub fn page_ended(&mut self, tool: &str, well: bool) {
+        let kind = Kind::of(tool);
+        let mut steps = self.steps.iter_mut();
+        let step = steps.find(|step| step.how == How::Open && Some(step.kind) == kind);
+        if let Some(step) = step {
+            step.how = if well { How::Done } else { How::Failed };
         }
     }
 
@@ -111,6 +127,8 @@ impl Steps {
             Kind::Change => format!("to change {file}"),
             Kind::Write => format!("to write {file}"),
             Kind::Run => "to run a command".to_owned(),
+            Kind::ReadPage => "to read a page".to_owned(),
+            Kind::ChangePage => "to change a page".to_owned(),
         })
     }
 
@@ -169,6 +187,10 @@ impl Kind {
             "Edit" => Some(Kind::Change),
             "Write" => Some(Kind::Write),
             "Bash" => Some(Kind::Run),
+            tool if tool == ours(READ_PAGE) => Some(Kind::ReadPage),
+            tool if [EDIT_PAGE, TAKE_TASK].iter().any(|page| tool == ours(page)) => {
+                Some(Kind::ChangePage)
+            }
             _ => None,
         }
     }
@@ -181,9 +203,11 @@ impl Step {
             Kind::Change => "Changes",
             Kind::Write => "Writes",
             Kind::Run => "Runs a command",
+            Kind::ReadPage => "Reads a page",
+            Kind::ChangePage => "Changes a page",
         };
         let what = match (&self.file, self.kind) {
-            (_, Kind::Run) => what.to_owned(),
+            (_, Kind::Run | Kind::ReadPage | Kind::ChangePage) => what.to_owned(),
             (Some(file), _) => format!("{what} `{file}`"),
             (None, _) => format!("{what} a file"),
         };

@@ -1,7 +1,7 @@
 # Agents, the first form: your own Claude Code, connected
 
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The founder decided on 2026-12-29 how we begin: people use their own plan, open Claude Code themselves in a terminal, and it's connected to YAPP.
-**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). `yapp-agent setup` and the pages (#956) are built and not merged yet.
+**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop, and the three tools for pages, are built and not merged yet.
 The same day they asked for more: agents that work on without asking, a lead with helpers, and an agent on a server of one's own. That's [Auto, helpers and a server](#auto-helpers-and-a-server).
 
 Claude Code has an official way for this, [channels](https://code.claude.com/docs/en/channels): a small program that Claude Code starts, that can push a message into the open session, and that gives it tools to answer.

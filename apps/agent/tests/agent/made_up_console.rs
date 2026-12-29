@@ -226,6 +226,34 @@ impl Console {
         }
     }
 
+    /// The same after the hook was asked, and nobody waits for the answer: the call's id.
+    pub fn begin_ours(&mut self, tool: &str, with: &Value) -> u32 {
+        self.step(&format!("mcp__yapp__{tool}"), "default").unwrap();
+        self.asked += 1;
+        let ask = json!({ "jsonrpc": "2.0", "id": self.asked, "method": "tools/call",
+            "params": { "name": tool, "arguments": with } });
+        writeln!(self.input.as_mut().unwrap(), "{ask}").unwrap();
+        self.asked
+    }
+
+    /// What the call with this id came to, and whether well.
+    pub fn end_of(&mut self, call: u32) -> (String, bool) {
+        let there = self.pushed.iter().position(|said| said["id"] == call);
+        let said = match there {
+            Some(at) => self.pushed.remove(at).unwrap(),
+            None => loop {
+                let said = self.next().unwrap();
+                if said["id"] == call {
+                    break said;
+                }
+                self.pushed.push_back(said);
+            },
+        };
+        let result = &said["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        (text, result["isError"] == false)
+    }
+
     /// What ends the server from outside, so that nobody waits for its next word for ever.
     pub fn end_it(&self) -> impl FnOnce() + use<> {
         let pid = self.server.id().to_string();

@@ -14,6 +14,7 @@ use yapp_bot::{Client, Error, Message, Page};
 use yapp_domain::{MessageId, Seq};
 
 use crate::config::Config;
+use crate::pages::{self, Ask, Stops};
 use crate::words::Me;
 
 const EVERY: Duration = Duration::from_secs(2);
@@ -36,6 +37,8 @@ pub enum Heard {
     Posted(u64, Result<MessageId, String>),
     /// The message with this id as it stands now, or nothing if it's gone.
     Looked(MessageId, Result<Option<BotMessageDto>, String>),
+    /// What came of a [`pages::Ask`] with this `id`, in words for the AI.
+    Page(u64, Result<String, String>),
     /// It's over until the console is started again, and why.
     Closed(String),
 }
@@ -48,6 +51,13 @@ pub enum Wish {
     Post(Post),
     /// Read this message once more.
     Look(MessageId, Seq),
+}
+
+/// What the console wants, and how often its owner stopped it.
+pub struct Wishes {
+    pub channel: mpsc::Receiver<Wish>,
+    pub pages: mpsc::Receiver<Ask>,
+    pub stops: Stops,
 }
 
 /// Something to say in the channel.
@@ -107,12 +117,7 @@ fn fits(me: BotSelfDto, config: &Config) -> Result<Me> {
 }
 
 /// Go between YAPP and the console, until one of the two ends.
-pub async fn run(
-    client: Client,
-    config: Config,
-    heard: mpsc::Sender<Heard>,
-    mut wishes: mpsc::Receiver<Wish>,
-) {
+pub async fn run(client: Client, config: Config, heard: mpsc::Sender<Heard>, mut wishes: Wishes) {
     if let Err(why) = go_between(&client, &config, &heard, &mut wishes).await {
         let _ = heard.send(Heard::Closed(format!("{why:#}"))).await;
     }
@@ -122,7 +127,7 @@ async fn go_between(
     client: &Client,
     config: &Config,
     heard: &mpsc::Sender<Heard>,
-    wishes: &mut mpsc::Receiver<Wish>,
+    wishes: &mut Wishes,
 ) -> Result<()> {
     let me = loop {
         match look(client, config).await {
@@ -143,7 +148,9 @@ async fn go_between(
     // Side by side: a post that takes long must not hold up a Stop that comes in meanwhile.
     tokio::select! {
         ended = listen(client, config, heard, &mut last) => ended,
-        () = speak(client, config, heard, wishes) => Ok(()),
+        () = speak(client, config, heard, &mut wishes.channel) => Ok(()),
+        // Nor may a page hold up what's said, or the other way round.
+        () = pages::serve(client, heard, &mut wishes.pages, &wishes.stops) => Ok(()),
     }
 }
 

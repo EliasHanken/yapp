@@ -29,6 +29,8 @@ pub struct Env {
     pub general: String,
     pub private: String,
     pub home: Home,
+    /// The agent's bot.
+    pub bot: String,
     token: PathBuf,
 }
 
@@ -52,7 +54,7 @@ impl Env {
         let at = format!("http://{}", server.addr);
         let session = ask(&at, "", "/v1/sessions", &login).await;
         let home = Home::new();
-        let env = Env {
+        let mut env = Env {
             server,
             alice: seeded.alice.to_string(),
             session: session["token"].as_str().unwrap().to_owned(),
@@ -61,12 +63,14 @@ impl Env {
             private: seeded.a_private.to_string(),
             token: home.path.join("token.txt"),
             home,
+            bot: String::new(),
         };
         // As `yapp-cli agent new` does.
         let made = json!({ "name": "Atlas", "password": PW,
-            "scopes": ["docs:read", "messages:read", "messages:write"] });
+            "scopes": ["docs:read", "docs:write", "messages:read", "messages:write"] });
         let agents = format!("/v1/workspaces/{}/agents", env.ws);
         let made = env.ask(&agents, &made).await;
+        env.bot = made["agent"]["bot"]["id"].as_str().unwrap().to_owned();
         let trade = json!({ "code": made["link"]["code"], "computer": "ATTIC" });
         env.keep(&env.ask("/v1/app-links", &trade).await["token"]);
         env
@@ -79,6 +83,38 @@ impl Env {
     pub async fn ask_as(&self, session: &str, path: &str, body: &Value) -> Value {
         let at = format!("http://{}", self.server.addr);
         ask(&at, session, path, body).await
+    }
+
+    /// Alice's page, with this in it: its id.
+    pub async fn page(&self, title: &str, text: &str) -> String {
+        let docs = format!("/v1/workspaces/{}/docs", self.ws);
+        let page = json!({ "title": title, "text": text });
+        self.ask(&docs, &page).await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Alice lets the agent into `page`: `may` is `read` or `write`.
+    pub async fn let_in(&self, page: &str, may: &str) {
+        let at = format!("http://{}/v1/agents/{}/places", self.server.addr, self.bot);
+        let place = json!({ "doc_id": page, "may": may });
+        send("PUT", &at, &self.session, Some(&place)).await;
+    }
+
+    /// The page as Alice sees it.
+    pub async fn reads(&self, page: &str) -> Value {
+        let at = format!("http://{}/v1/docs/{page}", self.server.addr);
+        send("GET", &at, &self.session, None).await
+    }
+
+    /// Alice writes `text` in place of all that `page` says.
+    pub async fn writes(&self, page: &str, text: &str) {
+        let now = self.reads(page).await;
+        let new = json!({ "title": now["title"], "text": text, "version": now["version"],
+            "number": now["number"] });
+        let at = format!("http://{}/v1/docs/{page}", self.server.addr);
+        send("PUT", &at, &self.session, Some(&new)).await;
     }
 
     /// Somebody's session.
@@ -144,16 +180,28 @@ async fn typed(mut run: Command, answers: String) -> Output {
 }
 
 async fn ask(at: &str, token: &str, path: &str, body: &Value) -> Value {
+    send("POST", &format!("{at}{path}"), token, Some(body)).await
+}
+
+async fn send(method: &str, at: &str, token: &str, body: Option<&Value>) -> Value {
     let http = panel_helper::http::client(Duration::from_secs(20)).unwrap();
-    let request = http.post(format!("{at}{path}")).bearer_auth(token);
-    let request = request
-        .header("content-type", "application/json")
-        .body(body.to_string());
+    let request = match method {
+        "GET" => http.get(at),
+        "PUT" => http.put(at),
+        _ => http.post(at),
+    };
+    let request = request.bearer_auth(token);
+    let request = match body {
+        Some(body) => request
+            .header("content-type", "application/json")
+            .body(body.to_string()),
+        None => request,
+    };
     let answer = request.send().await.unwrap();
     let (status, answer) = (answer.status(), answer.bytes().await.unwrap());
     assert!(
         status.is_success(),
-        "{path}: {status} {}",
+        "{at}: {status} {}",
         String::from_utf8_lossy(&answer)
     );
     serde_json::from_slice(&answer).unwrap()

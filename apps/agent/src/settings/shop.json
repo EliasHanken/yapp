@@ -19,6 +19,9 @@
       "mcp__yapp__hello",
       "mcp__yapp__reply",
       "mcp__yapp__say",
+      "mcp__yapp__read_page",
+      "mcp__yapp__edit_page",
+      "mcp__yapp__take_task",
       "Bash(cargo test *)",
       "Bash(cargo fmt)"
     ],

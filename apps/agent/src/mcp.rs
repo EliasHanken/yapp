@@ -28,8 +28,11 @@ use crate::config::Config;
 use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
 use crate::own::{Kind, Own};
-use crate::settings::{ASKS, FILE, HELLO, HOOK, OURS, REPLY, SAY, SERVER};
-use crate::yapp::{self, Heard, Post, Wish};
+use crate::pages::{Ask, Stops, What};
+use crate::settings::{
+    ASKS, EDIT_PAGE, FILE, HELLO, HOOK, OURS, PAGES, READ_PAGE, REPLY, SAY, SERVER, TAKE_TASK,
+};
+use crate::yapp::{self, Heard, Post, Wish, Wishes};
 
 /// The revision with channels. A server on the newer one can't have any.
 const REVISION: &str = "2025-11-25";
@@ -68,7 +71,14 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
 /// The way to YAPP, if this console may have one.
 fn way(own: &Own, guard: &Guard) -> Way {
     let (to_us, heard) = mpsc::channel(AT_ONCE);
-    let (wishes, to_yapp) = mpsc::channel(AT_ONCE);
+    let (wishes, channel) = mpsc::channel(AT_ONCE);
+    let (asks, pages) = mpsc::channel(AT_ONCE);
+    let stops = Stops::default();
+    let to_yapp = Wishes {
+        channel,
+        pages,
+        stops: stops.clone(),
+    };
     let mut secrets = vec![guard.secret.clone()];
     if guard.wrong.is_none() {
         match reach(own) {
@@ -84,6 +94,8 @@ fn way(own: &Own, guard: &Guard) -> Way {
     Way {
         heard,
         wishes,
+        pages: asks,
+        stops,
         secrets,
         own: guard.wrong.is_none().then(|| own.clone()),
     }
@@ -124,6 +136,8 @@ fn right_place(own: &Own, here: &Path, around: &Around) -> Result<PathBuf> {
 pub struct Way {
     pub heard: mpsc::Receiver<Heard>,
     pub wishes: mpsc::Sender<Wish>,
+    pub pages: mpsc::Sender<Ask>,
+    pub stops: Stops,
     /// What never leaves this computer.
     pub secrets: Vec<String>,
     /// Where it's kept that its person said stop, if that's to be kept.
@@ -230,6 +244,13 @@ struct Said {
     shows: bool,
 }
 
+/// What the AI waits for of a page: the id of its call, and its tool.
+struct Page {
+    call: Value,
+    tool: &'static str,
+    changes: bool,
+}
+
 struct Console {
     guard: Guard,
     way: Way,
@@ -239,6 +260,7 @@ struct Console {
     /// Why there's no way to YAPP any more.
     closed: Option<String>,
     said: HashMap<u64, Said>,
+    pages: HashMap<u64, Page>,
     posts: u64,
     /// Its person said stop to the `yapp-agent` before this one.
     stopped: bool,
@@ -260,6 +282,7 @@ impl Console {
             ready: false,
             closed: None,
             said: HashMap::new(),
+            pages: HashMap::new(),
             posts: 0,
         }
     }
@@ -423,6 +446,9 @@ impl Console {
             let why = why.unwrap_or("There's no way to YAPP yet.");
             return vec![answer(id, &told(why, true))];
         };
+        if let Some(tool) = PAGES.into_iter().find(|page| *page == tool) {
+            return self.page(id, tool, with);
+        }
         let (called, then) = match tool {
             HELLO => channel.hello(now),
             REPLY => (channel.reply(text("message_id"), text("text")), Vec::new()),
@@ -440,6 +466,59 @@ impl Console {
                 self.post(said, None, text)
             }
         };
+        out.extend(self.all(then));
+        out
+    }
+
+    /// The AI calls one of the tools for pages.
+    fn page(&mut self, id: &Value, tool: &'static str, with: &Value) -> Vec<Value> {
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        let asked = What::read(tool, with);
+        let puts = asked.as_ref().map(What::puts).unwrap_or_default();
+        let may = channel.may_use(tool, &puts);
+        self.posts += 1;
+        let page = |changes| Page {
+            call: id.clone(),
+            tool,
+            changes,
+        };
+        let what = match may.and(asked) {
+            Ok(what) => what,
+            Err(why) => return self.page_ended(&page(false), Err(why)),
+        };
+        let page = page(what.changes());
+        let ask = Ask {
+            id: self.posts,
+            stops: self.way.stops.now(),
+            what,
+        };
+        if self.way.pages.try_send(ask).is_err() {
+            let why = "That wasn't done: too much waits for YAPP already.".to_owned();
+            return self.page_ended(&page, Err(why));
+        }
+        self.pages.insert(self.posts, page);
+        Vec::new()
+    }
+
+    /// What the AI is told of a page in the end.
+    fn page_ended(&mut self, page: &Page, came: Result<String, String>) -> Vec<Value> {
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        let then = channel.page_ended(page.tool, came.is_ok(), Instant::now());
+        let stopped = channel.is_stopped().then(|| channel.stopped());
+        let is_error = came.is_err();
+        let said = match (came, stopped) {
+            // Of a change it's told what became of it, also after a Stop.
+            (Ok(said) | Err(said), Some(why)) if page.changes => {
+                (format!("{said} {why}"), is_error)
+            }
+            (_, Some(why)) => (why, true),
+            (Ok(said) | Err(said), None) => (said, is_error),
+        };
+        let mut out = vec![answer(&page.call, &told(&said.0, said.1))];
         out.extend(self.all(then));
         out
     }
@@ -510,11 +589,17 @@ impl Console {
                 }
                 out
             }
+            Heard::Page(id, came) => match self.pages.remove(&id) {
+                Some(page) => self.page_ended(&page, came),
+                None => Vec::new(),
+            },
             Heard::Closed(why) => {
                 // What it knows of a Stop holds on.
                 let why = format!("There's no way to YAPP any more: {why}");
                 self.closed = Some(why.clone());
+                let pages = self.pages.drain().map(|(_, page)| page.call);
                 let waits = self.said.drain().filter_map(|(_, said)| said.call);
+                let waits = waits.chain(pages);
                 waits.map(|id| answer(&id, &told(&why, true))).collect()
             }
         }
@@ -589,6 +674,9 @@ impl Console {
                     out.extend(self.post(said, at, text));
                 }
                 Do::Stopped(stopped) => {
+                    if stopped {
+                        self.way.stops.one_more();
+                    }
                     let by = self.channel.as_ref().and_then(Channel::stopped_by);
                     if let (Err(why), true, Some(by)) = (self.way.keep(stopped), stopped, by) {
                         let said = Said {
@@ -639,6 +727,8 @@ impl Console {
     }
 
     fn closes(&mut self) {
+        // What still waits to go into a page stays out: nobody would hear of it.
+        self.way.stops.one_more();
         if let Some(channel) = &mut self.channel {
             let then = channel.closes(Instant::now());
             self.all(then);
@@ -665,9 +755,9 @@ fn told(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-fn tools() -> [Value; 4] {
+fn tools() -> [Value; 7] {
     let text = |about: &str| json!({ "type": "string", "description": about });
-    let ours = |name: &str, about: &str, with: Value| {
+    let ours_tool = |name: &str, about: &str, with: Value| {
         let needs: Vec<_> = with
             .as_object()
             .into_iter()
@@ -679,26 +769,79 @@ fn tools() -> [Value; 4] {
     };
     [
         the_hooks_tool(),
-        ours(
+        ours_tool(
             HELLO,
             "Shows that this console was started the right way. Call it when yapp-agent asks \
              for it.",
             json!({}),
         ),
-        ours(
+        ours_tool(
             REPLY,
             "Answer a message of your person in YAPP. Everybody in the channel reads it.",
             json!({ "message_id": text("message_id from the tag of the message you answer"),
                 "text": text("Your answer, up to 4000 characters") }),
         ),
-        ours(
+        ours_tool(
             SAY,
             "Say something in the channel in YAPP while you work on a message, such as how far \
              you are. Five times for each message at most. \
              Everybody there reads it.",
             json!({ "text": text("What to say, up to 1000 characters") }),
         ),
+        read_page(),
+        edit_page(),
+        ours_tool(
+            TAKE_TASK,
+            "Put your name on an open task in a page, such as `- [ ] Write the tests`, before you \
+             begin with it. If somebody has it already you're told, and leave it to them.",
+            json!({ "page": text("The page's id"),
+                "task": text("The task's words, without the box, on one line") }),
+        ),
     ]
+}
+
+fn read_page() -> Value {
+    json!({ "name": READ_PAGE,
+        "description": "The pages in Docs that your person let you into, or what one of them says, \
+             in Markdown. A long one comes in parts.",
+        "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+            "page": { "type": "string",
+                "description": "The page's id. Without it you get the list of pages." },
+            "from": { "type": "integer", "minimum": 0,
+                "description": "Go on from this character, as the part before said." } } } })
+}
+
+fn edit_page() -> Value {
+    let object = |with: Value, needs: &[&str]| {
+        json!({ "type": "object", "properties": with, "required": needs,
+            "additionalProperties": false })
+    };
+    let word = json!({ "type": "string" });
+    let changes = [
+        object(
+            json!({ "replace": object(json!({ "old": word, "new": word }), &["old", "new"]) }),
+            &["replace"],
+        ),
+        object(
+            json!({ "append": object(json!({ "text": word }), &["text"]) }),
+            &["append"],
+        ),
+        object(
+            json!({ "tick": object(json!({ "task": word, "proof": word }), &["task"]) }),
+            &["tick"],
+        ),
+    ];
+    let mut tool = json!({ "name": EDIT_PAGE,
+        "description": "Change what a page in Docs says, where your person let you in to write. \
+            Read it first. 1 to 20 changes, all of them or none. `replace`: `old`, which has to \
+            stand there exactly once, letter for letter, becomes `new`. `append`: text on lines of its \
+            own at the end. `tick`: an open task of yours, or nobody's, is done, with a proof \
+            behind it such as a test's name. Others may write in the page meanwhile, and what they \
+            write stays: if the words are gone, read the page again.",
+        "inputSchema": object(json!({ "page": { "type": "string", "description": "The page's id" },
+            "changes": { "type": "array", "minItems": 1, "maxItems": 20 } }), &["page", "changes"]) });
+    tool["inputSchema"]["properties"]["changes"]["items"] = json!({ "anyOf": changes });
+    tool
 }
 
 fn the_hooks_tool() -> Value {
@@ -725,14 +868,20 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 mod tests {
     use super::*;
 
-    /// Nobody is at the other end.
-    fn nowhere() -> Way {
+    fn way(heard: mpsc::Receiver<Heard>, wishes: mpsc::Sender<Wish>) -> Way {
         Way {
-            heard: mpsc::channel(1).1,
-            wishes: mpsc::channel(1).0,
+            heard,
+            wishes,
+            pages: mpsc::channel(1).0,
+            stops: Stops::default(),
             secrets: Vec::new(),
             own: None,
         }
+    }
+
+    /// Nobody is at the other end.
+    fn nowhere() -> Way {
+        way(mpsc::channel(1).1, mpsc::channel(1).0)
     }
 
     async fn said(lines: &str) -> Vec<Value> {
@@ -785,7 +934,18 @@ mod tests {
         );
         let tools = said[2]["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
-        assert_eq!(names, ["hook", "hello", "reply", "say"]);
+        assert_eq!(
+            names,
+            [
+                "hook",
+                "hello",
+                "reply",
+                "say",
+                "read_page",
+                "edit_page",
+                "take_task"
+            ]
+        );
         assert_eq!(said[3]["result"], json!({}));
     }
 
@@ -805,12 +965,7 @@ mod tests {
         };
         let (from_yapp, heard) = mpsc::channel(4);
         let (wishes, mut to_yapp) = mpsc::channel(4);
-        let way = Way {
-            heard,
-            wishes,
-            secrets: Vec::new(),
-            own: None,
-        };
+        let way = way(heard, wishes);
         let (mut typed, input) = duplex(1 << 16);
         let (out, shown) = duplex(1 << 16);
         let serving = tokio::spawn(serve(guard, way, BufReader::new(input), out));
@@ -905,12 +1060,7 @@ mod tests {
             from_yapp.try_send(Heard::Open(me, Vec::new())).unwrap();
             from_yapp.try_send(Heard::Words(vec![order])).unwrap();
             drop(from_yapp);
-            let way = Way {
-                heard,
-                wishes,
-                secrets: Vec::new(),
-                own: None,
-            };
+            let way = way(heard, wishes);
             let hello = json!({ "clientInfo": { "version": "2.1.340" } });
             let ready = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
             let lines = call(1, "initialize", hello) + ready + &call(2, "ping", json!({}));

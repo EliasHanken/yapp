@@ -22,7 +22,12 @@ pub const ASKS: &str = "PermissionRequest";
 pub const HELLO: &str = "hello";
 pub const REPLY: &str = "reply";
 pub const SAY: &str = "say";
-pub const OURS: [&str; 3] = [HELLO, REPLY, SAY];
+/// And those for the pages in Docs that its person let it into.
+pub const READ_PAGE: &str = "read_page";
+pub const EDIT_PAGE: &str = "edit_page";
+pub const TAKE_TASK: &str = "take_task";
+pub const PAGES: [&str; 3] = [READ_PAGE, EDIT_PAGE, TAKE_TASK];
+pub const OURS: [&str; 6] = [HELLO, REPLY, SAY, READ_PAGE, EDIT_PAGE, TAKE_TASK];
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
