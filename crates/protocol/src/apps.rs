@@ -198,6 +198,10 @@ pub struct ListInstallationsResponse {
 /// upgrade or switch-off detail here; disabled and switched-off apps aren't listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceAppDto {
+    /// Which app it is: what a game with a program names ([`crate::games::GameDto::program`]).
+    /// `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<AppId>,
     /// The app's user in the workspace.
     pub bot: UserDto,
     /// The approved version's name and description.
@@ -272,6 +276,9 @@ pub struct BotSelfDto {
     /// `message_cards.v1` ([`crate::version`]). Empty from servers before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// Whose agent it is ([`crate::agents`]), if it's one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<UserDto>,
 }
 
 /// `POST /v1/apps/{id}/webhook-secret` (its developer, `apps.dev.v1`): a new webhook

@@ -26,29 +26,45 @@ use crate::role_look::{self, COLOURS, RoleLook, glyph, tile};
 use crate::settings::ai_tools::notice_line;
 use crate::settings::{choice_card, helper_text};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, primary_button, secondary_button};
+use crate::ui::button::{answering_button, danger_button, secondary_button};
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::problem::problem;
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::switch::switch_row;
+use crate::ui::waiting::waiting;
 use crate::voice::{channel_icon, needs_lock};
 
 const TILE: f32 = 28.0;
 const BIG_TILE: f32 = 44.0;
+/// The place of the roles when none were ever seen here.
+const ROLES_PLACE: (f32, f32) = (420.0, 220.0);
 
 impl Render for RolesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hand_keys(window, cx);
         let worked = self.worked(cx);
         let t = self.theme;
+        let coming = SharedString::from(format!("roles-coming-{}", self.workspace));
+        let old = (self.not_refreshed.as_ref())
+            .map(|why| problem(format!("These roles may be old. {why}"), &t));
         let content = match (&self.here, self.open) {
-            (Remote::Loading, _) => helper_text("Loading…", &t).into_any_element(),
+            (Remote::Loading, None) if self.seen.is_some() => {
+                self.render_list(&worked, cx).into_any_element()
+            }
+            (Remote::Loading, _) => {
+                waiting(coming, "Loading roles…", ROLES_PLACE, &t).into_any_element()
+            }
             (Remote::Failed(why), _) => {
                 let retry = retry_button("roles-retry", &t)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
-                load_failed(why.clone(), retry, &t).into_any_element()
+                let failed = load_failed(why.clone(), retry, &t);
+                let seen = self.seen.is_some() && self.open.is_none();
+                let seen = seen.then(|| self.render_list(&worked, cx));
+                let all = div().flex().flex_col().gap(Theme::space(4));
+                all.child(failed).children(seen).into_any_element()
             }
             (Remote::Loaded(_), None) if self.starting => {
                 self.render_starting(cx).into_any_element()
@@ -74,6 +90,7 @@ impl Render for RolesPage {
             .flex_col()
             .gap(Theme::space(4))
             .text_size(px(t.size.small))
+            .children(old)
             .child(content)
     }
 }
@@ -83,9 +100,14 @@ impl Render for RolesPage {
 impl RolesPage {
     fn render_list(&self, worked: &Worked, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let here = self.here.loaded();
+        // Making one starts from what the others are: only once they're here.
+        let ready = here.is_some();
+        let shown = here.or(self.seen.as_ref());
+        let (roles, people) = shown.map_or((&[][..], &[][..]), |h| (&h.roles[..], &h.people[..]));
         let (built_in, own): (Vec<&RoleDto>, Vec<&RoleDto>) =
-            self.roles().iter().partition(|r| r.built_in.is_some());
-        let owners = (self.people().iter())
+            roles.iter().partition(|r| r.built_in.is_some());
+        let owners = (people.iter())
             .filter(|m| m.role == yapp_domain::Role::Owner)
             .count();
         let owner = self.list_row(Open::Owner, &RoleLook::owner(), owners, false, cx);
@@ -94,7 +116,10 @@ impl RolesPage {
                 .into_iter()
                 .map(|r| {
                     let unsaved = self.drafts.contains_key(&r.id);
-                    let count = worked.count(r.id);
+                    let count = match ready {
+                        true => worked.count(r.id),
+                        false => people.iter().filter(|m| role_rules::holds(m, r)).count(),
+                    };
                     self.list_row(Open::Role(r.id), &RoleLook::of(r), count, unsaved, cx)
                 })
                 .collect()
@@ -119,9 +144,11 @@ impl RolesPage {
             .children(notice_line("roles-notice", self.notice_here(), &t))
             .child(
                 div().flex().child(
-                    primary_button("role-new", "New role", !making, &t)
+                    answering_button("role-new", "New role", !making, !ready, &t)
                         .track_focus(&self.new_role)
-                        .on_click(cx.listener(|this, _, _, cx| this.show_starting(cx))),
+                        .when(ready, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.show_starting(cx)))
+                        }),
                 ),
             )
             .child(group("Your own", &t).children(own_rows).children(none_yet))

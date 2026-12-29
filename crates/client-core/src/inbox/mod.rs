@@ -2,8 +2,8 @@
 //! that needs you, in every workspace.
 //!
 //! The server keeps the mentions and replies; one-to-one conversations, requests, due
-//! reminders, reports and followed threads have homes of their own, and are added here
-//! ([`merge`]). Nothing is in the list twice.
+//! reminders, reports, followed threads and mentions in docs ([`doc_mentions`]) have homes of
+//! their own, and are added here ([`merge`]). Nothing is in the list twice.
 //!
 //! The list opens at once from the cache, also offline. What you finish or put back shows
 //! at once, is kept in the cache until the server took it, and goes there on its own when
@@ -14,6 +14,7 @@
 //! server without `inbox.v1` is asked nothing, and the list stays empty.
 
 mod board;
+mod doc_mentions;
 mod hidden;
 mod merge;
 mod rows;
@@ -26,13 +27,14 @@ mod tests;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tokio::sync::Notify;
-use yapp_domain::{ChannelId, MessageId, Seq, WorkspaceId};
+use yapp_domain::{ChannelId, DocCommentId, DocId, DocMentionId, MessageId, Seq, WorkspaceId};
 
 pub(crate) use board::watch;
 use board::{Board, Look};
+use doc_mentions::DocMentions;
 use hidden::HiddenReports;
 pub use rows::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
+use sync::Syncing;
 pub(crate) use sync::run;
 
 use crate::cache::Cache;
@@ -55,13 +57,13 @@ pub(crate) struct InboxState {
     board: Mutex<Board>,
     shown: Mutex<Arc<Inbox>>,
     hidden: Mutex<HiddenReports>,
-    /// Which connection this is, so its first read of the list isn't put off.
+    doc_mentions: Mutex<DocMentions>,
+    /// Which connection this is, so its first read of the lists isn't put off.
     connection: AtomicU64,
-    read_wanted: AtomicBool,
-    /// Something to read or send.
-    wake: Notify,
-    /// One read of the list at a time.
-    reading: tokio::sync::Mutex<()>,
+    /// The server's list of messages, and what you changed in it.
+    sync: Syncing,
+    /// The same of mentions in docs.
+    doc_sync: Syncing,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,10 +85,10 @@ impl InboxState {
             board: Mutex::default(),
             shown: Mutex::default(),
             hidden: Mutex::new(hidden.unwrap_or_default()),
+            doc_mentions: Mutex::new(DocMentions::restored(cache)),
             connection: AtomicU64::default(),
-            read_wanted: AtomicBool::default(),
-            wake: Notify::new(),
-            reading: tokio::sync::Mutex::default(),
+            sync: Syncing::default(),
+            doc_sync: Syncing::default(),
         }
     }
 
@@ -100,6 +102,10 @@ impl InboxState {
 
     fn hidden(&self) -> MutexGuard<'_, HiddenReports> {
         lock(&self.hidden)
+    }
+
+    fn docs(&self) -> MutexGuard<'_, DocMentions> {
+        lock(&self.doc_mentions)
     }
 
     /// Show `inbox`; returns whether that's news: it differs from what was shown, or is
@@ -120,40 +126,40 @@ impl InboxState {
         self.connection.load(Ordering::Acquire)
     }
 
-    fn read_wanted(&self) -> bool {
-        self.read_wanted.load(Ordering::Acquire)
-    }
-
-    /// A read begins: a change told of from now on asks for another.
-    fn read_begins(&self) {
-        self.read_wanted.store(false, Ordering::Release);
-    }
-
     /// The server's list may have changed: read it soon.
     pub(crate) fn want_read(&self) {
-        self.read_wanted.store(true, Ordering::Release);
-        self.wake.notify_one();
+        self.sync.want_read();
+    }
+
+    /// Its list of mentions in docs may have: read that soon, if it has one.
+    pub(crate) fn want_doc_mentions(&self) {
+        self.doc_sync.want_read();
     }
 
     /// Changes that waited for something here may go now.
     pub(crate) fn try_again(&self) {
-        self.wake.notify_one();
+        self.sync.wake();
+        self.doc_sync.wake();
     }
 
     /// A message of yours arrived, failed or was taken back: something put back before or
     /// after answering with it may go now.
     pub(crate) fn answer_settled(&self) {
-        self.wake.notify_one();
+        self.sync.wake();
     }
 }
 
-/// After `ready`: note whether the server has Activity (`has`), and have its list read,
-/// or forget what's held of it.
+/// After `ready`: note whether the server has Activity (`has`), and have its lists read,
+/// or forget what's held of them.
 pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
     let had = sh.inbox.on.swap(has, Ordering::Relaxed);
     if has {
         sh.inbox.connection.fetch_add(1, Ordering::AcqRel);
         sh.inbox.want_read();
+    }
+    match has && sh.server_doc_comments.load(Ordering::Relaxed) {
+        true => sh.inbox.want_doc_mentions(),
+        false => sh.forget_doc_mentions(),
     }
     if had == has {
         return;
@@ -260,6 +266,15 @@ impl ClientHandle {
         Ok(())
     }
 
+    /// Pretend the server has comments in docs and lists `mentions`, for an app's tests with
+    /// an offline client that has Activity ([`Self::pretend_inbox`]).
+    #[cfg(feature = "testing")]
+    pub fn pretend_doc_mentions(&self, mentions: Vec<yapp_protocol::docs_comments::DocMentionDto>) {
+        let sh = &self.shared;
+        sh.server_doc_comments.store(true, Ordering::Relaxed);
+        sh.hold_doc_mentions(mentions);
+    }
+
     /// Everything that needs you, as held here. Cheap but for the first time, which
     /// reads the cache if nothing did yet: see [`Self::inbox_if_ready`] for a render.
     /// Empty on a server without Activity.
@@ -280,13 +295,52 @@ impl ClientHandle {
         let sh = &self.shared;
         sh.cache.change_inbox(messages.to_vec(), done).await?;
         sh.look_at_inbox(Look::items());
-        sh.inbox.wake.notify_one();
+        sh.inbox.sync.wake();
+        Ok(())
+    }
+
+    /// The same for the mentions and replies among `rows`, also mentions in docs. Other rows
+    /// are finished in their own way ([`Self::finish_inbox_row`]), and left as they are.
+    pub async fn set_inbox_rows_done(&self, rows: &[InboxKey], done: bool) -> Result<()> {
+        self.may_change_inbox()?;
+        let (mut messages, mut docs) = (Vec::new(), Vec::<DocMentionId>::new());
+        for row in rows {
+            match row {
+                InboxKey::Message(id) => messages.push(*id),
+                InboxKey::DocMention(id) => docs.push(*id),
+                _ => {}
+            }
+        }
+        if !docs.is_empty() {
+            self.shared.change_doc_mentions(&docs, done)?;
+        }
+        if !messages.is_empty() {
+            self.set_inbox_done(&messages, done).await?;
+        }
+        Ok(())
+    }
+
+    /// You looked at the page `doc` (`thread` is `None`), or at that thread of its comments:
+    /// where you're mentioned there is seen, on this device. Cheap if nothing is.
+    pub fn saw_doc_mentions(&self, doc: DocId, thread: Option<DocCommentId>) {
+        self.shared.saw_doc_mentions(doc, thread);
+    }
+
+    /// Read where you're mentioned in docs again, on a server that has that: do it where the
+    /// list is shown. The server says when there's a new one, but not when you lose the page of
+    /// one, or see it again.
+    pub async fn refresh_doc_mentions(&self) -> Result<()> {
+        if self.server_has_inbox() && self.server_has_doc_comments() {
+            self.shared.read_doc_mentions().await?;
+        }
         Ok(())
     }
 
     /// How many of those changes the server hasn't taken yet.
     pub fn inbox_changes_waiting(&self) -> Result<u32> {
-        self.shared.cache.inbox_changes_waiting()
+        let docs = self.shared.inbox.docs().waiting();
+        let messages = self.shared.cache.inbox_changes_waiting()?;
+        Ok(messages.saturating_add(u32::try_from(docs).unwrap_or(u32::MAX)))
     }
 
     /// Finish the row `key` in the way its kind is finished: a mention or reply is done,
@@ -304,10 +358,10 @@ impl ClientHandle {
             return Ok(None);
         };
         match &row.about {
-            InboxAbout::Message(item) => {
-                let items = vec![item.message.id];
-                self.set_inbox_done(&items, true).await?;
-                Ok(Some(InboxUndo::Items(items)))
+            InboxAbout::Message(_) | InboxAbout::DocMention { .. } => {
+                let rows = vec![key];
+                self.set_inbox_rows_done(&rows, true).await?;
+                Ok(Some(InboxUndo::Items(rows)))
             }
             InboxAbout::Reminder { reminder, item } => {
                 let message = &reminder.message;
@@ -358,7 +412,7 @@ impl ClientHandle {
     pub async fn undo_inbox_done(&self, undo: InboxUndo) -> Result<()> {
         self.may_change_inbox()?;
         match undo {
-            InboxUndo::Items(items) => self.set_inbox_done(&items, false).await,
+            InboxUndo::Items(rows) => self.set_inbox_rows_done(&rows, false).await,
             InboxUndo::Conversation { channel, from } => {
                 self.mark_unread(channel, from).await?;
                 (self.shared).look_at_inbox(Look::channel(channel, false));
@@ -414,6 +468,10 @@ impl ClientHandle {
                     tracing::debug!(error = %e, %root, "catching a thread up failed");
                 }
             }
+        }
+        // The rest is there without them, and they're asked for again anyway.
+        if let Err(e) = self.refresh_doc_mentions().await {
+            tracing::debug!(error = %e, "reading mentions in docs failed");
         }
         sh.look_at_inbox(Look::everything());
         Ok(())

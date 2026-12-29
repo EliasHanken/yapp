@@ -13,14 +13,16 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{ShareSource, ShareTarget};
+use yapp_protocol::share::ShareSlot;
 
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::share_sound::{no_sound_here, sound_before};
+use crate::share_sound::{SECOND_IS_SILENT, no_sound_here, sound_before};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
 
@@ -97,6 +99,8 @@ pub(crate) struct SharePickerDialog {
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
+    /// Which of two it's for.
+    slot: ShareSlot,
     listing: Listing,
     /// Whether the sound of what's shared can go along here.
     can_have_sound: bool,
@@ -111,15 +115,17 @@ pub(crate) struct SharePickerDialog {
 
 impl SharePickerDialog {
     pub(crate) fn new(
+        slot: ShareSlot,
         rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
         let scroll = ScrollHandle::new();
-        let can_have_sound = client.share_support().system_audio;
+        let can_have_sound = client.share_support().system_audio && !slot.is_second();
         let mut dialog = SharePickerDialog {
             theme,
+            slot,
             can_have_sound,
             rt,
             client,
@@ -356,16 +362,19 @@ impl Render for SharePickerDialog {
                 true,
             ),
         };
-        let about = match self.can_have_sound {
-            true => "Everyone in the call can watch it.".to_owned(),
-            false => format!(
-                "Everyone in the call can watch it. {}",
-                no_sound_here(std::env::consts::OS)
-            ),
+        let silent = match (self.slot, self.can_have_sound) {
+            (ShareSlot::Second, _) => format!(" {SECOND_IS_SILENT}"),
+            (ShareSlot::First, false) => format!(" {}", no_sound_here(std::env::consts::OS)),
+            (ShareSlot::First, true) => String::new(),
+        };
+        let about = format!("Everyone in the call can watch it.{silent}");
+        let title = match self.slot {
+            ShareSlot::First => "Share your screen",
+            ShareSlot::Second => "Share another screen or window",
         };
         form::trap_focus(div().id("share-picker"), &self.focus)
             .role(Role::Dialog)
-            .aria_label("Share your screen")
+            .aria_label(title)
             .on_key_down(cx.listener(Self::key_down))
             .w(px(420.0))
             .p(Theme::space(5))
@@ -379,7 +388,7 @@ impl Render for SharePickerDialog {
             .text_color(c.text)
             .text_size(px(t.size.small))
             .child(form::dialog_header(
-                "Share your screen",
+                title,
                 Some(about.into()),
                 icon_button("share-picker-close", Icon::Close, "Close (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SharePickerEvent::Dismiss))),
@@ -394,12 +403,11 @@ impl Render for SharePickerDialog {
                     )
                     .role(Role::RadioGroup)
                     .max_h(px(320.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
-                    .children(list),
+                    .children(list)
+                    .scrolls_with(&self.scroll, &t),
             )
             .children(self.render_sound(cx))
             .child(
@@ -499,7 +507,8 @@ mod tests {
         let (rt, client, _dir) = form::testing::offline_client();
         let handle = crate::job::Jobs::on(rt.handle());
         let (dialog, cx) = cx.add_window_view(|_, cx| {
-            let mut dialog = SharePickerDialog::new(handle, client, Theme::load(true), cx);
+            let mut dialog =
+                SharePickerDialog::new(ShareSlot::First, handle, client, Theme::load(true), cx);
             dialog._load = None;
             dialog.listing = Listing::Listed(Choices::new(listed()));
             dialog

@@ -1,0 +1,226 @@
+//! Two shares of one person at once (issue #737), in the shell: another is offered beside the
+//! first, each has its own tile and its own Stop, and someone else's are watched one by one.
+
+use std::collections::HashSet;
+
+use gpui::TestAppContext;
+use yapp_client_core::call::{ScreenShare, ShareId, ShareStop, ShareTarget, YourCamera};
+use yapp_domain::UserId;
+use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
+
+use super::ANOTHER;
+use super::shell_tests::{can_share, catch_up, share_is};
+use crate::a11y_tree::tree;
+use crate::lifecycle::PutAway;
+use crate::palette::Command;
+use crate::shell_fixture::Opened;
+use crate::stage::{TileAction, TileId};
+
+const SCREEN: ScreenShare = ScreenShare::On(ShareTarget::Screen(1));
+const NOTES: ScreenShare = ScreenShare::On(ShareTarget::Window(7));
+const STOPPED: ScreenShare = ScreenShare::Stopped(ShareStop::You);
+
+/// Both of yours, as they stand.
+fn yours(o: &mut Opened<'_>) -> [ScreenShare; 2] {
+    o.run_jobs();
+    o.shell(|s, _, _| ShareSlot::BOTH.map(|slot| s.client.your_share(slot)))
+}
+
+/// You share your screen, and a window beside it.
+macro_rules! two_on {
+    ($cx:ident, $o:ident, $call:ident) => {
+        let (mut $o, mut $call) = can_share($cx, YourCamera::Off);
+        $o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
+        share_is(&mut $o, SCREEN);
+        $o.shell(|s, _, cx| {
+            let target = ShareTarget::Window(7);
+            s.start_share(ShareSlot::Second, target, None, true, cx)
+        });
+        catch_up(&mut $o, &mut $call);
+        assert_eq!(yours(&mut $o), [SCREEN, NOTES]);
+    };
+}
+
+fn does(o: &mut Opened<'_>, slot: ShareSlot, action: TileAction) {
+    o.shell(|s, window, cx| {
+        let id = ShareId::new(s.client.user_id(), slot);
+        s.tile_does(TileId::Share(id), action, window, cx)
+    });
+    o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn another_is_offered_beside_the_first_where_the_server_knows_two(cx: &mut TestAppContext) {
+    let (mut o, _call) = can_share(cx, YourCamera::Off);
+    let offered = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| {
+            let me = s.client.user_id();
+            let tile = s.brings(TileId::Share(me.into()));
+            let in_menu = tile.is_some_and(|tile| tile.another);
+            let here = s.here(&[], cx).may_share_another;
+            assert_eq!(in_menu, here, "the tile and the search say the same");
+            here
+        })
+    };
+    assert!(!offered(&mut o), "nothing to be beside");
+    share_is(&mut o, SCREEN);
+    assert!(!offered(&mut o), "an older server");
+    o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
+    assert!(offered(&mut o));
+
+    // The app's own picker says that this one is silent.
+    o.shell(|s, window, cx| s.run_command(Command::ShareAnotherScreen, window, cx));
+    o.cx.run_until_parked();
+    let picker = tree(o.cx);
+    assert!(picker.has("Dialog", "Share another screen or window"));
+    assert_eq!(ANOTHER, "Share another screen or window…");
+}
+
+#[gpui::test]
+fn each_has_a_tile_and_a_stop_of_its_own(cx: &mut TestAppContext) {
+    two_on!(cx, o, call);
+    assert!(o.cx.debug_bounds("share-tile").is_some());
+    assert!(o.cx.debug_bounds("second-share-tile").is_some());
+    let drawn = tree(o.cx);
+    assert!(drawn.has("Button", "Your screen, enlarge"));
+    assert!(drawn.has("Button", "Your second window, enlarge"));
+    let others = o.shell(|s, _, cx| s.here(&[], cx).may_share_another);
+    assert!(!others, "two, and no more");
+
+    does(&mut o, ShareSlot::First, TileAction::StopSharing);
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, NOTES], "the other goes on");
+    assert!(o.cx.debug_bounds("share-tile").is_none());
+    assert!(o.cx.debug_bounds("second-share-tile").is_some());
+
+    // Share fills the free place again, and the second is stopped by itself.
+    share_is(&mut o, SCREEN);
+    does(&mut o, ShareSlot::Second, TileAction::StopSharing);
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [SCREEN, STOPPED]);
+}
+
+#[gpui::test]
+fn the_button_stays_stop_while_only_the_second_goes_out(cx: &mut TestAppContext) {
+    two_on!(cx, o, call);
+    does(&mut o, ShareSlot::First, TileAction::StopSharing);
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, NOTES]);
+    let hint = tree(o.cx).labelled("Share your screen").description.clone();
+    assert_eq!(hint.as_deref(), Some("Stop sharing your screen"));
+    let here = o.shell(|s, _, cx| s.here(&[], cx));
+    assert!(here.may_share_another, "the first's place is free");
+    assert!(!here.may_share, "that would be beside the one that's on");
+    assert!(here.sharing_second && !here.sharing, "one row stops it");
+
+    // Another goes in the free place, which is the one that may have sound.
+    o.shell(|s, window, cx| s.share_another(window, cx));
+    o.cx.run_until_parked();
+    assert!(!tree(o.cx).has("Dialog", "Share another screen or window"));
+    assert!(tree(o.cx).has("Dialog", "Share your screen"));
+    o.shell(|s, window, cx| s.close_modal(window, cx));
+
+    o.shell(|s, window, cx| s.share_from_keys(window, cx));
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, STOPPED]);
+}
+
+#[gpui::test]
+fn one_press_on_the_sign_stops_both(cx: &mut TestAppContext) {
+    two_on!(cx, o, call);
+    o.shell(|s, _, cx| {
+        let sign = s.your_sign().expect("you share");
+        assert_eq!((sign.stop, sign.ends.len()), (Some("Stop both"), 2));
+        s.stop_all_yours(cx)
+    });
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, STOPPED]);
+}
+
+#[gpui::test]
+fn hiding_one_from_yourself_leaves_the_other_drawn(cx: &mut TestAppContext) {
+    two_on!(cx, o, _call);
+    does(&mut o, ShareSlot::Second, TileAction::Hide);
+    let drawn = tree(o.cx);
+    assert!(drawn.has("Button", "Your screen, enlarge"));
+    assert!(!drawn.has("Button", "Your second window, enlarge"));
+    assert_eq!(yours(&mut o), [SCREEN, NOTES], "both still go out");
+}
+
+#[gpui::test]
+fn a_lock_ends_both_and_says_so_once(cx: &mut TestAppContext) {
+    two_on!(cx, o, call);
+    o.cx.update(|_, cx| cx.set_global(PutAway::ScreenLocked));
+    o.cx.run_until_parked();
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [STOPPED, STOPPED]);
+    let told = o.shell(|s, _, _| s.ended_unseen.note());
+    assert_eq!(
+        told.as_deref(),
+        Some("Your screen share and second screen share stopped when the screen locked.")
+    );
+}
+
+#[gpui::test]
+fn what_ends_both_is_said_in_one_bar(cx: &mut TestAppContext) {
+    two_on!(cx, o, _call);
+    o.shell(|s, _, cx| {
+        let lost = ScreenShare::Stopped(ShareStop::CallLost);
+        for slot in ShareSlot::BOTH {
+            (s.client).pretend_share_in(slot, lost.clone(), Default::default());
+        }
+        s.your_share_changed();
+        assert_eq!(s.render_share_notes(cx).len(), 1);
+        s.your_second_share.note = Some("Your share stopped: the window closed.".into());
+        assert_eq!(s.render_share_notes(cx).len(), 2);
+    });
+}
+
+/// Ada shares her screen and a window. Opening one asks for that one alone.
+#[gpui::test]
+fn watching_one_doesnt_watch_the_other(cx: &mut TestAppContext) {
+    let (mut o, _call) = can_share(cx, YourCamera::Off);
+    let ada = UserId::new();
+    let since = time::OffsetDateTime::UNIX_EPOCH;
+    let shares = |kind| {
+        Some(ShareDto {
+            kind: Some(kind),
+            since,
+        })
+    };
+    o.shell(|s, _, cx| {
+        let lounge = s.channel.expect("the lounge");
+        let mut seats = s.client.voice_in(lounge);
+        let you = seats[0];
+        seats.push(VoiceStateDto {
+            user_id: ada,
+            sharing: shares(ShareKind::Screen),
+            second_share: shares(ShareKind::Window),
+            ..you
+        });
+        s.client.pretend_in_voice(lounge, seats);
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    let [first, second] = ShareId::both(ada);
+    let watched = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares());
+    let act = |o: &mut Opened<'_>, share, action| {
+        o.shell(|s, window, cx| s.tile_does(TileId::Share(share), action, window, cx));
+        o.cx.run_until_parked();
+    };
+    act(&mut o, second, TileAction::Watch);
+    assert_eq!(watched(&mut o), HashSet::from([second]));
+    o.shell(|s, _, _| {
+        let tile = |share| s.brings(TileId::Share(share)).expect("a tile");
+        assert_eq!(tile(second).volume, None, "it has no sound");
+    });
+    act(&mut o, first, TileAction::Watch);
+    assert_eq!(watched(&mut o), HashSet::from([first, second]));
+    act(&mut o, first, TileAction::StopWatching);
+    assert_eq!(
+        watched(&mut o),
+        HashSet::from([second]),
+        "the other plays on"
+    );
+}

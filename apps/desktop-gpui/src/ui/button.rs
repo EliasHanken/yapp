@@ -1,5 +1,6 @@
 //! A button with words. One look per job:
 //! - [`primary_button`]: the one main action of a dialog or page (Save, Create).
+//!   [`answering_button`] is the same for one that can say what's still missing.
 //! - [`secondary_button`]: an action beside it (Cancel, Close); framed by a hairline.
 //! - [`ghost_button`]: a quiet action in a row or a panel, with no frame until hovered.
 //! - [`danger_button`]: what can't be undone (Delete, Ban, Sign out), after a confirm.
@@ -10,11 +11,11 @@
 
 use gpui::{
     Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Stateful, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 
 /// Which of the four looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +27,22 @@ enum Kind {
     Ink,
 }
 
-/// The main action. A disabled one is dimmed; its handler should ignore clicks while
+/// The place of a [`ghost_button`] that says `label`, before it's known whether it comes: as
+/// large, and nothing to anyone.
+pub fn ghost_place(label: impl Into<SharedString>, t: &Theme) -> Div {
+    sized(div(), t).invisible().child(label.into())
+}
+
+/// As large as a button is around its words.
+fn sized<D: Styled>(d: D, t: &Theme) -> D {
+    d.px(Theme::space(3))
+        .py(px(6.0))
+        .border_1()
+        .text_size(px(t.size.body))
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// The main action. A disabled one is dimmed and says so; its handler should ignore clicks while
 /// busy.
 pub fn primary_button(
     id: impl Into<ElementId>,
@@ -34,7 +50,42 @@ pub fn primary_button(
     enabled: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    button(id, label, Kind::Primary, t).when(!enabled, |d| d.opacity(0.6).cursor_default())
+    button(id, label, Kind::Primary, t).when(!enabled, |d| dimmed(says_disabled(d)))
+}
+
+/// The main action where a press that comes too early still gets an answer, such as what's
+/// missing. Until it's `ready` it looks like a disabled one but isn't: whoever uses a screen
+/// reader can press it and hear why. Only while `busy` is it disabled.
+pub fn answering_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    ready: bool,
+    busy: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let id = id.into();
+    let selector = id.clone();
+    primary_button(id, label, !busy, t)
+        // For tests; a caller's own takes its place.
+        .debug_selector(move || selector.to_string())
+        .when(!ready && !busy, dimmed)
+}
+
+/// How a button looks that does nothing now, or not yet what it says.
+fn dimmed(button: Stateful<Div>) -> Stateful<Div> {
+    button.opacity(0.6).cursor_default()
+}
+
+/// `button` can't be used for now, and `why` is read after its name: dimmed, in its place. The
+/// keys still get to it. Its press is the owner's to ignore, as with
+/// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet).
+pub fn not_yet(button: Stateful<Div>, why: &'static str) -> Stateful<Div> {
+    button
+        .aria_description(why)
+        .opacity(0.5)
+        .cursor_default()
+        // GPUI has no disabled state, AccessKit's says it.
+        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
 }
 
 /// An action beside the main one (Cancel, Close).
@@ -95,14 +146,10 @@ fn button(
         .map(reachable)
         .flex()
         .justify_center()
-        .px(Theme::space(3))
-        .py(px(6.0))
+        .map(|d| sized(d, t))
         .rounded(px(t.radius.sm))
-        .border_1()
         .border_color(frame)
         .when_some(fill, |d, fill| d.bg(fill))
-        .text_size(px(t.size.body))
-        .font_weight(FontWeight::MEDIUM)
         .text_color(words)
         .cursor_pointer()
         .map(|d| match fill {
@@ -132,6 +179,43 @@ mod tests {
                 .child(ghost_button("more", "Show more", &t))
                 .child(danger_button("ban", "Ban", &t))
                 .child(ink_button("message", "Message", &t))
+        }
+    }
+
+    struct Saving(bool);
+
+    impl Render for Saving {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            primary_button("save", "Save", !self.0, &Theme::load(false))
+        }
+    }
+
+    #[gpui::test]
+    fn a_main_action_that_waits_says_so(cx: &mut TestAppContext) {
+        for waits in [true, false] {
+            let (_, cx) = cx.add_window_view(|_, _| Saving(waits));
+            assert_eq!(a11y_tree::tree(cx).one("Button").disabled, waits);
+        }
+    }
+
+    struct Asking {
+        ready: bool,
+        busy: bool,
+    }
+
+    impl Render for Asking {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            answering_button("send", "Send", self.ready, self.busy, &Theme::load(false))
+                .on_click(|_, _, _| {})
+        }
+    }
+
+    #[gpui::test]
+    fn one_that_answers_is_disabled_only_while_its_busy(cx: &mut TestAppContext) {
+        for (ready, busy) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (_, cx) = cx.add_window_view(|_, _| Asking { ready, busy });
+            let tree = a11y_tree::tree(cx);
+            assert_eq!(tree.one("Button").disabled, busy, "ready: {ready}");
         }
     }
 

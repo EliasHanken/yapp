@@ -60,18 +60,23 @@ impl Shell {
         .detach();
     }
 
-    /// Share your screen, or `stop`, if that's still what the button would do: a list may
-    /// be a moment old, and "stop" must never start one.
-    pub(crate) fn turn_share(&mut self, stop: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Share your screen, if that's still what the button would do: a list may be a moment
+    /// old, and "share" must never stop one.
+    pub(crate) fn start_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = share_action(&self.client);
-        if let Some(action) = now.filter(|now| (*now == ShareAction::Stop) == stop) {
+        if let Some(action) = now.filter(|now| *now != ShareAction::Stop) {
             self.press_share(action, window, cx);
         }
     }
 
     /// Sign out of this device, once you've said yes.
     pub(crate) fn ask_to_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = asks::sign_out(self.voice_messages.is_unsent());
+        let copies = self.client.doc_copies();
+        let ask = asks::sign_out(asks::Unsent {
+            voice: self.voice_messages.is_unsent(),
+            doc: self.has_unsaved_doc(cx) || self.client.unsent_docs() > 0,
+            copies: copies.is_ok_and(|copies| !copies.is_empty()),
+        });
         let confirmation = Confirmation::new(ask, cx, |this: &mut Self, window, cx| {
             this.close_modal(window, cx);
             this.sign_out(cx);

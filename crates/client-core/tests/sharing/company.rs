@@ -326,7 +326,10 @@ async fn opened_again_at_once_the_server_is_told_again_first(pool: PgPool) {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let receives = || call.on_bob.watches(1, a);
     assert!(!receives(), "the server wasn't told in this stay");
-    assert!(call.bob.watched_shares().contains(&a), "it's to come");
+    assert!(
+        call.bob.watched_shares().contains(&a.into()),
+        "it's to come"
+    );
     call.proxy.hold_gateway(false);
     assert!(call.seen_by(&[b]).await);
     assert!(eventually(T, || async { receives() }).await);
@@ -420,7 +423,7 @@ async fn whoever_comes_back_to_their_seat_goes_on_watching(pool: PgPool) {
     let seen = || async { call.alice.share_watchers(a).as_deref() == Some(&[b]) };
     assert!(eventually(BACK, seen).await, "{}", call.bob.voice_debug());
     assert!(told() > before, "the server had forgotten");
-    assert!(call.receives() && call.bob.watched_shares().contains(&a));
+    assert!(call.receives() && call.bob.watched_shares().contains(&a.into()));
     assert_eq!(call.on_bob.placed(), 1, "one call all along");
 }
 
@@ -609,7 +612,7 @@ async fn a_name_you_didnt_leave_there_is_taken_back(pool: PgPool) {
         SessionId::from_uuid(session),
         call.lounge,
         hub.request_turn(),
-        a,
+        (a, ShareSlot::First),
     )
     .unwrap();
     assert!(eventually(T, || async { call.proxy.asked_for(WATCHING) == 1 }).await);

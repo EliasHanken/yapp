@@ -139,6 +139,26 @@ fn golden_apps() {
             version: "1.0.0".into(),
             scopes: vec!["messages:read".into()],
             features: Vec::new(),
+            owner: None,
+        },
+    );
+    check(
+        "app_bot_self_agent",
+        &BotSelfDto {
+            user: bot(),
+            installation_id: InstallationId::from_uuid(uid(21)),
+            app_id: AppId::from_uuid(uid(22)),
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            version: "1.0.0".into(),
+            scopes: vec!["docs:read".into()],
+            features: Vec::new(),
+            owner: Some(UserDto {
+                id: UserId::from_uuid(uid(1)),
+                username: "ada".into(),
+                display_name: "Ada".into(),
+                avatar: None,
+                bot: false,
+            }),
         },
     );
 }
@@ -160,6 +180,7 @@ fn what_members_see_of_a_workspace_s_apps() {
         "workspace_apps_response",
         &WorkspaceAppsResponse {
             apps: vec![WorkspaceAppDto {
+                app_id: Some(AppId::from_uuid(uid(0x16))),
                 bot: bot(),
                 name: "Poll".into(),
                 description: Some("Quick polls".into()),
@@ -185,6 +206,7 @@ fn what_members_see_of_a_workspace_s_apps() {
     );
     // Nothing optional is sent when it's empty.
     let bare = serde_json::to_value(WorkspaceAppDto {
+        app_id: None,
         bot: bot(),
         name: "Poll".into(),
         description: None,
@@ -196,7 +218,7 @@ fn what_members_see_of_a_workspace_s_apps() {
         made_by_you: false,
     })
     .unwrap();
-    for absent in ["description", "added_by", "commands", "official"] {
+    for absent in ["app_id", "description", "added_by", "commands", "official"] {
         assert!(bare.get(absent).is_none(), "{absent}");
     }
 }

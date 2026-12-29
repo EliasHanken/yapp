@@ -54,11 +54,13 @@ async fn blocked(tx: &mut PgConnection, user: UserId) -> Result<Option<&'static 
             "you own a workspace: delete it first, or ask to have it handed over",
         ));
     }
-    let develops: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1)")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+    // Their agents go with them.
+    let develops: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1 AND NOT agent)",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
     if develops {
         return Ok(Some("you registered apps: delete them first"));
     }
@@ -126,6 +128,7 @@ pub async fn request(
     .fetch_all(&mut *tx)
     .await?;
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
+    crate::apps::agents::unlink_all_of(&mut tx, user).await?;
     tx.commit().await?;
     tracing::info!(%user, delete_messages, "account deletion asked for");
     Ok((delete_at, ended))
@@ -358,6 +361,8 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM read_states WHERE user_id = $1",
         "DELETE FROM saved_messages WHERE user_id = $1",
         "DELETE FROM message_reminders WHERE user_id = $1",
+        "DELETE FROM doc_mentions WHERE user_id = $1",
+        "DELETE FROM doc_names WHERE user_id = $1 OR by_id = $1",
         "DELETE FROM inbox_items WHERE user_id = $1",
         "DELETE FROM scheduled_messages WHERE author_id = $1",
         "DELETE FROM channel_mutes WHERE user_id = $1",

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
-use yapp_protocol::share::{ShareDto, ShareKind, StartShareRequest};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot, StartShareRequest};
 
 use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
@@ -132,6 +132,13 @@ impl ClientHandle {
         self.shared
             .calls
             .set_state(crate::call::CallState::Connected);
+    }
+
+    /// Pretend you muted in the call you're in, and that it never reached the server.
+    #[cfg(feature = "testing")]
+    pub fn pretend_mute_not_told(&self) {
+        let mine = &mut self.shared.voice.lock().mine;
+        (mine.wanted.self_mute, mine.failed) = (true, true);
     }
 
     /// The voice channel you're in (from any of your devices), if known. While the server
@@ -289,7 +296,7 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
-        let offers = self.shared.calls.direct_offers();
+        let asked = self.shared.calls.seat_asked();
         ready::seat_asked(&self.shared, channel);
         let joined = match self.shared.api.join_voice(channel, &req).await {
             Ok(joined) => joined,
@@ -315,7 +322,7 @@ impl ClientHandle {
         );
         expire_echoes_later(&self.shared);
         self.voice_changed();
-        (self.shared.calls).direct_with_seat(channel, joined.direct, offers);
+        (self.shared.calls).direct_with_seat(channel, joined.direct, asked);
         Ok(())
     }
 
@@ -411,7 +418,7 @@ impl ClientHandle {
 
     /// Tell the server this device stopped sharing. Fine if it wasn't.
     pub async fn stop_sharing(&self) -> Result<(), ClientError> {
-        self.shared.api.stop_share().await?;
+        self.shared.api.stop_share(ShareSlot::First).await?;
         Ok(())
     }
 
@@ -767,6 +774,8 @@ struct State {
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
     held_back: Option<(ChannelId, HeldBack)>,
+    /// The connection on which the server said so last, or that nothing does.
+    held_back_said_on: u64,
     /// The same as the last connection had it.
     held_back_before: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
@@ -1135,6 +1144,11 @@ impl Voices {
             }
         }
         state.here = here;
+        // What holds you back is said before the seats. They came with yours, so what was
+        // only kept from before a restart is over: the server won't say that nothing does.
+        if snapshot && here.is_some() && state.held_back_said_on != state.connections {
+            state.held_back = None;
+        }
         state.mute_if_held_back();
         let room = here.map(|c| c.to_string());
         if state
@@ -1166,6 +1180,7 @@ impl Voices {
     pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
         let mut state = self.lock();
         state.held_back = why.map(|why| (room, why));
+        state.held_back_said_on = state.connections;
         state.mute_if_held_back();
     }
 
@@ -1294,10 +1309,10 @@ impl Voices {
         state.seats.get(&user).map(|s| state.shown(*s))
     }
 
-    /// The share the server shows of `me`, on this device's seat.
-    pub(crate) fn my_share_here(&self, me: UserId) -> Option<ShareDto> {
+    /// The share in `slot` the server shows of `me`, on this device's seat.
+    pub(crate) fn my_share_here(&self, me: UserId, slot: ShareSlot) -> Option<ShareDto> {
         self.here()?;
-        self.of(me)?.sharing
+        self.of(me)?.share(slot)
     }
 
     pub(crate) fn choice(&self) -> VoiceChoice {
@@ -1882,6 +1897,7 @@ mod tests {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }
     }
 

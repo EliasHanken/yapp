@@ -340,10 +340,11 @@ pub async fn change_password(
     .bind(keep.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
-    // Whoever had the old password may have made AI tokens, recovery codes and passkeys
+    // Whoever had the old password may have made AI tokens, agents, recovery codes and passkeys
     // with it.
     let passkeys_removed = crate::passkeys::remove_except(&mut tx, user, keep_passkeys).await? > 0;
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
+    crate::apps::agents::unlink_all_of(&mut tx, user).await?;
     crate::recovery::end_unused(&mut tx, user).await?;
     // After a password change only the network that made it stays trusted for the
     // account's login delay: whoever had the old password may have signed in elsewhere.

@@ -70,9 +70,16 @@ pub enum ClientError {
     NotAllDeleted(String),
     #[error("what the game saved couldn't be deleted, try again in a moment")]
     SavesNotDeleted,
+    #[error("games are turned off for now. They come back by themselves")]
+    GamesOff,
     #[error("unknown channel")]
     UnknownChannel,
-    #[error("local cache has incompatible schema version {version}")]
+    /// What's saved here was written by a newer YAPP. An older app that updates itself while it
+    /// says this is the new one once it's opened again.
+    #[error(
+        "a newer YAPP was used on this computer. Quit YAPP and open it again; if this stays, \
+         download the newest version"
+    )]
     IncompatibleCache { version: i64 },
     #[error("corrupt local data: {0}")]
     Corrupt(String),

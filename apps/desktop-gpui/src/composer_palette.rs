@@ -34,6 +34,7 @@ use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
 use crate::ui::keycap::keycap;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
 
@@ -223,7 +224,8 @@ impl Shell {
         if self.offers_rooms() {
             offered.extend([START_ROOM, START_PRIVATE_ROOM]);
         }
-        if crate::games::offered(&self.client, cx) {
+        let community = self.channel.and_then(|channel| self.workspace_of(channel));
+        if crate::games::offered(&self.client, community, cx) {
             offered.push(PLAY_GAME);
         }
         offered
@@ -735,8 +737,6 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&open.scroll)
             .p(px(6.0))
             .flex()
             .flex_col()
@@ -744,6 +744,7 @@ impl Shell {
             .border_r_1()
             .border_color(c.line)
             .children(rows)
+            .scrolls_with(&open.scroll, t)
     }
 
     fn render_action_row(

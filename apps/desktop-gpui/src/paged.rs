@@ -16,6 +16,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::MODAL_TOP;
 use crate::theme::Theme;
 use crate::ui::in_view::KeptInView;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
 #[cfg(test)]
@@ -364,14 +365,13 @@ fn page<V: Paged>(
                         .id(SharedString::from(format!("{}-content", V::NAME)))
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
                         .px(Theme::space(5))
                         .pt(Theme::space(PAGE_TOP))
                         .pb(Theme::space(5))
                         .flex()
                         .flex_col()
-                        .child(content),
+                        .child(content)
+                        .scrolls_with(scroll, &view.theme()),
                 )
                 .children(line),
         )
@@ -433,7 +433,6 @@ fn list<V: Paged>(
                 .id(SharedString::from(format!("{}-tabs", V::NAME)))
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .px(Theme::space(3))
                 .pb(Theme::space(3))
                 .flex()
@@ -459,7 +458,8 @@ fn list<V: Paged>(
                             )
                         })
                         .children(group.tabs.into_iter().map(|tab| entry(view, tab, cx)))
-                })),
+                }))
+                .scrolls(&t),
         )
         .children(foot.map(|foot| {
             div()

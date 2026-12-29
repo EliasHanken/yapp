@@ -365,7 +365,7 @@ pub enum ClientEvent {
     /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
     /// Said once until it's taken, however many frames come meanwhile.
     ShareFrame {
-        user_id: UserId,
+        share: crate::call::ShareId,
     },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
@@ -423,6 +423,20 @@ pub enum ClientEvent {
     /// There's more on a live sheet you follow, somebody came or left, or how it goes changed:
     /// read it from its [`Following`](crate::live_lines::Following).
     LiveLinesChanged(Box<crate::live_lines::LinesPlace>),
+    /// A page you have open changed: what's written, who's there, where their cursors are, or
+    /// how it goes. Read it from its [`LiveDoc`](crate::live_docs::LiveDoc).
+    LiveDocChanged(yapp_domain::DocId),
+    /// Who has which docs of a workspace open changed
+    /// ([`WatchingDocs::now`](crate::live_docs::WatchingDocs::now)).
+    DocsOpenChanged(WorkspaceId),
+    /// There's another "Your copy", of this doc, or for `None` one less: ask again
+    /// ([`ClientHandle::doc_copies`]). It comes for docs that aren't open here too.
+    DocCopiesChanged(Option<yapp_domain::DocId>),
+    /// Where you were mentioned in docs may have changed: ask again
+    /// ([`ClientHandle::doc_mentions`]).
+    DocMentionsChanged,
+    /// The list of a workspace's docs changed: fetch it again if it's shown.
+    DocsChanged(WorkspaceId),
     /// The answer to your press on `panel` is this message in its channel: show it to
     /// someone still on the panel. It may still be on its way here.
     TakeThere {
@@ -478,7 +492,7 @@ pub enum ClientEvent {
     /// The server refused to finish these (`done`), or to put them back: they're in
     /// Activity again as it has them. Say so where it's shown.
     InboxChangeRefused {
-        messages: Vec<MessageId>,
+        rows: Vec<crate::inbox::InboxKey>,
         done: bool,
     },
     /// Your export (`account.v1`) is ready, or failed: read it with
@@ -621,6 +635,9 @@ pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
         &config.features,
     )
 }
+
+/// How long signing out waits until what's written in docs is sent.
+const DOCS_SENT_WITHIN: Duration = Duration::from_secs(2);
 
 impl ClientHandle {
     /// Log in with a password, save the session, and start syncing. An account with
@@ -977,6 +994,7 @@ impl ClientHandle {
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
+        let extras = crate::profile_extras::Mine::restored(&cache, user.id);
         Arc::new(Shared {
             open_here: Default::default(),
             cache_was_here: Default::default(),
@@ -1038,9 +1056,16 @@ impl ClientHandle {
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
             server_profile_extras: Default::default(),
-            extras: Default::default(),
+            extras,
             server_welcome: Default::default(),
+            server_docs: Default::default(),
+            server_doc_trees: Default::default(),
+            server_doc_access: Default::default(),
+            server_agents: Default::default(),
+            server_live_docs: Default::default(),
+            server_doc_comments: Default::default(),
             server_two_factor: Default::default(),
+            server_doc_pictures: Default::default(),
             passkeys,
             server_webhooks: Default::default(),
             server_roles: Default::default(),
@@ -1055,6 +1080,7 @@ impl ClientHandle {
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
+            server_game_programs: Default::default(),
             server_panels: Default::default(),
             server_makes_apps: Default::default(),
             dm_requests: Default::default(),
@@ -1076,6 +1102,8 @@ impl ClientHandle {
             interactions: Default::default(),
             polls: Default::default(),
             live_lines: Default::default(),
+            live_docs: Default::default(),
+            live_docs_jobs: Default::default(),
             channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),
@@ -2018,6 +2046,18 @@ impl ClientHandle {
         self.shared.cache.directs(self.shared.user.id)
     }
 
+    /// Your conversations, who talked last first, as far as this device holds their messages:
+    /// [`directs`](Self::directs) has them by when they were begun.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.shared.cache.directs_lately()
+    }
+
+    /// Whether this device holds the newest message of each of your conversations: not yet
+    /// while it catches up, as just after signing in.
+    pub fn holds_directs(&self) -> Result<bool> {
+        self.shared.cache.holds_directs()
+    }
+
     /// The conversation with exactly these people, created if needed; it is in
     /// [`directs`](Self::directs) when this returns.
     pub async fn open_direct(&self, users: &[UserId]) -> Result<ChannelId> {
@@ -2040,6 +2080,7 @@ impl ClientHandle {
         let members = self.shared.api.members(workspace).await?;
         let people = members.iter().map(|m| &m.user);
         self.shared.learn_people(people, asked).await;
+        self.shared.keep_everyone(workspace, &members, asked).await;
         Ok(members)
     }
 
@@ -2049,7 +2090,7 @@ impl ClientHandle {
         workspace: WorkspaceId,
         people: &[UserId],
     ) -> Result<Vec<MemberDto>> {
-        let mut found = Vec::new();
+        let (first_asked, mut found) = (Instant::now(), Vec::new());
         for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
             let asked = Instant::now();
             let members = self.shared.api.members_among(workspace, some).await?;
@@ -2057,6 +2098,10 @@ impl ClientHandle {
             self.shared.learn_people(people, asked).await;
             found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
         }
+        (self
+            .shared
+            .keep_members(workspace, people, &found, first_asked))
+        .await;
         Ok(found)
     }
 
@@ -2086,6 +2131,7 @@ impl ClientHandle {
         let asked = Instant::now();
         let people = self.shared.api.channel_members(channel).await?;
         self.shared.learn_people(&people, asked).await;
+        self.shared.keep_readers(channel, &people, asked).await;
         Ok(people)
     }
 
@@ -2459,7 +2505,9 @@ impl ClientHandle {
     }
 
     /// Revoke the session on the server (best effort), then delete all local data for
-    /// this account: its cache, its files and the saved session. What another client still
+    /// this account: its cache, its files and the saved session. What's written in docs is
+    /// sent first, for two seconds at the most; what isn't by then is deleted as well, so
+    /// ask [`Self::unsent_docs`] before calling this. What another client still
     /// uses stays for now, and the answer says so. On an error not all of it is gone, and
     /// after [`ClientError::NotAllDeleted`] the next start tries again. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
@@ -2477,6 +2525,7 @@ impl ClientHandle {
             self.shutdown().await;
             return Ok(LeftHere::Nothing);
         }
+        crate::live_docs::all_sent(&self.shared, DOCS_SENT_WITHIN).await;
         self.end_session().await;
         self.delete_saved(true).await
     }
@@ -2544,6 +2593,7 @@ impl ClientHandle {
         for t in tasks {
             let _ = t.await;
         }
+        self.shared.live_docs_jobs.end().await;
         self.shared.games.end().await;
     }
 }

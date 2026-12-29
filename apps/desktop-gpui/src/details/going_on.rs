@@ -4,7 +4,7 @@
 //! What comes meanwhile waits for a press, or for you to look at another window; there it's
 //! asked for now and then, not for every link.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
@@ -20,11 +20,18 @@ use crate::shell::Shell;
 /// part of the channel on the server.
 const RESTS: Duration = Duration::from_secs(30);
 
+/// A channel's pinned messages and its finds.
+type Shown = (Remote<Vec<MessageDto>>, Remote<Vec<Find>>);
+
 /// See the [module's words](self).
 pub(crate) struct GoingOn {
     channel: Option<ChannelId>,
+    /// Whose `pinned` and `found` are, also once they're to be asked for again.
+    left: Option<ChannelId>,
     pub(super) pinned: Remote<Vec<MessageDto>>,
     pub(super) found: Remote<Vec<Find>>,
+    /// The same of the channels looked at before, to show until the newest is here.
+    before: HashMap<ChannelId, Shown>,
     /// Every find is shown, not only the first few.
     pub(super) all: bool,
     /// A file or link came since they were asked for.
@@ -42,8 +49,10 @@ impl Default for GoingOn {
     fn default() -> Self {
         GoingOn {
             channel: None,
+            left: None,
             pinned: Remote::Loading,
             found: Remote::Loading,
+            before: HashMap::new(),
             all: false,
             newer: false,
             looked_to: Seq::ZERO,
@@ -58,6 +67,12 @@ impl GoingOn {
     /// So the next time the panel is drawn asks again.
     pub(crate) fn forget(&mut self) {
         self.channel = None;
+    }
+
+    /// Keep nothing of channels that aren't `known` any more.
+    pub(crate) fn keep_only(&mut self, known: impl Fn(ChannelId) -> bool) {
+        self.before.retain(|channel, _| known(*channel));
+        self.left.take_if(|left| !known(*left));
     }
 
     /// The messages it lists something of.
@@ -88,11 +103,25 @@ impl Shell {
     /// Before drawing the panel for `channel`: ask for what it shows, once.
     pub(super) fn look_at(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         if self.going_on.channel != Some(channel) {
+            let mut last = std::mem::take(&mut self.going_on);
+            if let Some(left) = last.left {
+                last.before.insert(left, (last.pinned, last.found));
+            }
+            let seen = last.before.remove(&channel);
+            let (mut pinned, mut found) = seen.unwrap_or((Remote::Loading, Remote::Loading));
+            // What failed the last time is tried again.
+            pinned.retry();
+            found.retry();
             self.going_on = GoingOn {
                 channel: Some(channel),
-                asked: self.going_on.asked,
+                left: Some(channel),
+                pinned,
+                found,
+                before: last.before,
+                asked: last.asked,
                 ..GoingOn::default()
             };
+            self.what_went_is_gone();
             self.look_again(cx);
         }
     }
@@ -145,6 +174,14 @@ impl Shell {
         .detach();
     }
 
+    /// Which messages changed isn't said: all it lists are looked up, in one read.
+    fn what_went_is_gone(&mut self) {
+        match self.client.deleted_among(&self.going_on.messages()) {
+            Ok(gone) => self.going_on.take_away(&gone),
+            Err(e) => log::warn!("reading what was deleted: {e}"),
+        }
+    }
+
     /// The seq of the newest message held of the open channel.
     fn newest_here(&self) -> Seq {
         let rows = self.list.as_ref().map_or(0, |list| list.len());
@@ -160,11 +197,7 @@ impl Shell {
         if self.going_on.channel.is_none() || self.going_on.channel != self.channel {
             return;
         }
-        // Which messages changed isn't said: all it lists are looked up, in one read.
-        match self.client.deleted_among(&self.going_on.messages()) {
-            Ok(gone) => self.going_on.take_away(&gone),
-            Err(e) => log::warn!("reading what was deleted: {e}"),
-        }
+        self.what_went_is_gone();
         let (from, to) = (self.going_on.looked_to, self.newest_here());
         if to <= from {
             return;
@@ -234,5 +267,69 @@ impl GoingOn {
 
     pub(super) fn asks(&self) -> u64 {
         self.asked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use yapp_domain::Role;
+
+    use super::*;
+    use crate::shell_fixture::{Opened, open, workspace};
+
+    /// Whose pinned messages are held.
+    fn held(o: &mut Opened<'_>) -> Vec<ChannelId> {
+        o.shell(|s, _, _| {
+            let mut held: Vec<_> = s.going_on.before.keys().copied().collect();
+            held.extend(s.going_on.left);
+            held
+        })
+    }
+
+    /// What was pinned in a channel goes with it: one looked at before, and the open one.
+    #[gpui::test]
+    fn a_channel_that_is_lost_takes_its_pins_along(cx: &mut TestAppContext) {
+        let mut home = workspace("Home", Role::Member, &["general", "boats", "trees"]);
+        let ids: Vec<_> = home.channels.iter().map(|c| c.id).collect();
+        let mut o = open(cx, vec![home.clone()], vec![]);
+        o.shell(|s, _, cx| {
+            for channel in [ids[1], ids[0], ids[2]] {
+                s.look_at(channel, cx);
+                s.going_on.pretend(vec![], vec![]);
+            }
+        });
+        assert_eq!(held(&mut o).len(), 3);
+        let mut lose = |o: &mut Opened<'_>, channel| {
+            home.channels.retain(|c| c.id != channel);
+            let left = o.cache.upsert_directory(vec![home.clone()], Vec::new());
+            o.rt.block_on(left).expect("kept");
+            o.shell(|s, _, cx| s.channels_changed(cx));
+            assert!(!o.shell(|s, _, _| s.known_channels().any(|c| c == channel)));
+        };
+        lose(&mut o, ids[1]);
+        let still = held(&mut o);
+        assert!(
+            !still.contains(&ids[1]) && still.contains(&ids[0]),
+            "{still:?}"
+        );
+        // The open one, and then another is looked at.
+        o.shell(|s, _, cx| s.look_at(ids[2], cx));
+        lose(&mut o, ids[2]);
+        o.shell(|s, _, cx| s.look_at(ids[0], cx));
+        assert_eq!(held(&mut o), [ids[0]]);
+    }
+
+    #[gpui::test]
+    fn signing_out_drops_what_was_pinned(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general", "boats"]);
+        let ids: Vec<_> = home.channels.iter().map(|c| c.id).collect();
+        let mut o = open(cx, vec![home], vec![]);
+        o.shell(|s, _, cx| {
+            s.look_at(ids[1], cx);
+            s.look_at(ids[0], cx);
+            s.end_session(None, cx);
+            assert!(s.going_on.before.is_empty() && s.going_on.left.is_none());
+        });
     }
 }

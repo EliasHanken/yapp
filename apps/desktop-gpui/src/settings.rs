@@ -40,6 +40,7 @@ mod developer;
 mod direct_calls;
 pub(crate) mod find;
 mod friend_requests;
+mod game_programs;
 mod in_view;
 mod messages;
 mod notifications;
@@ -515,6 +516,7 @@ impl SettingsPanel {
         panel.load_requests_from(cx);
         panel.load_direct_calls(cx);
         panel.load_aside(cx);
+        panel.load_games_that_know(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         if let Some(page) = &panel.ai_tools {
@@ -1817,6 +1819,7 @@ mod tests {
         client.pretend_server_has(has.friends, has.dm_requests);
         client.pretend_server_has_direct_calls(has.direct_calls);
         client.pretend_server_has_asides(has.asides);
+        client.pretend_server_has_game_programs(has.game_programs);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
@@ -1839,6 +1842,7 @@ mod tests {
                 p.privacy.direct = (has.direct_calls)
                     .then_some(Remote::Loaded(yapp_domain::DirectConnections::Talk));
                 p.privacy.aside = (has.asides).then_some(Remote::Loaded(true));
+                p.privacy.games = (has.game_programs).then_some(Remote::Loaded(Vec::new()));
                 p.privacy.dm_from =
                     (has.dm_requests).then_some(Remote::Loaded(yapp_domain::DmFrom::Workspaces));
                 cx.notify();
@@ -2171,6 +2175,27 @@ mod tests {
         );
     }
 
+    /// They can't be focused, but a screen reader still comes by them and hears what they do.
+    #[gpui::test]
+    fn choices_that_wait_for_another_say_they_cant_be_used(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let rows = [
+            "Show message text in notifications: Off: they say only who wrote and where.",
+            "Calls: Someone calling you, with Answer and Decline.",
+        ];
+        let prefs = client.notification_prefs();
+        for on in [true, false] {
+            let prefs = yapp_client_core::NotificationPrefs { on, ..prefs };
+            rt.block_on(client.set_notification_prefs(prefs)).unwrap();
+            redraw(&view, cx);
+            let tree = a11y_tree::tree(cx);
+            for row in rows {
+                let row = tree.labelled(row);
+                assert_eq!((row.disabled, row.accepts("Focus")), (!on, on), "{row:?}");
+            }
+        }
+    }
+
     #[gpui::test]
     fn every_kind_of_sound_can_be_played_from_its_row(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sounds);
@@ -2201,6 +2226,9 @@ mod tests {
             apps_own,
             "the app's own stay as they are"
         );
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.labelled("Soundboard volume: Low").disabled);
+        assert!(!tree.labelled("Volume: Low").disabled);
     }
 
     #[gpui::test]

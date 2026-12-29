@@ -33,6 +33,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 use crate::ui::pill::{self, Count, bot_tag, spoken};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui_font::{ui_font, width_of};
 use crate::unread::{RowBadge, row_badge};
 
@@ -398,8 +399,6 @@ impl Shell {
                         .focus_visible(|s| s.border_color(c.focus_ring))
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll)
                         .flex()
                         .flex_col()
                         .child(
@@ -416,7 +415,8 @@ impl Shell {
                                 .flex_col()
                                 .gap(Theme::space(4))
                                 .child(body),
-                        ),
+                        )
+                        .scrolls_with(&scroll, &t),
                 )
                 .into_any_element(),
         )
@@ -890,7 +890,7 @@ pub(crate) fn gives_way<E: gpui::Styled>(mut el: E) -> E {
 }
 
 /// A soft edge at each end of what scrolls sideways, where it goes on.
-pub(super) fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
+pub(crate) fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
     let (scroll, ground) = (scroll.clone(), t.colors.bg);
     let paint = move |at: Bounds<Pixels>, window: &mut Window| {
         let gone = -scroll.offset().x;

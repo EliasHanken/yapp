@@ -62,10 +62,13 @@ impl Shell {
     /// catches up on is no news, and what isn't told live is fetched.
     pub(crate) fn connection_renewed(&mut self, cx: &mut Context<Self>) {
         self.came_online(cx);
+        self.faces.miss_messages();
+        self.read_who_talked_lately();
         self.notifications_connection(&ConnectionState::Online);
         self.requests_changed(cx);
         self.friends_changed(cx);
         self.activity_changed(cx);
+        self.docs_changed(cx);
     }
 
     /// Take the connection as the client has it, for where its event may have been missed.
@@ -80,18 +83,21 @@ impl Shell {
         }
         self.mind_a_short_drop(&state, cx);
         self.connection = state.clone();
+        self.faces.miss_messages();
         if state == ConnectionState::AuthExpired {
             self.session_ended(cx);
             return;
         }
         if state == ConnectionState::Online {
             self.came_online(cx);
+            self.read_who_talked_lately();
         }
         self.notifications_connection(&state);
         // Whether this server has requests and friends is known once connected.
         self.requests_changed(cx);
         self.friends_changed(cx);
         self.activity_changed(cx);
+        self.docs_changed(cx);
     }
 
     /// Fetch what may have changed while nothing was heard.
@@ -100,9 +106,12 @@ impl Shell {
         tests::came_online(cx);
         self.crash_reports_online(cx);
         self.stickers_changed(None, cx);
+        self.docs_connected(cx);
         self.load_saved_ids(cx);
         self.profile_images.retry_pictures();
         self.look_banners.retry();
+        self.channel_members.readers_may_differ();
+        self.ahead.changed(None);
         // Settings opened before this knew what the server offers.
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.connected(cx));

@@ -8,8 +8,9 @@
 
 use gpui::{
     AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
-    MouseDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, canvas, div, prelude::FluentBuilder as _, px,
+    MouseDownEvent, ParentElement as _, Pixels, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelMedium;
@@ -20,7 +21,8 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::replies;
 use crate::shell::Shell;
-use crate::stage::StageMode;
+use crate::sidebar::Sits;
+use crate::stage::stage_mode;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
@@ -146,12 +148,13 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Whether a share, a camera or a terminal fills the main area.
+    /// Whether a share, a camera, a terminal or a game fills the main area.
     pub(crate) fn watching_large(&self) -> bool {
         !self.page_open()
             && (self.enlarged_share_here().is_some()
                 || self.enlarged_camera_here().is_some()
-                || self.opened_terminal_here().is_some())
+                || self.opened_terminal_here().is_some()
+                || self.large_game_here().is_some())
     }
 
     /// Before drawing: how big the window is, and no picture alone once there is none, so the
@@ -175,10 +178,15 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// How wide the window is without the workspaces and the sidebar, as of the last draw.
+    /// How wide the page is with all that's beside it: the window without the workspaces, and
+    /// without the sidebar where that has a place of its own. As of the last draw.
     pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
         let layout = self.theme.layout;
-        self.window_is.width - layout.rail_width - layout.sidebar_width
+        let sidebar = match self.sidebar_is() {
+            Sits::Beside => layout.sidebar_width,
+            Sits::Away | Sits::Over => 0.0,
+        };
+        self.window_is.width - layout.rail_width - sidebar
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
@@ -207,12 +215,28 @@ impl Shell {
         self.back_beside_the_others(cx);
     }
 
-    /// What fills the main area goes back to its tile on the stage.
+    /// What fills the main area goes back to its tile on the stage. A game, which can be large
+    /// where there's no call, is put away.
     pub(crate) fn back_beside_the_others(&mut self, cx: &mut Context<Self>) {
+        match self.large_game_here() {
+            Some(_) => self.put_game_away(cx),
+            None => self.none_large_in_the_call(),
+        }
+        cx.notify();
+    }
+
+    /// Nothing that is shared in your call is large: one thing fills the main area at a time.
+    pub(crate) fn none_large_in_the_call(&mut self) {
         self.enlarged_share = None;
         self.enlarged_camera = None;
         self.terminals.opened = None;
-        cx.notify();
+    }
+
+    /// Something of your call is about to fill the main area.
+    pub(crate) fn makes_room_in_the_call(&mut self) {
+        self.none_large_in_the_call();
+        self.puts_the_game_away();
+        self.large_press = Default::default();
     }
 
     /// The chat beside a large picture: who plays there, the messages and the message box.
@@ -250,7 +274,12 @@ impl Shell {
     ) -> Vec<AnyElement> {
         match chat {
             Chat::Away if !self.picture_alone() => Vec::new(),
-            Chat::Away => (self.render_asides_over_picture().into_iter())
+            // Our bar over a game has what the other pictures have lying on them.
+            Chat::Away if self.large_game_here().is_some() => {
+                let under_it = Theme::space(3) + px(self.theme.layout.header_height);
+                (self.render_asides_over_picture(under_it).into_iter()).collect()
+            }
+            Chat::Away => (self.render_asides_over_picture(Theme::space(3)).into_iter())
                 .chain(self.render_on_picture_alone(cx))
                 .collect(),
             Chat::Below | Chat::Beside(_) => Vec::new(),
@@ -259,7 +288,8 @@ impl Shell {
     }
 
     /// The call's buttons under what's large, beside the faces of those in it where they have
-    /// no tiles (`faces`).
+    /// no tiles (`faces`). Beside a game in a call you aren't in, its people and Join; nothing
+    /// in a channel without a call.
     pub(crate) fn render_call_strip(
         &mut self,
         faces: bool,
@@ -270,13 +300,16 @@ impl Shell {
         let voice_room =
             (self.current_channel()).is_some_and(|ch| ch.medium == ChannelMedium::Voice);
         let people = self.client.voice_in(channel);
+        let here = self.client.voice_here() == Some(channel);
+        let has_calls = voice_room || self.current_direct().is_some();
+        let mode = stage_mode(voice_room, here, !people.is_empty()).filter(|_| has_calls)?;
         let faces = faces.then(|| self.render_stage_strip(channel, &people, cx));
         let place = match faces {
             Some(_) => BarPlace::Beside,
             None => BarPlace::Under,
         };
         // Folding the call away means nothing here, as in an empty room.
-        let buttons = self.render_call_controls(StageMode::Live, place, voice_room, true, cx);
+        let buttons = self.render_call_controls(mode, place, voice_room, true, cx);
         Some(
             div()
                 .id("call-strip")
@@ -353,7 +386,7 @@ impl Shell {
 
     /// Who in this call talks aside, and to whom: nothing else says so while the picture is
     /// alone.
-    fn render_asides_over_picture(&self) -> Option<AnyElement> {
+    fn render_asides_over_picture(&self, top: Pixels) -> Option<AnyElement> {
         let t = self.theme;
         let c = t.colors;
         let people = self.client.voice_in(self.channel?);
@@ -372,11 +405,31 @@ impl Shell {
                 .child(div().min_w_0().truncate().child(said));
             Some(line.into_any_element())
         });
-        let said: Vec<AnyElement> = said.collect();
+        // Yours, held without a key: who hears you must never be out of sight.
+        let yours = self.aside_in_words();
+        let yours = yours.filter(|_| self.aside.is_locked()).map(|yours| {
+            let line = SharedString::from(yours.says.first().cloned().unwrap_or_default());
+            div()
+                .id("picture-your-aside")
+                .debug_selector(|| "picture-your-aside".into())
+                .role(Role::Status)
+                .aria_label(line.clone())
+                .flex()
+                .items_start()
+                .gap(Theme::space(1))
+                .text_color(match yours.wrong {
+                    true => c.warning,
+                    false => c.accent_text,
+                })
+                .child(icon(Icon::TalkAside, 14.0, c.accent_text))
+                .child(div().min_w_0().child(line))
+                .into_any_element()
+        });
+        let said: Vec<AnyElement> = yours.into_iter().chain(said).collect();
         (!said.is_empty()).then(|| {
             div()
                 .absolute()
-                .top(Theme::space(3))
+                .top(top)
                 .left(Theme::space(3))
                 .max_w(px(320.0))
                 .px(Theme::space(2))

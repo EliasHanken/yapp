@@ -11,7 +11,7 @@ mod dragging;
 mod menu;
 mod room_members;
 
-pub(crate) use dragging::{Carried, PersonDrag, PersonDragging, far};
+pub(crate) use dragging::{Carried, PersonDrag, PersonDragging, far, landing_words};
 pub(crate) use menu::{VoiceAction, item, voice_actions};
 pub(crate) use room_members::RoomMembers;
 

@@ -73,10 +73,21 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (Text, Rail, Need::Words),
         (Text, AccentPill, Need::Words),
         (AccentText, AccentPill, Need::Words),
+        // Who wrote the message you were brought to and when (`small_moves/found.rs`).
+        (Muted, AccentPill, Need::Words),
+        (Danger, AccentPill, Need::Words),
         // A poll's bars, under its options' words and counts.
         (Soft, AccentPill, Need::Words),
+        // A dot in a list, on the row the keys are on.
+        (AccentText, Selected, Need::Mark),
         // The icon of what you've cut off (`ui/look.rs`).
         (Danger, DangerPill, Need::Mark),
+        // What came and went in a page, and what they're underlined and struck through with.
+        (Text, AddedPill, Need::Words),
+        (Soft, AddedPill, Need::Words),
+        (AccentText, AddedPill, Need::Words),
+        (Danger, RemovedPill, Need::Words),
+        (Success, AddedPill, Need::Mark),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),

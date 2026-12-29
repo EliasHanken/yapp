@@ -106,6 +106,8 @@ the end of that line, so the lead never jumps back.
 said to `"program"` while it isn't goes nowhere. The program hears who sits where and what's said to it, and **not what pages
 say to each other**, with `"all"`, `"lead"` or `now`: a page tells its program what it should know. It answers to all or to
 one seat, or says with `now` how things stand. Who leads doesn't change when a program is there.
+At no table `yapp.program` is `false`, but for one case: the app gave the seat up as nobody was at the computer for 10 minutes.
+Then the line is fine, and any input there sits the player down again.
 
 **What a program connects to:** `GET /v1/bot/games`, a WebSocket, with its app's token in the header. One line of JSON a
 message, both ways:
@@ -287,7 +289,12 @@ name the program can learn. So Ada sits at the table only after the question, an
 **As built** (#698), stricter than the above in four places:
 - **The program gets a seat and, after a yes, a number. Never a name.** Who has one is for the server to fill in, in panels
   (#699). In a game with a program every page is told "Guest 3" for everybody, also after a yes, since a page would pass a
-  name on. Whether a yes should bring the names to the pages is decided with the question itself.
+  name on. A yes brings no names to the pages either (section 9.1).
+- **But for a page that comes with the server** (chess): there page, program and server are one party, so the page shows
+  who sits there, as in a game without a program. The program still hears seats and numbers alone. The app says
+  which package the open window plays, and the server compares it with the page in its own program each time it would
+  give names. Once the bot is taken from everybody, or switched off in the community,
+  no page there hears one any more, whatever an app still believes.
 - **It isn't told which channel a table is in, and a table in a channel its bot can't see isn't there for it.** Otherwise
   someone who's kept out of a channel could follow it through a program of theirs. So a private channel's people let the
   bot in first, as for anything a bot does. A page that says something to `"program"` there is heard by nobody.
@@ -307,8 +314,8 @@ name the program can learn. So Ada sits at the table only after the question, an
   offered such a game.
 
 **What remains.** While a window stays open its page remembers, so a guest who loses the line for a minute, or comes back to
-the computer after a while, is somebody the *page* knows, though we give them a new seat. A yes said meanwhile, or taken back
-on another device while nobody sat there, can be tied to that same evening. What a page learned before its game got a
+the computer after a while, is somebody the *page* knows, though we give them a new seat. If a yes was said or taken back
+meanwhile, on any device, the page starts afresh before it's at the table again. What a page learned before its game got a
 program, and passed to others in that sitting, isn't taken back. And a page can tell one computer from another by how it
 draws, how fast it computes and what fonts there are: no store has to do with that.
 
@@ -338,7 +345,7 @@ draws, how fast it computes and what fonts there are: no store has to do with th
 | A seat | 30 messages and 32 KB a second up, both kinds together. The window drops what's over; the server drops nothing, it reads that one connection more slowly |
 | A program to one seat / to all it serves | 256 KB a second, and no more at once / 1 MB a second, and 600 messages a second, whatever is in them (*added with #698*) |
 | A program and somebody whose line is slow (*added with #698*) | It fills at most 256 KB of the 512 KB that may wait for them. What's more waits at that table, and the other tables go on. After 10 s they're cut off and come in afresh, or one person could hold up all tables of a program |
-| Programs' connections (*added with #698*) | Other people's: 50 on the server, 10 for all communities of one owner. YAPP's own bots have places of their own, as each has a connection for every community that added it: 200, and 20 for one owner. So nobody shuts out the games of others by themselves; several accounts together still can. 3 of one app in one community, while they take turns. Each is looked at every second, which costs the database a few small queries, also with nobody playing: what 200 of them cost isn't measured |
+| Programs' connections (*added with #698*) | Other people's: 50 on the server, 10 for all communities of one owner. YAPP's own bots have places of their own, as each has a connection for every community that added it: 200, and 20 for one owner. So nobody shuts out the games of others by themselves; several accounts together still can. 3 of one app in one community, while they take turns. Each is looked at every second while there's a table for it, and every 10 to 15 seconds while there's none, which costs the database three small queries. Whatever is changed through the server counts at once. A change from the command line is noticed with the next look |
 | A program, beside that (*added with #698*) | What it says and hears counts in what the table and all tables send, and waits for its turn as one more player. 1 MB may wait for it, then its connection ends. 256 KB of what it said may wait for a turn, then nothing more is read from it. One connection for an app in a community: a later one takes its place |
 | A table | 16 people, watchers included |
 | Somebody alone with a program (*added with #698*) | 20 tables, counted apart: people who play alone never keep friends from playing. A table more than that has no program until there's room, and the page sees that it isn't there. When friends leave, whoever stays keeps the program |
@@ -568,29 +575,38 @@ the community *Northside*.
 | **The question** (**new**), once for each game. The page starts only after it | A card over the game's own start picture, a file in the package (**new**). Never the world: the program hears nothing before the yes | One of three buttons | **Enter answers nothing.** Tab to a button |
 | **Playing** | The game. Under our bar for 5 s: "Your keys go to the game. Esc gives them back" | Click in the game | Enter on the game |
 
-The question, word for word:
+The question, word for word, as built (#699). It asks for less than was planned: a program never gets a name.
 
-> **Small Blocks is made by Bo, and runs here at Bo's**
-> Its program is on a computer of Bo's, not in YAPP. It gets your **name and picture here** and **what you do in the
-> game**, and may keep them. *It doesn't get your messages, your address or your password.*
-> **[ Play as Ada ]  [ Play as a guest ]**  Not now
+> **May Small Blocks know you again next time?**
+> Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it. It can keep what it's told, and whoever
+> runs it could work out who you are if they see you play. If you say yes, it gets a number that stands for you in this
+> community. What it keeps for you is there again on your other computers. Either way it gets what you do in the game, and
+> never your name, picture or address.
+> **[ Yes, know me ]  [ Play as a guest ]**  Not now
+> *As a guest you're somebody new each time.*
 
-- **The last sentence is made from the app's rights, never fixed.** Where it may read messages: *"Its bot can also read
-  messages in the channels it's in. It doesn't get your address or your password."*
-- **Play as a guest** says under it: "You're Guest 3. Next time you're somebody new to the game." What the program keeps
-  about Guest 3 we can't know, so we promise nothing.
-- **When someone else is the host:** "made by Bo, and runs here at **Tove's**. Its program is on a computer of Tove's …". What
-  you do is kept where it runs, so that's the name that counts.
+- **For a game that comes with YAPP:** "Chess comes with YAPP and its program runs on this server. If you say yes, it gets a
+  number that stands for you in this community, and what it keeps for you is there again on your other computers. Its
+  program never gets your name, picture or address."
+- **Where its bot may read messages,** one more line: "Its bot can also read messages in the channels it's in."
+- **It comes as you press Play in a channel,** once for a program in a community, and nothing runs before the answer. *Just
+  me* asks nothing, and in a conversation everybody is a guest.
+- **A guest is one until YAPP quits;** that's written down nowhere. In the game's list "Let Small Blocks know me…" is for
+  whoever changes their mind. It counts from the next time they open the game.
+- **When it can't be asked** whether you said yes already, you aren't asked and play as a guest.
 - **Not asked** when a game has no program: then nothing leaves the table. The row already shows that you play.
-- **Asked again** when it gets another host or wants more than before: "Small Blocks now also wants to …".
-- **In front of others:** in the game you're "Guest 3" to everyone. YAPP's own row and bar still say it's you: friends see
+- **Asked again** when it gets another host or wants more than before: "Small Blocks now also wants to …" (0.0.11).
+- **In front of others:** in the game you're "Guest 3" to everyone, but in one that comes with YAPP. YAPP's own row and bar still say it's you: friends see
   who plays, the game doesn't.
 
-**Taking it back:** Settings › Privacy › **Games** (**new**), also behind ⋯ in the game's bar as "What Small Blocks knows
-about me". A row for each game: name, by whom, since when, **Forget me here**. Then:
+**Taking it back:** Settings › Privacy › **Games that know you**, with a row for each game and community, also those you've
+left, and since when; and in the game's list while you play. **Forget me here** asks first:
 
-> **Small Blocks gets nothing more from you.** We've asked its program to delete what it has. Only Bo can do that, and YAPP
-> can't check. If you play again, you start as someone new.
+> **Should Small Blocks forget you in Kitchen?**
+> You get up from its table, and a game that's going on may count as lost. Small Blocks is asked to delete what it has about
+> you here. YAPP can't check that it does. If you play again, you start as somebody new.
+
+For YAPP's own games the third sentence isn't there. The game's window closes, and what it kept on this computer goes.
 
 | Goes wrong | Reads |
 |---|---|
@@ -824,7 +840,7 @@ After Play together's 1c. Slice 1 can go beside its 2c. The clicker comes before
 |---|---|---|---|
 | **1. The channel** | `yapp` in the page, `talk` on the pipe, limits in window and app, `score` on the row. In the window and beside the chat. Messages wait for the first `hear`; "The game is busy. Wait or close"; 2 GB of memory | M, 2 PRs | A game that listens after 5 s misses nothing. One silent for 20 s goes on, one silent for good ends after 3 minutes, and *Close* works meanwhile. A game's "4 of 6 tries" stands on a friend's row. The rude page (other words, too long, too many) gets nothing through. The whole attack run holds with all of it |
 | **2. The table, and the program** | Server only: the WebSockets, `say` and `now`, gathering, limits, the right `games`, players' numbers, forgetting | L, 2 PRs | A test program and ten made-up players on a server as small as ours for an hour: **chat is no slower**, the numbers of section 4 again, one player with a dead line holds up nobody. A wrong token, another community's table and a seat that isn't yours get nothing. **First half built (#697):** the table, with the app's end of it, so that two pages can talk, and the dead line. **Second half built (#698):** the program, `games`, the numbers, forgetting, and the hour in a container as small as our server (section 4). On the small server itself nobody has run it |
-| **3. The clicker** | The app's end: the question, guest, forgetting, program off and back. Names by number in panels | M | The friend's clicker or ours: progress comes back on another Mac, the panel shows the best ten, *Forget me here* makes that name "Someone" |
+| **3. The clicker** | The app's end: the question, guest, forgetting (0.0.10); program off and back, names by number in panels (0.0.11) | M | The friend's clicker or ours: progress comes back on another Mac, the panel shows the best ten, *Forget me here* makes that name "Someone" |
 | **4. Make your own, and host it** | The helper learns `stays` and the tables, under its new name; the stand-in table in the browser, the guide, the checker, *Try it in YAPP*; *Where should it run?* on what panels built for "always on". **`games add` unpacks `.gz`, takes `.unityweb` or says no; packages travel packed** (its own PR, waits for nothing) | L, 4 PRs | **Unity's default build starts,** and one that can't is refused with the setting to change. Someone who can't code gets a small game going with their AI in an evening. **It's still there after the computer was off and on,** on Windows, Mac and Linux. One helper keeps the clicker and its panel. **If two people can't, stop and mend this first** |
 | **5. Together** | Say to all, the leader, places, watching, coming late, away. Pong for two as a page | M | Pong with a friend in another town. The leader pulls the plug and the game goes on |
 | **6. Pointer, full screen, talking** | Section 7 on the Mac, and the bar in its own window | M | The walk in section 13, all of it. Push-to-talk held while the window goes away: the microphone is off |

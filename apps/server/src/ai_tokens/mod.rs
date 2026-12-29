@@ -179,17 +179,11 @@ pub async fn create(
     // The account row, locked: a password change, a recovery or a deletion request
     // waits for this token and then revokes it, or goes first and the password fails.
     // It also keeps two of this person's requests from both taking the last place.
-    checked.lock(&mut tx).await?;
     let code = SignInCode {
         key,
         code: req.code.as_deref(),
     };
-    two_factor::check_sign_in(&mut tx, user, code)
-        .await
-        .map_err(|e| match e {
-            AppError::InvalidTwoFactor { .. } => AppError::InvalidTwoFactor { signing_in: false },
-            other => other,
-        })?;
+    checked.lock_with_code(&mut tx, code).await?;
 
     let member: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 FOR SHARE",
