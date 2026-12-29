@@ -1153,6 +1153,8 @@ pub struct Revision {
     /// New options for the message's poll (allowed until the first vote); `None` keeps
     /// them.
     pub poll: Option<PollOptions>,
+    /// Whether those it names only now hear of it, as they would of a new message.
+    pub notifies: bool,
 }
 
 impl Revision {
@@ -1164,6 +1166,7 @@ impl Revision {
             gif: GifEdit::Keep,
             components: None,
             poll: None,
+            notifies: true,
         }
     }
 }
@@ -1182,6 +1185,7 @@ pub async fn edit_message(
         gif,
         components,
         poll,
+        notifies,
     } = revision;
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
@@ -1280,7 +1284,12 @@ pub async fn edit_message(
     .bind(components.as_ref().and_then(components_json))
     .fetch_one(&mut *tx)
     .await?;
-    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
+    let texts = inbox::Texts {
+        old: &old_text,
+        new: text,
+        notifies,
+    };
+    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, texts).await?;
     let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
     tx.commit().await?;
     Ok(Edited {

@@ -918,9 +918,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let job = self.rt.spawn(job);
+        self.voice_jobs += 1;
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                this.voice_jobs -= 1;
+                this.restart_may_wait(cx);
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => failed(this, &e, cx),

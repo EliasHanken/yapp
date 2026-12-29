@@ -219,8 +219,9 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
-    /// Restart into the update that's in place (the shell keeps the drafts first).
-    RestartToUpdate,
+    /// The button of the restart into the update that's in place was pressed (the shell
+    /// restarts, and keeps the drafts first).
+    Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Play a game from a file (development builds, `play.rs`).
@@ -1358,7 +1359,7 @@ impl Render for SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(4))
-                .child(self.render_sharing())
+                .child(self.render_sharing(cx))
                 .children(self.render_quick_capture(cx))
                 .into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -1698,6 +1699,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deleting_your_messages_says_that_docs_stay(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. \
+             Pages and comments in Docs stay either way."
+        ));
+    }
+
+    #[gpui::test]
     fn devices_are_listed_in_a_card(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Devices);
         assert!(has_card(cx, "Signed-in devices"));
@@ -1853,7 +1866,7 @@ mod tests {
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
         pretend_room_bell(client, has.room_bell);
-        has.pretend_camera(client, cx);
+        has.pretend_engine(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),
             false => crate::quick_capture::end(cx),
