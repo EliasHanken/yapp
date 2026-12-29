@@ -152,7 +152,8 @@ pub enum Heard {
         lead: Option<u8>,
         /// Whoever has been there the longest first.
         people: Vec<Somebody>,
-        /// The game's own program is there.
+        /// The game's own program is there. Without a `me`: the app gave the seat up only as
+        /// nobody is at this computer, and takes one again once somebody is.
         program: bool,
     },
 }

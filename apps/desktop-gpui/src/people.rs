@@ -2,6 +2,13 @@
 
 use yapp_protocol::http::UserDto;
 
+/// Whether `user`'s account is deleted: the server gives those names nobody else may have.
+pub(crate) fn is_deleted(user: &UserDto) -> bool {
+    const BEGINS: &str = "deleted-";
+    let start = user.username.get(..BEGINS.len());
+    start.is_some_and(|start| start.eq_ignore_ascii_case(BEGINS))
+}
+
 /// A conversation is named by its other members, by display name.
 pub fn conversation_name(others: &[UserDto]) -> String {
     if others.is_empty() {

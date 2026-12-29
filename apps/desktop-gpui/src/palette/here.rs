@@ -66,6 +66,8 @@ pub struct Here {
     pub requests: bool,
     pub activity: bool,
     pub events: bool,
+    /// The server has docs.
+    pub docs: bool,
     pub threads: bool,
     pub reminders: bool,
     pub sentences: bool,
@@ -85,6 +87,7 @@ impl Shell {
         // Starting a room or a game is the app's own action already.
         let own =
             |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM, PLAY_GAME].contains(*builtin);
+        let community = self.channel.and_then(|channel| self.workspace_of(channel));
         Here {
             in_voice: client.my_voice_channel().is_some(),
             sounds: client.call_sounds().is_some() && client.microphone_held_back().is_none(),
@@ -98,7 +101,7 @@ impl Shell {
             sharing_only_sound: self.shares_only_sound(),
             more_to_hear: self.sharers().iter().any(|sharer| !sharer.heard),
             listening: self.sharers().iter().any(|sharer| sharer.heard),
-            games: crate::games::offered(client, cx),
+            games: crate::games::offered(client, community, cx),
             panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
@@ -116,6 +119,7 @@ impl Shell {
             requests: client.server_has_dm_requests(),
             activity: client.server_has_inbox(),
             events: client.server_has_events(),
+            docs: client.server_has_docs(),
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),

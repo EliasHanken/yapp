@@ -18,11 +18,12 @@ use yapp_server::media::{
 };
 
 /// Everything a pass may allow.
-pub const ALL: [MediaSource; 4] = [
+pub const ALL: [MediaSource; 5] = [
     MediaSource::Microphone,
     MediaSource::ScreenShare,
     MediaSource::ScreenShareAudio,
     MediaSource::Camera,
+    MediaSource::SecondScreen,
 ];
 
 /// What the media server was asked to do about someone in a room.

@@ -317,6 +317,7 @@ pub(crate) fn bot_message(m: &MessageDto, author_is_bot: bool) -> BotMessageDto 
         created_at: m.created_at,
         edited_at: m.edited_at,
         deleted: m.deleted,
+        forwarded: m.forwarded.is_some(),
         components: m.components.clone(),
     }
 }

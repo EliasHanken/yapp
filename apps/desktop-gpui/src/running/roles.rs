@@ -120,6 +120,9 @@ pub(crate) struct RolesPage {
     workspace: WorkspaceId,
     standing: Standing,
     here: Remote<Here>,
+    /// The roles as they were last seen, to list until they're `here`: none can be opened or
+    /// changed from it, since what they let people do isn't in it.
+    seen: Option<Here>,
     open: Option<Open>,
     /// What's changed and not saved, by role: going to another role keeps it, and so does
     /// closing the page ([`Unsaved`]).
@@ -148,6 +151,8 @@ pub(crate) struct RolesPage {
     doing: Vec<Doing>,
     /// Counts fetches, so an older answer never replaces a newer one.
     reloads: u64,
+    /// Why they couldn't be asked for again, while those from before show.
+    pub(super) not_refreshed: Option<String>,
     /// Counts the changes to `here`, for [`Worked`].
     changes: u64,
     worked: Option<Rc<Worked>>,
@@ -191,6 +196,13 @@ impl RolesPage {
             }),
         ];
         let me = client.user_id();
+        let seen = client.remembered_people(workspace).map(|people| Here {
+            roles: people.roles,
+            people: people.members,
+            channels: Vec::new(),
+        });
+        // A server without roles has none to show.
+        let seen = seen.filter(|seen| !seen.roles.is_empty());
         let left = cx.default_global::<Unsaved>().0.remove(&(me, workspace));
         RolesPage {
             theme,
@@ -200,6 +212,7 @@ impl RolesPage {
             workspace,
             standing,
             here: Remote::Loading,
+            seen,
             open: None,
             drafts: left.unwrap_or_default(),
             unfolded: HashSet::new(),
@@ -216,6 +229,7 @@ impl RolesPage {
             keys_to: None,
             doing: Vec::new(),
             reloads: 0,
+            not_refreshed: None,
             changes: 0,
             worked: None,
             _subs: subs,
@@ -276,6 +290,11 @@ impl RolesPage {
                 }
                 match result {
                     Ok(Ok((roles, people))) => this.arrived(roles, people, cx),
+                    // What's here stays.
+                    Ok(Err(e)) if this.here.loaded().is_some() => {
+                        log::warn!("asking again for the roles: {e}");
+                        this.not_refreshed = Some(errors::user_message(&e, "the server"));
+                    }
                     Ok(Err(e)) => {
                         this.here = Remote::Failed(errors::user_message(&e, "the server"))
                     }
@@ -295,6 +314,7 @@ impl RolesPage {
         let gone = |id: RoleId| roles.iter().all(|r| r.id != id);
         let open_is_gone = self.on_page().is_some_and(gone);
         let channels = self.channels_with_access();
+        (self.seen, self.not_refreshed) = (None, None);
         self.here = Remote::Loaded(Here {
             roles,
             people,

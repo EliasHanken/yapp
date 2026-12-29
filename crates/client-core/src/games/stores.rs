@@ -18,7 +18,7 @@ use std::sync::{Mutex as Lock, MutexGuard, PoisonError};
 
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
-use yapp_domain::GameId;
+use yapp_domain::{AppId, GameId, WorkspaceId};
 use yapp_protocol::game_program::KnownToDto;
 use yapp_web_game::link::{Start, StoreId};
 
@@ -65,13 +65,32 @@ impl Drop for InUse {
     }
 }
 
+/// That the program of `app` may know you in one community, said at one moment: what it's called
+/// may change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Yes {
+    pub at: WorkspaceId,
+    pub app: AppId,
+    pub since: time::OffsetDateTime,
+}
+
+impl From<&KnownToDto> for Yes {
+    fn from(to: &KnownToDto) -> Yes {
+        Yes {
+            at: to.workspace_id,
+            app: to.app_id,
+            since: to.since,
+        }
+    }
+}
+
 /// Where a game keeps its things.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Keeps {
     /// No program serves it: in one store for this account, wherever it's played.
     Here,
     /// Its program knows you in one community since you said yes: in a store for that.
-    KnownTo(KnownToDto),
+    KnownTo(Yes),
     /// To its program you're a guest: in one that goes with the window.
     Nothing,
 }
@@ -86,9 +105,8 @@ pub(super) fn store_id(dir: &Path, game: GameId, keeps: &Keeps) -> StoreId {
     let (account, server) = (part(Some(dir)), part(dir.parent()));
     let named = match keeps {
         Keeps::Here => format!("yapp game store\n{server}\n{account}\n{game}"),
-        Keeps::KnownTo(to) => {
-            let (at, app) = (to.workspace_id, to.app_id);
-            let since = to.since.unix_timestamp_nanos();
+        Keeps::KnownTo(Yes { at, app, since }) => {
+            let since = since.unix_timestamp_nanos();
             format!("yapp store with a program\n{server}\n{account}\n{game}\n{at}\n{app}\n{since}")
         }
         Keeps::Nothing => return StoreId(uuid::Uuid::new_v4().into_bytes()),
@@ -233,7 +251,6 @@ impl GameWindow {
 
 #[cfg(test)]
 mod tests {
-    use yapp_domain::{AppId, WorkspaceId};
 
     use super::*;
 
@@ -245,10 +262,9 @@ mod tests {
     }
 
     fn known(at: WorkspaceId, app: AppId, second: i64) -> Keeps {
-        Keeps::KnownTo(KnownToDto {
-            workspace_id: at,
-            app_id: app,
-            name: "Chess".into(),
+        Keeps::KnownTo(Yes {
+            at,
+            app,
             since: time::OffsetDateTime::from_unix_timestamp(second).unwrap(),
         })
     }

@@ -15,6 +15,7 @@ use super::arrange::LaidOut;
 use super::{OnStage, TileId, TileSize};
 use crate::shell::Shell;
 use crate::ui::in_view::{follow, follow_sideways, in_view};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// Wider for its height than this, the strip stands beside the picture.
 const WIDE: f32 = 1.45;
@@ -105,6 +106,7 @@ impl Shell {
             }
             TileId::Person(user) => Some(self.render_enlarged_camera(user, cx)),
             TileId::Terminal(user) => Some(self.render_opened_terminal(user, cx)),
+            TileId::Game(_) => self.render_large_game(cx),
         };
         drawn.unwrap_or_else(|| div().into_any_element())
     }
@@ -126,12 +128,20 @@ impl Shell {
             return Some(self.render_large_picture(large, cx));
         }
         let channel = self.channel?;
-        let people = self.client.voice_in(channel);
-        let shared = self.shared_tiles_in(&people);
-        let ghosts = self.ghosts_in(channel, &people);
-        // All of them in their order: what's large goes back to its place.
-        let mut others = self.standing(channel, true, people, shared, ghosts, cx);
-        others.retain(|tile| tile.id() != large);
+        // A game can be large in a channel that isn't your call's: it has no tiles beside it.
+        let in_the_call = self.client.voice_here() == Some(channel);
+        let others = match in_the_call {
+            true => {
+                let people = self.client.voice_in(channel);
+                let shared = self.shared_tiles_in(&people);
+                let ghosts = self.ghosts_in(channel, &people);
+                // All of them in their order: what's large goes back to its place.
+                let mut others = self.standing(channel, true, people, shared, ghosts, cx);
+                others.retain(|tile| tile.id() != large);
+                others
+            }
+            false => Vec::new(),
+        };
         let folded = self.stage_folded == Some(channel);
         let drawn = container_query(cx.processor(move |this: &mut Self, room, window, cx| {
             this.large_in(room, large, (!folded).then_some(&others[..]), window, cx)
@@ -165,7 +175,7 @@ impl Shell {
             let seen = others[strip.in_sight(for_tiles, scrolled, others.len())].iter();
             let person = |tile: &OnStage| match tile.id() {
                 TileId::Person(user) => Some(user),
-                TileId::Share(_) | TileId::Terminal(_) => None,
+                TileId::Share(_) | TileId::Terminal(_) | TileId::Game(_) => None,
             };
             seen.filter_map(person).collect::<Vec<_>>()
         });
@@ -239,7 +249,6 @@ impl Shell {
             .aria_label("In the call")
             .flex_none()
             .flex()
-            .track_scroll(&scroll)
             .bg(self.theme.colors.sidebar);
         match strip {
             Strip::Beside(_) => list
@@ -247,16 +256,18 @@ impl Shell {
                 .py(px(AROUND))
                 .pr(px(AROUND))
                 .flex_col()
-                .overflow_y_scroll()
-                .child(tiles.flex_col().children(drawn)),
+                .child(tiles.flex_col().children(drawn))
+                .scrolls_with(&scroll, &self.theme)
+                .into_any_element(),
             Strip::Under(_) => list
                 .w_full()
                 .px(px(AROUND))
                 .pb(px(AROUND))
                 .overflow_x_scroll()
-                .child(tiles.children(drawn)),
+                .track_scroll(&scroll)
+                .child(tiles.children(drawn))
+                .into_any_element(),
         }
-        .into_any_element()
     }
 }
 

@@ -75,9 +75,22 @@ pub struct Ctx {
     pub pool: PgPool,
 }
 
+/// A server's settings with docs on, which they are only if its operator says so (`--docs`).
+pub fn with_docs() -> Config {
+    Config {
+        docs: true,
+        ..Config::default()
+    }
+}
+
 impl Ctx {
     pub async fn new(pool: PgPool) -> Ctx {
         Ctx::with_config(pool, Config::default()).await
+    }
+
+    /// [`Self::new`], on a server that has docs.
+    pub async fn with_docs(pool: PgPool) -> Ctx {
+        Ctx::with_config(pool, with_docs()).await
     }
 
     pub async fn with_config(pool: PgPool, config: Config) -> Ctx {
@@ -102,6 +115,14 @@ impl Ctx {
             pool,
         }
     }
+    /// The server started again, set up as `config` says.
+    pub async fn restarted_as(self, config: Config) -> Ctx {
+        self.srv.shutdown().await.unwrap();
+        let state = AppState::with_config(self.pool.clone(), config);
+        let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        Ctx { srv, ..self }
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{}", self.srv.addr, path)
     }
@@ -265,6 +286,27 @@ impl Ctx {
         })
         .await;
         ws
+    }
+
+    /// Which of `features` the server says it has.
+    pub async fn server_lists(&self, token: &str, features: &[&str]) -> Vec<String> {
+        let url = format!("ws://{}/v1/gateway", self.srv.addr);
+        let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+        let hello = ClientFrame::Hello(Hello {
+            protocol: 1,
+            token: token.into(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            resume: Default::default(),
+            revisions: Default::default(),
+        });
+        ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+            .await
+            .unwrap();
+        next_matching(&mut ws, "ready", |f| match f {
+            ServerFrame::Ready(ready) => Some(ready.features),
+            _ => None,
+        })
+        .await
     }
 }
 

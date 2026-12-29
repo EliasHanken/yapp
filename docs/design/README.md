@@ -55,6 +55,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
 | `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
 | `danger_pill` | danger 12 % | danger 18 % | Behind the icon of what you've cut off: muted, deafened |
+| `added_pill` | `#e6f0ec` | `#182c25` | Behind words that came, where two versions of a page are compared. They're underlined in `success` too |
+| `removed_pill` | `#f7e6e6` | `#392525` | Behind words that went, in `danger` and struck through |
 | `success` | `#1a7a50` | `#3fb27f` | Online, connected |
 | `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
 | `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
@@ -71,6 +73,13 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
   pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+- The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
+  `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
+  something, press `Esc` or press beside it. The rail always stays, and has your call
+  meanwhile: the room, the microphone and Leave (`sidebar.rs`).
+- The people you talk with are at the bottom of the rail: at most four pictures of 28, with a dot for new messages and never a
+  number (`faces.rs`). Nothing in the rail moves under a pointer or the keys there: what goes
+  leaves its place empty until they've left. A face only opens, a double-click too.
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
@@ -141,6 +150,52 @@ whoever is away longest makes way. Temporary rooms and direct calls have it for 
 call. Whoever is away keeps their number in the order and takes no room; whoever is new stands
 last.
 
+### Scrolling
+
+Whatever scrolls up and down has our scrollbar (`ui/scrollbar.rs`), so it's plain how much there
+is and where you are. One call at the end of what scrolls gives it: `.scrolls(&t)`, or
+`.scrolls_with(&handle, &t)` when the view keeps the place; a `list` or `uniform_list` gets
+`.scrollbar(id, &state, &t)`. Nothing uses `overflow_y_scroll` by itself, and a test says so.
+
+- The handle is thin and `faint` at half strength as long as there's more than fits. Under the
+  pointer it's wider and `faint` in full, and `muted` while it's dragged. When all fits there's none.
+- It lies over the last 10 px (`LANE`) and moves nothing. Words and buttons end before that.
+  Where the icons of a rail come nearly to the edge it's `.slim()`, half as wide.
+- A press beside the handle goes most of a screen that way. The handle is never under 28 px.
+- It's for the pointer: no Tab stop, and nothing for a screen reader. It has no movement of its own.
+- In a list whose rows' heights aren't known yet it counts rows, not pixels. A channel also counts
+  the messages that aren't loaded, so the handle stays put as they come.
+- A notch of a mouse wheel goes 40 px a line on a Mac and 100 px in all where it's three lines,
+  the same everywhere. A trackpad's own pixels are left as they are.
+
+### Lists
+
+A list of things (pages, friends, roles, bans) is drawn by `ui/list.rs`, so all of them have one
+height and one way to use them. Docs is the first; the others follow a few at a time.
+
+- One line is 32 px. The name is the only strong text in it. No lines between rows, and no cards.
+- What's to know about a thing stands in columns that start in the same place in every row, under
+  their names in `caption`. An empty place says something too: nobody is in it, everyone sees it.
+- A group's name is 36 px high with the space over it, with an icon or a count if that helps.
+- In a tree each level stands 18 px further in (12 in a narrow list), with a line down from what
+  it's in. Rows with nothing in them keep the arrow's place, so names line up.
+- The list loses columns by its own width, not the window's. Under 720 px the names of the columns
+  and the words beside faces go; under 420 px a name, one face or lock, and a short time stay.
+- What stands after a name gets cut before the name does. Small marks (a dot, a count) never do.
+- The pointer fills a row with `hover`, the keys with `selected` and a `focus_ring` frame. At most
+  two actions show with either, at the right end, and all of them are in the row's right-click menu.
+- Where the chosen one is shown beside the list, its row stays `selected` as the keys go elsewhere,
+  as in the history of a page.
+- Something is dragged *into* a row, never between two, where the order isn't yours. As a person over
+  the voice rooms: the row under the pointer is `selected` with a frame and says "Move here", what
+  can't take it is dimmed and says why in a few words. Held over a closed one it opens, held at the
+  top or bottom the list scrolls, `Esc` or another button lets go. It lands in what had the frame, or
+  nowhere. The menu has the same move, for the keys.
+- The list is one Tab stop: ↑ ↓ Home End move, Enter opens, → and ← show and hide what's inside.
+  A row says all of itself to a screen reader, as it has no columns to walk.
+- A dot is `accent_text`, which reads on `hover` and `selected` in both themes; `accent` doesn't.
+- Only the rows in sight are drawn (`Heights`), with empty space for the rest.
+
 ### Accessibility adjustments from the mockup
 
 WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks
@@ -185,7 +240,19 @@ mockup's colour keeps its other jobs:
   `⌘J` / `Ctrl+J` is the same list over the composer, starting at the composer's part.
   `⌥↑/⌥↓` (`Alt+↑/↓`) moves between channels. `⌥⇧↑/⌥⇧↓` (`Alt+Shift+↑/↓`) jumps to the previous or next channel or conversation with something unread (muted ones only for mentions).
   `⇧Esc` marks the open channel read. `⌘1…9` / `Ctrl+1…9` switches workspace. `Esc` closes the overlay and returns focus.
-- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share or camera you made large; again, or
+- A game inside YAPP (not in a release yet, #804) and its chat are one surface: a hairline
+  between them, no frame around either, and the channel's header over both. Our bar is
+  always over the game, also with only the picture. The line under it says whether the game
+  has your keys. A click or `Enter` on it gives them, `Esc` takes them back, and the next
+  `Esc` puts the game away; it's never closed by going elsewhere. While the game has them,
+  only `Esc`, push-to-talk and what goes with `⌘` (`Ctrl` on Windows and Linux) are YAPP's:
+  `Tab`, `⌥↑` and `⇧Esc` are the game's. What lies over it has them only meanwhile. When the
+  game ends, its place says so and keeps the keys. When it doesn't answer, the line under it asks
+  whether to wait or to close it.
+- Where the keys go when what had them is gone (`escape.rs`): back to what had them before,
+  if that's drawn; if not, and you closed it, to where you write; if it went by itself, they
+  stay on the window. What happens by itself never takes you from a game to a text box.
+- `⇧⌘F` / `Ctrl+Shift+F` leaves only the share, camera or game you made large; again, or
   `Esc`, brings the rest back. A small sign on it still says whether your microphone is on.
 - A row says less where there's less room, by its own width and not the window's
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
@@ -245,6 +312,24 @@ mockup's colour keeps its other jobs:
   all three. Something new that moves by itself goes by it (`tone.rs`, `gif_play.rs`).
 - Every view has empty, loading, error, offline and permission-denied states. No
   misleading disabled controls in demos.
+- Loading (#835):
+  - What was seen before is in the first frame, also right after a start and offline. The
+    newest is fetched behind it, and only what changed changes. An answer that fails leaves
+    what's there. Say so when what's shown couldn't be refreshed, and never call what's
+    from before today's: who can read a private channel least of all. `Known` (`remote.rs`) holds such a value, and the client keeps them
+    (`remembered_…`).
+  - Not known yet never looks like none: no initials for someone with a picture, no "no
+    roles", no default colour. Its place is kept, empty, at the size of what comes
+    (`ui::waiting`).
+  - What comes within 150 ms comes without a sign of loading.
+  - What's remembered is only for looking at. What someone may do, and every button that
+    acts, goes by what the server just said.
+  - A form filled from what was remembered takes the newest where nothing was typed, and
+    saves only what was typed.
+  - Channels and people are asked for as the pointer or the keys rest on them, before the
+    click (#837). Only what the click would ask for, and nothing is marked as read or seen.
+    The limits are in `docs/benchmarks/opening.md`.
+  - Never remembered: passkeys, recovery codes, tokens, two-factor and sessions.
 
 ## Sound
 

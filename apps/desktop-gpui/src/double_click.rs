@@ -3,7 +3,8 @@
 //! `docs/design/README.md` lists them all.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement as _, MouseDownEvent, Styled as _, canvas,
+    AnyElement, ClickEvent, Context, IntoElement as _, MouseDownEvent, ScrollEvent, Styled as _,
+    canvas,
 };
 use yapp_domain::{ChannelId, UserId};
 
@@ -14,6 +15,8 @@ use crate::shell::Shell;
 pub(crate) enum On {
     /// A channel's or conversation's row in the side bar.
     Row(ChannelId),
+    /// A face in the rail, where it does no more than one click.
+    Face(ChannelId),
     /// Someone among the people in Details.
     Person(UserId),
 }
@@ -81,6 +84,15 @@ impl FirstClick {
         }
     }
 
+    /// The first click, for a second that came where its row was until just now.
+    pub(crate) fn take_row(&mut self) -> Option<(ChannelId, Joins)> {
+        let First { on, joins } = self.0.take()?;
+        match on {
+            On::Row(channel) => Some((channel, joins?)),
+            On::Face(_) | On::Person(_) => None,
+        }
+    }
+
     pub(crate) fn forget(&mut self) {
         self.0 = None;
     }
@@ -103,9 +115,33 @@ impl Shell {
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                window.on_mouse_event(move |press: &MouseDownEvent, phase, _, cx| {
-                    if phase.capture() && press.click_count == 1 {
-                        let _ = shell.update(cx, |shell, _| shell.first_click.forget());
+                let scrolls = shell.clone();
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ =
+                            scrolls.update(cx, |shell, _| shell.game_inside.you_did_something());
+                    }
+                });
+                window.on_mouse_event(move |press: &MouseDownEvent, phase, window, cx| {
+                    if phase.capture() {
+                        let went = shell.update(cx, |shell, cx| {
+                            shell.game_inside.you_did_something();
+                            if press.click_count == 1 {
+                                shell.first_click.forget();
+                                shell.sidebar.pressed_anew();
+                                return false;
+                            }
+                            let went = shell.sidebar.went_under_the_press();
+                            if went {
+                                shell.double_click_on_what_went(press, cx);
+                            }
+                            went
+                        });
+                        if went.unwrap_or_default() {
+                            // It was meant for the sidebar, not for the page that's there now.
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
                     }
                 });
             },

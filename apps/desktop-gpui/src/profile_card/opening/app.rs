@@ -12,7 +12,8 @@ use super::OpenCard;
 use crate::app_card::{self, AppCardAction, AppCardContent};
 use crate::app_commands::Chosen;
 use crate::composer::ComposeTarget;
-use crate::profile_card::{Fetched, Opener};
+use crate::profile_card::Opener;
+use crate::remote::Known;
 use crate::shell::Shell;
 
 impl Shell {
@@ -47,8 +48,8 @@ impl Shell {
             opener,
             at,
             // Everything an app card shows came with the workspace's apps.
-            profile: Fetched::Loading,
-            asking: None,
+            profile: Known::Unknown,
+            not_refreshed: false,
             join: Default::default(),
             in_common: None,
             in_common_open: false,
@@ -58,6 +59,7 @@ impl Shell {
             return_focus,
             status: None,
             app: Some(Box::new(app)),
+            by_text: None,
         });
         cx.notify();
     }

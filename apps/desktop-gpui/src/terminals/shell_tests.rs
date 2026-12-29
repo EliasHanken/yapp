@@ -56,6 +56,7 @@ fn in_call_in<'a>(cx: &'a mut TestAppContext, room: &str) -> InCall<'a> {
                 id: TerminalId::new(),
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
+            second_share: None,
         };
         let me = s.client.user_id();
         let seats = std::iter::once(me).chain(others).map(seat).collect();

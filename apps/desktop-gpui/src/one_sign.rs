@@ -17,6 +17,7 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{OnlySound, ScreenShare, ShareTarget, SoundOf, YourTerminal};
+use yapp_protocol::share::ShareSlot;
 
 use crate::aside::words::listed;
 use crate::icons::{Icon, icon};
@@ -353,7 +354,7 @@ impl Shell {
             sound: sound.as_ref().map(|sound| &sound.of),
             sounds: support.system_audio,
             picker_closes: support.picker_closes,
-            watched_by: self.share_watched_by(self.client.user_id()),
+            watched_by: self.share_watched_by(self.client.user_id().into()),
         };
         let alone = YourSound {
             sound: &self.client.only_sound(),
@@ -372,7 +373,7 @@ impl Shell {
     /// End `what` of yours, or call it off.
     fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
         match what {
-            Yours::Screen => self.stop_share(cx),
+            Yours::Screen => self.stop_share(ShareSlot::First, cx),
             Yours::Terminal => {
                 self.client.stop_terminal();
                 cx.notify();

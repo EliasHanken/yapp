@@ -5,6 +5,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext, WindowVisibility};
 use yapp_client_core::call::{
     PretendCall, ScreenShare, ShareStarted, ShareStop, ShareTarget, SoundOf, YourCamera,
 };
+use yapp_protocol::share::ShareSlot;
 
 use crate::a11y_tree::tree;
 use crate::share::shell_tests::{can_share, catch_up, share_is};
@@ -18,7 +19,7 @@ fn hidden(cx: &mut TestAppContext) -> (Opened<'_>, PretendCall) {
     let (mut o, call) = can_share(cx, YourCamera::Off);
     share_is(&mut o, ScreenShare::On(SCREEN));
     let shown = o.cx.debug_bounds("share-tile").expect("your share's tile");
-    o.shell(|s, _, cx| s.hide_your_share(true, cx));
+    o.shell(|s, _, cx| s.hide_your_share(ShareSlot::First, true, cx));
     let grey = o.cx.debug_bounds("share-tile").expect("it stays");
     assert_eq!(grey, shown, "in its place");
     (o, call)
@@ -37,7 +38,7 @@ fn menu_items(o: &mut Opened<'_>) -> Vec<String> {
 /// The keys go to your share's tile.
 fn to_your_tile(o: &mut Opened<'_>) {
     let me = o.shell(|s, _, _| s.client.user_id());
-    o.keys_to_tile(TileId::Share(me));
+    o.keys_to_tile(TileId::Share(me.into()));
 }
 
 fn right_click_the_tile(o: &mut Opened<'_>) {
@@ -66,7 +67,7 @@ fn show_by_keyboard_draws_it_for_you_again_and_starts_nothing(cx: &mut TestAppCo
     o.tab_to("Show");
     o.press("enter");
     o.cx.run_until_parked();
-    assert!(!o.shell(|s, _, _| s.your_share_hidden));
+    assert!(!o.shell(|s, _, _| s.your_share_hidden[0]));
     assert!(tree(o.cx).has("Button", "Your screen, enlarge"));
     assert!(o.shell(|s, _, _| s.client.your_share_preview()).is_some());
     assert_eq!(
@@ -113,7 +114,7 @@ fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("escape");
     o.cx.run_until_parked();
     assert!(menu_items(&mut o).is_empty());
-    assert!(o.shell(|s, _, _| s.your_share_hidden), "nothing chosen");
+    assert!(o.shell(|s, _, _| s.your_share_hidden[0]), "nothing chosen");
 
     right_click_the_tile(&mut o);
     o.cx.simulate_keystrokes("end enter");
@@ -135,7 +136,7 @@ fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
     );
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
-    assert!(!o.shell(|s, _, _| s.your_share_hidden));
+    assert!(!o.shell(|s, _, _| s.your_share_hidden[0]));
 }
 
 #[gpui::test]
@@ -158,7 +159,7 @@ fn a_tile_too_small_for_a_button_is_the_button(cx: &mut TestAppContext) {
     to_your_tile(&mut o);
     o.press("enter");
     o.cx.run_until_parked();
-    assert!(!o.shell(|s, _, _| s.your_share_hidden));
+    assert!(!o.shell(|s, _, _| s.your_share_hidden[0]));
 }
 
 /// Nobody sees it while the window is covered or hidden, so it isn't drawn: what goes out
@@ -180,7 +181,7 @@ fn your_share_isnt_drawn_for_you_while_the_window_cant_be_seen(cx: &mut TestAppC
     assert_eq!(preview(&mut o), on_its_tile, "as it was");
 
     let me = o.shell(|s, _, _| s.client.user_id());
-    o.shell(|s, _, cx| s.enlarge_share(Some(me), cx));
+    o.shell(|s, _, cx| s.enlarge_share(Some(me.into()), cx));
     o.cx.run_until_parked();
     let enlarged = preview(&mut o);
     assert!(enlarged.is_some() && enlarged != on_its_tile);

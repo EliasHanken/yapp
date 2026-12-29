@@ -15,6 +15,7 @@ use gpui::{
 use yapp_client_core::call::{CallState, YourCamera};
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareSlot;
 
 use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
 use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
@@ -186,7 +187,7 @@ impl Shell {
             self.stop_camera(cx);
         }
         if screen {
-            self.stop_share(cx);
+            self.stop_share(ShareSlot::First, cx);
         }
         if terminal {
             self.client.stop_terminal();
@@ -398,6 +399,7 @@ impl Shell {
             return div().into_any_element();
         };
         let room = Room::of(f32::from(wide));
+        let in_call = (self.client.voice_here()).and_then(|call| self.workspace_of(call));
         let has = Has {
             deafened: self.client.voice_choice().self_deaf,
             camera: self.camera_action(camera_shown()).is_some(),
@@ -412,7 +414,7 @@ impl Shell {
             cameras: self.camera_offered(),
             sounds: self.client.call_sounds().is_some(),
             only_sound: only_sound::offered(&self.client),
-            games: crate::games::offered(&self.client, cx),
+            games: crate::games::offered(&self.client, in_call, cx),
             folds: !empty,
             chat: true,
             arranged: self.stage_look.is_arranged(),

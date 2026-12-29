@@ -14,7 +14,8 @@
 //!   without a word or a ping it's gone, and the next one takes its place.
 //! - **Both ways at once.** While something can't be sent yet, what comes is read on. If the
 //!   program doesn't keep up with it, the line begins anew too: what it missed could have been
-//!   anything. What's said while there's no line goes nowhere.
+//!   anything. That one waits until the program has heard all there was: with every line there
+//!   would be more of it. What's said while there's no line goes nowhere.
 //! - **Not without end,** whatever the server is: what waits is counted, all its text too, also
 //!   the tables of a line that isn't at them all yet.
 
@@ -25,7 +26,7 @@ use std::time::Duration;
 use futures_util::stream::SplitStream;
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
 use serde_json::value::RawValue;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Frame;
@@ -173,14 +174,17 @@ pub async fn run(
         to: wait,
         count: AtomicUsize::new(0),
         bytes: AtomicUsize::new(0),
+        none: Notify::new(),
     };
     let passes_on = async {
         while let Some((what, size)) = waiting.recv().await {
             if happens.send(what).await.is_err() {
                 return;
             }
-            waits.count.fetch_sub(1, Ordering::Relaxed);
             waits.bytes.fetch_sub(size, Ordering::Relaxed);
+            if waits.count.fetch_sub(1, Ordering::Relaxed) == 1 {
+                waits.none.notify_one();
+            }
         }
     };
     tokio::select! {
@@ -195,6 +199,8 @@ struct Waits {
     to: mpsc::UnboundedSender<(Happens, usize)>,
     count: AtomicUsize,
     bytes: AtomicUsize,
+    /// Nothing waits any more, or did so a moment ago.
+    none: Notify,
 }
 
 impl Waits {
@@ -205,6 +211,13 @@ impl Waits {
         // The program is gone, and `run` ends with it.
         let _ = self.to.send((what, size));
         count < MOST_WAIT && bytes < MOST_WAITS_BYTES
+    }
+
+    /// Returns once the program has all of it.
+    async fn nothing(&self) {
+        while self.count.load(Ordering::Relaxed) > 0 {
+            self.none.notified().await;
+        }
     }
 }
 
@@ -237,6 +250,7 @@ async fn stay(
             }
         };
         nowhere(says, tokio::time::sleep(wait)).await;
+        nowhere(says, waits.nothing()).await;
     }
 }
 

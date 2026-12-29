@@ -24,6 +24,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
-use yapp_protocol::share::ShareKind;
+use yapp_protocol::share::{ShareKind, ShareSlot};
 
 use super::{Calls, SoundOf};
 use crate::engine::Shared;
@@ -39,6 +40,30 @@ use crate::engine::Shared;
 /// How long an engine waits for the person in the system's picker before giving up.
 /// client-core waits this and the time a start takes, so a late choice still starts.
 pub const PICK_WAIT: Duration = Duration::from_secs(175);
+
+/// One of the shares someone has on ([`ShareSlot`]). A person alone means their first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ShareId {
+    pub user: UserId,
+    pub slot: ShareSlot,
+}
+
+impl ShareId {
+    pub fn new(user: UserId, slot: ShareSlot) -> Self {
+        ShareId { user, slot }
+    }
+
+    /// Both a person may have on.
+    pub fn both(user: UserId) -> [ShareId; 2] {
+        ShareSlot::BOTH.map(|slot| ShareId { user, slot })
+    }
+}
+
+impl From<UserId> for ShareId {
+    fn from(user: UserId) -> Self {
+        ShareId::new(user, ShareSlot::First)
+    }
+}
 
 /// What to share: one window, or a whole screen, by the platform's own id for it (the
 /// `CGWindowID` or `CGDirectDisplayID` on macOS; the engine's source list on Windows and
@@ -181,6 +206,9 @@ pub enum ShareError {
     /// It was meant for another call than the one you're in by now: nothing was captured.
     #[error("you're in another call now, so nothing was shared")]
     OtherCall,
+    /// The server is too old for a second share: nothing was captured.
+    #[error("this server takes one shared screen from each person")]
+    OneOnly,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]
@@ -289,10 +317,11 @@ impl fmt::Debug for ShareFrames {
     }
 }
 
-/// The newest frame of each share being watched, until the UI takes it.
-#[derive(Debug, Default)]
-pub(crate) struct FrameSlots {
-    slots: Mutex<HashMap<UserId, Slot>>,
+/// The newest frame of each picture received, until the UI takes it: shares by [`ShareId`],
+/// cameras by whose they are.
+#[derive(Debug)]
+pub(crate) struct FrameSlots<K> {
+    slots: Mutex<HashMap<K, Slot>>,
     /// Numbers watches, so a frame from one that ended doesn't land in the next.
     watches: AtomicU64,
 }
@@ -310,30 +339,39 @@ struct Slot {
     untaken: u32,
 }
 
-impl FrameSlots {
-    /// Start keeping `user`'s frames; returns the watch's number for [`Self::put`].
-    pub(crate) fn open(&self, user: UserId) -> u64 {
+impl<K> Default for FrameSlots<K> {
+    fn default() -> Self {
+        FrameSlots {
+            slots: Mutex::default(),
+            watches: AtomicU64::default(),
+        }
+    }
+}
+
+impl<K: Copy + Eq + Hash> FrameSlots<K> {
+    /// Start keeping the frames of `of`; returns the watch's number for [`Self::put`].
+    pub(crate) fn open(&self, of: K) -> u64 {
         let watch = self.watches.fetch_add(1, Ordering::Relaxed) + 1;
         let slot = Slot {
             watch,
             frame: None,
             untaken: 0,
         };
-        self.lock().insert(user, slot);
+        self.lock().insert(of, slot);
         watch
     }
 
-    /// Stop keeping `user`'s frames, and drop the one waiting.
-    pub(crate) fn close(&self, user: UserId) {
-        self.lock().remove(&user);
+    /// Stop keeping the frames of `of`, and drop the one waiting.
+    pub(crate) fn close(&self, of: K) {
+        self.lock().remove(&of);
     }
 
-    /// Keep `frame` as the newest of `user`'s share, if `watch` is still the one open.
+    /// Keep `frame` as the newest of `of`, if `watch` is still the one open.
     /// Returns whether to tell the UI: when it had taken the frame before, or when it
     /// hasn't for [`RETELL_AFTER`] frames (the event may have been lost).
-    pub(crate) fn put(&self, user: UserId, watch: u64, frame: ShareFrame) -> bool {
+    pub(crate) fn put(&self, of: K, watch: u64, frame: ShareFrame) -> bool {
         let mut slots = self.lock();
-        let Some(slot) = slots.get_mut(&user).filter(|s| s.watch == watch) else {
+        let Some(slot) = slots.get_mut(&of).filter(|s| s.watch == watch) else {
             return false;
         };
         let news = slot.frame.replace(frame).is_none() || slot.untaken >= RETELL_AFTER;
@@ -341,12 +379,12 @@ impl FrameSlots {
         news
     }
 
-    /// The newest frame of `user`'s share, if one came since the last taken.
-    pub(crate) fn take(&self, user: UserId) -> Option<ShareFrame> {
-        self.lock().get_mut(&user)?.frame.take()
+    /// The newest frame of `of`, if one came since the last taken.
+    pub(crate) fn take(&self, of: K) -> Option<ShareFrame> {
+        self.lock().get_mut(&of)?.frame.take()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<UserId, Slot>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<K, Slot>> {
         self.slots.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -355,31 +393,51 @@ impl FrameSlots {
 /// may have taken that back: then nothing is captured, not even for a moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ShareAsk {
+    pub(crate) slot: ShareSlot,
     pub(crate) target: ShareTarget,
     /// What was taken back by then.
     taken_back: u64,
 }
 
 impl Calls {
-    pub(super) fn share_ask(&self, target: ShareTarget) -> ShareAsk {
-        let taken_back = self.lock().shares_taken_back;
-        ShareAsk { target, taken_back }
+    pub(super) fn share_ask(&self, slot: ShareSlot, target: ShareTarget) -> ShareAsk {
+        let taken_back = self.lock().yours(slot).taken_back;
+        ShareAsk {
+            slot,
+            target,
+            taken_back,
+        }
     }
 
-    /// Take back whatever was asked until now. The driver, told next, stops what came of it.
-    pub(super) fn take_back_share(&self) {
-        self.lock().shares_taken_back += 1;
+    /// Take back whatever was asked of `slot` until now. The driver, told next, stops what
+    /// came of it.
+    pub(super) fn take_back_share(&self, slot: ShareSlot) {
+        self.lock().yours_mut(slot).taken_back += 1;
     }
 
     /// Whether you still want what `ask` asked for.
     pub(super) fn wants_share(&self, ask: &ShareAsk) -> bool {
-        self.lock().shares_taken_back == ask.taken_back
+        self.lock().yours(ask.slot).taken_back == ask.taken_back
     }
 }
 
-/// The shares you asked to watch: whose, and since when it has been on (`None`: that
+/// One of your shares, as the call and the app have it.
+#[derive(Debug, Default)]
+pub(super) struct YourShare {
+    pub(super) share: ScreenShare,
+    /// Since when others last saw it on, as of the last lost connection.
+    pub(super) since: Option<OffsetDateTime>,
+    /// Counts taking back what was asked of it ([`ShareAsk`]).
+    pub(super) taken_back: u64,
+    /// How the app shows it now; `None` while it doesn't.
+    pub(super) preview: Option<PreviewSize>,
+    /// What it captures of this app, while it's on.
+    pub(super) started: ShareStarted,
+}
+
+/// The shares you asked to watch: which, and since when it has been on (`None`: that
 /// wasn't known yet as you opened it).
-pub(crate) type Watching = HashMap<UserId, Option<OffsetDateTime>>;
+pub(crate) type Watching = HashMap<ShareId, Option<OffsetDateTime>>;
 
 /// Of the shares you asked to watch, those still there to watch: the sharer is in your
 /// call's `room` (everyone in it), sharing the same share, and not someone you `blocked`, as
@@ -395,16 +453,16 @@ pub(crate) fn still_watchable(
     blocked: impl Fn(UserId) -> bool,
     coming_back: bool,
 ) -> Watching {
-    let still = |(user, opened): (&UserId, &Option<OffsetDateTime>)| {
-        if *user == me || blocked(*user) {
+    let still = |(of, opened): (&ShareId, &Option<OffsetDateTime>)| {
+        if of.user == me || blocked(of.user) {
             return None;
         }
-        let Some(seat) = room.iter().find(|seat| seat.user_id == *user) else {
-            return coming_back.then_some((*user, *opened));
+        let Some(seat) = room.iter().find(|seat| seat.user_id == of.user) else {
+            return coming_back.then_some((*of, *opened));
         };
-        let since = seat.sharing?.since;
+        let since = seat.share(of.slot)?.since;
         let same = opened.is_none_or(|opened| opened == since);
-        same.then_some((*user, Some(since)))
+        same.then_some((*of, Some(since)))
     };
     wanted.iter().filter_map(still).collect()
 }
@@ -414,7 +472,7 @@ pub(crate) fn still_watchable(
 /// drawing itself again sees them closed; a call that is up looks again then too.
 pub(crate) fn blocks_changed(sh: &Shared) {
     sh.calls.update_watching(sh.voice.stay(), |watching| {
-        watching.retain(|user, _| !sh.blocks.contains(*user))
+        watching.retain(|of, _| !sh.blocks.contains(of.user))
     });
 }
 
@@ -492,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_share_is_watched_only_while_its_sharer_is_in_your_call_and_sharing() {
-        let (me, ada, bob, cy) = (UserId::new(), UserId::new(), UserId::new(), UserId::new());
+        let [me, ada, bob, cy] = [(); 4].map(|()| UserId::new());
         let room = ChannelId::new();
         let seat = |user, sharing: bool| VoiceStateDto {
             user_id: user,
@@ -507,10 +565,16 @@ mod tests {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         let nobody = |_| false;
         let on = Some(OffsetDateTime::UNIX_EPOCH);
-        let wanted = Watching::from([(ada, on), (bob, on), (cy, on), (me, on)]);
+        let wanted = Watching::from([
+            (ada.into(), on),
+            (bob.into(), on),
+            (cy.into(), on),
+            (me.into(), on),
+        ]);
         let watchable = still_watchable(
             &wanted,
             &[seat(me, true), seat(ada, true), seat(bob, false)],
@@ -520,13 +584,13 @@ mod tests {
         );
         assert_eq!(
             watchable,
-            Watching::from([(ada, on)]),
+            Watching::from([(ada.into(), on)]),
             "bob stopped, cy isn't in the call, and you don't watch yourself"
         );
 
         let earlier = Some(OffsetDateTime::UNIX_EPOCH - Duration::from_secs(60));
         let of_ada = |opened| {
-            let wanted = Watching::from([(ada, opened)]);
+            let wanted = Watching::from([(ada.into(), opened)]);
             still_watchable(&wanted, &[seat(ada, true)], me, nobody, false)
         };
         assert!(
@@ -535,7 +599,7 @@ mod tests {
         );
         assert_eq!(
             of_ada(None),
-            Watching::from([(ada, on)]),
+            Watching::from([(ada.into(), on)]),
             "opened before that was known"
         );
         let blocked = |user| user == ada;
@@ -549,18 +613,52 @@ mod tests {
         };
         assert_eq!(
             restarted(&[seat(ada, true)], &nobody),
-            Watching::from([(ada, on), (bob, on), (cy, on)]),
+            Watching::from([(ada.into(), on), (bob.into(), on), (cy.into(), on)]),
             "bob and cy may still be on their way back"
         );
         assert_eq!(
             restarted(&[seat(ada, true), seat(bob, false)], &nobody),
-            Watching::from([(ada, on), (cy, on)]),
+            Watching::from([(ada.into(), on), (cy.into(), on)]),
             "bob is back, and stopped"
         );
         assert_eq!(
             restarted(&[], &blocked),
-            Watching::from([(bob, on), (cy, on)]),
+            Watching::from([(bob.into(), on), (cy.into(), on)]),
             "nor may someone you blocked come back"
+        );
+    }
+
+    #[test]
+    fn of_two_shares_only_the_one_opened_is_watched_and_ends_by_itself() {
+        let (me, ada) = (UserId::new(), UserId::new());
+        let on = |minute: u64| ShareDto {
+            kind: Some(ShareKind::Screen),
+            since: OffsetDateTime::UNIX_EPOCH + Duration::from_secs(minute * 60),
+        };
+        let seat = |first, second| VoiceStateDto {
+            user_id: ada,
+            channel_id: ChannelId::new(),
+            self_mute: false,
+            self_deaf: false,
+            sharing: first,
+            camera: false,
+            muted_by_staff: false,
+            terminal: None,
+            aside: None,
+            second_share: second,
+        };
+        let second = ShareId::new(ada, ShareSlot::Second);
+        let wanted = Watching::from([(second, Some(on(2).since))]);
+        let still = |seat| still_watchable(&wanted, &[seat], me, |_| false, false);
+        assert_eq!(
+            still(seat(Some(on(1)), Some(on(2)))),
+            wanted,
+            "not the first"
+        );
+        assert_eq!(still(seat(None, Some(on(2)))), wanted, "the first stopped");
+        assert!(
+            still(seat(Some(on(1)), None)).is_empty(),
+            "nor instead of it"
         );
     }
 }

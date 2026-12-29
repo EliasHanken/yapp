@@ -35,6 +35,7 @@ use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent};
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::problem::alert;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::Steady;
 
 /// What the question before your terminal is shared says.
@@ -218,7 +219,6 @@ impl Shell {
             .flex_shrink_1()
             .min_w_0()
             .max_h(window.viewport_size().height - px(BESIDE_WORDS))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
@@ -226,7 +226,8 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(asked.title.clone()),
             )
-            .child(div().text_color(c.soft).child(asked.detail.clone()));
+            .child(div().text_color(c.soft).child(asked.detail.clone()))
+            .scrolls(&t);
         let refuse = secondary_button("terminal-stop", "Don't share", &t)
             .debug_selector(|| "terminal-stop".to_owned())
             .flex_none()
@@ -358,11 +359,8 @@ impl Shell {
         if !self.watch_terminal(user, cx) {
             return;
         }
+        self.makes_room_in_the_call();
         self.terminals.opened = Some(user);
-        self.large_press = Default::default();
-        // One thing fills the main area at a time.
-        self.enlarged_share = None;
-        self.enlarged_camera = None;
         self.keep_for_later(window.focused(cx), cx);
         let screen = self.terminal_screen(user, cx).read(cx);
         let (focus, around) = (screen.focus.clone(), screen.around.clone());

@@ -27,6 +27,9 @@ mod declines;
 mod developer;
 mod directory;
 mod dm_requests;
+mod doc_pictures;
+mod doc_reads;
+mod docs;
 mod downloaded;
 pub mod emoji;
 mod engine;
@@ -50,8 +53,9 @@ mod kept_files;
 mod kept_here;
 pub mod known_servers;
 mod landing;
-mod left_at;
+pub mod left_at;
 pub mod link_cards;
+pub mod live_docs;
 pub mod live_lines;
 mod logging;
 mod look;
@@ -75,6 +79,7 @@ mod profiles;
 mod reads;
 mod recent_picks;
 mod recovery_codes;
+mod remembered;
 pub mod reminders;
 mod renewal;
 mod reports;
@@ -120,10 +125,14 @@ pub use client::{
     LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
+pub use doc_pictures::DocPictureFile;
+pub use doc_reads::DocReads;
+pub use docs::DocSaved;
 pub use error::{ClientError, UploadKind, size_text};
+pub use games::known::ProgramThere;
 pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{
-    GameList, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS, held as games_held,
+    GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,
 };
 pub use hidden_notes::{StuckFile, name_of, names_of};
