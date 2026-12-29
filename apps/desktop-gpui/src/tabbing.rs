@@ -52,7 +52,7 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         let put_away = self.chat_put_away();
-        self.leave_settings_then(window, cx, move |this, window, cx| {
+        self.leave_full_page_then(window, cx, move |this, window, cx| {
             open(this, cx);
             if put_away && !this.chat_put_away() && !this.sidebar.stays_over() {
                 this.focus_composer(window, cx);
@@ -73,7 +73,7 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         match pressed.is_keyboard() {
-            true => self.leave_settings_then(window, cx, |this, _, cx| open(this, cx)),
+            true => self.leave_full_page_then(window, cx, |this, _, cx| open(this, cx)),
             false => self.go_by_click(window, cx, open),
         }
     }
@@ -85,7 +85,7 @@ impl Shell {
         cx: &mut Context<Self>,
         open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        self.leave_settings_then(window, cx, |this, window, cx| {
+        self.leave_full_page_then(window, cx, |this, window, cx| {
             open(this, cx);
             let covered = this.channel_covered() || this.sidebar.stays_over();
             if !covered && !this.writing_beside(window, cx) {
@@ -111,8 +111,8 @@ impl Shell {
             return window.focus(&self.focus, cx);
         }
         let had_them = window.focused(cx);
-        if self.back_from_settings.take().is_some() {
-            // It went while the settings were open, or as they opened.
+        if self.back_from_full_page.take().is_some() {
+            // It went while a full page was open, or as that opened.
             return self.focus_where_you_were(window, cx);
         }
         let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
@@ -387,7 +387,7 @@ mod tests {
         );
         o.shell(|s, window, cx| s.focus_composer(window, cx));
         let behind = walk(&mut o, "tab", 60);
-        // The settings are a page: Tab goes on to the rail from there (`settings_page.rs`).
+        // The settings are a page: Tab goes on to the rail from there (`full_page.rs`).
         for (name, cover) in COVERS.into_iter().filter(|(name, _)| *name != "Settings") {
             o.shell(cover);
             for key in ["tab", "shift-tab"] {

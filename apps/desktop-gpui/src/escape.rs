@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), your settings, the sidebar over the page, a request being read, an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), your settings or the page that runs a community, the sidebar over the page, a request being read, an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -32,8 +32,8 @@ pub(crate) enum Layer {
     CallDetails,
     /// The call's sounds (`soundboard.rs`).
     Sounds,
-    /// Your settings, in the page's place (`settings_page.rs`).
-    Settings,
+    /// Your settings, or the page that runs a community (`full_page.rs`).
+    FullPage,
     /// The sidebar, lying over the page (`sidebar.rs`).
     Sidebar,
     /// A request being read: back to the list, or to Activity.
@@ -80,7 +80,7 @@ impl Layer {
         Layer::FormatMenu,
         Layer::CallDetails,
         Layer::Sounds,
-        Layer::Settings,
+        Layer::FullPage,
         Layer::Sidebar,
         Layer::Request,
         Layer::EnlargedShare,
@@ -204,8 +204,8 @@ impl Shell {
         let Some(before) = &self.keys_before_enlarged else {
             return;
         };
-        // It's large still, under them.
-        if self.settings_page().is_some() {
+        // It's large still, under it.
+        if self.has_full_page() {
             return;
         }
         // A terminal keeps them with the chat beside it, to be scrolled with; a tile has them
@@ -326,7 +326,7 @@ impl Shell {
     /// Close `layer`.
     pub(crate) fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         match layer {
-            Layer::Panel | Layer::Settings => self.leave_modal(window, cx),
+            Layer::Panel | Layer::FullPage => self.leave_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::Carried => self.put_back(window, cx),

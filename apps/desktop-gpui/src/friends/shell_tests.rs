@@ -524,7 +524,7 @@ fn mention_isnt_offered_while_a_page_covers_the_composer(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_friend_action_from_the_run_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
+fn the_answer_to_a_friend_action_shows_over_the_run_panel(cx: &mut TestAppContext) {
     use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
     use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, WorkspaceId};
     let mut o = open(cx);
@@ -569,8 +569,8 @@ fn a_friend_action_from_the_run_panel_closes_it_so_its_answer_shows(cx: &mut Tes
     });
     o.cx.run_until_parked();
     assert!(
-        !o.cx.update(|_, cx| o.shell.read(cx).has_modal()),
-        "the panel gave way"
+        o.cx.update(|_, cx| o.shell.read(cx).run_panel().is_some()),
+        "the page stays"
     );
     let came = run_jobs_until(&o.rt, o.cx, |cx| {
         cx.update(|_, cx| shell.read(cx).toasts.showing().is_some())

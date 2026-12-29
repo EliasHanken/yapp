@@ -10,7 +10,7 @@ use crate::form::testing::run_jobs;
 use crate::reach_tests::press;
 use crate::ui::in_view::place_of_focused;
 
-const CLOSE: &str = "Close (Esc)";
+const BACK: &str = "Back to #general";
 
 /// Two workspaces of yours, with the first's Look page open.
 fn two(cx: &mut TestAppContext) -> Opened<'_> {
@@ -81,9 +81,9 @@ fn outlives(cx: &mut TestAppContext, way: impl FnOnce(&mut Opened<'_>)) {
 }
 
 #[gpui::test]
-fn an_unsaved_look_outlives_the_close_button(cx: &mut TestAppContext) {
+fn an_unsaved_look_outlives_the_way_back(cx: &mut TestAppContext) {
     outlives(cx, |o| {
-        o.tab_to(CLOSE);
+        o.tab_to(BACK);
         o.press("enter");
     });
 }
@@ -94,21 +94,17 @@ fn an_unsaved_look_outlives_escape(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_unsaved_look_outlives_a_click_outside(cx: &mut TestAppContext) {
-    outlives(cx, |o| {
-        o.cx.simulate_click(point(px(4.0), px(4.0)), Modifiers::none());
-        o.cx.run_until_parked();
-    });
+fn an_unsaved_look_outlives_going_elsewhere_in_the_rail(cx: &mut TestAppContext) {
+    outlives(cx, |o| click(o.cx, "ws-1"));
 }
 
 #[gpui::test]
 fn an_unsaved_look_outlives_the_switcher(cx: &mut TestAppContext) {
-    outlives(cx, |o| {
-        o.cx.simulate_keystrokes("cmd-k");
-        o.cx.run_until_parked();
-        o.cx.simulate_keystrokes("escape");
-        o.cx.run_until_parked();
-    });
+    let mut o = two(cx);
+    choose(o.cx, "Rose");
+    o.press("cmd-k");
+    o.press("escape");
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED, "it was under it");
 }
 
 #[gpui::test]

@@ -91,9 +91,9 @@ impl Shell {
     }
 
     /// Which share the card shows: the one you had large, else the first you watch. None while
-    /// the sidebar, which has the card, is away or has the settings' list in its place.
+    /// the sidebar, which has the card, is away or has a full page's list in its place.
     pub(crate) fn share_on_card(&self) -> Option<ShareId> {
-        if self.sidebar_is() == Sits::Away || self.settings_page().is_some() {
+        if self.sidebar_is() == Sits::Away || self.has_full_page() {
             return None;
         }
         let people = self.client.voice_in(self.call_elsewhere()?);

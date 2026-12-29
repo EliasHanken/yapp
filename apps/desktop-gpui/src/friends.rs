@@ -213,7 +213,7 @@ impl Shell {
         self.friends.is_some()
     }
 
-    /// Whether a page (Activity, Friends, message requests, or your settings) covers the open
+    /// Whether a page (Activity, Friends, message requests, or a full one) covers the open
     /// channel: it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
         self.activity_open()
@@ -222,12 +222,12 @@ impl Shell {
             || self.events_open()
             || self.docs_open()
             || self.caught_up()
-            || self.settings_page().is_some()
+            || self.has_full_page()
     }
 
     /// Put away whichever page covers the channel (choosing a channel does).
     pub(crate) fn close_pages(&mut self, cx: &mut Context<Self>) {
-        self.put_settings_away(cx);
+        self.put_full_page_away(cx);
         self.close_requests();
         self.friends = None;
         self.close_activity();

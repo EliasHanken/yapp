@@ -146,12 +146,19 @@ pub(crate) struct Modal {
     /// The one it was opened from, which comes back once this is closed. Another dialog
     /// opened in this one's place takes that one's too.
     from: Option<Box<LeftOpen>>,
+    /// The page that runs a community opened it, about something there.
+    of_its_page: bool,
     _sub: Subscription,
 }
 
 impl Modal {
     pub(crate) fn is(&self, kind: ModalKind) -> bool {
         self.kind == kind
+    }
+
+    /// Whether it's a page beside the rail (`full_page.rs`).
+    pub(crate) fn fills(&self) -> bool {
+        self.kind.fills()
     }
 
     pub(crate) fn shows<V: 'static>(&self) -> Option<Entity<V>> {
@@ -496,10 +503,10 @@ pub struct Shell {
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
-    /// What had the keys as the settings opened (`settings_page.rs`).
-    before_settings: Option<FocusHandle>,
-    /// The same once they closed, until it's drawn again.
-    pub(crate) back_from_settings: Option<FocusHandle>,
+    /// What had the keys as a full page opened (`full_page.rs`).
+    before_full_page: Option<FocusHandle>,
+    /// The same once that closed, until it's drawn again.
+    pub(crate) back_from_full_page: Option<FocusHandle>,
     /// The role you're trying out, if you are.
     pub(crate) trying_out: Option<crate::trying_out::TryingOut>,
     pub(crate) connection: ConnectionState,
@@ -898,8 +905,8 @@ impl Shell {
             gif_images,
             gif_library,
             modal: None,
-            before_settings: None,
-            back_from_settings: None,
+            before_full_page: None,
+            back_from_full_page: None,
             trying_out: None,
             crash_offer: None,
             crash_asked: false,
@@ -1078,7 +1085,7 @@ impl Shell {
         // Settings' Voice page may have the microphone open, and the camera's dialog shows
         // you: neither stays while the server takes its time.
         self.modal.take_if(|modal| modal.kind == ModalKind::Camera);
-        self.drop_settings();
+        self.drop_full_page();
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             let left = job.await.unwrap_or(Err(ClientError::Closed));
@@ -1114,11 +1121,6 @@ impl Shell {
             }
         });
         self._tasks.push(task);
-    }
-
-    /// The page that runs a workspace, while it's open.
-    pub(crate) fn run_panel(&self) -> Option<Entity<RunPanel>> {
-        self.modal_view(ModalKind::Run)
     }
 
     /// `None`: events were dropped; refresh everything.
@@ -1531,6 +1533,7 @@ impl Shell {
         self.reload_workspaces();
         self.panels_follow_your_rights(managed, cx);
         self.trying_out_ends_with_its_workspace();
+        self.mind_who_runs_it(cx);
         if let Some(ws) = (self.workspaces.iter()).position(|w| Some(w.id) == shown) {
             self.ws_ix = ws;
         }
@@ -1844,7 +1847,7 @@ impl Shell {
 
     pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() {
-            self.put_settings_away(cx);
+            self.put_full_page_away(cx);
         }
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
@@ -1882,7 +1885,7 @@ impl Shell {
         use crate::escape::Layer;
         match layer {
             Layer::Panel => self.has_dialog(),
-            Layer::Settings => self.modal_is(ModalKind::Settings),
+            Layer::FullPage => self.full_page_is_on_top(),
             Layer::CatchUp => self.catching_up_in_view(),
             Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
@@ -1950,11 +1953,8 @@ impl Shell {
 
     /// Whether the open modal asks about something before it goes. It closes on yes.
     pub(crate) fn modal_asks(&self, cx: &mut Context<Self>) -> bool {
-        if let Some(settings) = self.settings_panel() {
-            return settings.update(cx, |p, cx| p.asks_before_closing(cx));
-        }
-        let run = self.run_panel();
-        run.is_some_and(|run| run.update(cx, |p, cx| p.asks_before_closing(cx)))
+        let page = self.full_page().filter(|_| self.full_page_is_on_top());
+        page.is_some_and(|page| page.asks_before_closing(cx))
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1962,22 +1962,22 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        let (mut from, mut settings) = (None, false);
+        let (mut from, mut filled) = (None, false);
         if let Some(modal) = self.modal.take() {
+            filled = modal.fills();
             from = modal.from;
-            settings = modal.kind == ModalKind::Settings;
             if modal.kind == ModalKind::AddFriend
                 && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
             {
                 self.keep_add_friend_answer(dialog, cx);
             }
         }
-        let before_settings = self.before_settings.take_if(|_| settings);
-        match (from, before_settings) {
+        let before = self.before_full_page.take_if(|_| filled);
+        match (from, before) {
             (Some(from), _) => self.back_to_modal(*from, window, cx),
             (None, Some(keys)) => {
                 window.focus(&keys, cx);
-                self.back_from_settings = Some(keys);
+                self.back_from_full_page = Some(keys);
             }
             (None, None) => self.focus_where_you_were(window, cx),
         }
@@ -1988,6 +1988,9 @@ impl Shell {
     /// The keys go back to the page you were on, the place of your game, or the composer you
     /// were writing in.
     pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.full_page().filter(|_| self.full_page_is_on_top()) {
+            return window.focus(&page.keys(cx), cx);
+        }
         if !self.focus_page(window, cx) && !self.focus_game(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
         }
@@ -2000,18 +2003,32 @@ impl Shell {
         })
     }
 
-    /// Take the settings away from where the page is, and from under a dialog.
-    pub(crate) fn drop_settings(&mut self) {
-        self.before_settings = None;
-        if self.modal_is(ModalKind::Settings) {
+    /// Take the full page away from where the page is, and from under a dialog, with what was
+    /// asked on it.
+    pub(crate) fn drop_full_page(&mut self) {
+        self.before_full_page = None;
+        self.confirming.take_if(|asked| asked.on_full_page);
+        if self.full_page_is_on_top() {
             self.modal = None;
             return;
         }
         let mut over = self.modal.as_mut();
         while let Some(modal) = over {
-            (modal.from).take_if(|from| from.modal.kind == ModalKind::Settings);
+            modal.from.take_if(|from| from.modal.fills());
             over = modal.from.as_mut().map(|from| &mut from.modal);
         }
+    }
+
+    /// What's open now, the page that runs a community opened.
+    fn opened_by_its_page(&mut self) {
+        if let Some(modal) = self.modal.as_mut().filter(|modal| !modal.fills()) {
+            modal.of_its_page = true;
+        }
+    }
+
+    /// Take away what the page that runs a community opened, if that's what is open.
+    pub(crate) fn drop_what_its_page_opened(&mut self) {
+        self.modal.take_if(|modal| modal.of_its_page);
     }
 
     /// Take the open modal away without closing it, for [`Self::bring_modal_back`].
@@ -2027,6 +2044,8 @@ impl Shell {
     ) {
         self.modal = Some(modal);
         self.card_gives_way(window, cx);
+        // It may be yours to run no more.
+        self.mind_who_runs_it(cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
         if let Some(settings) = self.settings_page() {
@@ -2058,10 +2077,20 @@ impl Shell {
     }
 
     fn back_to_modal(&mut self, from: LeftOpen, window: &mut Window, cx: &mut Context<Self>) {
-        self.bring_modal_back(from.modal, window, cx);
-        if let Some(keys) = from.keys {
+        self.modal = Some(from.modal);
+        self.card_gives_way(window, cx);
+        let page = self.full_page().filter(|_| self.full_page_is_on_top());
+        let keys = match page {
+            // What had them there may be gone: a menu that led to the dialog.
+            Some(page) => (from.keys)
+                .filter(|keys| keys.is_rendered(window))
+                .or_else(|| Some(page.keys(cx))),
+            None => from.keys,
+        };
+        if let Some(keys) = keys {
             window.focus(&keys, cx);
         }
+        cx.notify();
     }
 
     /// Show `view` as the modal, focused. `kind` lets the same key close it again.
@@ -2075,29 +2104,29 @@ impl Shell {
     ) {
         self.card_gives_way(window, cx);
         self.close_menus();
-        if kind == ModalKind::Settings {
-            // They have its place.
+        let fills = kind.fills();
+        if fills {
+            // It has its place.
             self.close_what_hangs_in_the_sidebar(window, cx);
         }
+        // One in another's place leads back to where you were before both.
+        if fills && !self.has_full_page() {
+            self.before_full_page = self.keys_before_full_page(window, cx);
+        }
         let keys = window.focused(cx);
-        let over_settings = kind != ModalKind::Settings;
         let from = match self.modal.take() {
-            // The settings are a page: what opens over them leads back to them.
-            Some(modal) if over_settings && modal.kind == ModalKind::Settings => {
-                Some(Box::new(LeftOpen { modal, keys }))
-            }
-            Some(modal) if over_settings => modal.from,
+            // What opens over a page leads back to it.
+            Some(modal) if !fills && modal.fills() => Some(Box::new(LeftOpen { modal, keys })),
+            Some(modal) if !fills => modal.from,
             _ => None,
         };
-        if !over_settings {
-            self.before_settings = self.keys_before_settings(window, cx);
-        }
         window.focus(&view.focus_handle(cx), cx);
         self.modal = Some(Modal {
             kind,
             view: view.into(),
             scroll: ScrollHandle::new(),
             from,
+            of_its_page: false,
             _sub: sub,
         });
         cx.notify();
@@ -2178,8 +2207,28 @@ impl Shell {
         if self.settings_page().is_some() {
             return self.leave_modal(window, cx);
         }
-        if !self.modal_asks(cx) {
-            self.show_settings(window, cx);
+        self.once_nothing_is_lost(window, cx, |this, window, cx| {
+            this.show_settings(window, cx);
+        });
+    }
+
+    /// Do `then` in the settings, opened if they aren't.
+    fn in_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut SettingsPanel, &mut Context<SettingsPanel>) + 'static,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let show = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_settings(window, cx).update(cx, then);
+        };
+        match self.settings_page() {
+            // They ask by themselves.
+            Some(_) => show(self, window, cx),
+            None => self.once_nothing_is_lost(window, cx, show),
         }
     }
 
@@ -2193,17 +2242,14 @@ impl Shell {
         if self.fixture {
             return;
         }
-        if let Some(panel) = self.open_run(self.ws_ix, RunPage::Apps, window, cx) {
-            panel.update(cx, |p, cx| p.show_app(bot, cx));
-        }
+        self.on_run(self.ws_ix, RunPage::Apps, window, cx, move |p, _, cx| {
+            p.show_app(bot, cx)
+        });
     }
 
     /// Settings → Voice.
     pub(crate) fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.fixture {
-            let panel = self.show_settings(window, cx);
-            panel.update(cx, |p, cx| p.go_to(SettingsTab::Voice, cx));
-        }
+        self.in_settings(window, cx, |p, cx| p.go_to(SettingsTab::Voice, cx));
     }
 
     /// The settings on `tab`, for the bench that scrolls it (`drawing_bench/pages.rs`).
@@ -2225,10 +2271,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.fixture {
-            let panel = self.show_settings(window, cx);
-            panel.update(cx, |p, cx| p.show_found(found, cx));
-        }
+        self.in_settings(window, cx, move |p, cx| p.show_found(found, cx));
     }
 
     /// The settings, open in place of any other dialog. Those that are open stay as they are.
@@ -2458,7 +2501,7 @@ impl Shell {
                     NewDirectEvent::Opened(channel) => this.show_conversation(channel, cx),
                     NewDirectEvent::AddFriend => this.add_friend(window, cx),
                     NewDirectEvent::InvitePeople => {
-                        this.open_run(this.ws_ix, RunPage::Invites, window, cx);
+                        this.show_run(this.ws_ix, RunPage::Invites, window, cx)
                     }
                 }
             },
@@ -2486,9 +2529,7 @@ impl Shell {
     fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.current_channel().map(|ch| ch.id) {
             Some(channel) => self.open_members_for(channel, false, window, cx),
-            None => {
-                self.open_run(self.ws_ix, self.members_page(self.ws_ix), window, cx);
-            }
+            None => self.show_run(self.ws_ix, self.members_page(self.ws_ix), window, cx),
         }
     }
 
@@ -2520,10 +2561,55 @@ impl Shell {
             (true, true) => RunPage::People,
             (false, _) => self.members_page(ws),
         };
-        self.open_run_with(ws, page, private_channel, landing, window, cx);
+        self.show_run_with(ws, page, private_channel, landing, window, cx);
     }
 
-    /// The page that runs the workspace at `ws`, on `page`.
+    /// Show `page` of the ones that run the workspace at `ws`. What you'd lose by that on a
+    /// page that's open is asked about first, as for each of those below.
+    pub(crate) fn show_run(
+        &mut self,
+        ws: usize,
+        page: RunPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_run(ws, page, window, cx, |_, _, _| {});
+    }
+
+    /// Show `page` of them, and do `then` there.
+    pub(crate) fn on_run(
+        &mut self,
+        ws: usize,
+        page: RunPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut RunPanel, &mut Window, &mut Context<RunPanel>) + 'static,
+    ) {
+        self.once_nothing_is_lost(window, cx, move |this, window, cx| {
+            if let Some(run) = this.open_run(ws, page, window, cx) {
+                run.update(cx, |run, cx| then(run, window, cx));
+            }
+        });
+    }
+
+    /// Show `page` of them, for a private channel or an invite to a channel
+    /// ([`RunTarget`]).
+    pub(crate) fn show_run_with(
+        &mut self,
+        ws: usize,
+        page: RunPage,
+        private_channel: Option<(ChannelId, String)>,
+        landing: Option<ChannelId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.once_nothing_is_lost(window, cx, move |this, window, cx| {
+            this.open_run_with(ws, page, private_channel, landing, window, cx);
+        });
+    }
+
+    /// The page that runs the workspace at `ws`, on `page`. It takes the place of what's open:
+    /// [`Self::show_run`] asks first.
     pub(crate) fn open_run(
         &mut self,
         ws: usize,
@@ -2541,9 +2627,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(panel) = self.open_run(self.ws_ix, found.tab, window, cx) {
-            panel.update(cx, |p, cx| p.show_found(found, cx));
-        }
+        self.on_run(self.ws_ix, found.tab, window, cx, move |p, _, cx| {
+            p.show_found(found, cx)
+        });
     }
 
     /// The open channel, for the page that runs `workspace`: if it's there, and you may keep
@@ -2571,6 +2657,7 @@ impl Shell {
         });
     }
 
+    /// [`Self::open_run`], for a channel too. The one that's open for the same turns to `page`.
     pub(crate) fn open_run_with(
         &mut self,
         ws: usize,
@@ -2581,6 +2668,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Entity<RunPanel>> {
         let w = self.workspaces.get(ws)?;
+        let same =
+            |run: &Entity<RunPanel>| run.read(cx).is_for(w.id, private_channel.as_ref(), landing);
+        if let Some(open) = self.run_panel().filter(same) {
+            while !self.full_page_is_on_top() {
+                self.close_modal(window, cx);
+            }
+            open.update(cx, |run, cx| run.turn_to(page, cx));
+            return Some(open);
+        }
         let target = RunTarget {
             workspace: w.id,
             workspace_name: w.name.clone(),
@@ -2597,22 +2693,19 @@ impl Shell {
                 &panel,
                 window,
                 |this, _, event: &RunEvent, window, cx| match event {
-                    RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+                    RunEvent::Confirm(asked) => this.ask_on_full_page(asked.clone(), window, cx),
                     RunEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
                     RunEvent::AppsChanged => this.apps_changed(cx),
                     RunEvent::Dismiss => this.leave_modal(window, cx),
-                    // The rest have a place of their own, which it gives way to.
-                    other => {
-                        this.close_modal(window, cx);
-                        this.run_leads_to(other, window, cx);
-                    }
+                    other => this.run_leads_to(other, window, cx),
                 },
             );
         self.open_modal(ModalKind::Run, panel.clone(), sub, window, cx);
         Some(panel)
     }
 
-    /// Where something chosen on the page that runs a workspace leads.
+    /// Where something chosen on the page that runs a workspace leads: to a dialog over it, a
+    /// notice, or somewhere else, which it gives way to.
     pub(crate) fn run_leads_to(
         &mut self,
         event: &RunEvent,
@@ -2620,45 +2713,75 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            RunEvent::Left => self.channels_changed(cx),
-            RunEvent::OpenDirect(channel) => self.show_conversation(*channel, cx),
-            // The page would cover the card. A card shows and sets roles in the workspace on
-            // screen, so the page's comes there first.
-            RunEvent::ViewProfile(workspace, user, at) => {
-                if let Some(ix) = self.workspaces.iter().position(|w| w.id == *workspace) {
-                    self.switch_workspace(ix, cx);
-                    let opener = crate::profile_card::Opener::Author;
-                    self.open_profile_card(user.clone(), opener, *at, window, cx)
+            RunEvent::Left => {
+                self.drop_full_page();
+                if !self.has_modal() {
+                    self.focus_where_you_were(window, cx);
                 }
+                self.channels_changed(cx)
             }
-            RunEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
+            RunEvent::OpenDirect(channel) => {
+                let channel = *channel;
+                self.leave_full_page_then(window, cx, move |this, _, cx| {
+                    this.show_conversation(channel, cx)
+                })
+            }
+            // A card shows and sets roles in the workspace on screen. That's this one, or it
+            // comes there first.
+            RunEvent::ViewProfile(workspace, user, at) => {
+                let ix = self.workspaces.iter().position(|w| w.id == *workspace);
+                let (Some(ix), user, at) = (ix, user.clone(), *at) else {
+                    return;
+                };
+                let opener = crate::profile_card::Opener::Author;
+                if ix == self.ws_ix {
+                    return self.open_profile_card(user, opener, at, window, cx);
+                }
+                self.leave_full_page_then(window, cx, move |this, window, cx| {
+                    this.switch_workspace(ix, cx);
+                    this.open_profile_card(user, opener, at, window, cx)
+                })
+            }
+            RunEvent::Report(subject) => {
+                self.open_report(subject.clone(), window, cx);
+                self.opened_by_its_page();
+            }
             RunEvent::OpenWelcome(workspace) => {
                 if let Some(ix) = self.workspaces.iter().position(|w| w.id == *workspace) {
                     self.open_welcome_in(ix, window, cx);
+                    self.opened_by_its_page();
                 }
             }
-            RunEvent::Call(user) => self.call_person(user, cx),
-            // The answer is a toast, which the page would cover.
+            // Why it didn't work is said under the message box.
+            RunEvent::Call(user) => {
+                let user = user.clone();
+                self.leave_full_page_then(window, cx, move |this, _, cx| {
+                    this.call_person(&user, cx)
+                })
+            }
             RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
             RunEvent::OpenPanel(channel, key) => {
-                self.open_panel_in(*channel, key.clone(), window, cx)
+                let (channel, key) = (*channel, key.clone());
+                self.leave_full_page_then(window, cx, move |this, window, cx| {
+                    this.open_panel_in(channel, key, window, cx)
+                })
             }
             RunEvent::EditChannel(channel) => {
-                self.open_channel_editor_for(*channel, false, window, cx)
+                self.open_channel_editor_for(*channel, false, window, cx);
+                self.opened_by_its_page();
             }
-            RunEvent::NewChannel(workspace) => self.new_channel_in(*workspace, window, cx),
-            // Undo is on the toast, which the page would cover.
+            RunEvent::NewChannel(workspace) => {
+                self.new_channel_in(*workspace, window, cx);
+                self.opened_by_its_page();
+            }
             RunEvent::LetBackIn(user, (channel, place)) => {
                 self.let_back_into(user.clone(), *channel, place.clone(), cx)
             }
-            RunEvent::KeepOutFor(user, (channel, place), term) => self.ask_how_long(
-                user.clone(),
-                *channel,
-                place.clone(),
-                term.clone(),
-                window,
-                cx,
-            ),
+            RunEvent::KeepOutFor(user, (channel, place), term) => {
+                let (user, place, term) = (user.clone(), place.clone(), term.clone());
+                self.ask_how_long(user, *channel, place, term, window, cx);
+                self.opened_by_its_page();
+            }
             RunEvent::Confirm(_)
             | RunEvent::TryOut(_)
             | RunEvent::AppsChanged
@@ -2669,10 +2792,6 @@ impl Shell {
     pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
-        }
-        // It goes over the settings, not in their place.
-        if self.has_dialog() && self.modal_asks(cx) {
-            return;
         }
         let client = self.client.clone();
         let channels = self.channel_entries();
@@ -2692,10 +2811,10 @@ impl Shell {
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
-            match crate::settings_page::leaves_settings(ev) {
+            match crate::full_page::leaves_full_page(ev) {
                 true => {
                     let ev = ev.clone();
-                    this.leave_settings_then(window, cx, move |this, window, cx| {
+                    this.leave_full_page_then(window, cx, move |this, window, cx| {
                         this.open_found(&ev, window, cx)
                     })
                 }
@@ -3864,7 +3983,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
-        self.settle_settings(window, cx);
+        self.settle_full_page(window, cx);
         self.settle_sidebar(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
@@ -4183,9 +4302,9 @@ impl Render for Shell {
                     true => (beside, None),
                     false => (None, beside),
                 };
-                // The settings have its place, and their list the call.
-                let settings = self.settings_page();
-                let sidebar = match settings {
+                // A full page has its place, and that one's list the call.
+                let full_page = self.full_page().map(|page| page.view());
+                let sidebar = match full_page {
                     Some(_) => Sits::Away,
                     None => self.sidebar_is(),
                 };
@@ -4210,7 +4329,7 @@ impl Render for Shell {
                                 cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                if this.settings_page().is_some() {
+                                if this.has_full_page() {
                                     return;
                                 }
                                 this.leave_panel(cx);
@@ -4228,8 +4347,8 @@ impl Render for Shell {
                             .flex_col()
                             .child(self.render_bars(bars, cx))
                             .map(|d| {
-                                if let Some(settings) = settings {
-                                    d.children(banner).child(settings)
+                                if let Some(page) = full_page {
+                                    d.children(banner).child(page)
                                 } else if let Some(page) = self.activity_page() {
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(page.clone(), cx))

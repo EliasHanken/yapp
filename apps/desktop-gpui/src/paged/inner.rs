@@ -11,12 +11,9 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
-use super::{Paged, Tab as _, find::Findable as _};
-use crate::form;
-use crate::icons::Icon;
+use super::{Paged, Tab as _};
 use crate::keys;
 use crate::theme::Theme;
-use crate::ui::icon_button::icon_button;
 use crate::ui::way_back::{self, GoBack, back_to};
 
 /// What the window keeps for the page inside the one on screen.
@@ -56,9 +53,9 @@ pub(super) fn goes_back<V: Paged>(window: Stateful<Div>, cx: &mut Context<V>) ->
 }
 
 /// One page back. From one that isn't inside another, back to where you were before the
-/// window, if it has the page's place.
+/// window.
 fn back<V: Paged>(view: &mut V, cx: &mut Context<V>) {
-    match view.inner_page(cx).is_none() && view.fills().is_some() {
+    match view.inner_page(cx).is_none() {
         true => V::dismiss(cx),
         false => view.go_back(cx),
     }
@@ -73,25 +70,15 @@ pub(super) fn keep_keys<V: Paged>(view: &V, window: &mut Window, cx: &mut Contex
     }
 }
 
-/// The top of the page: its name and what it's for, or where you are inside it.
-pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
+/// The top of a page inside the one on screen: where you are, and the way back.
+pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> Option<AnyElement> {
+    let name = view.inner_page(cx)?;
     let t = view.theme();
     let frame = view.frame();
     let label = frame.tab.label();
     let id = |what: &str| SharedString::from(format!("{}-{what}", V::NAME));
-    let closes = id("close");
-    let close = icon_button(closes.clone(), Icon::Close, "Close (Esc)", &t)
-        .focusable()
-        .debug_selector(move || closes.to_string())
-        .on_click(cx.listener(|_, _, _, cx| V::dismiss(cx)));
-    let Some(name) = view.inner_page(cx) else {
-        let says = Some(frame.tab.description().into());
-        return form::dialog_header(label, says, close, &t)
-            .findable(label)
-            .into_any_element();
-    };
     let key = keys::BACK_IN_PAGES.here(cx);
-    div()
+    let header = div()
         .flex()
         .items_center()
         .gap(Theme::space(1))
@@ -112,8 +99,6 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
-        )
-        // One that fills the window has its way out over the list.
-        .children((view.fills().is_none()).then(|| close.flex_none().mr(px(-form::ICON_INSET))))
-        .into_any_element()
+        );
+    Some(header.into_any_element())
 }

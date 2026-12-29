@@ -10,8 +10,8 @@ use yapp_protocol::channel_bans::{ChannelBanDto, KEEP_OUT_MAX_MINUTES, KEEP_OUT_
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Term {
     /// `None`: until they're let back in.
-    pub(super) until: Option<OffsetDateTime>,
-    pub(super) reason: String,
+    pub(crate) until: Option<OffsetDateTime>,
+    pub(crate) reason: String,
 }
 
 impl Term {

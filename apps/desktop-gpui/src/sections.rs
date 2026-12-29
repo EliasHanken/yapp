@@ -28,7 +28,7 @@ pub(crate) enum Part {
     Sidebar,
     Messages,
     Side,
-    /// Your call in the settings.
+    /// Your call on a full page.
     Call,
 }
 
@@ -50,7 +50,7 @@ pub(crate) struct Sections {
     pub messages: Entity<Section>,
     /// The thread, or the details, beside the messages.
     pub side: Entity<Section>,
-    /// Your call, at the foot of the settings' list (`settings_page.rs`).
+    /// Your call, at the foot of a full page's list (`full_page.rs`).
     pub call: Entity<Section>,
 }
 
@@ -82,7 +82,7 @@ impl Sections {
             ),
             call: Section::new(
                 Part::Call,
-                |shell, window, cx| shell.render_call_in_settings(window, cx),
+                |shell, window, cx| shell.render_call_on_full_page(window, cx),
                 cx,
             ),
         }

@@ -109,14 +109,13 @@ fn the_page_scrolls_along_with_the_keys(cx: &mut TestAppContext) {
         p.cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
         let scroll = p.view.read_with(p.cx, |p, _| p.frame.scroll.clone());
         let mut on_page = 0;
-        // Round it once: from Close, past what's on it, to the field over the list.
+        // Round it once: past what's on it, to the way back over the list.
         for _ in 0..200 {
             p.cx.simulate_keystrokes("tab");
             p.cx.run_until_parked();
             let on = p.focused().expect("something has the keys");
             match on.label.as_deref() {
-                Some("Close (Esc)") => continue,
-                Some("Find a page") => break,
+                Some("Back") => break,
                 _ => on_page += 1,
             }
             let area = scroll.bounds();

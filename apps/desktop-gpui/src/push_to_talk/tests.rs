@@ -46,6 +46,16 @@ fn it_talks_while_the_key_is_down(cx: &mut TestAppContext) {
     assert!(!talks(&mut o));
 }
 
+#[gpui::test]
+fn it_talks_where_a_community_is_run_too(cx: &mut TestAppContext) {
+    let mut o = in_a_call(cx, "v");
+    o.shell(|s, window, cx| s.show_run(0, crate::running::RunPage::People, window, cx));
+    o.hold("v", 1);
+    assert!(talks(&mut o));
+    o.comes_up("v");
+    assert!(!talks(&mut o));
+}
+
 /// macOS says nothing of a key that comes up while ⌘ is down.
 #[gpui::test]
 fn it_stops_as_command_goes_down(cx: &mut TestAppContext) {

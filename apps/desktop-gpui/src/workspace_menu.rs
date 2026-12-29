@@ -375,16 +375,12 @@ impl Shell {
             Action::Run => {
                 let pages = pages::pages_for(self.workspaces[ix].standing, &self.client);
                 if let Some(first) = pages.first() {
-                    self.open_run(ix, *first, window, cx);
+                    self.show_run(ix, *first, window, cx);
                 }
             }
-            Action::Members => {
-                self.open_run(ix, RunPage::People, window, cx);
-            }
+            Action::Members => self.show_run(ix, RunPage::People, window, cx),
             Action::Welcome => self.open_welcome_in(ix, window, cx),
-            Action::ChangeLook => {
-                self.open_run(ix, RunPage::Look, window, cx);
-            }
+            Action::ChangeLook => self.show_run(ix, RunPage::Look, window, cx),
             // It opens beside the menu, which chooses nothing.
             Action::OnlyForYou => {}
             Action::OwnColour(colour) => self.see_it_as(ix, |own| own.colour = colour, cx),
@@ -418,7 +414,7 @@ impl Shell {
     /// Make an invite link to the workspace at `ix`.
     pub(crate) fn invite_people(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let landing = self.landing_in(ix);
-        self.open_run_with(ix, RunPage::Invites, None, landing, window, cx);
+        self.show_run_with(ix, RunPage::Invites, None, landing, window, cx);
     }
 
     /// Where an invite to the workspace at `ix` opens: the open channel, if it's there and

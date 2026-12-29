@@ -1,20 +1,22 @@
 //! A window with a list of its pages on the left and one of them beside it, where typing
 //! finds each page and what's on it: Settings, and the page that runs a workspace
 //! (`crate::running`). What the pages hold is theirs; this is the list, the field over
-//! it, the page's title, and how the keys get around. It lies over the page as a dialog, or
-//! has the place of the sidebar and the page ([`fills`]), as Settings has.
+//! it, the page's title, and how the keys get around. It has the place of the sidebar and the
+//! page ([`fills`]); the shell keeps it there (`full_page.rs`).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Render, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::confirm::{Ask, Confirmation, asks};
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::shell::MODAL_TOP;
 use crate::theme::Theme;
 use crate::ui::in_view::KeptInView;
 use crate::ui::scrollbar::Scrolls as _;
@@ -29,7 +31,7 @@ mod inner;
 pub(crate) mod leaving;
 
 use crate::text_input::TextInput;
-pub(crate) use fills::Fills;
+use fills::Fills;
 use find::{Found, Setting};
 #[cfg(test)]
 pub(crate) use finder::matches;
@@ -48,13 +50,13 @@ actions!(
 
 pub(crate) const KEY_CONTEXT: &str = "Paged";
 
-const WIDTH: f32 = 720.0;
-const HEIGHT: f32 = 560.0;
+/// How wide the list is in a window without room for the sidebar.
 const LIST_WIDTH: f32 = 168.0;
 /// How high what's pinned on top of a page is.
 pub(crate) const PINNED: f32 = 44.0;
-/// Between the top of what scrolls and the page in it.
-pub(crate) const PAGE_TOP: u8 = 2;
+/// Between the top of what scrolls and the title in it, and a page without one.
+const TITLE_TOP: u8 = 5;
+const PAGE_TOP: u8 = 2;
 
 /// One of the pages.
 pub(crate) trait Tab: Copy + PartialEq + std::fmt::Debug + 'static {
@@ -80,10 +82,14 @@ pub(crate) struct Frame<T> {
     pub tab: T,
     /// How far the page is scrolled.
     pub scroll: ScrollHandle,
+    /// How high its title is, which scrolls with it.
+    title_height: Rc<Cell<Pixels>>,
     kept_in_view: KeptInView,
     /// The page inside it, while there is one.
     pub inner: Inner,
     pub finder: Finder,
+    /// What it has of the window around it.
+    fills: Fills,
     /// The window itself.
     pub focus: FocusHandle,
     /// The page: Tab goes on from its top, past the list.
@@ -101,9 +107,11 @@ impl<T: Tab> Frame<T> {
         Frame {
             tab,
             scroll: ScrollHandle::default(),
+            title_height: Rc::default(),
             kept_in_view: KeptInView::default(),
             inner: Inner::new(cx),
             finder: Finder::new(V::FIND, theme, window, cx),
+            fills: Fills::default(),
             focus: cx.focus_handle(),
             page: cx.focus_handle(),
         }
@@ -114,6 +122,12 @@ impl<T: Tab> Frame<T> {
         self.tab = tab;
         self.scroll.set_offset(Default::default());
         self.inner.opened();
+    }
+
+    /// How much of the page itself is scrolled away, once its title is; less than nothing
+    /// before.
+    pub(crate) fn scrolled_away(&self) -> Pixels {
+        -self.scroll.offset().y - Theme::space(TITLE_TOP) - self.title_height.get()
     }
 }
 
@@ -137,9 +151,16 @@ pub(crate) trait Paged: Focusable + Render {
     fn select_tab(&mut self, tab: Self::Tab, cx: &mut Context<Self>);
     fn dismiss(cx: &mut Context<Self>);
 
-    /// What it has of the window around it, if it has the place of the sidebar and the page.
-    fn fills(&self) -> Option<&Fills> {
-        None
+    /// What's around it: the place it leads back to, and your call.
+    fn leads_back(&mut self, to: SharedString, call: AnyView, cx: &mut Context<Self>) {
+        let fills = &mut self.frame_mut().fills;
+        if fills.back_to != to || fills.call.is_none() {
+            *fills = Fills {
+                back_to: to,
+                call: Some(call),
+            };
+            cx.notify();
+        }
     }
 
     /// What `found` is under, on its page, unfolds.
@@ -262,10 +283,8 @@ pub(crate) fn uncopied() -> (Ask, &'static str) {
 
 /// What such a window shows now.
 pub(crate) struct Shown {
-    /// What it's called, for a screen reader.
+    /// What it's called.
     pub name: SharedString,
-    /// Over the list, where it isn't clear from the pages.
-    pub heading: Option<SharedString>,
     pub page: AnyElement,
     pub pinned: Option<Pinned>,
     /// Under the page, always in view.
@@ -274,7 +293,7 @@ pub(crate) struct Shown {
     pub foot: Option<AnyElement>,
 }
 
-/// The window: as large as it's meant to be, or as there's room for.
+/// The window, as large as the room there is.
 pub(crate) fn window<V: Paged>(
     view: &V,
     shown: Shown,
@@ -285,54 +304,37 @@ pub(crate) fn window<V: Paged>(
     let t = view.theme();
     let c = t.colors;
     let frame = view.frame();
-    let around = Theme::space(3);
-    let room = window.viewport_size();
     let find = cx.listener(|this: &mut V, _: &FindOnPages, window, cx| {
         let field = this.frame().finder.input.focus_handle(cx);
         window.focus(&field, cx);
     });
-    let fills = view.fills().is_some();
-    let around_all = div().id(V::NAME);
-    let around_all = match fills {
-        // Tab goes on to what's around it.
-        true => form::step_past(around_all, &frame.focus),
-        false => form::trap_focus(around_all, &frame.focus),
-    };
+    // Said as it opens, by what takes the keys then: this, or the page past the list.
+    let said = SharedString::from(format!("{}, {}", shown.name, frame.tab.label()));
+    let on_page = view.focus_handle(cx) == frame.page;
+    // Tab goes on to what's around it.
+    let around_all = form::step_past(div().id(V::NAME), &frame.focus);
     leaving::leaves_fields(inner::goes_back(around_all, cx), cx)
         .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
         .on_action(find)
-        .map(|d| match fills {
-            // It takes the keys as it opens, so this is what's said then.
-            true => d
-                .role(Role::Region)
-                .aria_label(format!("{}, {}", shown.name, frame.tab.label()))
-                .flex_1()
-                .min_h_0()
-                .w_full(),
-            false => d
-                .role(Role::Dialog)
-                .aria_label(shown.name.clone())
-                .w(px(WIDTH).min(room.width - around * 2.0))
-                .h(px(HEIGHT).min(room.height - px(MODAL_TOP) - around))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(c.line),
+        .role(Role::Region)
+        .aria_label(match on_page {
+            true => shown.name.clone(),
+            false => said.clone(),
         })
+        .flex_1()
+        .min_h_0()
+        .w_full()
         .debug_selector(|| V::NAME.to_owned())
         .flex()
         .overflow_hidden()
         .bg(c.bg)
         .text_color(c.text)
         .text_size(px(t.size.small))
-        .child(list(view, shown.heading.clone(), shown.foot, window, cx))
-        .child(page(
-            view,
-            shown.heading.unwrap_or(shown.name),
-            shown.page,
-            shown.pinned,
-            shown.footer,
-            cx,
-        ))
+        .child(list(view, shown.foot, window, cx))
+        .child(
+            page(view, shown.name, shown.page, shown.pinned, shown.footer, cx)
+                .when(on_page, |d| d.role(Role::Region).aria_label(said)),
+        )
 }
 
 /// The page on screen under its title, and what stays in view below it.
@@ -343,22 +345,21 @@ fn page<V: Paged>(
     pinned: Option<Pinned>,
     footer: Option<AnyElement>,
     cx: &mut Context<V>,
-) -> gpui::Div {
+) -> Stateful<gpui::Div> {
     let frame = view.frame();
     let inside = view.inner_page(cx).is_some();
     let scroll = match inside {
         true => &frame.inner.scroll,
         false => &frame.scroll,
     };
-    let fills = view.fills().is_some();
-    let in_the_middle = |content: AnyElement| match fills {
-        true => fills::in_the_middle(content).into_any_element(),
-        false => content,
-    };
-    // One that fills the window has its way back over the list, so there the title goes with
-    // the page. The way back from a page inside it stays in view, as Close does in a dialog.
-    let title = (fills && !inside).then(|| in_the_middle(fills::title(view).into_any_element()));
-    let header = title.is_none().then(|| inner::header(view, cx));
+    // The title goes with the page. The way back from a page inside it stays in view.
+    let height = frame.title_height.clone();
+    let title = (!inside).then(|| {
+        fills::in_the_middle(fills::title(view)).on_children_prepainted(move |title, _, _| {
+            height.set(title.first().map_or(px(0.0), |title| title.size.height))
+        })
+    });
+    let header = inner::header(view, cx);
     let over = pinned.as_ref().map_or(0.0, |_| PINNED);
     let c = view.theme().colors;
     let line = pinned.and_then(|Pinned(line)| line).map(|line| {
@@ -376,24 +377,25 @@ fn page<V: Paged>(
             .border_color(c.line)
             .debug_selector(|| "pinned".to_owned())
             .block_mouse_except_scroll()
-            .child(line)
+            .child(fills::in_the_middle(line).w_full())
     });
     div()
+        .id(SharedString::from(format!("{}-page", V::NAME)))
         .track_focus(&frame.page)
         .flex_1()
         .min_w_0()
         .h_full()
         .flex()
         .flex_col()
-        .children(fills.then(|| fills::where_you_are(view, name)))
-        // Over the page, not in it: Back and Close stay in view.
+        .child(fills::where_you_are(view, name))
+        // Over the page, not in it: Back stays in view.
         .children(header.map(|header| {
             div()
                 .flex_none()
                 .px(Theme::space(5))
                 .pt(Theme::space(5))
                 .pb(Theme::space(3))
-                .child(in_the_middle(header))
+                .child(fills::in_the_middle(header))
         }))
         .child(
             div()
@@ -409,15 +411,15 @@ fn page<V: Paged>(
                         .flex_1()
                         .min_h_0()
                         .px(Theme::space(5))
-                        .pt(Theme::space(match title.is_some() {
-                            true => 5,
-                            false => PAGE_TOP,
+                        .pt(Theme::space(match inside {
+                            true => PAGE_TOP,
+                            false => TITLE_TOP,
                         }))
                         .pb(Theme::space(5))
                         .flex()
                         .flex_col()
                         .children(title)
-                        .child(in_the_middle(content))
+                        .child(fills::in_the_middle(content))
                         .scrolls_with(scroll, &view.theme()),
                 )
                 .children(line),
@@ -428,14 +430,13 @@ fn page<V: Paged>(
                 .px(Theme::space(5))
                 .pt(Theme::space(2))
                 .pb(Theme::space(4))
-                .child(in_the_middle(footer))
+                .child(fills::in_the_middle(footer))
         }))
 }
 
 /// The pages down the left, in their groups, or what was found in their place.
 fn list<V: Paged>(
     view: &V,
-    heading: Option<SharedString>,
     foot: Option<AnyElement>,
     window: &Window,
     cx: &mut Context<V>,
@@ -447,38 +448,23 @@ fn list<V: Paged>(
         Some(_) => Vec::new(),
         None => view.menu(cx),
     };
-    let heading = heading.map(|heading| {
-        div()
-            .px(Theme::space(2))
-            .pb(Theme::space(2))
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(heading)
-    });
-    let fills = view.fills().cloned();
-    let keys_shown = fills.is_some() && fills::roomy(window);
+    let fills = &view.frame().fills;
     div()
         .flex_none()
         .h_full()
-        .map(|d| match fills {
-            Some(_) => d.w(px(fills::list_width(&t, window))),
-            // GPUI clips children to a rectangle, not to the panel's rounded corners:
-            // follow them (concentric, inside the 1 px border).
-            None => d.w(px(LIST_WIDTH)).rounded_l(px(t.radius.md - 1.0)),
-        })
+        .w(px(fills::list_width(&t, window)))
         .bg(c.sidebar)
         .border_r_1()
         .border_color(c.line)
         .flex()
         .flex_col()
-        .children((fills.as_ref()).map(|fills| fills::way_back(view, fills, window, cx)))
+        .child(fills::way_back(view, fills, window, cx))
         .child(
             div()
                 .flex_none()
                 .px(Theme::space(3))
                 .pt(Theme::space(3))
-                .children(heading)
-                .child(finder::field(view, keys_shown, cx)),
+                .child(finder::field(view, fills::roomy(window), cx)),
         )
         // The pages scroll when they outgrow the window; what's at the foot stays in view.
         .child(
@@ -514,7 +500,7 @@ fn list<V: Paged>(
                 }))
                 .scrolls(&t),
         )
-        .children(fills.and_then(|fills| fills.call))
+        .children(fills.call.clone())
         .children(foot.map(|foot| {
             div()
                 .flex_none()

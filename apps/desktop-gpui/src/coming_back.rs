@@ -14,7 +14,7 @@ use gpui::{Context, ListOffset, Pixels, Window};
 use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::ChannelId;
 
-use crate::shell::{ModalKind, Shell};
+use crate::shell::Shell;
 use crate::watch_and_talk::chat_place::Chat;
 
 /// How wide the window is at least where the details are beside the chat.
@@ -67,8 +67,7 @@ impl Shell {
     /// channel (Activity, Friends), that channel. Not while something covers the window, or
     /// ⌘J's list is open.
     pub(crate) fn go_to_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.modal_is(ModalKind::Settings) && self.confirming.is_none();
-        if (self.window_covered() && !settings) || self.actions.is_some() {
+        if (self.window_covered() && !self.on_full_page()) || self.actions.is_some() {
             return cx.propagate();
         }
         let under_a_page = self.channel.filter(|_| self.page_open());

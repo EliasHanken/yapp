@@ -137,7 +137,10 @@ impl Shell {
         let tried = self.trying_out.as_ref()?;
         let stop = button::secondary_button("stop-trying-out", "Stop", &self.theme)
             .aria_label("Stop trying out the role")
-            .on_click(cx.listener(|this, _, window, cx| this.stop_trying_out(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                // What comes back has the place of a page that's open.
+                this.once_nothing_is_lost(window, cx, Self::stop_trying_out)
+            }));
         Some(banner(
             "trying-out",
             "Trying out a role",

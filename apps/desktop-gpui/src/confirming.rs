@@ -16,6 +16,8 @@ pub(crate) struct Confirming {
     confirmation: Confirmation,
     /// What had focus before it opened.
     restore: Option<FocusHandle>,
+    /// It's about something on the full page (`full_page.rs`), and goes with that.
+    pub(crate) on_full_page: bool,
     _sub: Subscription,
 }
 
@@ -48,9 +50,23 @@ impl Shell {
             dialog,
             confirmation,
             restore,
+            on_full_page: false,
             _sub: sub,
         });
         cx.notify();
+    }
+
+    /// [`Self::ask`] something about what's on the full page.
+    pub(crate) fn ask_on_full_page(
+        &mut self,
+        confirmation: Confirmation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask(confirmation, window, cx);
+        if let Some(confirming) = &mut self.confirming {
+            confirming.on_full_page = true;
+        }
     }
 
     /// Close the question, and do what was answered.

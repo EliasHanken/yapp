@@ -80,12 +80,10 @@ fn the_keys_the_mouse_and_its_entry_go_back_too(cx: &mut TestAppContext) {
         p.open_the_first();
         p.cx.simulate_keystrokes(keys);
         assert_eq!(p.inside(), None, "{keys}");
-        // Nothing to go back to: nothing happens.
-        p.cx.simulate_keystrokes(keys);
     }
 
     p.open_the_first();
-    let at = p.cx.debug_bounds("run-close").unwrap().center();
+    let at = p.cx.debug_bounds("run-leave").unwrap().center();
     let button = MouseButton::Navigate(NavigationDirection::Back);
     p.cx.simulate_mouse_down(at, button, Default::default());
     assert_eq!(p.inside(), None, "the mouse");
@@ -161,12 +159,14 @@ fn a_page_that_was_searched_for_shows_itself_not_what_was_open_in_it(cx: &mut Te
 }
 
 #[gpui::test]
-fn a_long_name_leaves_room_for_close(cx: &mut TestAppContext) {
+fn a_long_name_leaves_room_for_the_way_back(cx: &mut TestAppContext) {
     let mut p = roles(cx, "Host");
-    let close = p.cx.debug_bounds("run-close").unwrap();
+    p.open_the_first();
+    let back = p.cx.debug_bounds("run-back").unwrap();
+    p.go_back();
     p.arrive(vec![a_role(&"W".repeat(80), &[])]);
     p.open_the_first();
-    assert_eq!(p.cx.debug_bounds("run-close"), Some(close));
+    assert_eq!(p.cx.debug_bounds("run-back"), Some(back));
 }
 
 #[gpui::test]

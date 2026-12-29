@@ -29,21 +29,21 @@ fn home(cx: &mut TestAppContext) -> Opened<'_> {
     o
 }
 
-fn wide(o: &mut Opened<'_>, width: f32) {
+pub(super) fn wide(o: &mut Opened<'_>, width: f32) {
     o.cx.simulate_resize(size(px(width), px(700.0)));
     o.cx.run_until_parked();
 }
 
-fn at(o: &mut Opened<'_>, what: &'static str) -> Bounds<Pixels> {
+pub(super) fn at(o: &mut Opened<'_>, what: &'static str) -> Bounds<Pixels> {
     o.cx.debug_bounds(what)
         .unwrap_or_else(|| panic!("{what} isn't drawn"))
 }
 
-fn drawn(o: &mut Opened<'_>, what: &'static str) -> bool {
+pub(super) fn drawn(o: &mut Opened<'_>, what: &'static str) -> bool {
     o.cx.debug_bounds(what).is_some()
 }
 
-fn click(o: &mut Opened<'_>, what: &'static str) {
+pub(super) fn click(o: &mut Opened<'_>, what: &'static str) {
     let there = at(o, what).center();
     o.cx.simulate_click(there, Modifiers::none());
     o.cx.run_until_parked();
@@ -55,24 +55,24 @@ fn are_open(o: &mut Opened<'_>) -> bool {
     open
 }
 
-fn writing(o: &mut Opened<'_>) -> bool {
+pub(super) fn writing(o: &mut Opened<'_>) -> bool {
     o.shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window))
 }
 
-fn open_channel(o: &mut Opened<'_>) -> String {
+pub(super) fn open_channel(o: &mut Opened<'_>) -> String {
     o.shell(|s, _, _| s.place_name(s.channel.expect("one open")))
 }
 
-fn said_with_keys(tree: &A11yTree) -> Option<String> {
+pub(super) fn said_with_keys(tree: &A11yTree) -> Option<String> {
     let mut nodes = tree.nodes.iter();
     let on = nodes.find(|n| Some(&n.key) == tree.focus.as_ref());
     on.and_then(|n| n.label.clone())
 }
 
 /// One of the ways out of the settings.
-type Way = fn(&mut Opened<'_>);
+pub(super) type Way = fn(&mut Opened<'_>);
 
-fn mouse_back(o: &mut Opened<'_>, over: &'static str) {
+pub(super) fn mouse_back(o: &mut Opened<'_>, over: &'static str) {
     let there = at(o, over).center();
     let back = MouseButton::Navigate(NavigationDirection::Back);
     o.cx.simulate_mouse_down(there, back, Modifiers::none());
@@ -196,7 +196,7 @@ fn search_goes_over_them_and_back_or_leads_out(cx: &mut TestAppContext) {
     assert!(are_open(&mut o), "under it");
     o.press("escape");
     assert!(are_open(&mut o));
-    assert!(o.shell(|s, _, cx| s.is_open(Layer::Settings, cx)));
+    assert!(o.shell(|s, _, cx| s.is_open(Layer::FullPage, cx)));
     o.press("cmd-k");
     o.cx.simulate_input("plans");
     o.press("enter");

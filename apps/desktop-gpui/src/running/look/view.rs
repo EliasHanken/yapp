@@ -16,7 +16,7 @@ use crate::avatar::{Paint, colour_name, initials};
 use crate::blocking::shown_name;
 use crate::form;
 use crate::paged::find::Findable as _;
-use crate::paged::{PAGE_TOP, PINNED, Pinned};
+use crate::paged::{PINNED, Pinned};
 use crate::remote::Remote;
 use crate::role_look::{COLOURS, listed};
 use crate::running::pages::{LOOK_BANNER, LOOK_COLOUR, LOOK_ICON, LOOK_NAME};
@@ -351,7 +351,7 @@ impl LookPage {
         cx: &mut Context<Self>,
     ) -> Pinned {
         let height = self.drawing_height.get();
-        let left = Theme::space(PAGE_TOP) + height - scrolled;
+        let left = height - scrolled;
         let away = height > px(0.0) && left < height.min(px(PINNED));
         Pinned(away.then(|| {
             let name = self.new_name(cx);

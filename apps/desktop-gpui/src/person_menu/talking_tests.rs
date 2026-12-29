@@ -226,7 +226,7 @@ fn the_people_page_calls_too_and_gives_way(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_people_page_gives_way_to_the_profile_you_asked_for(cx: &mut TestAppContext) {
+fn the_profile_you_asked_for_opens_over_the_people_page(cx: &mut TestAppContext) {
     let mut h = home(cx);
     let mira = h.mira.clone();
     let page = (h.o).shell(|s, window, cx| s.open_run(0, RunPage::People, window, cx));
@@ -237,12 +237,14 @@ fn the_people_page_gives_way_to_the_profile_you_asked_for(cx: &mut TestAppContex
     h.o.cx.run_until_parked();
     choose(&mut h.o, "View profile");
     let card = |h: &mut Home<'_>| crate::a11y_tree::tree(h.o.cx).has("Dialog", "Profile of Mira");
-    assert!(h.o.shell(|s, _, _| s.run_panel().is_none()));
     assert!(card(&mut h));
     h.o.cx.simulate_keystrokes("escape");
     assert!(!card(&mut h));
-    let writing = (h.o).shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window));
-    assert!(writing, "the keys are in the message box");
+    let on_page = (h.o).shell(|s, window, cx| {
+        let page = s.run_panel().expect("it stayed");
+        page.read(cx).has_the_keys(window, cx)
+    });
+    assert!(on_page, "and has the keys again");
 }
 
 /// The People page can be another workspace's than the one on screen.

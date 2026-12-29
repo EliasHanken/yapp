@@ -179,6 +179,20 @@ impl RunPanel {
         cx.notify();
     }
 
+    pub(crate) fn on_page(&self) -> RunPage {
+        self.frame.tab
+    }
+
+    /// A webhook was made here: its address is shown once.
+    pub(crate) fn pretend_new_url(&mut self, cx: &mut Context<Self>) {
+        let webhooks = self.setup.webhooks.clone().expect("theirs");
+        webhooks.update(cx, |page, cx| page.pretend_new_url(cx));
+    }
+
+    pub(crate) fn has_the_keys(&self, window: &Window, cx: &App) -> bool {
+        self.frame.focus.contains_focused(window, cx)
+    }
+
     pub(crate) fn has_failed_to_load(&self) -> bool {
         matches!(self.members, Remote::Failed(_))
     }

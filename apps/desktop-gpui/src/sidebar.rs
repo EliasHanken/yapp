@@ -115,8 +115,8 @@ impl Sidebar {
 impl Shell {
     /// Where the sidebar is in a window as big as at the last draw.
     pub(crate) fn sidebar_is(&self) -> Sits {
-        // The settings' list is there instead, also with the sidebar hidden.
-        if self.settings_page().is_some() {
+        // A full page's list is there instead, also with the sidebar hidden.
+        if self.has_full_page() {
             return match self.sidebar_fits() {
                 true => Sits::Beside,
                 false => Sits::Away,
@@ -201,7 +201,7 @@ impl Shell {
     /// place again, and nothing of it is left open or has the keys once it's away.
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
-        let own_place = self.sidebar_is() == Sits::Beside || self.settings_page().is_some();
+        let own_place = self.sidebar_is() == Sits::Beside || self.has_full_page();
         if chose || own_place || self.picture_alone() {
             self.sidebar.went |= chose;
             self.sidebar.over = None;
@@ -510,7 +510,7 @@ impl Shell {
                 move |this, press: &ClickEvent, window, cx| match to_the_box {
                     true => {
                         let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
-                        this.leave_settings_then(window, cx, move |this, window, cx| {
+                        this.leave_full_page_then(window, cx, move |this, window, cx| {
                             this.lay_sidebar_over(keys, window, cx)
                         })
                     }

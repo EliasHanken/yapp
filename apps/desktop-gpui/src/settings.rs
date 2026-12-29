@@ -5,10 +5,9 @@
 //! see who hit rate limits.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -19,7 +18,7 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::paged::{self, Fills, Frame, Paged, SaveChanges, Shown, TabGroup};
+use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
 use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
@@ -296,8 +295,6 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     /// The window: which page is shown, and the field that finds a setting.
     frame: Frame<SettingsTab>,
-    /// The rest of the window, whose page they have the place of.
-    around: Fills,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -503,7 +500,6 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             frame,
-            around: Fills::default(),
             profile,
             developer,
             ai_tools: Some(ai_tools),
@@ -1236,10 +1232,6 @@ impl Paged for SettingsPanel {
         find::offered(&self.client, tab, name, cx)
     }
 
-    fn fills(&self) -> Option<&Fills> {
-        Some(&self.around)
-    }
-
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.show_tab(tab, cx);
     }
@@ -1301,17 +1293,6 @@ impl Paged for SettingsPanel {
 }
 
 impl SettingsPanel {
-    /// What's around them: the place they lead back to, and your call.
-    pub(crate) fn leads_back(&mut self, to: SharedString, call: AnyView, cx: &mut Context<Self>) {
-        if self.around.back_to != to || self.around.call.is_none() {
-            self.around = Fills {
-                back_to: to,
-                call: Some(call),
-            };
-            cx.notify();
-        }
-    }
-
     /// Whether the next key pressed is chosen for something.
     pub(crate) fn waits_for_a_key(&self) -> bool {
         self.waits_for_talk_key() || self.picks_capture_keys()
@@ -1381,7 +1362,6 @@ impl Render for SettingsPanel {
         };
         let shown = Shown {
             name: "Settings".into(),
-            heading: None,
             page: content,
             pinned: None,
             footer: footer.map(IntoElement::into_any_element),

@@ -24,7 +24,7 @@ use crate::keys::{CAMERA, Key, SHARE, STOP_EVERYTHING};
 use crate::paged::SaveChanges;
 use crate::palette::Command;
 use crate::running::RunPage;
-use crate::shell::{ModalKind, Shell};
+use crate::shell::ModalKind;
 use crate::shell_fixture::Opened;
 
 /// A headset beside what the computer has itself.
@@ -266,25 +266,19 @@ fn save_and_share_stay_apart(o: &mut Opened<'_>, open: ModalKind) {
     press(o, SHARE);
     let names = [SaveChanges.name(), ToggleShare.name()];
     assert_eq!(*ran.borrow(), names.map(Some));
-    // The picker is over the settings, which are a page, and in no dialog's place.
-    let there = |s: &Shell| match open {
-        ModalKind::Settings => s.settings_page().is_some(),
-        _ => s.modal_is(open),
-    };
-    assert!(o.shell(|s, _, _| there(s)));
+    // The picker is over the page.
+    assert!(o.shell(|s, _, _| s.open_dialogs().any(|modal| modal.is(open))));
 }
 
 #[gpui::test]
 fn the_calls_keys_leave_an_open_dialog_alone(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);
     let (mut call, _offered) = with_a_camera(&mut o);
-    o.shell(|s, window, cx| {
-        s.open_run(0, RunPage::Roles, window, cx);
-    });
+    o.shell(|s, window, cx| s.new_channel(window, cx));
     for key in [CAMERA, SHARE, STOP_EVERYTHING] {
         press(&mut o, key);
         assert!(
-            o.shell(|s, _, _| s.modal_is(ModalKind::Run)),
+            o.shell(|s, _, _| s.modal_is(ModalKind::NewItem)),
             "{}",
             key.does
         );
@@ -302,6 +296,18 @@ fn the_cameras_key_works_in_the_settings_and_leads_back_there(cx: &mut TestAppCo
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
     o.press("escape");
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Settings)));
+}
+
+/// So is where a workspace is run.
+#[gpui::test]
+fn the_cameras_key_works_where_a_workspace_is_run_too(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (_call, _offered) = with_a_camera(&mut o);
+    o.shell(|s, window, cx| s.show_run(0, RunPage::People, window, cx));
+    press(&mut o, CAMERA);
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
+    o.press("escape");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
 }
 
 #[cfg(unix)]

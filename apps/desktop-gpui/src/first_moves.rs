@@ -253,9 +253,9 @@ impl Shell {
                 self.open_setting(card, window, cx)
             }
             (Move::AddIconPicture, _) => {
-                if let Some(run) = self.open_run(self.ws_ix, RunPage::Look, window, cx) {
-                    run.update(cx, |run, cx| run.add_icon_picture(window, cx));
-                }
+                self.on_run(self.ws_ix, RunPage::Look, window, cx, |run, window, cx| {
+                    run.add_icon_picture(window, cx)
+                })
             }
             (Move::NewChannel, _) => self.new_channel(window, cx),
             (Move::InvitePeople | Move::AddPeople | Move::SayHello, None) => {}

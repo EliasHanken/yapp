@@ -279,7 +279,7 @@ impl RunPanel {
     /// The line of the page on screen that stays on top of it, if it has one.
     pub(super) fn pinned(&self, cx: &mut Context<Self>) -> Option<Pinned> {
         let look = (self.setup.look.as_ref()).filter(|_| self.frame.tab == RunPage::Look)?;
-        let scrolled = -self.frame.scroll.offset().y;
+        let scrolled = self.frame.scrolled_away();
         Some(look.update(cx, |page, cx| page.pinned(scrolled, cx)))
     }
 

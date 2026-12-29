@@ -124,9 +124,9 @@ impl Shell {
         let Some(ws) = self.workspaces.iter().position(|w| w.id == workspace) else {
             return;
         };
-        if let Some(page) = self.open_run(ws, RunPage::People, window, cx) {
-            page.update(cx, |page, cx| page.start_time_out(user, true, window, cx));
-        }
+        self.on_run(ws, RunPage::People, window, cx, move |page, window, cx| {
+            page.start_time_out(user, true, window, cx)
+        });
     }
 
     /// Remove `user` from `workspace`, or `ban` them from it, once you've said yes.

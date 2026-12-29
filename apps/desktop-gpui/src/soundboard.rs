@@ -87,14 +87,11 @@ impl Shell {
     fn add_a_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.client.call_sounds().map(|call| call.workspace);
         let here = self.workspaces.iter().position(|w| Some(w.id) == here);
-        if self.modal_asks(cx) {
-            return;
-        }
         self.close_sounds(window, cx);
-        if let Some(ix) = here
-            && let Some(run) = self.open_run(ix, RunPage::Sounds, window, cx)
-        {
-            run.update(cx, |run, cx| run.add_a_sound(cx));
+        if let Some(ix) = here {
+            self.on_run(ix, RunPage::Sounds, window, cx, |run, _, cx| {
+                run.add_a_sound(cx)
+            });
         }
     }
 

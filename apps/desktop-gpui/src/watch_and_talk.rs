@@ -163,10 +163,9 @@ impl Shell {
     /// was over it, and ⌘J's list goes with the message box it's over.
     pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_is = window.viewport_size().map(f32::from);
-        // Under your settings it stays as it was, for when you're back.
-        self.only_picture &= self.settings_page().is_some()
-            || self.watching_large()
-            || !self.client.voice_complete();
+        // Under a full page it stays as it was, for when you're back.
+        self.only_picture &=
+            self.has_full_page() || self.watching_large() || !self.client.voice_complete();
         let seen = self.thread_in_sight();
         let was_seen = std::mem::replace(&mut self.thread_was_seen, seen);
         if seen && !was_seen {

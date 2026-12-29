@@ -438,6 +438,38 @@ impl RunPanel {
         self.target.open_channel = open;
     }
 
+    pub(crate) fn workspace_name(&self) -> &str {
+        &self.target.workspace_name
+    }
+
+    /// Where you stood there when it was last told.
+    pub(crate) fn standing(&self) -> Standing {
+        self.target.standing
+    }
+
+    /// Whether it's open for `workspace`, and for that private channel and landing if any are
+    /// asked for.
+    pub(crate) fn is_for(
+        &self,
+        workspace: WorkspaceId,
+        private_channel: Option<&(ChannelId, String)>,
+        landing: Option<ChannelId>,
+    ) -> bool {
+        let private = self.target.private_channel.as_ref().map(|(id, _)| *id);
+        self.target.workspace == workspace
+            && private_channel.is_none_or(|(id, _)| private == Some(*id))
+            && landing.is_none_or(|landing| self.target.landing == Some(landing))
+    }
+
+    /// Turn to `page`, or to People if that isn't yours to see.
+    pub(crate) fn turn_to(&mut self, page: RunPage, cx: &mut Context<Self>) {
+        let page = match self.offers(page, cx) {
+            true => page,
+            false => RunPage::People,
+        };
+        self.go_to(page, cx);
+    }
+
     /// Whether what's called `name` ([`pages`]) is here for you.
     fn has(&self, name: &str) -> bool {
         self.frame.tab.has(name, self.target.standing, &self.client)
@@ -1652,8 +1684,7 @@ impl Render for RunPanel {
             false => self.target.workspace_name.clone(),
         };
         let shown = Shown {
-            name: name.clone().into(),
-            heading: Some(name.into()),
+            name: name.into(),
             page: page.into_any_element(),
             pinned: self.pinned(cx),
             footer,

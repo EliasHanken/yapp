@@ -165,7 +165,10 @@ fn a_page_that_is_not_yours_opens_on_people(cx: &mut TestAppContext) {
     let mut p = page(cx, only(&[]), RunPage::Roles);
     assert_eq!(p.on(), RunPage::People);
     let tree = a11y_tree::tree(p.cx);
-    assert!(tree.has("Dialog", "Gamers"), "nothing for them to run");
+    assert!(
+        tree.has("Region", "Gamers, People"),
+        "nothing for them to run"
+    );
 }
 
 /// Whatever there is to choose is listed, so typing finds it; what's listed is there.
@@ -251,13 +254,14 @@ fn a_roles_switch_stays_in_sight_as_you_turn_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn all_of_it_is_in_the_narrowest_window(cx: &mut TestAppContext) {
     let p = page(cx, Standing::built_in(Role::Owner), RunPage::Reports);
-    let room = size(px(crate::NARROWEST_WINDOW), px(560.0));
+    // Beside the rail.
+    let room = size(px(crate::NARROWEST_WINDOW - 56.0), px(560.0));
     p.cx.simulate_resize(room);
     for tab in RunPage::GROUPS.concat() {
         p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));
         p.cx.run_until_parked();
         let drawn = p.cx.debug_bounds("run").expect("drawn");
-        assert!(drawn.size.width < room.width, "{tab:?}: {drawn:?}");
+        assert!(drawn.size.width <= room.width, "{tab:?}: {drawn:?}");
         if let Some(words) = p.cx.debug_bounds("check-row-words") {
             assert!(words.right() < drawn.right(), "{tab:?}: {words:?}");
         }
@@ -462,7 +466,7 @@ fn a_report_is_one_card_with_everything_within_reach(cx: &mut TestAppContext) {
     assert_eq!(card.role, "Group");
     let mut order = Vec::new();
     p.cx.update(|window, cx| window.focus(&p.view.read(cx).frame.page.clone(), cx));
-    for _ in 0..5 {
+    for _ in 0..4 {
         p.cx.simulate_keystrokes("tab");
         order.extend(p.focused().and_then(|n| n.label));
     }
@@ -472,7 +476,7 @@ fn a_report_is_one_card_with_everything_within_reach(cx: &mut TestAppContext) {
         "Remove Carol",
         "Ban Carol",
     ];
-    assert_eq!(order[1..], actions, "after Close, by Tab alone");
+    assert_eq!(order, actions, "by Tab alone");
 }
 
 #[gpui::test]

@@ -1,5 +1,4 @@
-//! Such a window in the place of the sidebar and the page, instead of lying over them: its list
-//! is the sidebar, with the way back on top and your call at the foot, and the page beside it
+//! The place such a window has, that of the sidebar and the page: its list is the sidebar, with the way back on top and your call at the foot, and the page beside it
 //! has a line that says where you are. The rail stays beside both. It leads back to where you
 //! were on its first button, on Escape, on [`keys::BACK_IN_PAGES`] and on a mouse's back button.
 //!
@@ -22,7 +21,7 @@ use crate::ui::tooltip::Tooltip;
 /// The page's text is no wider than this, in the middle of the room there is.
 const COLUMN: f32 = 640.0;
 
-/// One that has the place of the sidebar and the page.
+/// What it has of the window around it.
 #[derive(Clone, Default)]
 pub(crate) struct Fills {
     /// Where it leads back to: "#general", "Activity". Empty if there's no place to name.
@@ -140,12 +139,11 @@ pub(super) fn where_you_are<V: Paged>(view: &V, name: SharedString) -> Div {
         .border_color(c.line)
         .text_size(px(t.size.body))
         .text_color(c.soft)
-        .child(div().flex_none().child(name))
+        .child(div().min_w_0().truncate().child(name))
         .child(div().flex_none().text_color(c.muted).child("/"))
         .child(
             div()
-                .min_w_0()
-                .truncate()
+                .flex_none()
                 .text_color(c.text)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(view.frame().tab.label()),

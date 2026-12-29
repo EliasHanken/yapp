@@ -12,8 +12,8 @@ const ONCE: [(RunPage, &str); 2] = [
     (RunPage::Webhooks, "Copy URL"),
 ];
 
-/// What the button that closes Run is called.
-const CLOSE: &str = "Close (Esc)";
+/// What the button that leads out of Run is called.
+const BACK: &str = "Back to #general";
 
 /// `page`, with something new on it to copy.
 fn show_new(run: &mut RunPanel, page: RunPage, cx: &mut Context<RunPanel>) {
@@ -87,9 +87,9 @@ fn going_from_webhooks_asks_once_too(cx: &mut TestAppContext) {
     another_page_asks(cx, ONCE[1]);
 }
 
-/// Close Run in `way`: with its button, or keys.
+/// Leave Run in `way`: with its button, or keys.
 fn close(o: &mut Opened<'_>, way: &str) {
-    if way == CLOSE {
+    if way == BACK {
         o.tab_to(way);
         o.press("enter");
     } else {
@@ -97,7 +97,7 @@ fn close(o: &mut Opened<'_>, way: &str) {
     }
 }
 
-/// Closing Run on `once` in `way` asks, and stays or goes as you say.
+/// Leaving Run on `once` in `way` asks, and stays or goes as you say.
 fn closing_asks(cx: &mut TestAppContext, once: RunPage, way: &str) {
     let mut o = shell(cx, Role::Owner);
     o.shell(|s, window, cx| {
@@ -113,19 +113,21 @@ fn closing_asks(cx: &mut TestAppContext, once: RunPage, way: &str) {
     close(&mut o, way);
     o.tab_to("Leave");
     o.press("enter");
-    assert!(!o.shell(|s, _, _| s.has_modal()), "{way}");
+    assert!(!o.shell(|s, _, _| s.run_panel().is_some()), "{way}");
+    let settings = o.shell(|s, _, _| s.settings_page().is_some());
+    assert_eq!(settings, way == "cmd-,", "{way}: where it was to lead");
 }
 
 #[gpui::test]
-fn closing_the_window_asks_too(cx: &mut TestAppContext) {
-    for way in [CLOSE, "escape", "cmd-,", "cmd-k"] {
+fn leaving_the_page_asks_too(cx: &mut TestAppContext) {
+    for way in [BACK, "escape", "cmd-[", "cmd-,", "cmd-1"] {
         closing_asks(cx, RunPage::Apps, way);
     }
 }
 
 #[gpui::test]
-fn the_close_button_asks_about_a_webhook(cx: &mut TestAppContext) {
-    closing_asks(cx, RunPage::Webhooks, CLOSE);
+fn the_way_back_asks_about_a_webhook(cx: &mut TestAppContext) {
+    closing_asks(cx, RunPage::Webhooks, BACK);
 }
 
 #[gpui::test]
@@ -139,8 +141,15 @@ fn opening_settings_asks_about_a_webhook(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn opening_the_switcher_asks_about_a_webhook(cx: &mut TestAppContext) {
-    closing_asks(cx, RunPage::Webhooks, "cmd-k");
+fn the_switcher_goes_over_a_webhook_and_leaves_it(cx: &mut TestAppContext) {
+    let mut o = shell(cx, Role::Owner);
+    o.shell(|s, window, cx| {
+        let run = s.open_run(0, RunPage::Webhooks, window, cx).expect("yours");
+        run.update(cx, |run, cx| show_new(run, RunPage::Webhooks, cx));
+    });
+    o.press("cmd-k");
+    o.press("escape");
+    assert!(a11y_tree::tree(o.cx).has("Button", "Copy URL"));
 }
 
 /// The keys go back to the name once a webhook is made.

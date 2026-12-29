@@ -654,13 +654,14 @@ fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
     found
 }
 
-/// The dialogs, and the settings: a page, which says its name and theirs.
+/// The dialogs, your settings and the page that runs a workspace: pages, which say their name
+/// and that of what's on them.
 fn covering(tree: &A11yTree) -> Vec<&A11yNode> {
-    let settings = |n: &&A11yNode| {
+    let fills = |n: &&A11yNode| {
         let name = n.label.as_deref();
-        name.is_some_and(|name| name.starts_with("Settings, "))
+        name.is_some_and(|name| name.starts_with("Settings, ") || name.starts_with("Run "))
     };
-    let pages = tree.with_role("Region").into_iter().filter(settings);
+    let pages = tree.with_role("Region").into_iter().filter(fills);
     tree.with_role("Dialog").into_iter().chain(pages).collect()
 }
 

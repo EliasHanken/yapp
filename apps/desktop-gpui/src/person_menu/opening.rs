@@ -291,7 +291,7 @@ impl Shell {
                 let at = at.unwrap_or_default();
                 self.open_profile_card(user, Opener::Author, at, window, cx)
             }
-            PersonAction::Message => self.leave_settings_then(window, cx, move |this, _, cx| {
+            PersonAction::Message => self.leave_full_page_then(window, cx, move |this, _, cx| {
                 this.open_conversation_with(user.id, cx)
             }),
             PersonAction::Call => self.call_person(&user, cx),
@@ -302,7 +302,7 @@ impl Shell {
             PersonAction::Join(room) => self.join_voice(room, cx),
             PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
             PersonAction::Mention => {
-                self.leave_settings_then(window, cx, move |this, window, cx| {
+                self.leave_full_page_then(window, cx, move |this, window, cx| {
                     this.mention(&user, window, cx)
                 })
             }

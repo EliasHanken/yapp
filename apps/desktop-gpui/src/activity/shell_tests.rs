@@ -287,6 +287,27 @@ fn the_sidebar_says_how_much_is_new_in_place_of_your_mentions(cx: &mut TestAppCo
     assert!(o.has("Activity, 1 new"), "Ola's request");
 }
 
+/// Over Activity, which is there again after.
+#[gpui::test]
+fn reports_open_where_they_are_worked_and_lead_back_here(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    let acme = o.acme.id;
+    o.shell(|s, window, cx| {
+        s.client.pretend_all_to_run(
+            acme,
+            yapp_domain::Standing::built_in(yapp_domain::Role::Owner),
+        );
+        s.reload_workspaces();
+        s.client.pretend_open_reports(acme, 2);
+        s.open_activity(window, cx);
+        s.open_reports(acme, window, cx);
+    });
+    assert!(o.has("Run Acme, Reports"));
+    assert!(o.has("Back to Activity"));
+    o.press("escape");
+    assert!(o.read(|s| s.run_panel().is_none() && s.activity_open()));
+}
+
 #[gpui::test]
 fn without_activity_on_the_server_all_is_as_it_was(cx: &mut TestAppContext) {
     let mut o = open(cx, false);
