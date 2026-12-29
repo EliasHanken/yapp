@@ -12,6 +12,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
+use crate::apps::agents;
 use crate::authz;
 use crate::channel_bans;
 use crate::error::AppError;
@@ -95,6 +96,7 @@ pub(crate) async fn add_in(
     if member.is_none() {
         return Err(AppError::NotFound);
     }
+    agents::ensure_none(tx, &[target.as_uuid()]).await?;
     if channel_bans::is_kept_out(tx, target, channel).await? {
         return Err(AppError::Conflict(
             "a moderator is keeping them out of this channel",

@@ -16,11 +16,12 @@ use gpui::{
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{ProgramSound, ShareSource, ShareTarget};
 use yapp_domain::ChannelId;
+use yapp_protocol::share::ShareSlot;
 
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::only_sound::{self, SoundPickerDialog, SoundPickerEvent};
-use crate::share_sound::{no_sound_here, sound_before};
+use crate::share_sound::{SECOND_IS_SILENT, no_sound_here, sound_before};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
@@ -121,6 +122,8 @@ pub(crate) struct SharePickerDialog {
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
+    /// Which of two it's for.
+    slot: ShareSlot,
     /// The call you were in as it opened, and what that is called.
     room: (Option<ChannelId>, String),
     tab: Tab,
@@ -141,6 +144,7 @@ pub(crate) struct SharePickerDialog {
 
 impl SharePickerDialog {
     pub(crate) fn new(
+        slot: ShareSlot,
         rt: crate::job::Jobs,
         client: ClientHandle,
         room: (Option<ChannelId>, String),
@@ -148,9 +152,10 @@ impl SharePickerDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let scroll = ScrollHandle::new();
-        let can_have_sound = client.share_support().system_audio;
+        let can_have_sound = client.share_support().system_audio && !slot.is_second();
         let mut dialog = SharePickerDialog {
             theme,
+            slot,
             can_have_sound,
             rt,
             client,
@@ -188,10 +193,11 @@ impl SharePickerDialog {
         cx.notify();
     }
 
-    /// The tabs there are: only sound where your role may share that. Where this computer or the
-    /// server can't, that's said in it.
+    /// The tabs there are: only sound where your role may share that, and not for a second share,
+    /// which has none. Where this computer or the server can't, that's said in it.
     fn offered(&self) -> Vec<Tab> {
-        let sound = only_sound::offered(&self.client).then_some(Tab::OnlySound);
+        let sound =
+            (!self.slot.is_second() && only_sound::offered(&self.client)).then_some(Tab::OnlySound);
         [Tab::Screens, Tab::Windows]
             .into_iter()
             .chain(sound)
@@ -451,17 +457,20 @@ impl Render for SharePickerDialog {
                 }
             },
         };
-        let about = match self.can_have_sound {
-            true => "Everyone in the call can watch it.".to_owned(),
-            false => format!(
-                "Everyone in the call can watch it. {}",
-                no_sound_here(std::env::consts::OS)
-            ),
+        let silent = match (self.slot, self.can_have_sound) {
+            (ShareSlot::Second, _) => format!(" {SECOND_IS_SILENT}"),
+            (ShareSlot::First, false) => format!(" {}", no_sound_here(std::env::consts::OS)),
+            (ShareSlot::First, true) => String::new(),
+        };
+        let about = format!("Everyone in the call can watch it.{silent}");
+        let title = match self.slot {
+            ShareSlot::First => "Share your screen",
+            ShareSlot::Second => "Share another screen or window",
         };
         let sound = self.sound.as_ref().filter(|_| self.tab == Tab::OnlySound);
         let title = match sound {
             Some(_) => only_sound::TITLE,
-            None => "Share your screen",
+            None => title,
         };
         let dialog = form::trap_focus(div().id("share-picker"), &self.focus)
             .role(Role::Dialog)
@@ -597,7 +606,14 @@ mod tests {
         let handle = crate::job::Jobs::on(rt.handle());
         let room = (None, String::new());
         let (dialog, cx) = cx.add_window_view(|_, cx| {
-            let mut dialog = SharePickerDialog::new(handle, client, room, Theme::load(true), cx);
+            let mut dialog = SharePickerDialog::new(
+                ShareSlot::First,
+                handle,
+                client,
+                room,
+                Theme::load(true),
+                cx,
+            );
             dialog._load = None;
             dialog.listing = Listing::listed(listed());
             dialog

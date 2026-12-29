@@ -724,6 +724,27 @@ fn without_the_right_to_speak_the_share_picker_has_no_tab_for_only_sound(cx: &mu
 }
 
 /// Every tab whole, and the buttons to press, in the smallest window there can be.
+/// A second share has no sound (issue #737), so its picker offers none.
+#[gpui::test]
+fn the_picker_for_a_second_share_has_no_tab_for_only_sound(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    s.o.shell(|s, window, cx| {
+        let screen = ShareStarted::default();
+        (s.client).pretend_sharing(ShareTarget::Screen(1), screen);
+        s.client.pretend_server_lets_two_share(true);
+        s.share_another(window, cx);
+    });
+    s.o.run_jobs();
+    if !s.tree().has("Dialog", "Share another screen or window") {
+        // The system's own picker, where there is one.
+        assert!(!cfg!(target_os = "windows"));
+        return;
+    }
+    let tabs = ["Screens", "Windows"].map(str::to_owned);
+    let names: Vec<String> = s.tabs().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, tabs);
+}
+
 #[gpui::test]
 fn the_tabs_and_the_buttons_are_in_the_narrowest_window(cx: &mut TestAppContext) {
     let mut s = sharer(cx, &["Films", "Player"]);

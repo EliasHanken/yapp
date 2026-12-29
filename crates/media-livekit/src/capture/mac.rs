@@ -54,8 +54,6 @@ use super::{
 
 /// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
 const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
-/// Frames a second, at most.
-const FPS: i32 = 60;
 /// Frames ScreenCaptureKit may hold for us before dropping: the spike's 5, and 2 more
 /// for your own share drawn in the app, which holds the frame waiting to be drawn and
 /// the one on screen (its own surfaces, not copies; at most 8).
@@ -395,8 +393,13 @@ impl<T> Waiting<T> {
     }
 
     /// The picker answered (or was cancelled): to the share waiting, if it still is.
-    /// Returns whether it was waiting; an answer nobody waits for is thrown away.
-    fn answer(&mut self, answer: T) -> bool {
+    /// Returns whether it was waiting; an answer nobody waits for is thrown away. One about a
+    /// share that `runs` already (changed from the menu bar) is for no one: the share waiting
+    /// goes on waiting for its own.
+    fn answer(&mut self, answer: T, runs: bool) -> bool {
+        if runs {
+            return false;
+        }
         self.waiter
             .take()
             .is_some_and(|waiter| waiter.send(answer).is_ok())
@@ -451,8 +454,8 @@ define_class!(
 
     unsafe impl SCContentSharingPickerObserver for PickerObserver {
         #[unsafe(method(contentSharingPicker:didCancelForStream:))]
-        fn did_cancel(&self, _picker: &SCContentSharingPicker, _stream: Option<&SCStream>) {
-            self.answer(Answer::Cancelled);
+        fn did_cancel(&self, _picker: &SCContentSharingPicker, stream: Option<&SCStream>) {
+            self.answer(Answer::Cancelled, stream.is_some());
         }
 
         #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
@@ -460,14 +463,17 @@ define_class!(
             &self,
             _picker: &SCContentSharingPicker,
             filter: &SCContentFilter,
-            _stream: Option<&SCStream>,
+            stream: Option<&SCStream>,
         ) {
-            self.answer(Answer::Picked(Picked(filter.retain())));
+            self.answer(Answer::Picked(Picked(filter.retain())), stream.is_some());
         }
 
         #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
         fn did_fail(&self, error: &NSError) {
-            self.answer(Answer::Failed(error.localizedDescription().to_string()));
+            self.answer(
+                Answer::Failed(error.localizedDescription().to_string()),
+                false,
+            );
         }
     }
 );
@@ -489,10 +495,17 @@ impl PickerObserver {
     }
 
     /// The picker's answer, to the share waiting if one still is; then, once the picker
-    /// is done telling its observers, off it.
-    fn answer(&self, answer: Answer) {
-        if !self.waiting().answer(answer) {
-            tracing::debug!("the system's picker answered a share no longer wanted");
+    /// is done telling its observers, off it. Nothing of one about a share that `runs`
+    /// already.
+    fn answer(&self, answer: Answer, runs: bool) {
+        if !self.waiting().answer(answer, runs) {
+            tracing::debug!(
+                runs,
+                "the system's picker answered another share than the one waiting"
+            );
+        }
+        if runs {
+            return;
         }
         DispatchQueue::main().exec_async(let_go_of_picker);
     }
@@ -667,7 +680,7 @@ impl OpenSource for Opened {
             config.setHeight(size.height as usize);
             config.setScalesToFit(true);
             config.setPreservesAspectRatio(true);
-            config.setMinimumFrameInterval(CMTime::new(1, FPS));
+            config.setMinimumFrameInterval(CMTime::new(1, out.fps().cast_signed()));
             config.setPixelFormat(NV12_FULL_RANGE);
             config.setQueueDepth(QUEUE_DEPTH);
             config.setShowsCursor(true);
@@ -920,9 +933,9 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         assert!(waiting.ask(tx), "the observer goes on the picker");
         assert!(!waiting.let_go(), "not before the answer");
-        assert!(waiting.answer(1));
+        assert!(waiting.answer(1, false));
         assert_eq!(rx.try_recv(), Ok(1));
-        assert!(!waiting.answer(2), "only the first answer counts");
+        assert!(!waiting.answer(2, false), "only the first answer counts");
         assert!(waiting.let_go(), "answered: off the picker");
         assert!(!waiting.let_go(), "once");
     }
@@ -935,7 +948,7 @@ mod tests {
         drop(rx); // Called off: the share stopped waiting, the picker is still open.
         assert!(!waiting.let_go(), "kept on the picker until it answers");
         assert!(
-            !waiting.answer(1),
+            !waiting.answer(1, false),
             "nobody waits: thrown away, no share starts"
         );
         assert!(waiting.let_go());
@@ -949,13 +962,25 @@ mod tests {
         drop(gone);
         let (tx, rx) = mpsc::channel();
         assert!(!waiting.ask(tx), "the observer is on the picker already");
-        assert!(waiting.answer(7));
+        assert!(waiting.answer(7, false));
         assert_eq!(rx.try_recv(), Ok(7));
 
         // Asked again between an answer and letting go: the observer stays.
         let (tx, _rx) = mpsc::channel();
         assert!(!waiting.ask(tx));
         assert!(!waiting.let_go(), "a share waits again");
+    }
+
+    #[test]
+    fn a_change_of_the_share_that_runs_isnt_taken_for_the_one_being_picked() {
+        let mut waiting = Waiting::default();
+        let (tx, rx) = mpsc::channel();
+        assert!(waiting.ask(tx));
+        assert!(!waiting.answer(1, true), "about the first share");
+        assert!(rx.try_recv().is_err());
+        assert!(!waiting.let_go(), "the second is still being picked");
+        assert!(waiting.answer(2, false));
+        assert_eq!(rx.try_recv(), Ok(2));
     }
 
     #[test]

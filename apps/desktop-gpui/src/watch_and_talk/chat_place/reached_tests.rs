@@ -173,7 +173,7 @@ fn what_arrives_late_closes_no_thread(cx: &mut TestAppContext) {
             fetched.block_on(kept).expect("kept");
             let row = o.shell(|s, _, _| s.client.message(id).expect("read").expect("kept"));
             let at = format!("{place:?} at {width}, a thread: {then_a_thread}");
-            assert!(o.until(|s| s.highlighted == Some(row.local_id)), "{at}");
+            assert!(o.until(|s| s.found_row() == Some(row.local_id)), "{at}");
             assert_eq!(
                 o.shell(|s, _, _| s.thread_in_sight()),
                 then_a_thread,
