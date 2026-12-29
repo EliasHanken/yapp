@@ -308,6 +308,7 @@ fn a_long_name_fits_the_narrowest_window(cx: &mut TestAppContext) {
     drop(kept);
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     (f.o.cx).simulate_resize(gpui::size(wide, gpui::px(600.0)));
+    f.o.lay_sidebar_over();
     f.at_bin();
     f.sees("ListItem", RAIDS_ROW);
     assert!(f.binned()[0].ends_with("Gone for good in 3 days"));
