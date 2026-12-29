@@ -43,6 +43,9 @@ enum Todo {
     Prepare {
         #[arg(long)]
         agent: PathBuf,
+        /// The Claude Code that starts after it.
+        #[arg(long)]
+        claude: PathBuf,
     },
     /// For Claude Code: the MCP server it starts.
     #[command(hide = true)]
@@ -74,9 +77,15 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             };
             setup::run(said, &Own::of_all()?, &mut talk).await?;
         }
-        Todo::Prepare { agent } => {
+        Todo::Prepare { agent, claude } => {
             let own = Own::at(agent);
-            start::prepare(&own, &Around::here(own.all())?, &start::ours()?)?;
+            let path = std::env::var_os("PATH");
+            let programs = start::Programs {
+                ours: &start::ours()?,
+                claude: &claude,
+                path: path.as_deref(),
+            };
+            start::prepare(&own, &Around::here(own.all())?, &programs)?;
         }
         Todo::Mcp { agent } => return mcp::run(agent).await,
     }

@@ -21,8 +21,9 @@ pub const MODE: &str = "default";
 /// How long the hook may take, in seconds. After it the step is refused.
 const HOOK_SECONDS: u32 = 10;
 
-/// Tools that `--tools` leaves out already, named once more: they work on without the
-/// person, reach the web or the person's other sessions.
+/// The third line, on purpose: `--tools` leaves these out, and the guard refuses what isn't on
+/// its list. They work on without the person, reach the web or the person's other sessions, so
+/// they stay away also if one of the two gives way. A tool that isn't here is no gap.
 const NO_TOOLS: [&str; 14] = [
     "SendMessage",
     "ListAgents",
@@ -40,11 +41,14 @@ const NO_TOOLS: [&str; 14] = [
     "Workflow",
 ];
 
-/// What's never written, at any depth: it steers tools later, outside the sandbox.
-const NO_FOLDERS: [&str; 4] = [".github", ".claude", ".vscode", ".idea"];
+/// The command that takes the console to another folder, and to the settings there.
+const NO_LEAVING: &str = "Cd";
+
+/// What's never written, at any depth: it steers tools later, outside the sandbox. Of `.git`
+/// nothing at all: whoever writes any of it can have the person's next `git status` start a
+/// program. So the agent doesn't commit.
+const NO_FOLDERS: [&str; 5] = [".git", ".github", ".claude", ".vscode", ".idea"];
 const NO_FILES: [&str; 4] = [".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"];
-/// Of git's folder these two, for commands: without the rest git itself would stop.
-const NO_GIT: [&str; 2] = [".git/hooks", ".git/config"];
 
 /// How the bans for commands reach what's further down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +87,6 @@ fn look_for_bans(folder: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         let name = name.to_string_lossy();
         if NO_FOLDERS.contains(&&*name) || NO_FILES.contains(&&*name) {
             found.push(path);
-        } else if name == ".git" {
-            found.extend(NO_GIT.map(|part| folder.join(part)));
         } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             look_for_bans(&path, found)?;
         }
@@ -94,22 +96,21 @@ fn look_for_bans(folder: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
 
 /// The bans for the AI's file tools. A full path begins with two slashes here.
 fn no_edits(project: &str) -> Vec<String> {
-    let folders = [".git"].into_iter().chain(NO_FOLDERS);
-    let folders = folders.map(|name| format!("{name}/**"));
+    let folders = NO_FOLDERS.iter().flat_map(|name| {
+        // The entry itself too: a file or a link in its place would do as well.
+        [(*name).to_owned(), format!("{name}/**")]
+    });
     let names = folders.chain(NO_FILES.map(str::to_owned));
-    names
-        .flat_map(|name| {
-            [
-                format!("Edit(/{project}/{name})"),
-                format!("Edit(/{project}/**/{name})"),
-            ]
-        })
-        .collect()
+    let at_each = |name: String| {
+        let top = format!("Edit(/{project}/{name})");
+        [top, format!("Edit(/{project}/**/{name})")]
+    };
+    names.flat_map(at_each).collect()
 }
 
 /// The bans for commands. A full path begins with one slash here.
 fn no_writes(project: &str, below: &Below) -> Result<Vec<String>> {
-    let names = || NO_GIT.into_iter().chain(NO_FOLDERS).chain(NO_FILES);
+    let names = || NO_FOLDERS.into_iter().chain(NO_FILES);
     let mut all: Vec<String> = names().map(|name| format!("{project}/{name}")).collect();
     match below {
         Below::Anywhere => all.extend(names().map(|name| format!("{project}/**/{name}"))),
@@ -130,14 +131,32 @@ fn text(path: &Path) -> Result<&str> {
         .ok_or_else(|| anyhow!("{} has a name that isn't text.", path.display()))
 }
 
-/// `claude.json` for the agent in `project`, whose owner lets `runs` go without a question.
+/// The folders and files that the settings are about.
+#[derive(Debug, Clone)]
+pub struct Places<'a> {
+    pub project: &'a Path,
+    /// Where all agents have their tokens and settings.
+    pub agents: &'a Path,
+    /// Files with Claude Code's own sign-in and keys.
+    pub sign_ins: &'a [PathBuf],
+}
+
+/// `claude.json` for the agent in a project, whose owner lets `runs` go without a question.
 /// The hook says `secret` to be known. The only file it stands in besides is ours.
-pub fn claude(project: &Path, runs: &[String], secret: &str, below: &Below) -> Result<Value> {
-    let project = text(project)?;
+pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> Result<Value> {
+    let project = text(at.project)?;
     let mut allow = vec!["Edit(*)".to_owned()];
     allow.extend(runs.iter().map(|command| format!("Bash({command})")));
+    let agents = text(at.agents)?;
+    let sign_ins = at.sign_ins.iter().map(|file| text(file));
+    let sign_ins = sign_ins.collect::<Result<Vec<_>>>()?;
     let mut deny: Vec<String> = NO_TOOLS.map(str::to_owned).into();
+    deny.push(NO_LEAVING.to_owned());
+    // The general block covers these as well. By name they stay shut if that changes.
+    deny.push(format!("Read(/{agents}/**)"));
+    deny.extend(sign_ins.iter().map(|file| format!("Read(/{file})")));
     deny.extend(no_edits(project));
+    let no_reads: Vec<&str> = [agents].into_iter().chain(sign_ins).collect();
     Ok(json!({
         "disableAutoMode": "disable",
         "disableAllHooks": false,
@@ -148,6 +167,7 @@ pub fn claude(project: &Path, runs: &[String], secret: &str, below: &Below) -> R
         "disableRemoteControl": true,
         "disableAgentView": true,
         "disableWorkflows": true,
+        "disableSkillShellExecution": true,
         "permissions": {
             "defaultMode": MODE,
             "disableBypassPermissionsMode": "disable",
@@ -162,7 +182,10 @@ pub fn claude(project: &Path, runs: &[String], secret: &str, below: &Below) -> R
             "allowUnsandboxedCommands": false,
             "autoAllowBashIfSandboxed": false,
             "network": { "allowedDomains": [], "strictAllowlist": true },
-            "filesystem": { "denyWrite": no_writes(project, below)? },
+            "filesystem": {
+                "denyRead": no_reads,
+                "denyWrite": no_writes(project, below)?,
+            },
         },
         "hooks": { "PreToolUse": [{
             "matcher": "*",
@@ -175,6 +198,7 @@ pub fn claude(project: &Path, runs: &[String], secret: &str, below: &Below) -> R
                     "event": "PreToolUse",
                     "tool": "${tool_name}",
                     "mode": "${permission_mode}",
+                    "cwd": "${cwd}",
                 },
                 "timeout": HOOK_SECONDS,
                 // No answer from us is a no.
@@ -199,10 +223,21 @@ mod tests {
     use super::*;
 
     const SHOP: &str = "/Users/mira/agents/shop";
+    const AGENTS: &str = "/Users/mira/Library/Application Support/yapp-agent";
+    const SIGN_INS: [&str; 2] = [
+        "/Users/mira/.claude/.credentials.json",
+        "/Users/mira/.claude.json",
+    ];
 
     fn shop(below: &Below) -> Value {
         let runs = ["cargo test *".to_owned(), "cargo fmt".to_owned()];
-        claude(Path::new(SHOP), &runs, "s3cret", below).unwrap()
+        let sign_ins = SIGN_INS.map(PathBuf::from);
+        let at = Places {
+            project: Path::new(SHOP),
+            agents: Path::new(AGENTS),
+            sign_ins: &sign_ins,
+        };
+        claude(&at, &runs, "s3cret", below).unwrap()
     }
 
     /// Whole, so that no line goes, comes or changes unseen.
@@ -239,12 +274,16 @@ mod tests {
         let writes = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
         for folder in [".github", ".claude", ".vscode", ".idea", ".git"] {
             for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
-                let edit = format!("Edit(/{at}/{folder}/**)");
-                assert!(edits.contains(&&*edit), "{edit}");
-                if folder != ".git" {
-                    let write = format!("{at}/{folder}");
-                    assert!(writes.contains(&&*write), "{write}");
+                // What's in it, and the entry itself: a file, a link or another folder there
+                // would do as well.
+                for edit in [
+                    format!("Edit(/{at}/{folder})"),
+                    format!("Edit(/{at}/{folder}/**)"),
+                ] {
+                    assert!(edits.contains(&&*edit), "{edit}");
                 }
+                let write = format!("{at}/{folder}");
+                assert!(writes.contains(&&*write), "{write}");
             }
         }
         for file in [".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"] {
@@ -256,12 +295,30 @@ mod tests {
                 );
             }
         }
-        for part in [".git/hooks", ".git/config"] {
-            for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
-                assert!(writes.contains(&&*format!("{at}/{part}")), "{part}");
-            }
+    }
+
+    /// By name, whatever the general block outside the project does: commands and file tools.
+    #[test]
+    fn the_agents_folder_and_the_sign_in_are_never_read() {
+        let settings = shop(&Below::Anywhere);
+        let reads = strings(&settings["sandbox"]["filesystem"]["denyRead"]);
+        assert_eq!(reads, [&[AGENTS][..], &SIGN_INS[..]].concat());
+        let deny = strings(&settings["permissions"]["deny"]);
+        assert!(deny.contains(&&*format!("Read(/{AGENTS}/**)")), "{deny:#?}");
+        for file in SIGN_INS {
+            assert!(deny.contains(&&*format!("Read(/{file})")), "{deny:#?}");
         }
-        assert!(!writes.iter().any(|write| write.ends_with("/.git")));
+    }
+
+    /// `/cd` would take another folder's settings and hooks in. Skills could run a command of
+    /// their own while they're read.
+    #[test]
+    fn the_console_stays_in_its_folder() {
+        let settings = shop(&Below::Anywhere);
+        assert!(strings(&settings["permissions"]["deny"]).contains(&"Cd"));
+        assert_eq!(settings["disableSkillShellExecution"], true);
+        let hook = &settings["hooks"]["PreToolUse"][0]["hooks"][0];
+        assert_eq!(hook["input"]["cwd"], "${cwd}");
     }
 
     /// `**` in the middle means nothing there, and nobody would be told.
@@ -278,7 +335,12 @@ mod tests {
         }
         let mut found = Vec::new();
         look_for_bans(project, &mut found).unwrap();
-        let settings = claude(project, &[], "s", &Below::Each(found)).unwrap();
+        let at = Places {
+            project,
+            agents: Path::new(AGENTS),
+            sign_ins: &[],
+        };
+        let settings = claude(&at, &[], "s", &Below::Each(found)).unwrap();
         let writes = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
         assert!(
             !writes.iter().any(|write| write.contains('*')),
@@ -287,10 +349,10 @@ mod tests {
         let full = |name: &str| project.join(name).to_str().unwrap().to_owned();
         for name in [
             ".github",
-            ".git/hooks",
+            ".git",
             "CLAUDE.md",
             "a/.github",
-            "a/b/.git/config",
+            "a/b/.git",
             "a/b/AGENTS.md",
             "deep/er/.claude",
         ] {

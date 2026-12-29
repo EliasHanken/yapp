@@ -1,6 +1,7 @@
 //! How the console is started: a small script that a person calls in a terminal. It asks us
 //! to look around and write the settings anew ([`prepare`]), and then becomes Claude Code.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -10,7 +11,7 @@ use yapp_bot::BotToken;
 use crate::config::Config;
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
-use crate::settings::{self, Below, MODE, SERVER, TOOLS};
+use crate::settings::{self, Below, MODE, TOOLS};
 
 /// What the console gets of the terminal's variables. The AI's commands see what it sees, so
 /// keys stay out, also an API key that would be used in place of the person's plan.
@@ -28,6 +29,15 @@ pub const MAYBE: [&str; 9] = [
     "http_proxy",
     "all_proxy",
     "no_proxy",
+];
+
+/// Git looks at these before any file. The console asks git about the folder by itself, outside
+/// the sandbox: then no config there may name a program, and no folder that only looks like a
+/// git folder counts as one.
+const GIT: [&str; 3] = [
+    "GIT_CONFIG_COUNT=2",
+    "GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false",
+    "GIT_CONFIG_KEY_1=safe.bareRepository GIT_CONFIG_VALUE_1=explicit",
 ];
 
 /// `text` as one word for a shell, whatever is in it.
@@ -58,17 +68,19 @@ pub fn script(line: &Line<'_>, own: &Own) -> String {
         "#!/bin/sh\n\
          # Written by yapp-agent setup, which writes it anew.\n\
          cd {folder} || exit 1\n\
-         {ours} prepare --agent {own} || exit 1\n\
+         {ours} prepare --agent {own} \\\n  \
+           --claude {claude} || exit 1\n\
          exec /usr/bin/env -i {names} \\\n  \
+           {git} \\\n  \
            {claude} --setting-sources project --tools {tools} --strict-mcp-config \\\n  \
            --mcp-config {servers} \\\n  \
            --settings {settings} \\\n  \
-           --permission-mode {MODE} \\\n  \
-           --dangerously-load-development-channels server:{SERVER}\n",
+           --permission-mode {MODE}\n",
         folder = path(line.folder),
         ours = path(line.ours),
         own = path(own.path()),
         names = names.join(" "),
+        git = GIT.join(" \\\n  "),
         claude = path(line.claude),
         tools = word(&TOOLS.join(",")),
         servers = path(&own.servers()),
@@ -76,8 +88,18 @@ pub fn script(line: &Line<'_>, own: &Own) -> String {
     )
 }
 
+/// The programs a console is made of, and where the terminal looks for others.
+#[derive(Debug, Clone)]
+pub struct Programs<'a> {
+    pub ours: &'a Path,
+    pub claude: &'a Path,
+    /// The terminal's `PATH`, if it has one.
+    pub path: Option<&'a OsStr>,
+}
+
 /// Look whether the agent in `own` may start, and write its settings with a new secret.
-pub fn prepare(own: &Own, around: &Around, ours: &Path) -> Result<()> {
+pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
+    let ours = with.ours;
     // Another console goes by the files that are there.
     let _held = own.hold()?;
     own.check_private()?;
@@ -85,9 +107,19 @@ pub fn prepare(own: &Own, around: &Around, ours: &Path) -> Result<()> {
     let config = Config::read(own)?;
     let folder = folder::check(&config.folder, around)?;
     folder::is_outside(ours, &folder)?;
+    folder::is_outside(with.claude, &folder)?;
+    if let Some(path) = with.path {
+        folder::path_is_outside(path, &folder)?;
+    }
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let below = Below::here(&folder)?;
-    let settings = settings::claude(&folder, &config.list.runs, &secret, &below)?;
+    let sign_ins = around.sign_ins();
+    let at = settings::Places {
+        project: &folder,
+        agents: &around.agents,
+        sign_ins: &sign_ins,
+    };
+    let settings = settings::claude(&at, &config.list.runs, &secret, &below)?;
     let servers = settings::servers(ours, own.path())?;
     own.put(&own.secret(), &secret, Kind::Kept)?;
     own.put(&own.settings(), &format!("{settings:#}\n"), Kind::Kept)?;
@@ -125,14 +157,17 @@ mod tests {
             "#!/bin/sh",
             "# Written by yapp-agent setup, which writes it anew.",
             r"cd '/Users/mira/it'\''s a shop' || exit 1",
-            &format!("'/opt/yapp-agent' prepare --agent '{own_folder}' || exit 1"),
+            &format!("'/opt/yapp-agent' prepare --agent '{own_folder}' \\"),
+            "  --claude '/Users/mira/.local/bin/claude' || exit 1",
             &format!("exec /usr/bin/env -i {} \\", names.join(" ")),
+            "  GIT_CONFIG_COUNT=2 \\",
+            "  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \\",
+            "  GIT_CONFIG_KEY_1=safe.bareRepository GIT_CONFIG_VALUE_1=explicit \\",
             "  '/Users/mira/.local/bin/claude' --setting-sources project \
              --tools 'Bash,Read,Edit,Write' --strict-mcp-config \\",
             &format!("  --mcp-config '{own_folder}/mcp.json' \\"),
             &format!("  --settings '{own_folder}/claude.json' \\"),
-            "  --permission-mode default \\",
-            "  --dangerously-load-development-channels server:yapp",
+            "  --permission-mode default",
             "",
         ];
         assert_eq!(script(&line, &own), whole.join("\n"));

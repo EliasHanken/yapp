@@ -115,7 +115,8 @@ fn the_hooks_tool() -> Value {
         "_meta": { "anthropic/alwaysLoad": false },
         "inputSchema": {
             "type": "object",
-            "properties": { "secret": word, "event": word, "tool": word, "mode": word },
+            "properties": { "secret": word, "event": word, "tool": word, "mode": word,
+                "cwd": word },
             "required": ["secret", "event"],
         },
     })
@@ -140,14 +141,16 @@ mod tests {
 
     async fn said(lines: &str) -> Vec<Value> {
         let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
             secret: "s3cret".into(),
-            folder: home.path().join("shop"),
-            home: home.path().to_owned(),
+            home: folder.parent().unwrap().to_owned(),
+            folder: folder.clone(),
             wrong: None,
             version: None,
         };
         let mut out = Vec::new();
+        let lines = lines.replace("HERE", folder.to_str().unwrap());
         serve(guard, lines.as_bytes(), &mut out).await.unwrap();
         let out = String::from_utf8(out).unwrap();
         out.lines()
@@ -185,7 +188,7 @@ mod tests {
     async fn the_hook_hears_one_text_with_the_verdict_in_it() {
         let step = |secret: &str, mode: &str| {
             json!({ "name": "hook", "arguments": { "secret": secret, "event": "PreToolUse",
-                "tool": "Bash", "mode": mode } })
+                "tool": "Bash", "mode": mode, "cwd": "HERE" } })
         };
         let hello = json!({ "clientInfo": { "version": "2.1.358" } });
         let lines = call(1, "initialize", hello)

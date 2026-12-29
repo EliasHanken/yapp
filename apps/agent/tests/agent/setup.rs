@@ -307,6 +307,8 @@ fn the_address_and_the_programs_are_looked_at_first() {
     let mut start = home.terminal(&within);
     let out = start
         .arg("prepare")
+        .arg("--claude")
+        .arg(home.path.join("bin/claude"))
         .arg("--agent")
         .arg(atlas.path())
         .output()

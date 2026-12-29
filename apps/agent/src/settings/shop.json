@@ -8,6 +8,7 @@
   "disableRemoteControl": true,
   "disableAgentView": true,
   "disableWorkflows": true,
+  "disableSkillShellExecution": true,
   "permissions": {
     "defaultMode": "default",
     "disableBypassPermissionsMode": "disable",
@@ -33,14 +34,28 @@
       "Artifact",
       "Skill",
       "Workflow",
+      "Cd",
+      "Read(//Users/mira/Library/Application Support/yapp-agent/**)",
+      "Read(//Users/mira/.claude/.credentials.json)",
+      "Read(//Users/mira/.claude.json)",
+      "Edit(//Users/mira/agents/shop/.git)",
+      "Edit(//Users/mira/agents/shop/**/.git)",
       "Edit(//Users/mira/agents/shop/.git/**)",
       "Edit(//Users/mira/agents/shop/**/.git/**)",
+      "Edit(//Users/mira/agents/shop/.github)",
+      "Edit(//Users/mira/agents/shop/**/.github)",
       "Edit(//Users/mira/agents/shop/.github/**)",
       "Edit(//Users/mira/agents/shop/**/.github/**)",
+      "Edit(//Users/mira/agents/shop/.claude)",
+      "Edit(//Users/mira/agents/shop/**/.claude)",
       "Edit(//Users/mira/agents/shop/.claude/**)",
       "Edit(//Users/mira/agents/shop/**/.claude/**)",
+      "Edit(//Users/mira/agents/shop/.vscode)",
+      "Edit(//Users/mira/agents/shop/**/.vscode)",
       "Edit(//Users/mira/agents/shop/.vscode/**)",
       "Edit(//Users/mira/agents/shop/**/.vscode/**)",
+      "Edit(//Users/mira/agents/shop/.idea)",
+      "Edit(//Users/mira/agents/shop/**/.idea)",
       "Edit(//Users/mira/agents/shop/.idea/**)",
       "Edit(//Users/mira/agents/shop/**/.idea/**)",
       "Edit(//Users/mira/agents/shop/.mcp.json)",
@@ -63,9 +78,13 @@
       "strictAllowlist": true
     },
     "filesystem": {
+      "denyRead": [
+        "/Users/mira/Library/Application Support/yapp-agent",
+        "/Users/mira/.claude/.credentials.json",
+        "/Users/mira/.claude.json"
+      ],
       "denyWrite": [
-        "/Users/mira/agents/shop/.git/hooks",
-        "/Users/mira/agents/shop/.git/config",
+        "/Users/mira/agents/shop/.git",
         "/Users/mira/agents/shop/.github",
         "/Users/mira/agents/shop/.claude",
         "/Users/mira/agents/shop/.vscode",
@@ -74,8 +93,7 @@
         "/Users/mira/agents/shop/CLAUDE.md",
         "/Users/mira/agents/shop/CLAUDE.local.md",
         "/Users/mira/agents/shop/AGENTS.md",
-        "/Users/mira/agents/shop/**/.git/hooks",
-        "/Users/mira/agents/shop/**/.git/config",
+        "/Users/mira/agents/shop/**/.git",
         "/Users/mira/agents/shop/**/.github",
         "/Users/mira/agents/shop/**/.claude",
         "/Users/mira/agents/shop/**/.vscode",
@@ -100,7 +118,8 @@
               "secret": "s3cret",
               "event": "PreToolUse",
               "tool": "${tool_name}",
-              "mode": "${permission_mode}"
+              "mode": "${permission_mode}",
+              "cwd": "${cwd}"
             },
             "timeout": 10,
             "onFailure": "block"

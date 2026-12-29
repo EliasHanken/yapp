@@ -92,7 +92,8 @@ pub async fn run(
         );
     }
     let around = Around::here(agents)?;
-    let claude = claude::find(&std::env::var_os("PATH").unwrap_or_default())?;
+    let path = std::env::var_os("PATH").context("This terminal has no PATH.")?;
+    let claude = claude::find(&path)?;
     let version = claude::version(&claude).await?;
     version.check()?;
 
@@ -102,6 +103,7 @@ pub async fn run(
     let ours = start::ours()?;
     folder::is_outside(&ours, &folder)?;
     folder::is_outside(&claude, &folder)?;
+    folder::path_is_outside(&path, &folder)?;
 
     let server = talk.or_ask(said.server, "Which YAPP server?")?;
     let server = yapp_server_address::read_with_path(&server)?;
@@ -268,7 +270,13 @@ impl Agent {
             also: self.also.clone(),
         };
         own.put(&own.start(), &start::script(&line, own), Kind::Runs)?;
-        start::prepare(own, around, ours)
+        let path = std::env::var_os("PATH");
+        let programs = start::Programs {
+            ours,
+            claude: &self.claude,
+            path: path.as_deref(),
+        };
+        start::prepare(own, around, &programs)
             .map_err(|e| anyhow!("It's written, but can't start: {e:#}"))
     }
 }

@@ -1,15 +1,24 @@
 //! The one folder an agent works in, and which can't be it. Asked by [`crate::setup`] and
 //! again at every start, as a folder changes.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-/// Settings that a project brings along for Claude Code. Their hooks, `env` and
-/// `apiKeyHelper` run outside the sandbox.
-const SETTINGS: [&str; 2] = ["settings.json", "settings.local.json"];
+/// What a project brings along for Claude Code in `.claude` that can start programs outside the
+/// sandbox: settings with their hooks, `env` and `apiKeyHelper`; a skill, that is a plugin with
+/// hooks once it has a `.claude-plugin`; and the `hooks:` that skills, agents and commands may
+/// name for themselves.
+const SETTINGS: [&str; 5] = [
+    "settings.json",
+    "settings.local.json",
+    "skills",
+    "agents",
+    "commands",
+];
 /// Folders in a person's home that hold sign-ins and keys.
 const SIGN_INS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
 
@@ -34,6 +43,21 @@ impl Around {
             home: real(&home),
         })
     }
+
+    /// Files with Claude Code's sign-in and keys: of the settings folder in use, and of the
+    /// ordinary one.
+    pub fn sign_ins(&self) -> Vec<PathBuf> {
+        let ordinary = self.home.join(".claude");
+        let mut files = vec![
+            ordinary.join(".credentials.json"),
+            self.home.join(".claude.json"),
+        ];
+        if self.claude != ordinary {
+            files.push(self.claude.join(".credentials.json"));
+            files.push(self.claude.join(".claude.json"));
+        }
+        files
+    }
 }
 
 /// `path` with its links followed, as far as it's there.
@@ -50,11 +74,11 @@ pub fn check(folder: &Path, around: &Around) -> Result<PathBuf> {
         bail!("{shown} isn't a folder.");
     }
     // They mean something else in Claude Code's rules, so a wall would stand elsewhere.
-    let odd = |c: char| c.is_control() || "*?[]{}!\\".contains(c);
+    let odd = |c: char| c.is_control() || "*?[]{}()!\\".contains(c);
     if folder.to_str().is_none_or(|path| path.contains(odd)) {
         bail!(
             "The path of the folder has a sign in it that Claude Code's rules read another way \
-             (such as * ? [ ] {{ }} ! \\). Pick a folder without."
+             (such as * ? [ ] {{ }} ( ) ! \\). Pick a folder without."
         );
     }
     if around.home.starts_with(&folder) {
@@ -77,16 +101,67 @@ pub fn check(folder: &Path, around: &Around) -> Result<PathBuf> {
     if is_there(&folder.join(".yapp")) {
         bail!("{shown} holds a bot's token, in .yapp. Pick another folder.");
     }
-    if let Some(git) = git_of(&folder)
-        && !fs::symlink_metadata(&git).is_ok_and(|git| git.is_dir())
-    {
-        bail!(
-            "{shown} is a linked worktree of git, or a submodule: its git folder is somewhere \
-             else. Make the agent a clone of its own."
-        );
+    if let Some(git) = git_of(&folder) {
+        if !is_a_folder(&git) {
+            bail!(
+                "{shown} is a linked worktree of git, or a submodule: its git folder is \
+                 somewhere else. Make the agent a clone of its own."
+            );
+        }
+        leads_nowhere_else(&git)?;
     }
+    no_git_elsewhere(&folder)?;
     no_settings_of_its_own(&folder, &around.home)?;
     Ok(folder)
+}
+
+/// Itself, and not by a link.
+fn is_a_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|there| there.is_dir())
+}
+
+/// Git takes the settings from where a `commondir` points, and runs the programs they name.
+fn leads_nowhere_else(git: &Path) -> Result<()> {
+    let file = git.join("commondir");
+    if is_there(&file) {
+        bail!(
+            "{} tells git to take its settings from another folder, and those can start \
+             programs. Don't run git there before you know who made it. Make the agent a fresh \
+             clone.",
+            file.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether every `.git` in `folder` and below is a plain folder. Any other leads git somewhere
+/// else as soon as the person asks for `git status`.
+fn no_git_elsewhere(folder: &Path) -> Result<()> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        // A `git` of the same person can't go in there either.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("Can't read {}", folder.display())),
+    };
+    for entry in entries {
+        let entry = entry.with_context(|| format!("Can't read {}", folder.display()))?;
+        let path = entry.path();
+        // A Mac's disk takes `.GIT` for the same.
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            if !is_a_folder(&path) {
+                bail!(
+                    "{} isn't a git folder but leads to one: a submodule, a linked worktree, or \
+                     something planted. Take it away, or make the agent a clone without \
+                     submodules.",
+                    path.display()
+                );
+            }
+            leads_nowhere_else(&path)?;
+        } else if is_a_folder(&path) {
+            no_git_elsewhere(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `folder`, or one it's in up to `home`, brings settings of its own for Claude Code.
@@ -96,7 +171,7 @@ pub fn no_settings_of_its_own(folder: &Path, home: &Path) -> Result<()> {
     if let Some(file) = files.find(|file| is_there(file)) {
         bail!(
             "This project has settings of its own for Claude Code, and those can start programs \
-             outside the sandbox: {}. Take the file away, or pick another folder.",
+             outside the sandbox: {}. Take that away, or pick another folder.",
             file.display()
         );
     }
@@ -109,6 +184,27 @@ pub fn is_outside(program: &Path, folder: &Path) -> Result<()> {
         bail!(
             "{} lies in the agent's folder, so the agent could change it. Pick another folder.",
             program.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether each folder on `path`, a terminal's `PATH`, is one that whoever works in `folder`
+/// can't put a program in.
+pub fn path_is_outside(path: &OsStr, folder: &Path) -> Result<()> {
+    for entry in std::env::split_paths(path) {
+        let which = if entry.as_os_str().is_empty() {
+            "an empty entry, which means the folder it's in".to_owned()
+        } else if !entry.is_absolute() {
+            format!("{}, which isn't a full path", entry.display())
+        } else if entry.starts_with(folder) || real(&entry).starts_with(folder) {
+            format!("{}, which lies in the agent's folder", entry.display())
+        } else {
+            continue;
+        };
+        bail!(
+            "On the PATH of this terminal is {which}: the agent could put a program there that \
+             you or Claude Code then start. Take it out of the PATH."
         );
     }
     Ok(())
@@ -200,9 +296,13 @@ mod tests {
         let shop = home.at("agents/shop");
         assert_eq!(home.check("agents/shop").unwrap(), shop);
         assert_eq!(home.check("agents/../agents/shop").unwrap(), shop);
-        // Notes and skills are no settings.
-        home.put("agents/shop/.claude/skills/x.md");
-        fs::create_dir(home.at("agents/shop/.git")).unwrap();
+        // Notes are no settings, and a repository of its own further down is fine.
+        home.put("agents/shop/.claude/rules/x.md");
+        home.put("agents/shop/.git/config");
+        home.put("agents/shop/lib/.git/HEAD");
+        home.put("agents/shop/.gitignore");
+        // Where git keeps its own linked worktrees.
+        home.put("agents/shop/.git/worktrees/x/commondir");
         home.check("agents/shop").unwrap();
         home.check("agents/shop/src").unwrap();
     }
@@ -263,6 +363,95 @@ mod tests {
         home.check("agents/shop").unwrap();
     }
 
+    /// Each can start programs without a settings file: a skill is a plugin with hooks once it
+    /// has a `.claude-plugin`, and all three can name hooks of their own.
+    #[test]
+    fn a_project_with_skills_agents_or_commands_is_refused() {
+        for what in ["skills", "agents", "commands"] {
+            let home = Home::new();
+            home.put(&format!("agents/shop/.claude/{what}/x/SKILL.md"));
+            home.refused("agents/shop", &format!(".claude/{what}"));
+            home.refused("agents/shop/src", &format!(".claude/{what}"));
+            // The person's own aren't the project's.
+            let home = Home::new();
+            home.put(&format!(".claude/{what}/x/SKILL.md"));
+            home.check("agents/shop").unwrap();
+        }
+    }
+
+    /// Plain `git status` of the person goes where these lead, and runs what the config there
+    /// says.
+    #[test]
+    fn a_git_folder_that_leads_elsewhere_is_refused() {
+        for file in [".git/commondir", "deep/er/.git/commondir"] {
+            let home = Home::new();
+            home.put("agents/shop/.git/config");
+            home.put(&format!("agents/shop/{file}"));
+            home.refused("agents/shop", "commondir");
+        }
+        // Also in the folder above that it belongs to.
+        let home = Home::new();
+        home.put("agents/shop/.git/commondir");
+        home.refused("agents/shop/src", "commondir");
+        // A Mac's disk doesn't tell capitals apart.
+        for file in ["lib/.git", "deep/er/.git", "lib/.GIT"] {
+            let home = Home::new();
+            home.put("agents/shop/.git/config");
+            home.put(&format!("agents/shop/{file}"));
+            home.refused("agents/shop", file);
+        }
+        let home = Home::new();
+        std::os::unix::fs::symlink(home.at("agents"), home.at("agents/shop/src/.git")).unwrap();
+        home.refused("agents/shop", "src/.git");
+    }
+
+    #[test]
+    fn a_path_the_agent_could_put_a_program_on_is_refused() {
+        let home = Home::new();
+        let shop = home.at("agents/shop");
+        let refused = |path: &str, why: &str| {
+            let said = path_is_outside(OsStr::new(path), &shop).unwrap_err();
+            assert!(said.to_string().contains(why), "{path}: {said}");
+        };
+        let shop_bin = shop.join("bin");
+        path_is_outside(OsStr::new("/usr/bin:/bin:/not/there"), &shop).unwrap();
+        for empty in ["", ":/bin", "/bin:", "/bin::/usr/bin"] {
+            refused(empty, "an empty entry");
+        }
+        for relative in [".", "node_modules/.bin", "~/bin"] {
+            refused(&format!("/bin:{relative}"), relative);
+        }
+        // Whether it's there already or not.
+        refused(
+            &format!("/bin:{}", shop_bin.display()),
+            shop_bin.to_str().unwrap(),
+        );
+        let link = home.at("bin");
+        std::os::unix::fs::symlink(&shop, &link).unwrap();
+        refused(&format!("/bin:{}", link.display()), link.to_str().unwrap());
+    }
+
+    #[test]
+    fn the_sign_ins_are_those_in_use_and_the_ordinary_ones() {
+        let mut around = Home::new().around;
+        let home = around.home.clone();
+        let ordinary = [
+            home.join(".claude/.credentials.json"),
+            home.join(".claude.json"),
+        ];
+        assert!(ordinary.iter().all(|file| around.sign_ins().contains(file)));
+        around.claude = home.join(".claude-work");
+        let sign_ins = around.sign_ins();
+        for file in [
+            &ordinary[0],
+            &ordinary[1],
+            &home.join(".claude-work/.credentials.json"),
+            &home.join(".claude-work/.claude.json"),
+        ] {
+            assert!(sign_ins.contains(file), "{}: {sign_ins:?}", file.display());
+        }
+    }
+
     #[test]
     fn a_linked_worktree_is_refused() {
         let home = Home::new();
@@ -274,11 +463,13 @@ mod tests {
     #[test]
     fn a_path_that_rules_read_another_way_is_refused() {
         let home = Home::new();
-        for name in ["a*", "a?", "[a]", "{a}", "!a", "a\\b", "a\nb"] {
+        for name in [
+            "a*", "a?", "[a]", "{a}", "!a", "a\\b", "a\nb", "(a)", "a (2)",
+        ] {
             fs::create_dir(home.at("agents").join(name)).unwrap();
             home.refused(&format!("agents/{name}"), "another way");
         }
-        for name in ["my shop", "shop (2)", "it's", "é"] {
+        for name in ["my shop", "it's", "é"] {
             fs::create_dir(home.at("agents").join(name)).unwrap();
             home.check(&format!("agents/{name}")).unwrap();
         }

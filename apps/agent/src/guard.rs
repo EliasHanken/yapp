@@ -1,7 +1,7 @@
 //! Whether a step of the AI may go on. Claude Code's hook asks before each. We say no or
 //! nothing: never yes, which would go around Claude Code's own question to its person.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -14,6 +14,7 @@ use crate::settings::{HOOK, MODE, SERVER, TOOLS};
 pub struct Guard {
     /// What Claude Code's hook says to be known, and nobody else can.
     pub secret: String,
+    /// By its real path.
     pub folder: PathBuf,
     pub home: PathBuf,
     /// Something was wrong from the start, in words for whoever sits there: nothing runs.
@@ -32,6 +33,15 @@ pub enum Verdict {
     NotTheHook,
 }
 
+/// What the hook tells of a step.
+struct Step<'a> {
+    event: &'a str,
+    tool: &'a str,
+    mode: &'a str,
+    /// The folder the console is in.
+    cwd: &'a str,
+}
+
 impl Guard {
     /// Look at the step that `asked` tells of. What's missing or unknown is a no.
     pub fn look(&self, asked: &Value) -> Verdict {
@@ -39,13 +49,25 @@ impl Guard {
         if self.secret.is_empty() || word("secret") != self.secret {
             return Verdict::NotTheHook;
         }
-        match self.why_not(word("event"), word("tool"), word("mode")) {
+        let step = Step {
+            event: word("event"),
+            tool: word("tool"),
+            mode: word("mode"),
+            cwd: word("cwd"),
+        };
+        match self.why_not(&step) {
             Some(why) => Verdict::No(why),
             None => Verdict::GoesOn,
         }
     }
 
-    fn why_not(&self, event: &str, tool: &str, mode: &str) -> Option<String> {
+    fn why_not(&self, step: &Step<'_>) -> Option<String> {
+        let Step {
+            event,
+            tool,
+            mode,
+            cwd,
+        } = *step;
         if event != "PreToolUse" {
             return Some("yapp-agent doesn't know this hook.".to_owned());
         }
@@ -61,8 +83,18 @@ impl Guard {
             let unknown = || "This Claude Code didn't say its version.".to_owned();
             return Some(why.unwrap_or_else(unknown));
         }
+        // The person can move the console, and it takes the settings from there.
+        let cwd = Path::new(cwd);
+        let real = cwd.is_absolute().then(|| cwd.canonicalize().ok()).flatten();
+        let Some(cwd) = real.filter(|cwd| cwd.starts_with(&self.folder)) else {
+            return Some(format!(
+                "This agent works in {}, and the console is somewhere else. Tell your person: \
+                 close it and start it again.",
+                self.folder.display()
+            ));
+        };
         // They can turn up while it works, and count at once.
-        if let Err(why) = no_settings_of_its_own(&self.folder, &self.home) {
+        if let Err(why) = no_settings_of_its_own(&cwd, &self.home) {
             return Some(why.to_string());
         }
         if mode != MODE {
@@ -105,20 +137,23 @@ mod tests {
 
     fn guard() -> (tempfile::TempDir, Guard) {
         let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join("shop");
-        std::fs::create_dir(&folder).unwrap();
+        let path = home.path().canonicalize().unwrap();
+        let folder = path.join("shop");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::create_dir(path.join("shop-2")).unwrap();
         let guard = Guard {
             secret: "s3cret".into(),
             folder,
-            home: home.path().to_owned(),
+            home: path,
             wrong: None,
             version: Version::read("2.1.358"),
         };
         (home, guard)
     }
 
-    fn step(tool: &str, mode: &str) -> Value {
-        json!({ "secret": "s3cret", "event": "PreToolUse", "tool": tool, "mode": mode })
+    fn step(guard: &Guard, tool: &str, mode: &str) -> Value {
+        json!({ "secret": "s3cret", "event": "PreToolUse", "tool": tool, "mode": mode,
+            "cwd": guard.folder })
     }
 
     fn refused(guard: &Guard, asked: &Value, why: &str) {
@@ -131,7 +166,10 @@ mod tests {
     #[test]
     fn only_the_mode_that_asks_is_accepted() {
         let (_home, guard) = guard();
-        assert_eq!(guard.look(&step("Bash", "default")), Verdict::GoesOn);
+        assert_eq!(
+            guard.look(&step(&guard, "Bash", "default")),
+            Verdict::GoesOn
+        );
         for mode in [
             "acceptEdits",
             "plan",
@@ -143,9 +181,10 @@ mod tests {
             "${permission_mode}",
             "Default",
         ] {
-            refused(&guard, &step("Bash", mode), "Shift+Tab");
+            refused(&guard, &step(&guard, "Bash", mode), "Shift+Tab");
         }
-        let without = json!({ "secret": "s3cret", "event": "PreToolUse", "tool": "Bash" });
+        let mut without = step(&guard, "Bash", "default");
+        without.as_object_mut().unwrap().remove("mode");
         refused(&guard, &without, "Shift+Tab");
     }
 
@@ -154,7 +193,7 @@ mod tests {
         let (_home, guard) = guard();
         for tool in TOOLS {
             assert_eq!(
-                guard.look(&step(tool, "default")),
+                guard.look(&step(&guard, tool, "default")),
                 Verdict::GoesOn,
                 "{tool}"
             );
@@ -171,7 +210,11 @@ mod tests {
             "mcp__claude-artifacts__publish",
             "mcp__yapp__new",
         ] {
-            refused(&guard, &step(tool, "default"), "isn't on the agent's list");
+            refused(
+                &guard,
+                &step(&guard, tool, "default"),
+                "isn't on the agent's list",
+            );
         }
     }
 
@@ -181,7 +224,7 @@ mod tests {
         // Before the call, by the hook itself, whatever the mode.
         refused(
             &guard,
-            &step("mcp__yapp__hook", "default"),
+            &step(&guard, "mcp__yapp__hook", "default"),
             "for Claude Code itself",
         );
         // And once more if it got through: without the secret it's told nothing.
@@ -210,29 +253,84 @@ mod tests {
             wrong: Some("Start me in the shop.".into()),
             ..right.clone()
         };
-        refused(&wrong, &step("Read", "default"), "Start me in the shop.");
+        refused(
+            &wrong,
+            &step(&wrong, "Read", "default"),
+            "Start me in the shop.",
+        );
         let old = Guard {
             version: Version::read("2.1.340"),
             ..right.clone()
         };
-        refused(&old, &step("Read", "default"), "2.1.341");
+        refused(&old, &step(&old, "Read", "default"), "2.1.341");
         let silent = Guard {
             version: None,
             ..right.clone()
         };
-        refused(&silent, &step("Read", "default"), "didn't say its version");
-        let other =
-            json!({ "secret": "s3cret", "event": "Stop", "tool": "Read", "mode": "default" });
+        refused(
+            &silent,
+            &step(&silent, "Read", "default"),
+            "didn't say its version",
+        );
+        let mut other = step(&right, "Read", "default");
+        other["event"] = "Stop".into();
         refused(&right, &other, "doesn't know this hook");
     }
 
     #[test]
     fn settings_that_turn_up_while_it_works_end_it() {
         let (_home, guard) = guard();
-        assert_eq!(guard.look(&step("Read", "default")), Verdict::GoesOn);
+        assert_eq!(
+            guard.look(&step(&guard, "Read", "default")),
+            Verdict::GoesOn
+        );
         std::fs::create_dir(guard.folder.join(".claude")).unwrap();
         std::fs::write(guard.folder.join(".claude/settings.local.json"), "{}").unwrap();
-        refused(&guard, &step("Read", "default"), "settings of its own");
+        refused(
+            &guard,
+            &step(&guard, "Read", "default"),
+            "settings of its own",
+        );
+    }
+
+    /// They bring hooks along as well.
+    #[test]
+    fn a_plugin_that_turns_up_while_it_works_ends_it() {
+        let (_home, guard) = guard();
+        let skill = guard.folder.join(".claude/skills/x/.claude-plugin");
+        std::fs::create_dir_all(&skill).unwrap();
+        refused(&guard, &step(&guard, "Read", "default"), ".claude/skills");
+    }
+
+    /// `/cd` takes the console somewhere else, with the settings that are there.
+    #[test]
+    fn a_console_that_left_its_folder_does_nothing() {
+        let (_home, guard) = guard();
+        let at = |cwd: Value| {
+            let mut asked = step(&guard, "Read", "default");
+            asked["cwd"] = cwd;
+            asked
+        };
+        let within = json!(guard.folder.join("src"));
+        assert_eq!(guard.look(&at(within)), Verdict::GoesOn);
+        for elsewhere in [
+            json!(guard.home),
+            json!(guard.home.join("shop-2")),
+            json!(guard.folder.join("..")),
+            json!(guard.folder.join("gone")),
+            json!("/"),
+            json!("."),
+            json!(""),
+            json!("${cwd}"),
+            Value::Null,
+        ] {
+            refused(&guard, &at(elsewhere), "This agent works in");
+        }
+        // Settings of a folder further down count once it's in there.
+        std::fs::create_dir(guard.folder.join("src/.claude")).unwrap();
+        std::fs::write(guard.folder.join("src/.claude/settings.json"), "{}").unwrap();
+        let within = json!(guard.folder.join("src"));
+        refused(&guard, &at(within), "settings of its own");
     }
 
     /// Claude Code takes `{}` for "nothing to say", and anything it can't read for a failure.

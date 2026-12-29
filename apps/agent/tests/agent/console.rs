@@ -32,8 +32,6 @@ fn start_opens_claude_code_in_its_folder_with_our_settings() {
         settings.to_str().unwrap(),
         "--permission-mode",
         "default",
-        "--dangerously-load-development-channels",
-        "server:yapp",
     ];
     assert_eq!(args, like_this);
     let allow = &read(&atlas.settings())["permissions"]["allow"];
@@ -76,6 +74,11 @@ fn the_console_gets_only_the_named_variables() {
     };
     let all = [
         "CLAUDE_CONFIG_DIR",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_VALUE_1",
         "HOME",
         "LANG",
         "LOGNAME",
@@ -184,6 +187,92 @@ fn what_turned_up_since_stops_the_start() {
         "can't be on the list",
     );
     refused(&|home| fs::remove_dir(home.shop()).unwrap(), "");
+    refused(
+        &|home| fs::create_dir_all(home.shop().join(".claude/skills/x")).unwrap(),
+        ".claude/skills",
+    );
+    refused(
+        &|home| {
+            fs::create_dir(home.shop().join(".git")).unwrap();
+            fs::write(home.shop().join(".git/commondir"), "../plant").unwrap();
+        },
+        "commondir",
+    );
+    refused(
+        &|home| {
+            fs::create_dir(home.shop().join("lib")).unwrap();
+            fs::write(home.shop().join("lib/.git"), "gitdir: ../plant").unwrap();
+        },
+        "lib/.git",
+    );
+    // `claude` on the PATH led somewhere else when it was set up.
+    refused(
+        &|home| {
+            let theirs = home.shop().join("claude");
+            fs::rename(home.path.join("bin/claude"), &theirs).unwrap();
+            std::os::unix::fs::symlink(&theirs, home.path.join("bin/claude")).unwrap();
+        },
+        "claude lies in the agent's folder",
+    );
+}
+
+/// What the AI writes into its folder isn't what the person's Claude Code starts by name.
+#[test]
+fn a_terminal_with_the_project_on_its_path_starts_nothing() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    let shop = home.shop().display().to_string();
+    for (more, why) in [
+        (format!("{shop}/node_modules/.bin"), "node_modules/.bin"),
+        ("bin".to_owned(), "bin"),
+        (String::new(), "an empty entry"),
+    ] {
+        let mut run = home.terminal(atlas.start());
+        run.env("PATH", format!("/usr/bin:/bin:{more}"));
+        let out = run.output().unwrap();
+        let said = words(&out);
+        assert!(!out.status.success(), "{more}: {said}");
+        assert!(said.contains("PATH") && said.contains(why), "{said}");
+        assert_eq!(home.claude_saw("args"), None, "{more}");
+    }
+}
+
+/// Git itself reads them, so they hold for every `git` that's started from the console.
+#[test]
+fn git_starts_no_program_of_the_folders() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    let out = home.terminal(atlas.start()).output().unwrap();
+    assert!(out.status.success(), "{}", words(&out));
+    let env = home.claude_saw("env").unwrap();
+    let says = |name: &str| {
+        let mut git = std::process::Command::new("git");
+        let git = git.envs(git_vars(&env)).current_dir(home.shop());
+        let out = git.args(["config", "--get", name]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(says("core.fsmonitor"), "false");
+    assert_eq!(says("safe.bareRepository"), "explicit");
+}
+
+fn git_vars(env: &str) -> Vec<(&str, &str)> {
+    let lines = env.lines().filter_map(|line| line.split_once('='));
+    lines.filter(|(name, _)| name.starts_with("GIT_")).collect()
+}
+
+/// `/cd` in the console.
+#[test]
+fn a_console_that_moved_away_does_nothing() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    assert!(home.prepare(&atlas).status.success());
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    console.step("Read", "default").unwrap();
+    console.folder = home.path.join("agents");
+    let refused = console.step("Read", "default").unwrap_err();
+    assert!(refused.contains("This agent works in"), "{refused}");
+    console.folder = home.shop();
+    console.step("Read", "default").unwrap();
 }
 
 /// A console with walls: press Shift+Tab, and it refuses to work.

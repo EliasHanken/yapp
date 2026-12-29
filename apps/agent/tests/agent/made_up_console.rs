@@ -103,6 +103,7 @@ impl Home {
     pub fn prepare(&self, own: &Own) -> Output {
         let mut run = self.terminal(OURS);
         run.arg("prepare").arg("--agent").arg(own.path());
+        run.arg("--claude").arg(self.path.join("bin/claude"));
         run.output().unwrap()
     }
 }
@@ -122,6 +123,8 @@ pub struct Console {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     asked: u32,
+    /// The folder it's in now.
+    pub folder: PathBuf,
 }
 
 impl Console {
@@ -145,6 +148,7 @@ impl Console {
             input,
             output,
             asked: 0,
+            folder: folder.to_owned(),
         };
         let hello = json!({ "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": { "name": "claude-code", "version": version } });
@@ -189,7 +193,8 @@ impl Console {
             let text = value.as_str().unwrap();
             let text = text
                 .replace("${tool_name}", tool)
-                .replace("${permission_mode}", mode);
+                .replace("${permission_mode}", mode)
+                .replace("${cwd}", self.folder.to_str().unwrap());
             *value = text.into();
         }
         let call = json!({ "name": hook["tool"], "arguments": input });
