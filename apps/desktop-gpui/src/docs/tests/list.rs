@@ -127,8 +127,10 @@ fn a_dot_says_that_someone_changed_it_since_you_read_it(cx: &mut TestAppContext)
     assert!(!f.is_new("House rules"), "nobody wants one on everything");
     f.changed("The first", "Tom", Duration::ZERO);
     f.hears_of_it();
-    f.sees("TreeItem", "Raids. Folder, 1 inside");
-    assert!(f.is_new("Raids"), "it's in there");
+    let came = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+        cx.debug_bounds("doc-new-Raids").is_some()
+    });
+    assert!(came, "it's in there");
     let raids = a11y_tree::tree(f.o.cx);
     let raids = raids
         .labelled("Raids. Folder, 1 inside")

@@ -674,6 +674,7 @@ fn a_place_chosen_in_the_list_that_opened_up_meanwhile_is_asked_about(cx: &mut T
     assert!(says.ends_with("Whoever doesn’t see the new place can’t see it any more."));
     f.on_the_server("Officers", |doc| doc.closed = false);
     f.hears_of_it();
+    f.sees("TreeItem", "Officers. Folder, Empty");
     f.keys("enter");
     f.sees("AlertDialog", "Move Bosses to Officers?");
     assert_eq!(f.in_what("Bosses").as_deref(), Some("Raids"));
