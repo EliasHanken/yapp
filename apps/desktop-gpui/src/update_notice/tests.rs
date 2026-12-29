@@ -15,13 +15,13 @@ use crate::shell_fixture::{Opened, open, workspace};
 use crate::updates::testing::{self, manual, ready, version};
 use crate::updates::{DOWNLOAD_PAGE, updates};
 
-const RESTART: &str = "Restart to update";
-const WHY: &str = "YAPP doesn't know where it's installed. Quit and open it again.";
-const PUT_AWAY: &str = "Put away";
+pub(crate) const RESTART: &str = "Restart to update";
+pub(crate) const WHY: &str = "YAPP doesn't know where it's installed. Quit and open it again.";
+pub(crate) const PUT_AWAY: &str = "Put away";
 const GEAR_WITH_DOT: &str = "Settings, an update is waiting";
 
 /// The shell in #general, with a voice room beside it, and an updater.
-fn home(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId) {
+pub(crate) fn home(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId) {
     cx.update(testing::start);
     let mut home = workspace("Home", Role::Member, &["general", "lounge"]);
     home.channels[1].medium = ChannelMedium::Voice;
@@ -30,12 +30,12 @@ fn home(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId) {
 }
 
 impl Opened<'_> {
-    fn updater_says(&mut self, status: UpdateStatus) {
+    pub(crate) fn updater_says(&mut self, status: UpdateStatus) {
         self.cx.update(|_, cx| testing::say(status, cx));
         self.cx.run_until_parked();
     }
 
-    fn has(&mut self, role: &str, label: &str) -> bool {
+    pub(crate) fn has(&mut self, role: &str, label: &str) -> bool {
         a11y_tree::tree(self.cx).has(role, label)
     }
 
@@ -43,11 +43,11 @@ impl Opened<'_> {
         self.cx.debug_bounds(what)
     }
 
-    fn shows_notice(&mut self) -> bool {
+    pub(crate) fn shows_notice(&mut self) -> bool {
         self.drawn("update-notice").is_some()
     }
 
-    fn join(&mut self, room: ChannelId) {
+    pub(crate) fn join(&mut self, room: ChannelId) {
         self.shell(|s, _, cx| {
             let me = VoiceStateDto {
                 user_id: s.client.user_id(),
@@ -66,7 +66,7 @@ impl Opened<'_> {
         });
     }
 
-    fn leave(&mut self) {
+    pub(crate) fn leave(&mut self) {
         self.shell(|s, _, cx| {
             s.client.pretend_left_call();
             s.on_event(Some(ClientEvent::CallChanged), cx);
@@ -86,7 +86,7 @@ impl Opened<'_> {
     }
 
     /// What has the keys.
-    fn focused(&mut self) -> Option<String> {
+    pub(crate) fn focused(&mut self) -> Option<String> {
         let tree = a11y_tree::tree(self.cx);
         let on = tree
             .nodes
@@ -132,7 +132,7 @@ fn why_it_couldnt_goes_when_a_call_starts_or_ends(cx: &mut TestAppContext) {
     o.updater_says(ready("1.4.0"));
     o.restart_in_vain();
     o.join(lounge);
-    assert!(o.has("Note", "Restart once you leave the call."));
+    assert!(o.has("Button", "Restart when the call ends"));
     assert!(!o.has("Alert", WHY));
     o.leave();
     assert!(o.has("Button", RESTART) && !o.has("Alert", WHY));
@@ -152,13 +152,13 @@ fn download_opens_the_page_in_a_call_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn in_a_call_it_says_the_restart_waits(cx: &mut TestAppContext) {
+fn in_a_call_it_offers_a_restart_for_later(cx: &mut TestAppContext) {
     let (mut o, lounge) = home(cx);
     o.updater_says(ready("1.4.0"));
     o.join(lounge);
     assert!(o.has("Status", "Version 1.4.0 is ready"));
     assert!(!o.has("Button", RESTART), "nothing cuts the call");
-    assert!(o.has("Note", "Restart once you leave the call."));
+    assert!(o.has("Button", "Restart when the call ends"));
     o.leave();
     assert!(o.has("Button", RESTART));
 }

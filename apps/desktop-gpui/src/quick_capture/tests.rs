@@ -62,6 +62,7 @@ fn channel(id: ChannelId, workspace: WorkspaceId, name: &str) -> ChannelDto {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     }
 }
 

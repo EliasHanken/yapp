@@ -271,19 +271,18 @@ fn where_a_lock_could_go_unnoticed_the_menu_says_so(cx: &mut TestAppContext) {
     }
 }
 
+/// What a screen reader hears of it in the line, and what the menu says.
+const VISIBLE: &str = "Others can see YAPP in what you share, with the chats and names in it.";
+const HIDDEN: &str =
+    "Others can't see YAPP's own windows. Notifications and game windows still show.";
+
 #[gpui::test]
 fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
     let has = |o: &mut Sharing<'_>, role: &str, words: &str| o.tree().has(role, words);
-    assert!(!has(&mut o, "Status", "Others can't see YAPP"), "a window");
-    for (leaves_app_out, words, whole) in [
-        (
-            true,
-            "Others can't see YAPP",
-            "Notifications and game windows",
-        ),
-        (false, "Others can see YAPP", "the chats and names in it"),
-    ] {
+    assert!(!has(&mut o, "Status", HIDDEN), "a window");
+    for (leaves_app_out, whole) in [(true, HIDDEN), (false, VISIBLE)] {
+        let mut wides = Vec::new();
         let started = ShareStarted {
             shows_this_app: !leaves_app_out,
             leaves_app_out,
@@ -296,12 +295,15 @@ fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext
         });
         for wide in [1440.0, 720.0, 560.0] {
             o.app.cx.simulate_resize(size(px(wide), px(500.0)));
-            assert!(has(&mut o, "Status", words), "{wide} wide");
+            assert!(has(&mut o, "Status", whole), "{wide} wide");
             let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
             assert!(bar.size.height <= px(42.0), "one line, {wide} wide");
             let said = o.app.cx.debug_bounds("sharing-yapp").expect("said");
-            assert!(said.size.width >= px(100.0), "{wide} wide: {said:?}");
+            assert!(said.right() <= bar.right(), "{wide} wide: {said:?}");
+            wides.push(said.size.width);
         }
+        assert!(wides[0] > px(50.0), "{wides:?}");
+        assert!(wides.iter().all(|w| *w == wides[0]), "cut: {wides:?}");
         o.click("sharing-info", MouseButton::Left);
         let tree = o.tree();
         let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
@@ -313,10 +315,7 @@ fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext
 #[gpui::test]
 fn yapp_in_only_your_second_share_is_said_in_the_line(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
-    for (seen_in_second, words) in [
-        (true, "Others can see YAPP"),
-        (false, "Others can't see YAPP"),
-    ] {
+    for (seen_in_second, words) in [(true, VISIBLE), (false, HIDDEN)] {
         o.app.shell(|s, _, cx| {
             let started = |shows_this_app| ShareStarted {
                 shows_this_app,

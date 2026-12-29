@@ -260,6 +260,20 @@ impl Sharer {
     }
 }
 
+/// Find `target` in `screens`, a whole screen without this app if `hide_app`.
+async fn open(
+    screens: Arc<dyn ScreenSource>,
+    target: ShareTarget,
+    hide_app: bool,
+    wanted: Arc<impl Fn() -> bool + Send + Sync + 'static>,
+) -> Result<Box<dyn OpenSource>, CallError> {
+    // Finding a window asks the window server: not on an async worker.
+    tokio::task::spawn_blocking(move || screens.open(target, hide_app, &*wanted))
+        .await
+        .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
+        .map_err(capture_error)
+}
+
 /// Find `target`, publish its track, then start capturing into it, each frame offered
 /// to `preview` too.
 async fn publish(
@@ -274,14 +288,8 @@ async fn publish(
     ),
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted), CallError> {
-    // Finding a window asks the window server: not on an async worker.
     let wanted = Arc::new(wanted);
-    let still_wanted = wanted.clone();
-    let opened =
-        tokio::task::spawn_blocking(move || screens.open(target, hide_app, &*still_wanted))
-            .await
-            .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
-            .map_err(capture_error)?;
+    let opened = open(screens, target, hide_app, wanted.clone()).await?;
     // The system picker may have been open for minutes.
     if !wanted() {
         return Err(capture_error(CaptureError::Cancelled));
@@ -396,6 +404,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use super::*;
+    use crate::capture::test_screens::NotesHiding;
 
     /// A source that only notes whether it was started.
     struct Fake(Arc<AtomicBool>);
@@ -441,6 +450,17 @@ mod tests {
         assert!(!started.load(Ordering::SeqCst), "nothing captured");
         start_if_wanted(Box::new(Fake(started.clone())), out(), &|| true).unwrap();
         assert!(started.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn the_source_is_told_whether_to_hide_this_app() {
+        for hide_app in [true, false] {
+            let screens = Arc::new(NotesHiding::default());
+            let target = ShareTarget::Screen(1);
+            let opened = open(screens.clone(), target, hide_app, Arc::new(|| true)).await;
+            assert!(opened.is_ok());
+            assert_eq!(screens.told(), [(target, hide_app)]);
+        }
     }
 
     #[test]

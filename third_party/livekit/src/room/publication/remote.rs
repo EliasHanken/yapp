@@ -346,20 +346,24 @@ impl RemoteTrackPublication {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        if self.is_subscribed() && enabled != self.is_enabled() {
-            let track = self.track().unwrap();
-            if self.is_enabled() {
-                track.disable();
-            } else {
-                track.enable();
-            }
+        // YAPP: the track is taken once, and switched to what was asked. Upstream asks whether
+        // it's there and unwraps it after, which panics if it went in between, and reads the
+        // switch twice and flips it, which turns it off if someone else just turned it on.
+        let Some(track) = self.track() else { return };
+        if enabled == track.is_enabled() {
+            return;
+        }
+        if enabled {
+            track.enable();
+        } else {
+            track.disable();
+        }
 
-            // Request to send an update to the SFU
-            if let Some(enabled_status_changed) =
-                self.remote.events.enabled_status_changed.lock().as_ref()
-            {
-                enabled_status_changed(self.clone(), enabled)
-            }
+        // Request to send an update to the SFU
+        if let Some(enabled_status_changed) =
+            self.remote.events.enabled_status_changed.lock().as_ref()
+        {
+            enabled_status_changed(self.clone(), enabled)
         }
     }
 
