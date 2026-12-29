@@ -1,0 +1,112 @@
+{
+  "disableAutoMode": "disable",
+  "disableAllHooks": false,
+  "crossSessionInbound": "refuse",
+  "enableArtifact": false,
+  "disableClaudeAiConnectors": true,
+  "autoMemoryEnabled": false,
+  "disableRemoteControl": true,
+  "disableAgentView": true,
+  "disableWorkflows": true,
+  "permissions": {
+    "defaultMode": "default",
+    "disableBypassPermissionsMode": "disable",
+    "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
+    "allow": [
+      "Edit(*)",
+      "Bash(cargo test *)",
+      "Bash(cargo fmt)"
+    ],
+    "deny": [
+      "SendMessage",
+      "ListAgents",
+      "WebFetch",
+      "WebSearch",
+      "Agent",
+      "Monitor",
+      "CronCreate",
+      "ScheduleWakeup",
+      "RemoteTrigger",
+      "PushNotification",
+      "SendUserFile",
+      "Artifact",
+      "Skill",
+      "Workflow",
+      "Edit(//Users/mira/agents/shop/.git/**)",
+      "Edit(//Users/mira/agents/shop/**/.git/**)",
+      "Edit(//Users/mira/agents/shop/.github/**)",
+      "Edit(//Users/mira/agents/shop/**/.github/**)",
+      "Edit(//Users/mira/agents/shop/.claude/**)",
+      "Edit(//Users/mira/agents/shop/**/.claude/**)",
+      "Edit(//Users/mira/agents/shop/.vscode/**)",
+      "Edit(//Users/mira/agents/shop/**/.vscode/**)",
+      "Edit(//Users/mira/agents/shop/.idea/**)",
+      "Edit(//Users/mira/agents/shop/**/.idea/**)",
+      "Edit(//Users/mira/agents/shop/.mcp.json)",
+      "Edit(//Users/mira/agents/shop/**/.mcp.json)",
+      "Edit(//Users/mira/agents/shop/CLAUDE.md)",
+      "Edit(//Users/mira/agents/shop/**/CLAUDE.md)",
+      "Edit(//Users/mira/agents/shop/CLAUDE.local.md)",
+      "Edit(//Users/mira/agents/shop/**/CLAUDE.local.md)",
+      "Edit(//Users/mira/agents/shop/AGENTS.md)",
+      "Edit(//Users/mira/agents/shop/**/AGENTS.md)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "network": {
+      "allowedDomains": [],
+      "strictAllowlist": true
+    },
+    "filesystem": {
+      "denyWrite": [
+        "/Users/mira/agents/shop/.git/hooks",
+        "/Users/mira/agents/shop/.git/config",
+        "/Users/mira/agents/shop/.github",
+        "/Users/mira/agents/shop/.claude",
+        "/Users/mira/agents/shop/.vscode",
+        "/Users/mira/agents/shop/.idea",
+        "/Users/mira/agents/shop/.mcp.json",
+        "/Users/mira/agents/shop/CLAUDE.md",
+        "/Users/mira/agents/shop/CLAUDE.local.md",
+        "/Users/mira/agents/shop/AGENTS.md",
+        "/Users/mira/agents/shop/**/.git/hooks",
+        "/Users/mira/agents/shop/**/.git/config",
+        "/Users/mira/agents/shop/**/.github",
+        "/Users/mira/agents/shop/**/.claude",
+        "/Users/mira/agents/shop/**/.vscode",
+        "/Users/mira/agents/shop/**/.idea",
+        "/Users/mira/agents/shop/**/.mcp.json",
+        "/Users/mira/agents/shop/**/CLAUDE.md",
+        "/Users/mira/agents/shop/**/CLAUDE.local.md",
+        "/Users/mira/agents/shop/**/AGENTS.md"
+      ]
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "PreToolUse",
+              "tool": "${tool_name}",
+              "mode": "${permission_mode}"
+            },
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

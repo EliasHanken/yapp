@@ -1,0 +1,274 @@
+//! `yapp-agent setup`: asks what it needs, shows what it found, wants a typed yes, and writes
+//! the agent's own folder.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use panel_helper::{shown, terminal_safe};
+use url::Url;
+use yapp_bot::{BotToken, Client};
+use yapp_domain::UserId;
+
+use crate::claude::{self, Version};
+use crate::config::{Config, List};
+use crate::folder::{self, Around};
+use crate::own::{Kind, Own};
+use crate::{list, start};
+
+/// What was said on the command line. The rest is asked.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    pub folder: Option<PathBuf>,
+    pub server: Option<String>,
+    pub token_file: Option<PathBuf>,
+    pub owner: Option<String>,
+    pub runs: Vec<String>,
+}
+
+/// Where the questions go, and the answers come from.
+pub struct Talk<I, O> {
+    pub input: I,
+    pub out: O,
+}
+
+impl<I: BufRead, O: Write> Talk<I, O> {
+    fn say(&mut self, text: &str) -> Result<()> {
+        // Names in it are a server's words.
+        writeln!(self.out, "{}", terminal_safe(text))?;
+        Ok(())
+    }
+
+    fn ask(&mut self, question: &str) -> Result<String> {
+        write!(self.out, "{question} ")?;
+        self.out.flush()?;
+        let mut line = String::new();
+        if self.input.read_line(&mut line)? == 0 {
+            bail!("Nobody answered. Nothing was set up.");
+        }
+        Ok(line.trim().to_owned())
+    }
+
+    fn or_ask(&mut self, said: Option<String>, question: &str) -> Result<String> {
+        let answer = match said {
+            Some(said) => said,
+            None => self.ask(question)?,
+        };
+        if answer.is_empty() {
+            bail!("That's needed. Nothing was set up.");
+        }
+        Ok(answer)
+    }
+
+    fn list(&mut self) -> Result<Vec<String>> {
+        self.say(
+            "Which commands may it run without asking you? One on each line, such as\n\
+             cargo test *\nand an empty line at the end. Everything else asks you.",
+        )?;
+        let mut runs = Vec::new();
+        loop {
+            match self.ask(">")? {
+                line if line.is_empty() => return Ok(runs),
+                line => match list::check(&line) {
+                    Ok(()) => runs.push(line),
+                    Err(why) => self.say(&why.to_string())?,
+                },
+            }
+        }
+    }
+}
+
+/// Set an agent up with this computer's `claude`, or say why not. Agents have their folders in
+/// `agents`.
+pub async fn run(
+    said: Said,
+    agents: &Path,
+    talk: &mut Talk<impl BufRead, impl Write>,
+) -> Result<()> {
+    if cfg!(windows) {
+        bail!(
+            "Claude Code has no sandbox on Windows itself, so an agent isn't started there. Set \
+             it up in WSL 2, with the project in WSL's own disk."
+        );
+    }
+    let around = Around::here(agents)?;
+    let claude = claude::find(&std::env::var_os("PATH").unwrap_or_default())?;
+    let version = claude::version(&claude).await?;
+    version.check()?;
+
+    let folder = said.folder.map(|folder| folder.display().to_string());
+    let folder = talk.or_ask(folder, "Which folder shall it work in?")?;
+    let folder = folder::check(Path::new(&folder), &around)?;
+    let ours = start::ours()?;
+    folder::is_outside(&ours, &folder)?;
+    folder::is_outside(&claude, &folder)?;
+
+    let server = talk.or_ask(said.server, "Which YAPP server?")?;
+    let server = yapp_server_address::read_with_path(&server)?;
+    may_carry_a_secret(&server)?;
+    let file = said.token_file.map(|file| file.display().to_string());
+    let file = PathBuf::from(talk.or_ask(file, "Which file has the bot's token?")?);
+    folder::is_outside(&file, &folder)?;
+    let token = BotToken::from_file(&file)?;
+    let owner = talk.or_ask(said.owner, "What's your username there?")?;
+    let found = look_up(&Client::new(server.as_str(), token.clone())?, &owner).await?;
+    let own = Own::named(agents, &found.agent)?;
+
+    for command in &said.runs {
+        list::check(command)?;
+    }
+    let runs = match said.runs.is_empty() {
+        true => talk.list()?,
+        false => said.runs,
+    };
+    let also = start::MAYBE;
+    let also = also
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+    let agent = Agent {
+        name: found.name,
+        username: found.agent,
+        owner_name: found.owner_name,
+        owner_username: found.owner_username,
+        config: Config {
+            server,
+            owner: found.owner,
+            folder,
+            list: List { runs },
+        },
+        token,
+        claude,
+        version,
+        also: also.collect(),
+    };
+    talk.say(&agent.told(&own))?;
+    if talk.ask("Type yes to set it up:")?.to_lowercase() != "yes" {
+        bail!("Nothing was set up.");
+    }
+    agent.write(&own, &around, &ours)?;
+    talk.say(&format!(
+        "Done. Open it in a terminal with this line:\n\n{}\n\nIt has the token now, in {}. \
+         Delete {}.",
+        start::word(&own.start().display().to_string()),
+        own.path().display(),
+        file.display()
+    ))
+}
+
+fn may_carry_a_secret(server: &Url) -> Result<()> {
+    if server.scheme() == "https" || yapp_server_address::is_this_computer(server) {
+        return Ok(());
+    }
+    bail!("The server's address has to start with https://")
+}
+
+/// Who's who, by the server's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// The bot's username, and its name for people.
+    pub agent: String,
+    pub name: String,
+    pub owner: UserId,
+    pub owner_username: String,
+    pub owner_name: String,
+}
+
+/// Ask the server who the bot is, and which account goes by `owner`. This once: from here on
+/// it's the account that counts.
+pub async fn look_up(client: &Client, owner: &str) -> Result<Found> {
+    let me = client.me().await?;
+    let members = client.members().await.context(
+        "Can't look up your account. The bot needs the right to see who's in the community",
+    )?;
+    let named = owner.trim_start_matches('@');
+    let is = |username: &str| username.eq_ignore_ascii_case(named);
+    let Some(person) = members.into_iter().find(|m| is(&m.username)) else {
+        bail!("Nobody in that community goes by @{named}.");
+    };
+    if person.bot {
+        bail!("@{named} is a bot. An agent takes its orders from a person.");
+    }
+    Ok(Found {
+        agent: me.user.username,
+        name: me.user.display_name,
+        owner: person.id,
+        owner_username: person.username,
+        owner_name: person.display_name,
+    })
+}
+
+/// Everything that's shown before the yes, and written after it.
+struct Agent {
+    name: String,
+    username: String,
+    owner_name: String,
+    owner_username: String,
+    config: Config,
+    token: BotToken,
+    claude: PathBuf,
+    version: Version,
+    also: Vec<&'static str>,
+}
+
+impl Agent {
+    fn told(&self, own: &Own) -> String {
+        let Config {
+            server,
+            owner,
+            folder,
+            list,
+        } = &self.config;
+        let runs = match list.runs.is_empty() {
+            true => "nothing".to_owned(),
+            false => list.runs.join(", "),
+        };
+        let mut told = format!(
+            "{} (@{}) on {}\n\
+             Works in: {}\n\
+             Takes orders from: {} (@{}, {owner})\n\
+             Runs without asking: {runs}\n\
+             Claude Code {}: {}",
+            self.name,
+            self.username,
+            shown(server),
+            folder.display(),
+            self.owner_name,
+            self.owner_username,
+            self.version,
+            self.claude.display(),
+        );
+        // Its commands see the variable, so they'd see the password.
+        let has_password = |name: &&&str| {
+            let value = std::env::var(name).unwrap_or_default();
+            name.to_lowercase().ends_with("_proxy") && value.contains('@')
+        };
+        if let Some(name) = self.also.iter().find(has_password) {
+            told += &format!("\nNote: {name} has a sign-in in it, and the agent can read that.");
+        }
+        if own.config().exists() {
+            told += &format!("\nThis replaces what's in {}", own.path().display());
+        }
+        told
+    }
+
+    fn write(&self, own: &Own, around: &Around, ours: &Path) -> Result<()> {
+        own.make()?;
+        // Not under a console that's open.
+        drop(own.hold()?);
+        own.put(
+            &own.token(),
+            &format!("{}\n", self.token.expose()),
+            Kind::Kept,
+        )?;
+        self.config.keep(own)?;
+        let line = start::Line {
+            folder: &self.config.folder,
+            ours,
+            claude: &self.claude,
+            also: self.also.clone(),
+        };
+        own.put(&own.start(), &start::script(&line, own), Kind::Runs)?;
+        start::prepare(own, around, ours)
+            .map_err(|e| anyhow!("It's written, but can't start: {e:#}"))
+    }
+}
