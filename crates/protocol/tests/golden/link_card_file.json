@@ -1,0 +1,18 @@
+{
+  "as_of": "2026-12-22T14:05:00Z",
+  "kind": "file",
+  "lines": {
+    "first": 3,
+    "last": 4,
+    "text": [
+      "fn login() {",
+      "    go();"
+    ]
+  },
+  "name": "main",
+  "number": 0,
+  "repo": "acme/app",
+  "state": "plain",
+  "title": "src/login.rs",
+  "url": "https://github.com/acme/app/blob/main/src/login.rs#L3-L4"
+}

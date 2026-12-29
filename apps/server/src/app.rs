@@ -1399,6 +1399,14 @@ pub fn router(state: AppState) -> Router {
             post(crate::link_cards::refresh),
         )
         .route(
+            "/v1/channels/{id}/repository",
+            put(crate::link_cards::choose_repository),
+        )
+        .route(
+            "/v1/channels/{id}/repository/{number}",
+            get(crate::link_cards::number),
+        )
+        .route(
             "/v1/workspaces/{id}/link-cards",
             put(crate::link_cards::set_enabled),
         )
