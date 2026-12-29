@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_REACT),
+        Some(&yapp_protocol::version::GAMES_PROGRAM),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -4170,38 +4170,6 @@ fn golden_soundboard() {
     );
     assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":"a","x":1}"#).is_err());
     assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":" "}"#).is_err());
-}
-
-#[test]
-fn golden_thrown_reactions() {
-    use yapp_protocol::thrown::{ReactionThrownDto, Spot, ThrowReactionRequest, ThrownAt};
-    let user_id = UserId::from_uuid(uid(2));
-    let emoji = ReactionEmoji::parse("🎉").unwrap();
-    let thrown = ThrowReactionRequest {
-        user_id,
-        at: ThrownAt::Screen,
-        spot: Spot { x: 2_500, y: 9_000 },
-        emoji: emoji.clone(),
-    };
-    check("throw_reaction_request", &thrown);
-    check(
-        "frame_voice_reaction",
-        &ServerFrame::VoiceReaction(ReactionThrownDto {
-            channel_id: ChannelId::from_uuid(uid(3)),
-            by: UserId::from_uuid(uid(1)),
-            user_id,
-            at: ThrownAt::Person,
-            spot: Spot::MIDDLE,
-            emoji,
-        }),
-    );
-    check("rate_limit_call_reactions", &RateLimitKind::CallReactions);
-    assert_eq!(yapp_protocol::version::VOICE_REACT, "voice.react.v1");
-    let newer: ThrownAt = serde_json::from_str(r#""table""#).unwrap();
-    assert_eq!(newer, ThrownAt::Unknown);
-    for (x, y, is_in) in [(0, 10_000, true), (10_001, 0, false), (0, 10_001, false)] {
-        assert_eq!(Spot { x, y }.is_in(), is_in);
-    }
 }
 
 #[test]

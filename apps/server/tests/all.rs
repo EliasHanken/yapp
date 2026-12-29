@@ -99,7 +99,6 @@ mod stopping;
 mod terminal;
 mod thread_follows;
 mod threads;
-mod thrown;
 mod timeouts;
 mod tls;
 mod tone;

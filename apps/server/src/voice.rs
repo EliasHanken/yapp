@@ -11,7 +11,6 @@ pub mod mutes;
 pub mod restart;
 pub mod rights;
 pub mod terminals;
-pub mod thrown;
 pub mod turn;
 
 use std::time::Duration;

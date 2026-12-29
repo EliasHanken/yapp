@@ -63,7 +63,6 @@ pub mod share;
 pub mod soundboard;
 pub mod strict;
 pub mod terminal;
-pub mod thrown;
 pub mod two_factor;
 pub mod version;
 pub mod videos;

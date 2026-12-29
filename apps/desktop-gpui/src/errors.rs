@@ -91,7 +91,6 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Roles) => "Too many changes to roles for now",
         Some(RateLimitKind::Asides) => "Too much side talk for now",
         Some(RateLimitKind::Games) => "You're switching games too fast",
-        Some(RateLimitKind::CallReactions) => "Too many reactions in this call for now",
         Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }

@@ -336,12 +336,6 @@ impl Seats {
         (seat.session == session && seat.channel == channel).then(|| seat.may(|r| r.speak))
     }
 
-    /// Whether `user` sits in `channel` and shares a screen there.
-    pub(super) fn shares_screen(&self, user: UserId, channel: ChannelId) -> bool {
-        let seat = self.by_user.get(&user);
-        seat.is_some_and(|s| s.channel == channel && s.sharing.is_some())
-    }
-
     /// How many in `channel` have their camera on.
     fn cameras_in(&self, channel: ChannelId) -> usize {
         let on = |s: &&Seat| s.channel == channel && s.camera;

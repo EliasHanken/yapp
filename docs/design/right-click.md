@@ -110,14 +110,14 @@ From their tile or face on the stage, the menu ends with a line that isn't an ac
 
 | Group | Someone's | Yours |
 |---|---|---|
-| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything · Throw a reaction ›: eight emoji (a share you see, not a terminal; the menu stays) | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me · Throw a reaction › (not a terminal); while hidden, Show |
+| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me; while hidden, Show |
 | Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
 | The end | Who watches (a screen or a window), then Stop watching | Who watches, then Stop sharing |
 
 A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
 
-A face and a camera have their person's menu, with Bigger, Move the tile and Throw a reaction on top ✅, and a camera's with Enlarge before those.
+A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
 
 **The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen, the terminal and a sound alone together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 

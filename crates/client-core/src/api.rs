@@ -2129,15 +2129,6 @@ impl Api {
         self.send_json(Method::PUT, &path, &req).await.map(drop)
     }
 
-    pub(crate) async fn throw_reaction(
-        &self,
-        req: &yapp_protocol::thrown::ThrowReactionRequest,
-    ) -> Result<(), ApiError> {
-        self.send_json(reqwest::Method::POST, "/v1/voice/reaction", req)
-            .await
-            .map(drop)
-    }
-
     pub(crate) async fn play_sound(&self, req: &PlaySoundRequest) -> Result<(), ApiError> {
         self.send_json(reqwest::Method::POST, "/v1/voice/sound", req)
             .await

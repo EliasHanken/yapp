@@ -28,7 +28,6 @@ mod rooms;
 mod some;
 mod sounds;
 mod terminals;
-mod thrown;
 mod turns;
 mod typing;
 mod voice;
@@ -61,7 +60,6 @@ pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
-pub use thrown::ThrowRefused;
 pub use voice::{
     Arrival, CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges,
     SeatMove, SeatRights, VoiceUpdated,
@@ -166,8 +164,6 @@ struct Conn {
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
     soundboard: bool,
-    /// Negotiated `voice.react.v1`: told the reactions thrown in its call.
-    thrown: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
     /// Negotiated `voice.company.v1`: says whose share it watches, and is told who does.
@@ -285,7 +281,6 @@ pub struct Registration {
     pub wants_inbox: bool,
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
-    pub wants_thrown: bool,
     pub wants_terminals: bool,
     pub wants_company: bool,
     pub wants_asides: bool,
@@ -590,7 +585,6 @@ impl Hub {
             wants_inbox,
             wants_voice_host,
             wants_soundboard,
-            wants_thrown,
             wants_terminals,
             wants_company,
             wants_asides,
@@ -623,7 +617,6 @@ impl Hub {
             inbox: wants_inbox,
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
-            thrown: wants_thrown,
             terminals: wants_terminals,
             company: wants_company,
             asides: wants_asides,

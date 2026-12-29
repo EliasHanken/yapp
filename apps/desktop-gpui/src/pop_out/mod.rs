@@ -822,8 +822,7 @@ impl Shell {
             .border_1()
             .border_color(c.line)
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .map(|place| self.stage_look.with_keys(place, tile))
-            .child(self.over_picture(tile, Fit::Whole, cx));
+            .map(|place| self.stage_look.with_keys(place, tile));
         let button = button.tab_stop(self.stage_look.is_stop(tile));
         let group = |place: Stateful<Div>| {
             keeps_focus(place)

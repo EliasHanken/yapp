@@ -18,7 +18,6 @@ use crate::popover::pressed_at;
 use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
-use crate::thrown;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// Whose menu is open, and what of the tile it went by: once that changes, what the menu
@@ -71,11 +70,6 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Bigger(false) => (Icon::ZoomOut, "As the others"),
         TileAction::Moves(_) => (Icon::Move, "Move the tile"),
         TileAction::Move(way) => way_named(way),
-        TileAction::Reactions => (Icon::Emoji, "Throw a reaction"),
-        TileAction::Throw(nth) => (
-            Icon::Emoji,
-            thrown::offered().nth(nth).map_or("", |(_, name)| name),
-        ),
         TileAction::Tidy => (Icon::Tidy, "Tidy"),
         TileAction::OnlyThis => (Icon::FullScreen, "Only the picture"),
         TileAction::TheRestToo => (Icon::LeaveFullScreen, "Show everything"),
@@ -101,7 +95,6 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::Bigger(true) => row.shortcut(keys::STAGE_BIGGER.shown()),
         TileAction::Bigger(false) => row.shortcut(keys::STAGE_AS_OTHERS.shown()),
         TileAction::Moves(moves) => row.submenu(where_to(moves, chosen)),
-        TileAction::Reactions => row.submenu(reactions(chosen)),
         TileAction::Move(way) => row.shortcut(keys::STAGE_MOVE.nth(way as usize)),
         TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
         TileAction::Back => row.shortcut(keys::CLOSE.shown()),
@@ -109,15 +102,6 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::StopSharing => row.danger(),
         _ => row,
     }
-}
-
-/// The reactions to throw at a tile.
-fn reactions<A: Clone + PartialEq + 'static>(chosen: fn(TileAction) -> A) -> Menu<A> {
-    let menu = Menu::new("throw-reaction", "Throw a reaction");
-    let offered = thrown::offered().enumerate();
-    offered.fold(menu, |menu, (nth, (emoji, name))| {
-        menu.item(MenuItem::new(chosen(TileAction::Throw(nth)), name).lead(emoji))
-    })
 }
 
 /// Where a tile can go, and all of them back.
@@ -270,16 +254,11 @@ impl Shell {
             move |this, event, window, cx| {
                 cx.notify();
                 // Where it can go opened beside it, or was only passed.
-                if let MenuEvent::Opened(_)
-                | MenuEvent::Chose(TileAction::Moves(_) | TileAction::Reactions) = event
-                {
+                if let MenuEvent::Opened(_) | MenuEvent::Chose(TileAction::Moves(_)) = event {
                     return;
                 }
-                // Set in place: the menu stays, to go on until it sounds right, or to throw
-                // some more.
-                if let MenuEvent::Chose(action @ (TileAction::Volume(_) | TileAction::Throw(_))) =
-                    event
-                {
+                // Set in place: the menu stays, to go on until it sounds right.
+                if let MenuEvent::Chose(action @ TileAction::Volume(_)) = event {
                     return this.tile_does(id, action, window, cx);
                 }
                 let at = this.tile_menu.point();
@@ -331,7 +310,6 @@ impl Shell {
             (TileAction::Bigger(bigger), _) => self.make_tile_bigger(id, bigger, cx),
             (TileAction::Move(way), _) => self.move_tile(id, way, cx),
             (TileAction::Tidy, _) => self.tidy_tiles(cx),
-            (TileAction::Throw(nth), _) => self.throw_from_menu(id, nth, cx),
             (TileAction::Watch, TileId::Share(_)) => {
                 self.open_share(user, cx);
                 self.stage_look.watched(id);
@@ -367,7 +345,7 @@ impl Shell {
                 cx.notify();
             }
             // The menu opens the card where it was, and a person's tile has their menu.
-            (TileAction::ViewProfile | TileAction::Moves(_) | TileAction::Reactions, _)
+            (TileAction::ViewProfile | TileAction::Moves(_), _)
             | (_, TileId::Person(_))
             | (TileAction::PopOut, TileId::Terminal(_)) => {}
         }

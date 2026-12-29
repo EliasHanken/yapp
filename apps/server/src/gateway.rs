@@ -193,7 +193,6 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_reclaim = features.iter().any(|f| f == version::VOICE_RECLAIM);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
-    let wants_thrown = features.iter().any(|f| f == version::VOICE_REACT);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
     let wants_company = features.iter().any(|f| f == version::VOICE_COMPANY);
     let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
@@ -247,7 +246,6 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_inbox,
         wants_voice_host,
         wants_soundboard,
-        wants_thrown,
         wants_terminals,
         wants_company,
         wants_asides,

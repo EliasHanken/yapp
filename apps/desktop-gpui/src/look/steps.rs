@@ -76,8 +76,6 @@ pub(super) struct MadeUpCall {
     pub plays: bool,
     /// And so do you, or alone.
     pub yours_plays: bool,
-    /// They throw reactions at the first ones' tiles, and at what is shared.
-    pub thrown: bool,
 }
 
 /// More than a call holds.
@@ -174,7 +172,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, watched, theirs, plays, yours-plays, thrown: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -195,7 +193,6 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         theirs: false,
         plays: false,
         yours_plays: false,
-        thrown: false,
     };
     for word in words {
         match word {
@@ -212,7 +209,6 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "theirs" => call.theirs = true,
             "plays" => call.plays = true,
             "yours-plays" => call.yours_plays = true,
-            "thrown" => call.thrown = true,
             _ => return Err(how()),
         }
     }

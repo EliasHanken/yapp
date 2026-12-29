@@ -541,11 +541,6 @@ pub struct Shell {
     pub(crate) sections: crate::sections::Sections,
     /// Over the sidebar, the rings of whoever is speaking (see `lit_faces.rs`).
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
-    /// The reactions thrown in your call (see `thrown.rs`).
-    pub(crate) thrown: crate::thrown::Thrown,
-    /// What this window threw.
-    #[cfg(test)]
-    pub(crate) threw: Vec<yapp_protocol::thrown::ThrowReactionRequest>,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// The menu of the picture in it.
@@ -892,9 +887,6 @@ impl Shell {
             update_notice: cx.focus_handle(),
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
-            thrown: Default::default(),
-            #[cfg(test)]
-            threw: Vec::new(),
             image_viewer: None,
             picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
@@ -1313,7 +1305,6 @@ impl Shell {
                 return;
             }
             Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
-            Some(ClientEvent::ReactionThrown(thrown)) => self.reaction_came(thrown, cx),
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
             Some(ClientEvent::GamesChanged) => self.games_changed(cx),
             Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),

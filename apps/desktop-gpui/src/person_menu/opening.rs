@@ -238,17 +238,8 @@ impl Shell {
             return;
         }
         // Where their tile can go opened beside it.
-        if let MenuEvent::Chose(PersonAction::Tile(TileAction::Moves(_) | TileAction::Reactions)) =
-            event
-        {
+        if let MenuEvent::Chose(PersonAction::Tile(TileAction::Moves(_))) = event {
             return;
-        }
-        // It stays, to throw some more.
-        if let MenuEvent::Chose(PersonAction::Tile(tile @ TileAction::Throw(_))) = event
-            && let Some(target) = self.person_menu.target()
-        {
-            let id = TileId::Person(target.user.id);
-            return self.tile_does(id, tile, window, cx);
         }
         // Set in place: the menu stays, to go on until it sounds right.
         if let MenuEvent::Chose(PersonAction::Volume(volume)) = event

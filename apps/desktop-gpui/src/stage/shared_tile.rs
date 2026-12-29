@@ -15,7 +15,6 @@ use super::tile_menu::{MenuOf, named};
 use super::{Detail, TileSize, tile_label};
 use crate::icons::{Icon, icon};
 use crate::pop_out::Target;
-use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
 use crate::theme::Theme;
@@ -84,7 +83,6 @@ impl Shell {
             volume: None,
             quieter: self.client.quieter_shares(),
             bigger: self.stage_look.size_to_change(id),
-            throws: self.can_throw_at(id),
             moves: self.stage_look.moves(id, menu_open),
         };
         let shown = |large: bool, open: bool| match (open, large) {
@@ -279,7 +277,6 @@ impl Shell {
             (_, false) => self.render_sign(tile.kind.sign(), None, None, size),
             (_, true) => self.render_shared_picture(tile, cx),
         };
-        let over = (tile.kind == Kind::Share).then(|| self.over_picture(tile.id, Fit::Whole, cx));
         let frame = self
             .frame(tile.id, size)
             .overflow_hidden()
@@ -294,7 +291,6 @@ impl Shell {
         self.pressed(frame, tile, size, cx)
             .when_some(hint, |d, words| d.tooltip(Tooltip::builder(words, t)))
             .child(inside)
-            .children(over)
             .children(self.render_tile_buttons(tile, detail, cx))
             .children(label)
             .children(by_keys)

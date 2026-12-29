@@ -22,7 +22,7 @@ use crate::small_moves;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
-pub(crate) use quick::{QUICK, QuickReactions};
+pub(crate) use quick::QuickReactions;
 
 /// A count's line height, in its text's size: what it rolls by when it changes.
 const LINE: f32 = 1.4;

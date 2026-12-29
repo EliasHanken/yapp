@@ -216,7 +216,6 @@ mod tests {
             (Method::PUT, "/v1/voice/only-sound"),
             (Method::PUT, "/v1/voice/camera"),
             (Method::POST, "/v1/voice/sound"),
-            (Method::POST, "/v1/voice/reaction"),
             (Method::POST, "/v1/workspaces/01900000/sounds"),
             (Method::PATCH, "/v1/workspaces/01900000/sounds/01900000"),
             (Method::DELETE, "/v1/workspaces/01900000/sounds/01900000"),
