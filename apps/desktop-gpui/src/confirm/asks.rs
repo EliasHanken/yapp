@@ -454,6 +454,15 @@ pub struct Unsent {
     pub copies: bool,
 }
 
+impl Unsent {
+    /// Whether something is unsent that wasn't when it was `before`.
+    pub fn goes_beyond(self, before: Unsent) -> bool {
+        (self.voice && !before.voice)
+            || (self.doc && !before.doc)
+            || (self.copies && !before.copies)
+    }
+}
+
 /// Signing out here, which deletes what's `unsent`.
 pub fn sign_out(unsent: Unsent) -> Ask {
     let mut goes = String::new();

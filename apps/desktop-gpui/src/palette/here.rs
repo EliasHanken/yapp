@@ -130,7 +130,7 @@ impl Shell {
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),
-            restart: crate::updates::restart_waits(cx) && self.restart_blocked().is_none(),
+            restart: crate::updates::restart_waits(cx) && !self.restart_has_to_wait(),
             in_composer: in_composer.iter().filter(own).copied().collect(),
         }
     }

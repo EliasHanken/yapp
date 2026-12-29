@@ -104,6 +104,15 @@ impl Shell {
         Box::pin(std::future::ready(()))
     }
 
+    /// What quitting now would lose.
+    pub(crate) fn unsent(&self, cx: &App) -> Unsent {
+        Unsent {
+            voice: self.voice_messages.is_unsent(),
+            doc: self.has_unsaved_doc(cx),
+            copies: false,
+        }
+    }
+
     /// Do `quit`, first asking if a voice message would be lost, or something written in Docs
     /// that has to be saved. What's written in a page together is kept, and sent next time.
     pub(crate) fn before_quitting(
@@ -112,11 +121,7 @@ impl Shell {
         cx: &mut Context<Self>,
         quit: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let lost = Unsent {
-            voice: self.voice_messages.is_unsent(),
-            doc: self.has_unsaved_doc(cx),
-            copies: false,
-        };
+        let lost = self.unsent(cx);
         if lost == Unsent::default() {
             return quit(self, cx);
         }

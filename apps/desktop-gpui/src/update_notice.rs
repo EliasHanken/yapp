@@ -1,11 +1,12 @@
 //! A new version, said over your bar at the bottom of the sidebar: which one, and the
-//! button that gets it. In a call or a share it says what the restart waits for instead.
+//! button that gets it. In a call or a share that's a restart for when it ends. What comes of
+//! the button is said here too (`restarting.rs`).
 //! It can be put away until YAPP starts again; the dot on Settings stays, and Settings ›
 //! About and updates has the same button.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -14,19 +15,40 @@ use crate::settings::SettingsTab;
 use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::primary_button;
+use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
-use crate::updates::{self, Waiting};
+use crate::updates::{self, RestartOffer, RestartPress, TAKE_BACK, Waiting};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// What the notice says of `waiting`.
 fn says(waiting: &Waiting) -> String {
     match waiting {
         Waiting::Restart(v) => format!("Version {v} is ready"),
         Waiting::Download(v) => format!("Version {v} is out"),
+    }
+}
+
+/// The button of the restart, here and in Settings: the main one while it's what gets you the
+/// version, a quiet one where it can wait.
+pub(crate) fn restart_button(id: &'static str, offer: RestartOffer, t: &Theme) -> Stateful<Div> {
+    let button = match offer.press {
+        Some(RestartPress::WhenCallEnds | RestartPress::TakeBack) => {
+            secondary_button(id, offer.button, t)
+        }
+        press => primary_button(id, offer.button, press.is_some(), t),
+    };
+    button.debug_selector(move || id.to_owned())
+}
+
+/// Whether `click` was for `press`. The second half of a double click isn't for what the first
+/// one put in the button's place.
+pub(crate) fn meant(press: RestartPress, click: &ClickEvent) -> bool {
+    match press {
+        RestartPress::Now | RestartPress::WhenCallEnds => true,
+        RestartPress::Anyway | RestartPress::TakeBack => click.click_count() == 1,
     }
 }
 
@@ -47,41 +69,56 @@ impl Shell {
             return held.then(|| place.into_any_element());
         };
         let failed = updates.restart_error().map(str::to_owned);
+        let in_a_call = self.restart_has_to_wait();
+        let offer =
+            matches!(waiting, Waiting::Restart(_)).then(|| updates.restart_offer(in_a_call));
         let t = self.theme;
         let c = t.colors;
-        let words = says(&waiting);
-        let blocked = matches!(waiting, Waiting::Restart(_))
-            .then(|| self.restart_blocked())
-            .flatten();
-        let what_to_do = match (&waiting, blocked) {
-            (_, Some(until)) => div()
-                .id("update-notice-waits")
-                .role(Role::Note)
-                .aria_label(until)
-                .text_size(px(t.size.caption))
-                .text_color(c.muted)
-                .child(until)
-                .into_any_element(),
-            (Waiting::Restart(_), None) => {
-                primary_button("update-notice-restart", "Restart to update", true, &t)
-                    .py(px(2.0))
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_restart(window, cx)))
-                    .into_any_element()
-            }
-            (Waiting::Download(_), None) => {
-                primary_button("update-notice-download", "Download", true, &t)
-                    .py(px(2.0))
-                    .on_click(|_, _, cx| cx.open_url(updates::DOWNLOAD_PAGE))
-                    .into_any_element()
-            }
+        let says_restart = offer.and_then(|o| o.says);
+        let words = says_restart.map_or_else(|| says(&waiting), str::to_owned);
+        // Read out too while the button says it, which a screen reader may not notice.
+        let spoken = match offer {
+            Some(o) if o.press.is_none() => format!("{words}. {}", o.button),
+            _ => words.clone(),
         };
-        let put_away = icon_button("update-notice-close", Icon::Close, "Put away", &t)
-            .size(px(20.0))
-            .on_click(cx.listener(Self::put_update_notice_away));
+        // Two of them fit beside each other in the narrowest sidebar.
+        let small = |button: Stateful<Div>| {
+            (button.px(Theme::space(2)).py(px(2.0))).text_size(px(t.size.small))
+        };
+        let button = match offer {
+            Some(offer) => restart_button("update-notice-restart", offer, &t)
+                .map(small)
+                .when_some(offer.press, |b, press| {
+                    b.on_click(cx.listener(move |this, click, window, cx| {
+                        if meant(press, click) {
+                            this.restart_pressed(press, window, cx)
+                        }
+                    }))
+                })
+                .into_any_element(),
+            None => primary_button("update-notice-download", "Download", true, &t)
+                .py(px(2.0))
+                .on_click(|_, _, cx| cx.open_url(updates::DOWNLOAD_PAGE))
+                .into_any_element(),
+        };
+        let take_back = offer.is_some_and(|o| o.may_take_back).then(|| {
+            secondary_button("update-notice-cancel", TAKE_BACK, &t)
+                .debug_selector(|| "update-notice-cancel".to_owned())
+                .map(small)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.restart_pressed(RestartPress::TakeBack, window, cx)
+                }))
+        });
+        // While a restart is on its way it's said here, so it stays.
+        let put_away = (!updates.restart_asked()).then(|| {
+            icon_button("update-notice-close", Icon::Close, "Put away", &t)
+                .size(px(20.0))
+                .on_click(cx.listener(Self::put_update_notice_away))
+        });
         let title = div()
             .id("update-notice-says")
             .role(Role::Status)
-            .aria_label(words.clone())
+            .aria_label(spoken)
             .flex_1()
             .min_w_0()
             .truncate()
@@ -95,12 +132,13 @@ impl Shell {
                 .justify_between()
                 .gap(Theme::space(1))
         };
-        // Beside a call's card there's little room, and no button to stand before the ×.
-        let waits = blocked.is_some();
-        let (first, second) = match waits {
-            true => (row().child(title).child(put_away), row().child(what_to_do)),
-            false => (row().child(title), row().child(what_to_do).child(put_away)),
+        // Beside a call's card there's little room.
+        let tight = offer.is_some() && in_a_call;
+        let (first, second) = match tight {
+            true => (row().child(title).children(put_away), row().child(button)),
+            false => (row().child(title), row().child(button).children(put_away)),
         };
+        let second = second.children(take_back);
         Some(
             div()
                 .id("update-notice")
@@ -111,10 +149,10 @@ impl Shell {
                 .mx(Theme::space(2))
                 .mt(Theme::space(2))
                 .px(px(6.0))
-                .py(px(if waits { 3.0 } else { 6.0 }))
+                .py(px(if tight { 3.0 } else { 6.0 }))
                 .flex()
                 .flex_col()
-                .gap(px(if waits { 0.0 } else { 2.0 }))
+                .gap(px(if tight { 0.0 } else { 2.0 }))
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
@@ -141,17 +179,6 @@ impl Shell {
             window.focus(&self.update_notice, cx);
         }
         cx.notify();
-    }
-
-    /// Why "Restart to update" waits now, if it does.
-    pub(crate) fn restart_blocked(&self) -> Option<&'static str> {
-        updates::restart_waits_for(&self.client)
-    }
-
-    /// "Restart to update", wherever it's pressed: it asks first if a voice message would
-    /// be lost.
-    pub(crate) fn ask_to_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.before_quitting(window, cx, |this, cx| this.restart_to_update(cx));
     }
 
     /// "Check for updates" from ⌘K, where the answer shows.
