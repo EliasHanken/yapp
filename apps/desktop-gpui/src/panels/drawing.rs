@@ -890,7 +890,7 @@ pub(crate) fn gives_way<E: gpui::Styled>(mut el: E) -> E {
 }
 
 /// A soft edge at each end of what scrolls sideways, where it goes on.
-pub(super) fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
+pub(crate) fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
     let (scroll, ground) = (scroll.clone(), t.colors.bg);
     let paint = move |at: Bounds<Pixels>, window: &mut Window| {
         let gone = -scroll.offset().x;

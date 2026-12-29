@@ -316,7 +316,7 @@ async fn migration_29_to_30_keeps_unsent_messages() {
              ALTER TABLE workspaces DROP COLUMN standing;
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
-             DROP TABLE channel_opened;
+             DROP TABLE channel_opened; DROP TABLE doc_unsent; DROP TABLE doc_copies;
              PRAGMA user_version = 29;",
         )
         .unwrap();

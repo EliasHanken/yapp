@@ -157,6 +157,14 @@ impl PendingFile {
         PendingFile { path, temp: None }
     }
 
+    /// A pasted file, or the file that pasted image data is written to.
+    pub(crate) fn of_pasted(file: PastedFile, at: &jiff::civil::DateTime) -> std::io::Result<Self> {
+        match file {
+            PastedFile::Path(path) => Ok(PendingFile::on_disk(path)),
+            PastedFile::Image(image) => PendingFile::pasted(&image, at),
+        }
+    }
+
     /// Write pasted image data to a temporary file named like a screenshot.
     fn pasted(image: &Image, at: &jiff::civil::DateTime) -> std::io::Result<Self> {
         let dir = tempfile::Builder::new().prefix("yapp-paste-").tempdir()?;

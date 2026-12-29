@@ -26,7 +26,7 @@ use crate::role_look::{self, COLOURS, RoleLook, glyph, tile};
 use crate::settings::ai_tools::notice_line;
 use crate::settings::{choice_card, helper_text};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, primary_button, secondary_button};
+use crate::ui::button::{answering_button, danger_button, secondary_button};
 use crate::ui::card_parts::{framed, group, person_pill, small_button};
 use crate::ui::focus::reachable;
 use crate::ui::in_view::in_view;
@@ -144,7 +144,7 @@ impl RolesPage {
             .children(notice_line("roles-notice", self.notice_here(), &t))
             .child(
                 div().flex().child(
-                    primary_button("role-new", "New role", ready && !making, &t)
+                    answering_button("role-new", "New role", !making, !ready, &t)
                         .track_focus(&self.new_role)
                         .when(ready, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| this.show_starting(cx)))

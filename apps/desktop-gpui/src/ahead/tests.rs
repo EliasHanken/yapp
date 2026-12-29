@@ -7,7 +7,7 @@ use yapp_domain::{Role, Standing};
 use yapp_protocol::apps::WorkspaceAppDto;
 
 use super::*;
-use crate::form::testing::Asked as Request;
+use crate::form::testing::{Asked as Request, run_jobs_until};
 use crate::profile_card::Opener;
 use crate::shell_fixture::{Opened, message, open_served, person, seq, workspace};
 
@@ -147,6 +147,19 @@ impl Here<'_> {
         asked.sort();
         asked
     }
+
+    /// All about one channel is asked, and nothing else. However long the last of it takes to
+    /// arrive: on a busy machine that's been more than the second `asked` waits.
+    #[track_caller]
+    fn asks_for_all(&mut self) {
+        let server = self.server.clone();
+        run_jobs_until(&self.o.rt, self.o.cx, |_| {
+            let told = server.0.lock().unwrap();
+            let came = |what: &&str| told.asked.iter().any(|path| path.ends_with(*what));
+            ALL.iter().all(came)
+        });
+        assert_eq!(self.asked(), ALL);
+    }
 }
 
 const ALL: [&str; 3] = ["members", "panels", "widgets"];
@@ -158,7 +171,7 @@ fn resting_on_a_channel_asks_once_and_opening_it_not_again(cx: &mut TestAppConte
     h.after(RESTS / 2);
     assert!(h.asked().is_empty(), "too soon");
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
     h.point_away();
     h.point_at(1);
     h.after(RESTS);
@@ -237,7 +250,7 @@ fn a_press_asks_at_once_and_the_click_waits_for_that(cx: &mut TestAppContext) {
     h.o.cx.simulate_mouse_down(row, MouseButton::Left, none);
     let open = |h: &mut Here<'_>| h.o.shell(|s, _, _| s.channel);
     assert_eq!(open(&mut h), Some(h.channels[0]), "not clicked yet");
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
     h.o.cx.simulate_mouse_up(row, MouseButton::Left, none);
     assert_eq!(open(&mut h), Some(h.channels[1]));
     assert!(h.asked().is_empty(), "the press asked");
@@ -246,7 +259,7 @@ fn a_press_asks_at_once_and_the_click_waits_for_that(cx: &mut TestAppContext) {
     let row = h.o.cx.debug_bounds("row-trees").expect("its row").center();
     h.o.cx.simulate_click(row, none);
     assert_eq!(open(&mut h), Some(h.channels[2]));
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
 }
 
 #[gpui::test]
@@ -255,7 +268,7 @@ fn what_changed_since_is_asked_for_again(cx: &mut TestAppContext) {
     let channel_id = h.channels[1];
     h.point_at(1);
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
     let changed = ClientEvent::WidgetsChanged { channel_id };
     h.o.shell(|s, _, cx| s.on_event(Some(changed), cx));
     h.open(1);
@@ -331,7 +344,7 @@ fn trying_out_a_role_the_details_show_who_reads_it_now(cx: &mut TestAppContext) 
     h.asked();
     h.point_at(1);
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
     h.open(1);
     let shown = |h: &mut Here<'_>, who: &'static str| h.o.cx.debug_bounds(who).is_some();
     assert!(shown(&mut h, "details-person-tom"));
@@ -344,7 +357,7 @@ fn a_name_changed_since_is_asked_for_again(cx: &mut TestAppContext) {
     let mut h = here(cx);
     h.point_at(1);
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
     let changed = ClientEvent::UserChanged { user_id: h.ida.id };
     h.o.shell(|s, _, cx| s.on_event(Some(changed), cx));
     h.asked();
@@ -440,7 +453,7 @@ fn an_answer_that_fails_leaves_nothing_out(cx: &mut TestAppContext) {
     let channel = h.channels[1];
     h.point_at(1);
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
     h.server.0.lock().unwrap().broken = false;
     h.open(1);
     h.o.run_jobs();
@@ -457,7 +470,7 @@ fn the_keys_on_a_row_do_as_the_pointer_does(cx: &mut TestAppContext) {
         window.focus(&keys, cx);
     });
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
 }
 
 #[gpui::test]
@@ -483,7 +496,7 @@ fn nothing_is_asked_without_a_connection_or_over_a_slow_one(cx: &mut TestAppCont
     h.after(LEAVE_IT);
     h.point_at(3);
     h.after(RESTS);
-    assert_eq!(h.asked(), ALL);
+    h.asks_for_all();
 }
 
 #[gpui::test]

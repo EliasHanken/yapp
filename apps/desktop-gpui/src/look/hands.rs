@@ -38,6 +38,8 @@ pub(super) struct Hands<V> {
     window: WindowHandle<V>,
     /// The element GPUI's inspector was on when last drawn.
     inspected: Rc<RefCell<Option<InspectorElementId>>>,
+    /// Where the pointer is, while the left button is down.
+    held: Option<Point<Pixels>>,
     /// When GPUI's clock was last right.
     at: Instant,
 }
@@ -82,6 +84,7 @@ impl<V: Render> Hands<V> {
             hands,
             window,
             inspected,
+            held: None,
             at: Instant::now(),
         })
     }
@@ -248,7 +251,26 @@ impl<V: Render> Hands<V> {
 
     /// Moves the pointer to `at`, and lets what's under it know.
     pub(super) fn point_at(&mut self, at: Point<Pixels>) {
-        self.hands.simulate_mouse_move(at, None, Modifiers::none());
+        let held = self.held.is_some().then_some(MouseButton::Left);
+        self.hands.simulate_mouse_move(at, held, Modifiers::none());
+        self.held = self.held.map(|_| at);
+    }
+
+    /// The left button goes down at `position`, and stays down.
+    pub(super) fn hold(&mut self, position: Point<Pixels>) {
+        self.point_at(position);
+        self.live(FRAME);
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        self.hands.simulate_mouse_down(position, button, modifiers);
+        self.held = Some(position);
+    }
+
+    /// It comes up again, where the pointer is.
+    pub(super) fn let_go(&mut self) -> Result<(), String> {
+        let at = self.held.take().ok_or("nothing is held")?;
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        self.hands.simulate_mouse_up(at, button, modifiers);
+        Ok(())
     }
 
     pub(super) fn click(&mut self, press: Press, position: Point<Pixels>) {

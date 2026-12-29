@@ -1160,6 +1160,15 @@ impl Hub {
             .is_some_and(|s| s.channel == channel && s.camera)
     }
 
+    /// Whether `user` shares a screen in `channel`, for each [`ShareSlot`], as their device
+    /// told us.
+    pub fn shares_on(&self, user: UserId, channel: ChannelId) -> [bool; 2] {
+        let inner = self.read();
+        let seat = inner.seats.by_user.get(&user);
+        let seat = seat.filter(|s| s.channel == channel);
+        seat.map_or([false; 2], |s| s.sharing.map(|share| share.is_some()))
+    }
+
     /// Everyone in voice in any of `channels` (for a connection's snapshot).
     pub fn voice_states(&self, channels: &[ChannelId]) -> Vec<VoiceStateDto> {
         let inner = self.read();

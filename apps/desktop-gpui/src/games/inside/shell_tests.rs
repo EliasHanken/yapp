@@ -378,7 +378,7 @@ fn it_and_a_share_are_large_in_turn(cx: &mut TestAppContext) {
     let theirs = t.at("share-tile").center();
     press(&mut t.o, theirs, 1);
     assert!(!t.large(), "put away");
-    assert_eq!(t.o.shell(|s, _, _| s.enlarged_share), Some(ada));
+    assert_eq!(t.o.shell(|s, _, _| s.enlarged_share), Some(ada.into()));
     let tile = t.at("game-tile").center();
     press(&mut t.o, tile, 1);
     assert!(t.large() && shows(&mut t.o, "share-tile"));
@@ -409,7 +409,7 @@ fn its_tile_opens_by_keyboard_and_has_its_menu(cx: &mut TestAppContext) {
 fn a_large_share_in_your_call_stays_so_while_you_play_elsewhere(cx: &mut TestAppContext) {
     let mut t = table(cx);
     let ada = t.in_a_call();
-    t.o.shell(move |s, _, cx| s.enlarge_share(Some(ada), cx));
+    t.o.shell(move |s, _, cx| s.enlarge_share(Some(ada.into()), cx));
     t.goes_to(t.chess);
     t.begins();
     t.o.press("escape");

@@ -78,6 +78,7 @@ mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
+mod docs;
 mod double_click;
 mod draft_gif;
 mod draft_pictures;
@@ -93,6 +94,7 @@ mod emoji_picker;
 mod ended_unseen;
 mod errors;
 mod escape;
+mod faces;
 mod file_dialog;
 mod file_menu;
 mod files_said;
@@ -214,6 +216,7 @@ mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
+mod sidebar;
 mod sign_in;
 mod small_moves;
 mod soundboard;
@@ -361,6 +364,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
+        quitting::close_the_client(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -379,11 +383,13 @@ pub fn run() {
             games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
-        let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
+        let inside = size(px(1200.0), px(800.0));
+        let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             lifecycle::window_options(display_id, bounds),
             move |window, cx| {
                 lifecycle::manage(window, cx);
+                lifecycle::settle(window, inside, cx);
                 cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
         );
@@ -398,7 +404,8 @@ pub fn run() {
     drop(rt);
 }
 
-/// The narrowest the window gets: the sidebar, and a message box you can write in.
+/// The narrowest the window gets: the sidebar over the page, and enough of the page beside it to
+/// press on.
 pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
 
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
