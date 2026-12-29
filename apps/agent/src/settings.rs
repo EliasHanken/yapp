@@ -47,8 +47,16 @@ const NO_LEAVING: &str = "Cd";
 /// What's never written, at any depth: it steers tools later, outside the sandbox. Of `.git`
 /// nothing at all: whoever writes any of it can have the person's next `git status` start a
 /// program. So the agent doesn't commit.
-const NO_FOLDERS: [&str; 5] = [".git", ".github", ".claude", ".vscode", ".idea"];
-const NO_FILES: [&str; 4] = [".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"];
+const NO_FOLDERS: [&str; 7] = [
+    ".git", ".github", ".claude", ".codex", ".agents", ".vscode", ".idea",
+];
+const NO_FILES: [&str; 5] = [
+    ".gitmodules",
+    ".mcp.json",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+];
 
 /// How the bans for commands reach what's further down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,7 +280,9 @@ mod tests {
         let settings = shop(&Below::Anywhere);
         let edits = strings(&settings["permissions"]["deny"]);
         let writes = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
-        for folder in [".github", ".claude", ".vscode", ".idea", ".git"] {
+        for folder in [
+            ".git", ".github", ".claude", ".codex", ".agents", ".vscode", ".idea",
+        ] {
             for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
                 // What's in it, and the entry itself: a file, a link or another folder there
                 // would do as well.
@@ -286,7 +296,13 @@ mod tests {
                 assert!(writes.contains(&&*write), "{write}");
             }
         }
-        for file in [".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"] {
+        for file in [
+            ".gitmodules",
+            ".mcp.json",
+            "CLAUDE.md",
+            "CLAUDE.local.md",
+            "AGENTS.md",
+        ] {
             for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
                 let (edit, write) = (format!("Edit(/{at}/{file})"), format!("{at}/{file}"));
                 assert!(
