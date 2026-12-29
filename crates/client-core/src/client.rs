@@ -1030,6 +1030,7 @@ impl ClientHandle {
             looks: Default::default(),
             waves: Default::default(),
             link_cards: Default::default(),
+            repositories: Default::default(),
             kept_out: Default::default(),
             access: Default::default(),
             sections: Default::default(),
