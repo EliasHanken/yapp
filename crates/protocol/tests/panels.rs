@@ -208,6 +208,7 @@ fn golden_what_a_bot_sends_and_gets() {
                 message: "1 thing on this page needs a change".into(),
                 limit: None,
                 user_id: None,
+                near: Vec::new(),
                 problems: vec![PageProblem {
                     at: "content[2].rows[0].colour".into(),
                     what: "There is no field `colour` here.".into(),

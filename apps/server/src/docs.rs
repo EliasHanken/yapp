@@ -156,7 +156,10 @@ impl View {
         let item = self.item(doc.id);
         DocSummaryDto {
             closed: item.is_ok_and(|item| item.seen_by.is_some()),
-            may_change: Some(self.may_change(Some(doc.id)).is_ok()),
+            may_change: Some(match self.is_agent() {
+                true => self.agent_may_change(doc.id).is_ok(),
+                false => self.may_change(Some(doc.id)).is_ok(),
+            }),
             may_delete: Some(self.may_delete_it(doc.id).is_ok()),
             ..doc
         }

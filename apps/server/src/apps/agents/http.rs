@@ -2,13 +2,13 @@
 //! is in [`super`]. Only on a server started with `--docs` and `--mcp`.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use yapp_domain::{DocId, UserId, WorkspaceId};
+use yapp_domain::{DocId, MAX_DOC_CHANGES_BYTES, UserId, WorkspaceId};
 use yapp_protocol::agents::{
-    AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, LetAgentInRequest,
-    LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
+    AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, ChangeDocRequest,
+    ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
 };
 
 use yapp_protocol::making::LinkCodeDto;
@@ -20,6 +20,9 @@ use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id, password_change_key};
+
+/// The changes, each letter written as `\\u0000`, and what's around them.
+const MAX_CHANGES_BODY: usize = MAX_DOC_CHANGES_BYTES * 6 + 4 * 1024;
 
 /// For people.
 pub(crate) fn routes() -> Router<AppState> {
@@ -35,6 +38,10 @@ pub(crate) fn bot_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/bot/docs", get(docs))
         .route("/v1/bot/docs/{id}", get(page))
+        .route(
+            "/v1/bot/docs/{id}/edits",
+            post(change).layer(DefaultBodyLimit::max(MAX_CHANGES_BODY)),
+        )
 }
 
 async fn list(
@@ -135,4 +142,17 @@ async fn page(
 ) -> Result<Json<AgentDocResponse>, AppError> {
     let doc = parse_id::<DocId>(&doc)?;
     super::page(&state, &bot, doc).await.map(Json)
+}
+
+async fn change(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(doc): Path<String>,
+    body: Result<Json<ChangeDocRequest>, JsonRejection>,
+) -> Result<Json<ChangedDocResponse>, AppError> {
+    let doc = parse_id::<DocId>(&doc)?;
+    let Json(req) = body.map_err(json_error)?;
+    to_the_end(async move { super::change(&state, &bot, doc, &req).await })
+        .await
+        .map(Json)
 }
