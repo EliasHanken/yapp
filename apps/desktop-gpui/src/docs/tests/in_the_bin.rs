@@ -136,8 +136,8 @@ fn whats_place_is_gone_says_where_it_comes_back_and_for_whom(cx: &mut TestAppCon
     f.hears_of_a_change();
     f.sees(
         "ListItem",
-        "The first. Page. Deleted by Ada, just now. What it was in is gone: it comes back at the \
-         top of Gamers, for the owner and admins only. Gone for good in 30 days",
+        "The first. Page. Deleted by Ada, just now. It can’t go back to where it was: it comes \
+         back at the top of Gamers, for the owner and admins only. Gone for good in 30 days",
     );
     f.click("bin-restore-The first");
     f.is_told(
@@ -173,6 +173,37 @@ fn whats_gone_for_good_meanwhile_says_so(cx: &mut TestAppContext) {
         "Raids isn’t in the bin any more, so it can’t be restored.",
     );
     f.gone("ListItem", RAIDS_ROW);
+}
+
+/// Raids is being restored when you go to Work, and the answer comes after that.
+fn left_while_restoring(cx: &mut TestAppContext, meanwhile: impl FnOnce(&mut Fx)) -> Fx<'_> {
+    let mut f = two_deleted(cx, true);
+    f.at_bin();
+    f.sees("ListItem", RAIDS_ROW);
+    meanwhile(&mut f);
+    f.kept.lock().unwrap().slow = Some(tokio::sync::watch::channel(()).0);
+    f.click("bin-restore-Raids");
+    f.goes_to(0);
+    f
+}
+
+#[gpui::test]
+fn whats_gone_for_good_says_so_once_youre_elsewhere(cx: &mut TestAppContext) {
+    let mut f = left_while_restoring(cx, |f| {
+        f.kept.lock().unwrap().bin.remove(1);
+    });
+    f.kept.lock().unwrap().slow = None;
+    f.is_told("Raids isn’t in the bin any more, so it can’t be restored.");
+}
+
+#[gpui::test]
+fn whats_restored_says_where_it_is_once_youre_elsewhere(cx: &mut TestAppContext) {
+    let mut f = left_while_restoring(cx, |_| {});
+    f.click("open-docs");
+    f.kept.lock().unwrap().slow = None;
+    f.is_told("Raids is back at the top of Gamers.");
+    f.sees("Heading", "Nothing written yet");
+    assert!(f.has("Button", "New in Work"), "{:#?}", f.named());
 }
 
 #[gpui::test]

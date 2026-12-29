@@ -294,8 +294,8 @@ impl DocsPage {
     fn goes_back_to(&self, gone: &DocInBinDto, place: &Place) -> String {
         if gone.place_gone {
             return format!(
-                "What it was in is gone: it comes back at the top of {}, for the owner and admins \
-                 only",
+                "It can’t go back to where it was: it comes back at the top of {}, for the owner \
+                 and admins only",
                 place.name
             );
         }

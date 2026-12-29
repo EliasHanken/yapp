@@ -13,6 +13,8 @@
 //!   share of that ([`MAX_DOCS_IN_BIN_EACH`]). Those who manage the workspace have no share, and
 //!   go on to twice the limit, so that others can't keep them from tidying up.
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -28,7 +30,7 @@ use yapp_protocol::http::AuditAction;
 
 use super::live::Seen;
 use super::tree::{View, open_to_all};
-use super::{access, ensure_few, ensure_share, mentions, pictures, put_into, read};
+use super::{access, ensure_few, ensure_share, mentions, pictures, put_into, read, without_text};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
@@ -138,11 +140,16 @@ async fn list(
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await?;
+    let read = without_text(&mut conn, &ids).await?;
+    let mut read: HashMap<DocId, _> = read.into_iter().map(|doc| (doc.id, doc)).collect();
     let mut docs = Vec::new();
     for row in rows {
         let id = DocId::from_uuid(row.id);
+        let Some(doc) = read.remove(&id) else {
+            continue;
+        };
         let with = deleted.remove(&id).unwrap_or_default();
-        let mut doc = view.told(read(&mut conn, id, None).await?.summary);
+        let mut doc = view.told(doc);
         let place_gone = !view.fits_back(id, &view.deleted_with(id));
         doc.parent = doc.parent.filter(|_| !place_gone);
         let by = (row.by_id, row.username, row.display_name);
