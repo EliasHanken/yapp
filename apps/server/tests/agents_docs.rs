@@ -30,6 +30,7 @@ use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
 use yapp_server::testing::server_pool_of;
+use yapp_server::two_factor::totp;
 
 impl Agents {
     /// A page that says `text`, made by Alice.
@@ -701,7 +702,7 @@ async fn only_its_owner_lets_an_agent_write(pool: PgPool) {
 #[sqlx::test]
 async fn nothing_lands_after_it_was_taken_out(pool: PgPool) {
     let a = Agents::new(pool).await;
-    for way in ["out", "read", "read inside", "gone"] {
+    for way in ["out", "read", "read inside", "off", "gone"] {
         let outer = a.plan("Outer").await;
         let body = json!({ "title": "Inside", "text": "Inside", "parent": outer });
         let path = format!("/v1/workspaces/{}/docs", a.ws());
@@ -727,6 +728,11 @@ async fn nothing_lands_after_it_was_taken_out(pool: PgPool) {
             let r = match way {
                 "out" => a.place(Method::DELETE, &a.bob, bot, doc).await,
                 "read" | "read inside" => a.place_to(&a.bob, &agent, doc, "read").await,
+                "off" => {
+                    let installation = agent.dto.installation_id;
+                    let path = format!("/v1/installations/{installation}/disable");
+                    a.c.post_json(&a.bob, &path, &json!({})).await
+                }
                 _ => {
                     let installation = agent.dto.installation_id;
                     let path = format!("/v1/installations/{installation}");
@@ -866,6 +872,75 @@ async fn an_agent_that_writes_never_stops_a_new_password(pool: PgPool) {
             let r = a.change(agent, *doc, append("late")).await;
             refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
         }
+    }
+}
+
+/// Somebody who typed asks for their account to be deleted, and the agent's owner runs the server;
+/// or its owner turns their two-step sign-in off. Neither is stopped by its change, nor stops it.
+#[sqlx::test]
+async fn an_agent_that_writes_stops_nobodys_account(pool: PgPool) {
+    let pool = server_pool_of(&pool, 12);
+    let a = Agents::on(Ctx::on_pool(pool, config()).await).await;
+    let (cy, cys) = a.c.joined("cy", a.ws(), "admin").await;
+    let (_, dis) = a.c.joined("di", a.ws(), "admin").await;
+    let agent = a.linked(&cys, "Atlas").await;
+    let runs_it = "UPDATE users SET instance_admin = true WHERE id = $1";
+    let runs_it = sqlx::query(runs_it).bind(cy.as_uuid());
+    runs_it.execute(&a.c.pool).await.unwrap();
+    let ask = async |token: &str, path: &str, feature: &str, body: Value| {
+        let ask = a.c.http.post(a.c.url(path)).bearer_auth(token);
+        let ask = ask.header("yapp-features", feature).json(&body);
+        ask.send().await.unwrap()
+    };
+    let factor = |path: &str| format!("/v1/account/two-factor/{path}");
+    let password = json!({ "password": support::PW });
+    let secret = ask(&cys, &factor("setup"), "two_factor.v1", password).await;
+    let secret = ok::<Value>(secret).await["secret"].take();
+    let secret = totp::decode_secret(secret.as_str().unwrap()).unwrap();
+    let code = |later: u64| {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        totp::code_at(&secret, u64::try_from(now).unwrap() + later)
+    };
+    let on = json!({ "code": code(0) });
+    let _: Value = ok(ask(&cys, &factor("enable"), "two_factor.v1", on).await).await;
+
+    for way in ["two-step off", "deleted"] {
+        let doc = a.plan("Plan").await;
+        a.let_in_to_write(&cys, &agent, doc).await;
+        let types = if way == "deleted" { &dis } else { &cys };
+        a.types(types, doc, &DocEdit::replacing(4, 0, "!")).await;
+        // It has what it needs of the agent, and waits to make a version of what was typed.
+        let mut held = a.c.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE workspace_doc_versions IN EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let meanwhile = async {
+            a.c.someone_waits().await;
+            match way {
+                "deleted" => {
+                    let body = json!({ "password": support::PW, "username": "di" });
+                    ask(&dis, "/v1/account/delete", "account.v1", body).await
+                }
+                _ => {
+                    // The next one: a code is good once.
+                    let body = json!({ "password": support::PW, "code": code(30) });
+                    ask(&cys, &factor("disable"), "two_factor.v1", body).await
+                }
+            }
+        };
+        let go = async {
+            a.c.someone_waits().await;
+            // It has asked for whatever it asks for by then.
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            held.rollback().await.unwrap();
+        };
+        let (wrote, done, ()) = tokio::join!(a.change(&agent, doc, append("x")), meanwhile, go);
+        assert!(done.status().is_success(), "{way}: {:?}", done.text().await);
+        assert_eq!(wrote.status(), StatusCode::OK, "{way}");
+        assert_eq!(a.text(doc).await, "Plan!\nx", "{way}");
+        // The agent goes on: nothing of its own was touched.
+        a.changed(&agent, doc, append("y")).await;
     }
 }
 

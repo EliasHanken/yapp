@@ -412,6 +412,60 @@ async fn an_owner_cannot_delete_without_handing_over(pool: sqlx::PgPool) {
     assert_eq!(r.status(), StatusCode::OK);
 }
 
+/// The server's two admins ask at the same moment: one goes, and the other hears that they're the
+/// only one left.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_admins_leaving_at_once_one_stays(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (bob, bobs) = (c.s.bob, c.login("bob").await);
+    let (carol, carols) = (c.s.carol, c.login("carol").await);
+    let both = vec![bob.as_uuid(), carol.as_uuid()];
+    let admins = "UPDATE users SET instance_admin = id = ANY($1)";
+    let admins = sqlx::query(admins).bind(&both).execute(&c.pool);
+    admins.await.unwrap();
+    // Neither owns a workspace, which would keep them here too.
+    let owns = "UPDATE memberships SET role = 'member' WHERE user_id = ANY($1)";
+    let owns = sqlx::query(owns).bind(&both).execute(&c.pool);
+    owns.await.unwrap();
+    let carols_words = json!({ "password": PW, "username": "carol" });
+    for first in [bob, carol] {
+        let mut held = c.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE")
+            .bind(&both)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let asks = async |who| match who == bob {
+            true => c.delete_account(&bobs, delete_bob()).await,
+            false => c.delete_account(&carols, carols_words.clone()).await,
+        };
+        let second = if first == bob { carol } else { bob };
+        let (one, other) = c
+            .one_behind_the_other(held, asks(first), asks(second))
+            .await;
+        let (goes, stays) = match one.status() {
+            StatusCode::OK => (one, other),
+            _ => (other, one),
+        };
+        assert_eq!(goes.status(), StatusCode::OK);
+        assert_eq!(stays.status(), StatusCode::BAD_REQUEST);
+        let why = stays.text().await.unwrap();
+        assert!(why.contains("only admin"), "{why}");
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM account_deletions")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 1);
+        // Whoever went changes their mind.
+        for undo in [
+            "DELETE FROM account_deletions",
+            "UPDATE sessions SET revoked_at = NULL",
+        ] {
+            sqlx::query(undo).execute(&c.pool).await.unwrap();
+        }
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_username_cannot_be_taken_for_a_while(pool: sqlx::PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
