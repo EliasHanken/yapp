@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "words_changed",
+    "message": "change 1: these words aren't there, or not any more",
+    "near": [
+      "- [ ] Bring both maps"
+    ]
+  }
+}
