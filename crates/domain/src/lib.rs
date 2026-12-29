@@ -29,6 +29,7 @@ mod presence;
 mod profile;
 mod reaction;
 mod release;
+mod repository;
 mod role_look;
 mod rooms;
 mod scheduling;
@@ -115,6 +116,7 @@ pub use profile::{
 };
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use release::release_label;
+pub use repository::{GITHUB, Repository, number_spans};
 pub use role_look::RoleIcon;
 pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{

@@ -13,7 +13,7 @@ use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
 use super::*;
-use crate::capture::TestScreens;
+use crate::capture::{ScreenSource, TestScreens};
 use crate::{Headless, Pace};
 
 /// Longer than anything here takes on a busy machine.
@@ -118,9 +118,27 @@ pub(super) async fn placed_with(
     pass: MediaPass,
     audio: Headless,
 ) -> Placed {
+    placed_sharing(
+        media,
+        channel,
+        pass,
+        audio,
+        Arc::new(TestScreens::default()),
+    )
+    .await
+}
+
+/// As [`placed_with`], with these to share.
+pub(super) async fn placed_sharing(
+    media: LiveKit,
+    channel: ChannelId,
+    pass: MediaPass,
+    audio: Headless,
+    screens: Arc<dyn ScreenSource>,
+) -> Placed {
     let (events, heard) = CallEvents::channel();
     let hear = audio.hear.clone();
-    let mut engine = LiveKitEngine::headless(audio).with_screens(Arc::new(TestScreens::default()));
+    let mut engine = LiveKitEngine::headless(audio).with_screens(screens);
     if let Some(hear) = hear {
         engine = engine.with_share_ear(hear);
     }

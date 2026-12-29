@@ -641,6 +641,10 @@ pub struct ChannelDto {
         skip_serializing_if = "crate::channel_access::ChannelAccessDto::is_open"
     )]
     pub access: crate::channel_access::ChannelAccessDto,
+    /// The repository on GitHub (`owner/name`) that `#123` in its messages means, if someone
+    /// chose one (`channel.repository.v1`). Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1515,6 +1519,10 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// A channel's repository on GitHub was chosen, changed or taken away
+    /// (`channel.repository.v1`); `detail` is its name, or empty. Only those who can read the
+    /// channel see it.
+    ChannelRepositoryChanged,
     /// Kept `target` out of a channel: which, for how long and why.
     ChannelBanAdded,
     /// Let `target` back into a channel.

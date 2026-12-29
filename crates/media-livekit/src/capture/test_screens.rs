@@ -453,6 +453,35 @@ fn circle(canvas: &mut Canvas) {
     }
 }
 
+/// The test screens, noting what each share asked for: what, and whether to hide this app.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct NotesHiding(std::sync::Mutex<Vec<(ShareTarget, bool)>>);
+
+#[cfg(test)]
+impl NotesHiding {
+    pub(crate) fn told(&self) -> Vec<(ShareTarget, bool)> {
+        self.0.lock().expect("no panic").clone()
+    }
+}
+
+#[cfg(test)]
+impl ScreenSource for NotesHiding {
+    fn support(&self) -> ShareSupport {
+        TestScreens::default().support()
+    }
+
+    fn open(
+        &self,
+        target: ShareTarget,
+        hide_app: bool,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        self.0.lock().expect("no panic").push((target, hide_app));
+        TestScreens::default().open(target, hide_app, wanted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;

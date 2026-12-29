@@ -218,8 +218,9 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
-    /// Restart into the update that's in place (the shell keeps the drafts first).
-    RestartToUpdate,
+    /// The button of the restart into the update that's in place was pressed (the shell
+    /// restarts, and keeps the drafts first).
+    Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Play a game from a file (development builds, `play.rs`).
@@ -1667,6 +1668,18 @@ mod tests {
         assert!(has_label(
             cx,
             "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}."
+        ));
+    }
+
+    #[gpui::test]
+    fn deleting_your_messages_says_that_docs_stay(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. \
+             Pages and comments in Docs stay either way."
         ));
     }
 
