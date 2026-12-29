@@ -862,7 +862,14 @@ mod tests {
             + &call(2, "tools/call", step("s3cret", "default"))
             + &call(3, "tools/call", step("s3cret", "auto"))
             + &call(4, "tools/call", step("guessed", "default"))
-            + &call(5, "tools/call", json!({ "name": "other" }));
+            + &call(5, "tools/call", json!({ "name": "other" }))
+            // Nor does the AI tell us that a turn or a step ended.
+            + &["UserPromptSubmit", "PostToolUse", "PostToolBatch", "Stop", "PermissionRequest", FILE]
+                .map(|event| {
+                    let tells = json!({ "secret": "guessed", "event": event, "id": "1" });
+                    call(6, "tools/call", json!({ "name": "hook", "arguments": tells }))
+                })
+                .concat();
         let said = said(&lines).await;
         let text = |n: usize| said[n]["result"]["content"][0]["text"].as_str().unwrap();
         assert_eq!(
@@ -872,6 +879,10 @@ mod tests {
         assert!(text(2).contains("\"deny\"") && said[2]["result"]["isError"] == false);
         assert!(text(3).contains("\"deny\"") && said[3]["result"]["isError"] == true);
         assert_eq!(said[4]["error"]["code"], -32602);
+        assert_eq!(said.len(), 11);
+        for told in &said[5..] {
+            assert_eq!(told["result"]["isError"], true, "{told}");
+        }
         assert!(!format!("{said:?}").contains("s3cret"));
     }
 
