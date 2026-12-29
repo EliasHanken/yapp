@@ -21,7 +21,7 @@ use gpui::{
     container_query, div, point, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
-use yapp_client_core::{ClientHandle, DocReads};
+use yapp_client_core::ClientHandle;
 use yapp_domain::{DocId, WorkspaceId};
 
 pub(super) use self::sections::Shows;
@@ -32,7 +32,7 @@ use self::row::{HERE, ONLY_FOR, WHEN, WHO};
 use self::sections::{Entry, Section};
 use super::view::{KEYS, TREE_KEYS};
 use super::{DocsPage, FindDoc, NewDoc, NewDocFolder, OVERVIEW_CONTEXT, Place, RenameDoc};
-use crate::docs::Spot;
+use crate::docs::{Spot, Whose};
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::remote::Remote;
@@ -61,14 +61,14 @@ const FIELD: f32 = 210.0;
 /// What a line that couldn't be loaded takes, with its button.
 const FAILED: f32 = 44.0;
 const UNDER_ALL: f32 = 8.0;
-/// Of a workspace's icon over its pages.
+/// Of the community's icon over its pages.
 const ICON: f32 = 18.0;
 /// What's said where the list is empty is no wider than this.
 const EMPTY: f32 = 460.0;
 
 /// What the list of pages keeps besides the pages.
 pub(super) struct Overview {
-    /// It stands by day, not in folders. Kept on this device.
+    /// It stands by day, not in folders. Kept on this device, for each community.
     by_day: bool,
     ways: Tabs,
     find: Entity<TextInput>,
@@ -80,7 +80,6 @@ pub(super) struct Overview {
     /// Where something new was said to go, for as long as New's menu is open.
     new_in: Option<Spot>,
     only_for: OnlyFor,
-    reads: DocReads,
     carrying: Option<Carrying>,
     /// Where a row was pressed last: a drag begins there.
     pressed: Point<Pixels>,
@@ -98,7 +97,12 @@ pub(super) struct Overview {
 }
 
 impl Overview {
-    pub(super) fn new(client: &ClientHandle, theme: &Theme, cx: &mut Context<DocsPage>) -> Self {
+    pub(super) fn new(
+        client: &ClientHandle,
+        whose: Whose,
+        theme: &Theme,
+        cx: &mut Context<DocsPage>,
+    ) -> Self {
         let find = cx.new(|cx| {
             let mut input = TextInput::new("Find a page", input_colors(theme), cx);
             input.set_label("Find a page by its name", cx);
@@ -109,6 +113,7 @@ impl Overview {
                 this.overview.typed = find.read(cx).text().trim().to_owned();
                 if this.overview.is_finding() {
                     this.cursor = this.walked_docs().first().copied();
+                    this.went_there = false;
                 }
                 this.keep_cursor();
                 cx.notify();
@@ -126,7 +131,7 @@ impl Overview {
             }),
         ];
         Overview {
-            by_day: client.docs_by_day(),
+            by_day: whose.is_some_and(|workspace| client.docs_by_day(workspace)),
             ways: Tabs::new(cx),
             find,
             typed: String::new(),
@@ -134,7 +139,6 @@ impl Overview {
             new_menu: ContextMenu::new(cx),
             new_in: None,
             only_for: OnlyFor::default(),
-            reads: client.doc_reads(),
             carrying: None,
             pressed: Point::default(),
             was_in: None,
@@ -211,32 +215,36 @@ impl DocsPage {
 
     pub(super) fn show_by_day(&mut self, by_day: bool, cx: &mut Context<Self>) {
         self.overview.by_day = by_day;
-        if let Err(e) = self.client.keep_docs_by_day(by_day) {
+        let place = self.place.as_ref();
+        let kept = place.map_or(Ok(()), |p| self.client.keep_docs_by_day(p.id, by_day));
+        if let Err(e) = kept {
             log::warn!("keeping how the pages are listed: {e}");
         }
         self.keep_cursor();
         cx.notify();
     }
 
-    /// The list of the place at `ix` came: a page you're in, or left just now, is read as it is.
-    pub(super) fn heard_list(&mut self, ix: usize) {
-        let place = &self.places[ix];
+    /// The list came: a page you're in, or left just now, is read as it is.
+    pub(super) fn heard_list(&mut self) {
+        let Some(place) = &self.place else { return };
         let open = self.inside.as_ref().map(|inside| inside.about.id);
         let overview = &mut self.overview;
-        let mut changed = overview.reads.meet(place.id, place.docs());
+        let mut reads = self.everywhere.reads.borrow_mut();
+        let mut changed = reads.meet(place.id, place.docs());
         for doc in place.docs() {
             if overview.left.contains(&(place.id, doc.id)) || Some(doc.id) == open {
-                changed |= overview.reads.read(doc);
+                changed |= reads.read(doc);
             }
         }
         overview.forget_left(place.id);
+        drop(reads);
         if changed {
             self.keep_reads();
         }
     }
 
     fn keep_reads(&self) {
-        if let Err(e) = self.client.keep_doc_reads(&self.overview.reads) {
+        if let Err(e) = self.client.keep_doc_reads(&self.everywhere.reads.borrow()) {
             log::warn!("keeping which pages you've read: {e}");
         }
     }
@@ -252,7 +260,7 @@ impl DocsPage {
         }
         if let Some((_, doc)) = now
             && let Some(about) = self.find(doc).cloned()
-            && self.overview.reads.read(&about)
+            && self.everywhere.reads.borrow_mut().read(&about)
         {
             self.keep_reads();
         }
@@ -277,9 +285,9 @@ impl DocsPage {
         }
     }
 
-    /// Have the pictures in the list made: who changed what, and the workspaces' icons.
+    /// Have the pictures in the list made: who changed what, and the community's icon.
     pub(super) fn pictures_in_list(&self) -> Vec<yapp_domain::ProfileImageId> {
-        let docs = self.places.iter().flat_map(Place::docs);
+        let docs = self.place.iter().flat_map(Place::docs);
         let mut faces: Vec<_> = docs
             .filter_map(|d| d.changed_by.as_ref().or(d.authors.first())?.avatar)
             .collect();
@@ -294,12 +302,9 @@ impl DocsPage {
         WorkspaceIcon::of(place.id, &place.name, &look, picture)
     }
 
-    pub(super) fn ask_for_icons(&mut self, cx: &mut Context<Self>) {
-        let looks = self.places.iter().map(|p| self.client.look_for_you(p.id));
-        for id in looks
-            .filter_map(|look| picture_of(&look))
-            .collect::<Vec<_>>()
-        {
+    pub(super) fn ask_for_icon(&mut self, cx: &mut Context<Self>) {
+        let look = self.place.as_ref().map(|p| self.client.look_for_you(p.id));
+        if let Some(id) = look.and_then(|look| picture_of(&look)) {
             (self.images).picture(id, ICON, &self.client, &self.rt, cx, |page| {
                 &mut page.images
             });
@@ -326,10 +331,11 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
+        let name = self.place.as_ref().map_or("", |p| &p.name);
         let shows = self.shows();
         let is_empty = self.walked_docs().is_empty();
         let (role, label) = match shows {
-            Shows::Folders => (Role::Tree, format!("Docs of your workspaces. {TREE_KEYS}")),
+            Shows::Folders => (Role::Tree, format!("Docs of {name}. {TREE_KEYS}")),
             Shows::ByDay => (Role::List, format!("Pages by when they changed. {KEYS}")),
             Shows::Found => (Role::ListBox, format!("Found. {KEYS}")),
         };
@@ -471,21 +477,14 @@ impl DocsPage {
     /// The rows, or why there are none.
     fn render_body(&mut self, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        // The same trouble with every workspace is said once.
-        let whys: Option<Vec<&String>> = (self.places.iter())
-            .map(|p| match &p.docs {
-                Remote::Failed(why) => Some(why),
-                _ => None,
-            })
-            .collect();
-        if let Some(why) = whys.and_then(|all| all.first().map(|why| (*why).clone())) {
+        if let Some(Remote::Failed(why)) = self.place.as_ref().map(|p| &p.docs) {
             let again = retry_button("docs-retry-all", &t)
                 .debug_selector(|| "docs-retry-all".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx)));
-            return load_failed(why, again, &t).into_any_element();
+            return load_failed(why.clone(), again, &t).into_any_element();
         }
-        let is_loaded = self.places.iter().all(|p| p.docs.loaded().is_some());
-        if is_loaded && self.places.iter().all(|p| p.docs().is_empty()) {
+        let place = self.place.as_ref();
+        if place.is_none_or(|p| p.docs.loaded().is_some() && p.docs().is_empty()) {
             return self.render_nothing_yet(cx);
         }
         // One that's still to come, or couldn't be had, is in it too.
@@ -525,12 +524,17 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, now) = (self.theme, OffsetDateTime::now_utc());
+        if self.list_got_keys(window) {
+            self.bring_into_sight();
+        }
         self.bring_cursor(f32::from(high), now);
         self.frame_under_carried(cx);
         self.menu.to_be_drawn();
         cx.defer_in(window, |this, window, cx| {
             // Its row went out of sight, and it with it.
             if this.menu.close_unseen(window, cx) {
+                // The keys come back to the list, which stays where it was scrolled to.
+                this.list_had_keys = true;
                 cx.notify();
             }
         });
@@ -553,13 +557,12 @@ impl DocsPage {
                 .map(|entry| self.render_entry(entry, (room, cargo.as_ref()), now, window, cx))
                 .collect();
             let space = |rows: std::ops::Range<usize>| div().flex_none().h(px(heights.of(rows)));
-            let icon = section.place.and_then(|ix| self.places.get(ix));
-            let icon = icon.map(|place| self.icon_of(place).render(ICON).into_any_element());
+            let place = self.place.as_ref().filter(|_| section.is_top);
+            let icon = place.map(|place| self.icon_of(place).render(ICON).into_any_element());
             let name = group_name(icon, section.name.clone(), section.count, &t);
-            let place = section.place.and_then(|ix| self.places.get(ix));
-            let name = match (&cargo, place) {
-                (Some(cargo), Some(place)) => {
-                    self.as_landing(name.into_any_element(), cargo, Over::Top(place.id))
+            let name = match &cargo {
+                Some(cargo) if section.is_top => {
+                    self.as_landing(name.into_any_element(), cargo, Over::Top)
                 }
                 _ => name.into_any_element(),
             };
@@ -652,12 +655,12 @@ impl DocsPage {
             Entry::Quiet(words) => {
                 (line.text_color(t.colors.muted).child(*words)).into_any_element()
             }
-            Entry::Failed(ix, why) => line
+            Entry::Failed(why) => line
                 .h(px(FAILED))
                 .gap(Theme::space(3))
-                .child(problem((*why).to_owned(), &t).id(("docs-problem", *ix)))
+                .child(problem((*why).to_owned(), &t).id("docs-problem"))
                 .child(
-                    retry_button(("docs-retry", *ix), &t)
+                    retry_button("docs-retry", &t)
                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                 )
                 .into_any_element(),
@@ -681,7 +684,7 @@ impl DocsPage {
         }
     }
 
-    /// No workspace has a page.
+    /// The community has no page.
     fn render_nothing_yet(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let Some(spot) = self.new_goes() else {
@@ -690,7 +693,7 @@ impl DocsPage {
                 .into_any_element();
         };
         let title = "Nothing written yet";
-        let place = self.places.iter().find(|p| p.id == spot.workspace);
+        let place = self.place(spot.workspace);
         // Where every member writes, only some may say otherwise.
         let can = match place.and_then(Place::manages) {
             None => "can read them, unless you say otherwise",

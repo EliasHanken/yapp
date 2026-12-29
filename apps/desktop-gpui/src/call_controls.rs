@@ -23,7 +23,7 @@ use crate::call_menu::CallMenu;
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
 use crate::only_sound;
-use crate::share::{ShareAction, share_action};
+use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
@@ -149,7 +149,7 @@ impl Shell {
             return;
         };
         if action == ShareAction::Wait {
-            let share = self.client.screen_share();
+            let share = on_the_button(&self.client);
             let button = call_button::screen(&share, self.call_is_connected());
             return self.show_toast(button.hint, None, cx);
         }
@@ -174,7 +174,8 @@ impl Shell {
     /// program's sound, each on or on its way.
     pub(crate) fn sending(&self) -> [bool; 4] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
-        let screen = self.client.screen_share().target().is_some();
+        let shares = ShareSlot::BOTH.map(|slot| self.client.your_share(slot));
+        let screen = shares.iter().any(|share| share.target().is_some());
         let sound = self.shares_only_sound();
         [camera, screen, self.terminal_runs(), sound]
     }
@@ -187,7 +188,9 @@ impl Shell {
             self.stop_camera(cx);
         }
         if screen {
-            self.stop_share(ShareSlot::First, cx);
+            for slot in ShareSlot::BOTH {
+                self.stop_share(slot, cx);
+            }
         }
         if terminal {
             self.client.stop_terminal();
@@ -294,7 +297,7 @@ impl Shell {
     ) -> Option<Stateful<Div>> {
         let action = share_action(&self.client)?;
         let keys = Some(crate::keys::SHARE.shown());
-        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
+        let button = call_button::screen(&on_the_button(&self.client), self.call_is_connected())
             .build(id, keys, &self.theme);
         Some(
             button.on_click(

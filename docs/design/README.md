@@ -262,6 +262,9 @@ mockup's colour keeps its other jobs:
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
   then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
   arrow are always whole.
+- The message you're brought to (a reply's quote, search, a pin, a mention, Activity) has a wash
+  in the accent and a mark at its left edge that gets wider twice, and both are gone after 2.4
+  seconds (`small_moves/found.rs`). With less motion they stand still that long.
 - A thread stands beside the chat while both are at least 300 points wide; with less room
   it takes the chat's place until it's closed. The window is at least 560 wide.
 - Messages are grouped by author when consecutive and less than 5 minutes apart, with day

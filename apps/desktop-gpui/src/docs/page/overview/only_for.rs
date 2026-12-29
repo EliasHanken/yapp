@@ -136,6 +136,7 @@ mod tests {
                 changers: DocChangers::AsAbove,
                 change_roles: Vec::new(),
                 change_people: Vec::new(),
+                agents: Vec::new(),
             };
             names(&access, &known)
         };
