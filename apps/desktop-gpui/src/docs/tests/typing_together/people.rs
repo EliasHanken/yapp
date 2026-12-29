@@ -2,7 +2,6 @@
 //! menu they have everywhere.
 
 use gpui::TestAppContext;
-use yapp_domain::DocEdit;
 use yapp_protocol::http::UserDto;
 
 use super::super::{Fx, RULES};
@@ -176,7 +175,7 @@ fn who_wrote_a_version_has_a_card_and_a_menu(cx: &mut TestAppContext) {
         (version.changed_by, version.authors) = (Some(ada.clone()), vec![ada, tom]);
     }
     f.click("doc-status");
-    f.sees("ListItem", "Version 1, the newest. Ada, Tom, just now");
+    f.sees_version(1, "Ada and Tom, Today, ");
     f.click("doc-by: Tom");
     f.has_the_card_of("Tom");
     f.has_the_menu_of("doc-by: Tom", "Tom");
@@ -197,29 +196,10 @@ fn the_menu_key_on_a_version_has_who_wrote_that_one(cx: &mut TestAppContext) {
         kept.docs[0][1].summary.changed_by = Some(tom);
     }
     f.click("doc-status");
-    f.sees("ListItem", "Version 1. Ada, just now");
+    f.sees_version(1, "Ada, Today, ");
     f.keys("down");
     f.keys("shift-f10");
     f.offers_what_a_person_has();
     f.choose("View profile");
-    f.has_the_card_of("Ada");
-}
-
-#[gpui::test]
-fn who_saved_an_old_version_is_someone_over_its_text(cx: &mut TestAppContext) {
-    let mut f = at_rules_live(cx, true);
-    let ada = person("Ada");
-    f.knows(&[&ada]);
-    f.elsewhere(1, DocEdit::replacing(0, 0, "x"));
-    {
-        let mut kept = f.kept.lock().unwrap();
-        kept.docs[0][0].summary.changed_by = Some(ada);
-        kept.save(0, "Mira", "House rules".into(), "New".into());
-    }
-    f.click("doc-status");
-    f.sees("ListItem", "Version 1. Ada, just now");
-    f.click("doc-version-1");
-    f.sees("Button", "Restore");
-    f.click("doc-by: Ada");
     f.has_the_card_of("Ada");
 }

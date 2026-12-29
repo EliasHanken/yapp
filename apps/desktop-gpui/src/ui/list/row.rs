@@ -15,7 +15,7 @@ const HOVERED: &str = "list-row";
 const ARROW: f32 = 16.0;
 const AFTER_ARROW: f32 = 6.0;
 /// From the icon to the name.
-const AFTER_LEAD: f32 = 9.0;
+pub(crate) const AFTER_LEAD: f32 = 9.0;
 /// The line that shows what's in what goes down through the middle of the arrow over it.
 const LINE_AT: f32 = 7.0;
 /// How much faster what stands after a name gets shorter than the name.
@@ -25,6 +25,8 @@ const PATH_FIRST: f32 = 50.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Held {
     No,
+    /// It's the one that's shown beside the list, and the keys are somewhere else.
+    Chosen,
     /// The keys are on it. The `frame` shows it to whoever uses them.
     Keys {
         frame: bool,
@@ -130,9 +132,10 @@ impl ListRow {
     /// The row, for the caller to give an `on_click` and what else it does.
     pub(crate) fn build(self, id: impl Into<gpui::ElementId>, t: &Theme) -> Stateful<Div> {
         let (c, room) = (t.colors, self.room);
-        let (chosen, frame) = match self.held {
-            Held::No => (false, false),
-            Held::Keys { frame } => (true, frame),
+        let (chosen, has_keys, frame) = match self.held {
+            Held::No => (false, false, false),
+            Held::Chosen => (true, false, false),
+            Held::Keys { frame } => (true, true, frame),
         };
         let fill = if chosen { c.selected } else { c.hover };
         let lines = (1..self.level).map(|_| step_in(room, c.line));
@@ -203,7 +206,8 @@ impl ListRow {
             .id(id)
             .role(self.role)
             .aria_label(self.says)
-            .when(chosen, |d| d.aria_selected(true).aria_active_descendant())
+            .when(chosen, |d| d.aria_selected(true))
+            .when(has_keys, |d| d.aria_active_descendant())
             .group(HOVERED)
             .relative()
             .flex_none()

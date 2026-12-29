@@ -55,6 +55,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
 | `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
 | `danger_pill` | danger 12 % | danger 18 % | Behind the icon of what you've cut off: muted, deafened |
+| `added_pill` | `#e6f0ec` | `#182c25` | Behind words that came, where two versions of a page are compared. They're underlined in `success` too |
+| `removed_pill` | `#f7e6e6` | `#392525` | Behind words that went, in `danger` and struck through |
 | `success` | `#1a7a50` | `#3fb27f` | Online, connected |
 | `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
 | `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
@@ -175,6 +177,8 @@ height and one way to use them. Docs is the first; the others follow a few at a 
 - What stands after a name gets cut before the name does. Small marks (a dot, a count) never do.
 - The pointer fills a row with `hover`, the keys with `selected` and a `focus_ring` frame. At most
   two actions show with either, at the right end, and all of them are in the row's right-click menu.
+- Where the chosen one is shown beside the list, its row stays `selected` as the keys go elsewhere,
+  as in the history of a page.
 - The list is one Tab stop: ↑ ↓ Home End move, Enter opens, → and ← show and hide what's inside.
   A row says all of itself to a screen reader, as it has no columns to walk.
 - A dot is `accent_text`, which reads on `hover` and `selected` in both themes; `accent` doesn't.

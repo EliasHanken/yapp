@@ -19,7 +19,7 @@ use gpui::{
 };
 
 pub(crate) use heights::Heights;
-pub(crate) use row::{Held, ListRow};
+pub(crate) use row::{AFTER_LEAD, Held, ListRow};
 
 use crate::theme::Theme;
 

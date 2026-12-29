@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod history;
 mod list;
 mod mentioned;
 mod typing_together;
@@ -226,6 +227,8 @@ impl Kept {
                 json(200, &CantSeeResponse { people })
             }
             ("GET", []) => json(200, versions.last().unwrap()),
+            // As it was before is only for those who may change it.
+            ("GET", ["versions", ..]) if !self.may_write => refused(403, ErrorCode::Forbidden),
             ("GET", ["versions"]) => {
                 self.versions_asked += 1;
                 let versions = versions.iter().rev().map(|d| d.summary.clone()).collect();
@@ -239,10 +242,10 @@ impl Kept {
             }
             ("GET", ["versions", n]) => {
                 let n: u32 = n.parse().unwrap();
-                json(
-                    200,
-                    versions.iter().find(|d| d.summary.version == n).unwrap(),
-                )
+                match versions.iter().find(|d| d.summary.version == n) {
+                    Some(version) => json(200, version),
+                    None => refused(404, ErrorCode::NotFound),
+                }
             }
             ("GET", ["pictures", _]) if self.pictures_broken => refused(500, ErrorCode::Internal),
             ("POST", ["pictures"]) => {
@@ -609,10 +612,7 @@ fn a_version_names_those_who_wrote_it(cx: &mut TestAppContext) {
         about.more_authors = 2;
     }
     f.click("docs-history");
-    f.sees(
-        "ListItem",
-        "Version 1, the newest. Ada, Tom, Mo +2, just now",
-    );
+    f.sees_version(1, "Ada, Tom, Mo and 2 more, Today, ");
 }
 
 #[gpui::test]
@@ -621,9 +621,9 @@ fn the_newest_version_can_be_restored_while_more_is_typed(cx: &mut TestAppContex
     f.kept.lock().unwrap().typing = true;
     f.at_rules();
     f.click("docs-history");
-    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.sees_version(1, "Ada, ");
+    assert!(!f.has("Button", "Restore"), "what's written now is shown");
     f.click("doc-version-1");
-    f.sees("Heading", "House rules, version 1");
     f.sees("Button", "Restore");
 }
 
@@ -680,7 +680,7 @@ fn what_you_wrote_stays_when_someone_saved_first(cx: &mut TestAppContext) {
     f.sees("Button", "History");
     assert_eq!(f.texts(), [format!("{RULES} Mine.")]);
     f.click("docs-history");
-    f.sees("ListItem", "Version 2. Tom, just now");
+    f.sees_version(2, "Tom, ");
 }
 
 #[gpui::test]
@@ -692,10 +692,11 @@ fn an_older_version_is_put_back_on_top(cx: &mut TestAppContext) {
     f.click("doc-House rules");
     f.sees("Paragraph", "oops");
     f.click("docs-history");
-    f.sees("ListItem", "Version 2, the newest. Tom, just now");
+    f.sees_version(2, "Tom, ");
+    assert!(!f.has("Button", "Restore"), "it's what the page says");
     f.keys("down enter");
     f.sees("Heading", "Be kind");
-    assert!(f.has("Heading", "House rules, version 1"));
+    assert!(f.has("Button", "Restore"));
     f.click("docs-restore");
     f.sees("Button", "Edit");
     assert_eq!(f.texts(), [RULES]);
@@ -956,7 +957,7 @@ fn a_page_is_moved_to_a_place_found_by_typing(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.at_docs();
     f.keys("shift-f10");
-    f.keys("down down down down down enter");
+    f.click("menu: Move…");
     assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
     assert!(!f.has("ListItem", "The top of Gamers"), "it's there");
     assert!(f.has("ListItem", "The first, in Raids › Bosses"));

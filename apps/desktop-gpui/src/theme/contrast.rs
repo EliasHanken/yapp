@@ -79,6 +79,12 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, Selected, Need::Mark),
         // The icon of what you've cut off (`ui/look.rs`).
         (Danger, DangerPill, Need::Mark),
+        // What came and went in a page, and what they're underlined and struck through with.
+        (Text, AddedPill, Need::Words),
+        (Soft, AddedPill, Need::Words),
+        (AccentText, AddedPill, Need::Words),
+        (Danger, RemovedPill, Need::Words),
+        (Success, AddedPill, Need::Mark),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),

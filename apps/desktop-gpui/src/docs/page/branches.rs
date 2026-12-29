@@ -195,6 +195,9 @@ impl DocsPage {
             true => rename.shortcut(keys::RENAME_DOC.shown()),
             false => rename,
         });
+        if in_list && !is_folder(doc) {
+            menu = menu.item(MenuItem::new(History, "History").icon(Icon::Pending));
+        }
         if take_out && self.client.server_has_doc_trees() {
             menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
         }
@@ -237,7 +240,12 @@ impl DocsPage {
                 DocAction::Access => self.show_access(doc, cx),
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
                 DocAction::Copy => self.copy_as_markdown(cx),
-                DocAction::History => self.open_history(cx),
+                DocAction::History => {
+                    if self.inside.is_none() {
+                        self.open(doc, cx);
+                    }
+                    self.open_history(cx)
+                }
             }
         }
         cx.notify();

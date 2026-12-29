@@ -36,7 +36,7 @@ impl Fx<'_> {
         self.click("doc-House rules");
         self.sees("Paragraph", "oops");
         self.click("docs-history");
-        self.sees("ListItem", "Version 1. Ada, just now");
+        self.sees_version(1, "Ada, ");
         self.click("doc-version-1");
         self.sees("Heading", "Be kind");
     }
@@ -120,7 +120,7 @@ fn a_slow_restore_leaves_what_you_write_meanwhile(cx: &mut TestAppContext) {
     f.slow();
     f.click("docs-restore");
     f.has_rules(RULES);
-    f.keys("escape escape escape");
+    f.keys("escape escape");
     f.makes("Page");
     f.types("Game night");
     f.answers();
@@ -142,7 +142,7 @@ fn a_slow_restore_doesnt_take_you_away_from_another_page(cx: &mut TestAppContext
     f.slow();
     f.click("docs-restore");
     f.has_rules(RULES);
-    f.keys("escape escape escape");
+    f.keys("escape escape");
     f.click("doc-Join");
     f.sees("Paragraph", "mc.example:25565");
     f.answers();
@@ -154,15 +154,15 @@ fn a_slow_restore_doesnt_take_you_away_from_another_page(cx: &mut TestAppContext
 fn a_page_you_went_back_to_shows_whats_restored(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_the_first();
-    f.keys("escape escape");
+    f.keys("escape");
     f.sees("Paragraph", "oops");
     f.click("docs-history");
-    f.sees("ListItem", "Version 1. Ada, just now");
+    f.sees_version(1, "Ada, ");
     f.click("doc-version-1");
     f.sees("Heading", "Be kind");
     f.slow();
     f.click("docs-restore");
-    f.keys("escape escape");
+    f.keys("escape");
     f.has_rules(RULES);
     f.answers();
     f.sees("Heading", "Be kind");
@@ -178,7 +178,7 @@ fn a_restore_someone_was_before_opens_no_other_pages_history(cx: &mut TestAppCon
     f.meanwhile("newer");
     f.slow();
     f.click("docs-restore");
-    f.keys("escape escape escape");
+    f.keys("escape escape");
     f.click("doc-Join");
     f.sees("Paragraph", "mc.example:25565");
     f.answers();
@@ -299,7 +299,7 @@ fn a_delete_confirmed_while_a_move_is_on_its_way_says_it_wasnt_done(cx: &mut Tes
     f.at_docs();
     f.slow();
     f.keys("shift-f10");
-    f.keys("down down down down down enter");
+    f.click("menu: Move…");
     assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
     f.types("raids bos");
     f.keys("down enter");
