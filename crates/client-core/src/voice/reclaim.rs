@@ -14,6 +14,7 @@ use yapp_domain::ChannelId;
 use yapp_protocol::http::ReclaimVoiceRequest;
 #[cfg(feature = "testing")]
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareSlot;
 
 use super::{
     JoinTicket, Joining, Voices, expire_echoes_later, give_up_seat, learn_unknown, tell,
@@ -259,10 +260,10 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
             ticket,
         };
         let req = ReclaimVoiceRequest {
-            second_share: None,
             self_mute: ticket.telling.sent.self_mute,
             self_deaf: ticket.telling.sent.self_deaf,
-            sharing: sh.calls.share_going_on(),
+            sharing: sh.calls.share_going_on(ShareSlot::First),
+            second_share: sh.calls.share_going_on(ShareSlot::Second),
             only_sound: sh.calls.only_sound_going_on(),
         };
         let asked = sh.calls.seat_asked();

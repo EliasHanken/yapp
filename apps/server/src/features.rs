@@ -8,7 +8,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
+    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, EVENTS,
     FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TABLE, GAMES_TOGETHER, INBOX,
     LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS,
     SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY,
@@ -96,6 +96,8 @@ pub struct ClientFeatures {
     pub welcome_to_do: bool,
     /// `voice.reclaim.v1`: it takes its seat in a call back after a restart.
     pub voice_reclaim: bool,
+    /// `docs.tree.v1`: it shows docs in a tree, so it is sent folders.
+    pub docs_tree: bool,
 }
 
 impl ClientFeatures {
@@ -130,6 +132,7 @@ impl ClientFeatures {
             games_together: named(GAMES_TOGETHER),
             games_table: named(GAMES_TABLE),
             games_program: named(GAMES_PROGRAM),
+            docs_tree: named(DOCS_TREE),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),

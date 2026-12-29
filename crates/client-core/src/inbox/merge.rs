@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::dm_requests::DmRequestDto;
+use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::friends::IncomingFriendRequestDto;
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
@@ -48,7 +49,19 @@ pub(super) struct Sources {
     pub(super) friend_requests: Vec<IncomingFriendRequestDto>,
     /// Workspaces with reports waiting for you that you didn't hide.
     pub(super) reports: Vec<(WorkspaceId, String, u32)>,
+    /// Where you were mentioned in docs of workspaces you're in, but for those you're done
+    /// with.
+    pub(super) doc_mentions: Vec<DocRow>,
     pub(super) blocked: HashSet<UserId>,
+}
+
+/// A mention in a doc.
+pub(super) struct DocRow {
+    pub(super) mention: Arc<DocMentionDto>,
+    /// What the doc's workspace is called.
+    pub(super) workspace: String,
+    /// You looked at it, on this device.
+    pub(super) seen: bool,
 }
 
 /// A one-to-one conversation.
@@ -82,6 +95,7 @@ pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) ->
             s.item_row(item, reading_finishes, &mut inbox);
         }
     }
+    s.doc_mention_rows(reading_finishes, &mut inbox);
     inbox.new.extend(s.reminder_rows());
     inbox.new.extend(s.conversation_rows(now));
     inbox.new.extend(s.request_rows());
@@ -201,6 +215,33 @@ impl Sources {
             inbox.new.push(row(u32::from(!item.message.silent)));
         } else if !reading_finishes {
             inbox.seen.push(row(0));
+        }
+    }
+
+    fn doc_mention_rows(&self, reading_finishes: bool, inbox: &mut Inbox) {
+        for DocRow {
+            mention,
+            workspace,
+            seen,
+        } in &self.doc_mentions
+        {
+            let by = mention.by.as_ref();
+            if by.is_some_and(|by| self.blocked.contains(&by.id)) || *seen && reading_finishes {
+                continue;
+            }
+            let row = InboxRow {
+                about: InboxAbout::DocMention {
+                    mention: mention.clone(),
+                    workspace: workspace.clone(),
+                },
+                place: None,
+                at: Some(mention.at),
+                count: u32::from(!seen),
+            };
+            match seen {
+                true => inbox.seen.push(row),
+                false => inbox.new.push(row),
+            }
         }
     }
 
@@ -349,7 +390,7 @@ mod tests {
 
     use super::*;
     use crate::inbox::rows::{InboxKey, InboxPlaceKind};
-    use crate::inbox::testing::{at, item, message, reply, seq, user};
+    use crate::inbox::testing::{at, doc_mention, item, message, reply, seq, user};
 
     struct Fx {
         s: Sources,
@@ -394,6 +435,17 @@ mod tests {
         fn mention(&mut self, n: i64) -> InboxKey {
             let m = message(self.channel, &self.bob, n);
             self.add(item(m))
+        }
+
+        fn told_in_a_doc(&mut self, n: i64) -> InboxKey {
+            let mention = Arc::new(doc_mention(WorkspaceId::new(), &self.bob, n));
+            let key = InboxKey::DocMention(mention.id);
+            self.s.doc_mentions.push(DocRow {
+                mention,
+                workspace: "Acme".into(),
+                seen: false,
+            });
+            key
         }
 
         fn remind(&mut self, key: InboxKey, due: Option<i64>) {
@@ -677,6 +729,46 @@ mod tests {
         f.s.blocked.insert(f.bob.id);
         assert_eq!(said(&f.merged()), ["", "Board games", "Chess"]);
         assert!(f.merged().new.iter().any(|row| row.key() == other));
+    }
+
+    #[test]
+    fn a_mention_in_a_doc_stands_among_the_others_by_its_time() {
+        let mut f = fixture();
+        let (first, last) = (f.mention(1), f.mention(3));
+        let told = f.told_in_a_doc(2);
+        let inbox = f.merged();
+        assert_eq!(keys(&inbox.new), [last, told, first]);
+        assert_eq!(inbox.number(), 3);
+        let row = inbox.row(told).unwrap();
+        assert_eq!((row.at, &row.place), (Some(at(2)), &None));
+        let InboxAbout::DocMention { mention, workspace } = &row.about else {
+            panic!("{row:?}");
+        };
+        assert_eq!((&*mention.title, &**workspace), ("Raid plan", "Acme"));
+    }
+
+    #[test]
+    fn a_seen_mention_in_a_doc_waits_with_the_others_seen() {
+        let mut f = fixture();
+        let told = f.told_in_a_doc(2);
+        f.s.doc_mentions[0].seen = true;
+        let inbox = f.merged();
+        assert_eq!((keys(&inbox.new), keys(&inbox.seen)), (vec![], vec![told]));
+        assert_eq!(inbox.number(), 0);
+        assert!(merge(&f.s, true, at(100)).is_empty(), "as reading does");
+    }
+
+    #[test]
+    fn a_mention_in_a_doc_by_someone_you_blocked_isnt_shown() {
+        let mut f = fixture();
+        f.told_in_a_doc(1);
+        let nobodys = f.told_in_a_doc(2);
+        let mention = Arc::make_mut(&mut f.s.doc_mentions[1].mention);
+        mention.by = None;
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(keys(&f.merged().new), [nobodys]);
+        f.s.blocked.clear();
+        assert_eq!(f.merged().new.len(), 2);
     }
 
     #[test]

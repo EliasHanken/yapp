@@ -7,6 +7,10 @@
 use gpui::VisualTestContext;
 use serde_json::Value;
 
+/// The role description [`set_disabled`](crate::ui::focus::set_disabled) gives a disabled node
+/// here, and only here: GPUI's dump has no word for one that is disabled.
+pub const DISABLED: &str = "disabled";
+
 /// One node of the tree, with the fields the tests look at.
 #[derive(Debug, Clone)]
 pub struct A11yNode {
@@ -20,8 +24,12 @@ pub struct A11yNode {
     pub value: Option<String>,
     pub placeholder: Option<String>,
     pub toggled: Option<String>,
+    /// Whether it says it can't be used now ([`DISABLED`]).
+    pub disabled: bool,
     /// Whether it's the chosen one, for what can be chosen.
     pub selected: Option<bool>,
+    /// Which one it is from 1, of how many, where it says so.
+    pub nth: Option<(u64, u64)>,
     pub actions: Vec<String>,
     pub children: Vec<String>,
 }
@@ -103,6 +111,7 @@ pub fn last(cx: &mut VisualTestContext) -> A11yTree {
 fn parse(json: &str) -> A11yTree {
     let root: Value = serde_json::from_str(json).expect("GPUI's dump is JSON");
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64);
     let list = |v: Option<&Value>| -> Vec<String> {
         v.and_then(Value::as_array)
             .map(|a| {
@@ -128,7 +137,9 @@ fn parse(json: &str) -> A11yTree {
                 value: text(aria, "value"),
                 placeholder: text(aria, "placeholder"),
                 toggled: text(aria, "toggled"),
+                disabled: text(aria, "role_description").as_deref() == Some(DISABLED),
                 selected: aria.get("selected").and_then(Value::as_bool),
+                nth: number(aria, "position_in_set").zip(number(aria, "size_of_set")),
                 actions: list(aria.get("on_action")),
                 children: list(node.get("children")),
             }

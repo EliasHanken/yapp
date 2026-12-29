@@ -63,7 +63,7 @@ impl Shell {
             |action, (glyph, label): (Icon, &'static str)| MenuItem::new(action, label).icon(glyph);
         let id = match target {
             Target::Person(user) => TileId::Person(user),
-            Target::Share(user) => TileId::Share(user),
+            Target::Share(share) => TileId::Share(share),
         };
         let rows = Menu::new("popped-out-menu", title.to_owned())
             .item(item(Action::PutBack, PUT_BACK))

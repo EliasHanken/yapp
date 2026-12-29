@@ -16,7 +16,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use drawing::gives_way;
+pub(crate) use drawing::{gives_way, soft_ends};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -375,7 +375,7 @@ impl Shell {
 
     /// Have panel `key` of the open channel in its chat's place.
     pub(crate) fn show_panel(&mut self, key: PanelKey, cx: &mut Context<Self>) {
-        self.close_pages();
+        self.close_pages(cx);
         let open_now = self.panels.open.as_ref().map(|open| &open.key);
         if self.panel_here(&key).is_none() || open_now == Some(&key) {
             return cx.notify();

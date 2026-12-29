@@ -16,13 +16,14 @@ use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, c
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
+use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
-    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX,
-    LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
+    DOCS_COMMENTS, DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
+    GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -35,6 +36,7 @@ use crate::fetching::fetch_until_held;
 use crate::games::seats::{Heard, Seats};
 use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
+use crate::live_docs::{self, LiveDocs};
 use crate::live_lines::{self, LinesPlace, LiveLines};
 use crate::presence::Presences;
 use crate::reads::PendingReads;
@@ -93,6 +95,9 @@ pub(crate) struct Shared {
     pub(crate) presence: Presences,
     /// The live sheets that are followed here.
     pub(crate) live_lines: crate::live_lines::LiveLines,
+    /// The docs that are open here, and those with something still to be sent.
+    pub(crate) live_docs: LiveDocs,
+    pub(crate) live_docs_jobs: crate::live_docs::Jobs,
     /// The people you've blocked.
     pub(crate) blocks: crate::moderation::Blocks,
     /// Slow mode, lockdowns and your time-outs, as the server last said (beta slice 5b).
@@ -168,8 +173,20 @@ pub(crate) struct Shared {
 
     /// Whether it has templates and welcome pages (`welcome.v1`).
     pub(crate) server_welcome: std::sync::atomic::AtomicBool,
+    /// Whether it has docs (`docs.v1`).
+    pub(crate) server_docs: std::sync::atomic::AtomicBool,
+    /// Whether they stand in a tree (`docs.tree.v1`).
+    pub(crate) server_doc_trees: std::sync::atomic::AtomicBool,
+    /// Whether each says who sees and changes it (`docs.access.v1`).
+    pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
+    /// Whether it has them live (`docs.live.v1`).
+    pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
+    /// And comments on them (`docs.comments.v1`).
+    pub(crate) server_doc_comments: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
+    /// Whether docs may have pictures (`docs.pictures.v1`).
+    pub(crate) server_doc_pictures: std::sync::atomic::AtomicBool,
     /// Whether it has incoming webhooks (`webhooks.v1`).
     pub(crate) server_webhooks: std::sync::atomic::AtomicBool,
     /// Whether it has temporary voice rooms (`rooms.v1`).
@@ -269,9 +286,12 @@ impl Shared {
             }
             if s != ConnectionState::Online {
                 LiveLines::disconnected(self);
-                // Your share goes on as the same one if the server restarted.
-                if let Some(share) = self.voice.my_share_here(self.user.id) {
-                    self.calls.share_seen_since(share.since);
+                LiveDocs::disconnected(self);
+                // Your shares go on as the same ones if the server restarted.
+                for slot in ShareSlot::BOTH {
+                    if let Some(share) = self.voice.my_share_here(self.user.id, slot) {
+                        self.calls.share_seen_since(slot, share.since);
+                    }
                 }
                 if self.voice.forget() {
                     let _ = self.events.send(ClientEvent::VoiceChanged);
@@ -635,6 +655,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.voice.connected();
             crate::voice::ready(sh, ready.run.as_deref());
             LiveLines::connected(sh);
+            let doc_comments = ready.features.iter().any(|f| f == DOCS_COMMENTS);
+            sh.server_doc_comments
+                .store(doc_comments, std::sync::atomic::Ordering::Relaxed);
+            if doc_comments {
+                live_docs::comments::mentions_changed(sh);
+            }
+            LiveDocs::connected(sh, ready.features.iter().any(|f| f == DOCS_LIVE));
             for channel in sh.interactions.reconnected() {
                 crate::interactions::changed(&sh.events, channel);
             }
@@ -686,8 +713,24 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == WELCOME),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_docs.store(
+                ready.features.iter().any(|f| f == DOCS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_doc_access.store(
+                ready.features.iter().any(|f| f == DOCS_ACCESS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_doc_trees.store(
+                ready.features.iter().any(|f| f == DOCS_TREE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_two_factor.store(
                 ready.features.iter().any(|f| f == TWO_FACTOR),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_doc_pictures.store(
+                (ready.features.iter()).any(|f| f == yapp_protocol::version::DOCS_PICTURES),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_webhooks.store(
@@ -1031,6 +1074,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             Ok(()) => {
                 // It hides what's in a channel you lost, and shows it again.
                 sh.inbox.want_read();
+                sh.inbox.want_doc_mentions();
                 crate::games::communities_changed(sh);
                 if let Err(e) = sh.catch_up_new_directs().await {
                     // The next connection's resume brings them instead.
@@ -1157,6 +1201,24 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 rev: watching_rev,
             };
             LiveLines::hear(sh, &at, heard);
+        }
+        ServerFrame::DocEdited(edited) => LiveDocs::edited(sh, edited),
+        ServerFrame::DocCursors(cursors) => LiveDocs::cursors(sh, cursors),
+        ServerFrame::DocPeople(people) => LiveDocs::people(sh, people),
+        ServerFrame::DocOver { doc_id } => LiveDocs::over(sh, doc_id),
+        ServerFrame::DocComments { doc_id } => LiveDocs::commented(sh, doc_id),
+        ServerFrame::DocMentions => live_docs::comments::mentions_changed(sh),
+        ServerFrame::DocsOpen(open) => LiveDocs::docs_open(sh, open),
+        ServerFrame::DocsChanged { workspace_id } => LiveDocs::list_changed(sh, workspace_id),
+        ServerFrame::DocChanged {
+            workspace_id,
+            doc_id,
+            title,
+        } => {
+            if let Some(title) = title {
+                LiveDocs::has_title(sh, doc_id, title);
+            }
+            let _ = sh.events.send(ClientEvent::DocsChanged(workspace_id));
         }
         ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
