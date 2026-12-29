@@ -12,6 +12,7 @@
 //! refuses what it doesn't know. `tests/newer_values.rs` holds one test per enum.
 
 pub mod account;
+pub mod agents;
 pub mod ai_tokens;
 pub mod apps;
 pub mod aside;
@@ -26,6 +27,9 @@ pub mod company;
 pub mod crash;
 pub mod direct_calls;
 pub mod dm_requests;
+pub mod docs;
+pub mod docs_comments;
+pub mod docs_live;
 pub mod events;
 pub mod forum;
 pub mod forward;

@@ -2,8 +2,7 @@
 //! there by the number that program was given; not a pixel of it passes through YAPP.
 //!
 //! The layer that does it is private to Apple, so it's looked for first. An empty place says
-//! nothing by itself: on which macOS it works is for the game's program to say, which gives no
-//! number elsewhere.
+//! nothing by itself, so games come here only on a macOS where somebody saw one ([`seen_on`]).
 
 #![allow(unsafe_code)] // Calls into AppKit; each block says why it's sound.
 
@@ -14,7 +13,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{MainThreadMarker, class, msg_send, sel};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
-use yapp_client_core::game_inside::{Held, PictureId, Press};
+use objc2_foundation::NSProcessInfo;
+use yapp_client_core::game_inside::{Held, PictureId, Press, seen_on};
 
 use super::super::hands::Struck;
 
@@ -30,8 +30,10 @@ fn host() -> Option<&'static AnyClass> {
     (method.arguments_count() == 3 && number.to_bytes() == b"I").then_some(class)
 }
 
-pub(in crate::games) fn can_be() -> bool {
-    host().is_some()
+/// Whether a game may be inside YAPP here. Its own program looks at the system once more.
+pub(in crate::games) fn can_be(_: &App) -> bool {
+    let system = NSProcessInfo::processInfo().operatingSystemVersion();
+    seen_on(system.majorVersion) && host().is_some()
 }
 
 /// The view, and whose picture is in it.

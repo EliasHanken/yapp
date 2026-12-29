@@ -36,6 +36,7 @@ pub enum Command {
     Requests,
     Activity,
     Events,
+    Docs,
     CatchUp,
     Mentions,
     Threads,
@@ -46,6 +47,7 @@ pub enum Command {
     AddPanel,
     ToggleMuted,
     MarkWorkspaceRead,
+    Sidebar,
     Details,
     ToggleMute,
     ToggleDeafen,
@@ -98,7 +100,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 63] = [
+    pub(crate) const ALL: [Command; 65] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -112,6 +114,7 @@ impl Command {
         Command::Requests,
         Command::Activity,
         Command::Events,
+        Command::Docs,
         Command::CatchUp,
         Command::Mentions,
         Command::Threads,
@@ -122,6 +125,7 @@ impl Command {
         Command::AddPanel,
         Command::ToggleMuted,
         Command::MarkWorkspaceRead,
+        Command::Sidebar,
         Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
@@ -180,6 +184,7 @@ impl Command {
             Command::Requests => "Show message requests",
             Command::Activity => "Show Activity: what needs you",
             Command::Events => "Show Events: what’s coming",
+            Command::Docs => "Show Docs: what your workspaces keep",
             Command::CatchUp => "Catch up, one conversation at a time",
             Command::Mentions => "Show your mentions",
             Command::Threads => "Show the threads you follow",
@@ -190,6 +195,7 @@ impl Command {
             Command::AddPanel => "Add a panel to this channel",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::MarkWorkspaceRead => "Mark this workspace as read",
+            Command::Sidebar => "Show or hide the sidebar",
             Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
@@ -251,6 +257,7 @@ impl Command {
             Command::Requests => "strangers dm accept",
             Command::Activity => "inbox notifications unread catch up",
             Command::Events => "calendar plans going interested meet",
+            Command::Docs => "documents pages notes wiki markdown guide",
             Command::CatchUp => "unread new read all next triage",
             Command::Mentions => "ping pinged tagged",
             Command::Threads => "replies following",
@@ -261,6 +268,7 @@ impl Command {
             Command::AddPanel => "app bot page tab",
             Command::ToggleMuted => "quiet silence notifications unsubscribe",
             Command::MarkWorkspaceRead => "clear unread all seen",
+            Command::Sidebar => "left side bar channels list focus room",
             Command::Details => "sidebar right side about",
             Command::ToggleMute => "mic talk silence",
             Command::ToggleDeafen => "sound headphones speakers silence hear",
@@ -315,6 +323,7 @@ impl Command {
     pub fn keys(self) -> Option<&'static str> {
         match self {
             Command::Settings => Some(keys::SETTINGS.shown()),
+            Command::Sidebar => Some(keys::SIDEBAR.shown()),
             Command::Details => Some(keys::DETAILS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
@@ -337,6 +346,7 @@ impl Command {
             | Command::Requests
             | Command::Activity
             | Command::Events
+            | Command::Docs
             | Command::CatchUp
             | Command::Mentions
             | Command::Threads
@@ -386,6 +396,7 @@ impl Command {
             Command::Requests => Icon::NewMessage,
             Command::Activity => Icon::Bell,
             Command::Events => Icon::Calendar,
+            Command::Docs => Icon::Book,
             Command::CatchUp => Icon::Show,
             Command::Mentions => Icon::AtSign,
             Command::Threads => Icon::Thread,
@@ -396,6 +407,7 @@ impl Command {
             Command::AddPanel => Icon::Apps,
             Command::ToggleMuted => Icon::BellOff,
             Command::MarkWorkspaceRead => Icon::Check,
+            Command::Sidebar => Icon::Sidebar,
             Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
@@ -485,6 +497,7 @@ impl Command {
             Command::Requests => here.requests,
             Command::Activity => here.activity,
             Command::Events => here.events,
+            Command::Docs => here.docs,
             Command::Threads => here.threads,
             Command::Reminders => here.reminders,
             Command::StatusSentence => here.sentences,

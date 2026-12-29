@@ -13,14 +13,15 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
-    SoundId, StickerId, StickerName, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, DocId,
+    InviteId, MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq,
+    SessionId, SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
 use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
@@ -41,7 +42,7 @@ use yapp_protocol::http::{
     UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::roles::RolesWentResponse;
-use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_protocol::soundboard::{
     EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
 };
@@ -440,6 +441,14 @@ fn lines_path(at: &crate::live_lines::LinesPlace) -> Result<String, ApiError> {
     Ok(format!(
         "/v1/channels/{channel}/panels/{installation}/{panel}/lines/{sheet}"
     ))
+}
+
+/// Where the server hears of your share in `slot`.
+fn share_path(slot: ShareSlot) -> &'static str {
+    match slot {
+        ShareSlot::First => "/v1/voice/share",
+        ShareSlot::Second => "/v1/voice/second-share",
+    }
 }
 
 fn join(base: &Url, path: &str) -> Url {
@@ -858,6 +867,20 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// [`Api::send`] with `query`'s pairs after `path` ([`Api::get_json_query`]).
+    pub(crate) async fn send_query(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(), ApiError> {
+        let mut url = join(&self.base, path);
+        url.query_pairs_mut().extend_pairs(query);
+        let sent = self.http.change(method, url)?;
+        let resp = sent.bearer_auth(self.token.expose()).send().await;
+        check(resp.map_err(transport)?).await.map(drop)
+    }
+
     /// Authenticated POST of JSON already encoded, sent byte for byte; no answer body.
     pub(crate) async fn post_json_bytes(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
         let resp = self
@@ -1060,9 +1083,13 @@ impl Api {
             .map(drop)
     }
 
-    /// [`Api::start_share`], for one that is on in the call already.
-    pub(crate) async fn share_is_on(&self, req: &StartShareRequest) -> Result<(), ApiError> {
-        let on = self.http.say_on(join(&self.base, "/v1/voice/share"));
+    /// [`Api::start_share`], for the one in `slot` that is on in the call already.
+    pub(crate) async fn share_is_on(
+        &self,
+        slot: ShareSlot,
+        req: &StartShareRequest,
+    ) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, share_path(slot)));
         self.said(on.json(req)).await
     }
 
@@ -1087,8 +1114,8 @@ impl Api {
             .map(drop)
     }
 
-    pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
-        self.send(Method::DELETE, "/v1/voice/share").await
+    pub(crate) async fn stop_share(&self, slot: ShareSlot) -> Result<(), ApiError> {
+        self.send(Method::DELETE, share_path(slot)).await
     }
 
     /// From now on you talk aside to `to` in the call this device holds (`voice.aside.v1`).
@@ -2182,6 +2209,26 @@ impl Api {
             )?
             .timeout(TRANSFER_TIMEOUT)
             .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn add_doc_picture(
+        &self,
+        doc: DocId,
+        bytes: Vec<u8>,
+    ) -> Result<DocPictureDto, ApiError> {
+        let resp = self
+            .http
+            .change(
+                Method::POST,
+                join(&self.base, &format!("/v1/docs/{doc}/pictures")),
+            )?
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .body(bytes)
             .send()
             .await
             .map_err(transport)?;

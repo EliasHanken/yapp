@@ -1,0 +1,451 @@
+//! Docs in the app (`docs.v1`, docs/plans/2026-12-27-docs.md): pages of Markdown that a
+//! workspace keeps. Docs in the sidebar opens the page ([`page`]), which lists them as the tree
+//! they stand in ([`tree`]), shows one ([`reader`], from the blocks of [`markdown`]) with its
+//! history and [`pictures`], and has the editor ([`editor`]). The shell opens links, names
+//! folders ([`naming`]), asks where one goes ([`moving`]), who sees it ([`access`]) and before
+//! something is lost.
+//!
+//! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
+//! the page aside with what's being written in it, until you're back.
+//!
+//! On a server without docs none of it shows.
+
+mod access;
+mod adding;
+mod cells;
+mod changes;
+mod comments;
+mod editor;
+mod find;
+mod here;
+mod in_place;
+mod markdown;
+mod marks;
+mod moving;
+mod nameable;
+mod names;
+mod naming;
+mod page;
+mod person;
+mod pictures;
+mod reader;
+mod said;
+mod table;
+#[cfg(test)]
+mod tests;
+pub(crate) mod text_editor;
+mod together;
+mod tree;
+mod under;
+mod when;
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, Role, SharedString, StatefulInteractiveElement as _, Subscription, Window,
+};
+use jiff::tz::TimeZone;
+use time::OffsetDateTime;
+use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
+use yapp_protocol::docs::DocSummaryDto;
+use yapp_protocol::http::UserDto;
+
+#[cfg(test)]
+pub(crate) use self::access::pretend_access;
+#[cfg(feature = "drawing-bench")]
+pub(crate) use self::editor::{DocEditor, Subject};
+pub(crate) use self::editor::{EDITOR_CONTEXT, SaveDoc};
+pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
+#[cfg(test)]
+pub(crate) use self::moving::pretend_moving;
+#[cfg(test)]
+pub(crate) use self::naming::pretend_naming;
+use self::page::DocsAsk;
+pub(crate) use self::page::DocsPage;
+pub(crate) use self::page::{
+    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FIND_CONTEXT, FindDoc, FirstDoc,
+    LIST_CONTEXT, LastDoc, NewDoc, NewDocFolder, NextDoc, OVERVIEW_CONTEXT, OpenBranch, OpenDoc,
+    PAGE_CONTEXT, PreviousDoc, RenameDoc,
+};
+use crate::attachments::LocalFile;
+use crate::blocking::shown_name;
+use crate::confirm::{Confirmation, asks};
+use crate::file_menu::FileAction;
+use crate::icons::{Icon, icon};
+use crate::remote::Remote;
+use crate::shell::Shell;
+use crate::thread_summary::ago;
+use crate::ui::row::Row;
+use crate::ui::toast::OnUndo;
+
+/// The Docs page, from when it was first opened.
+pub(crate) struct Docs {
+    page: Entity<DocsPage>,
+    /// Something else is in the main area.
+    aside: bool,
+    _sub: Subscription,
+}
+
+/// Where something new goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Spot {
+    workspace: WorkspaceId,
+    /// What it's made in; none for the top of the workspace's.
+    parent: Option<DocId>,
+    /// What that, or the workspace, is called.
+    name: String,
+}
+
+fn is_folder(doc: &DocSummaryDto) -> bool {
+    doc.kind == DocKind::Folder
+}
+
+/// What a doc is called among people: "folder" or "page".
+fn kind_in_words(kind: DocKind) -> &'static str {
+    match kind {
+        DocKind::Folder => "folder",
+        DocKind::Page | DocKind::Unknown => "page",
+    }
+}
+
+/// Who wrote this version, as far as they're named.
+fn authors(version: &DocSummaryDto) -> &[UserDto] {
+    match version.authors.is_empty() {
+        true => version.changed_by.as_slice(),
+        false => &version.authors,
+    }
+}
+
+/// Who wrote this version, in words: "Ada, Tom, Mo +2".
+fn who_changed(version: &DocSummaryDto) -> String {
+    who_changed_to(version, None)
+}
+
+/// The same in a sentence said to `you`: "Ada, you".
+fn who_changed_to(version: &DocSummaryDto, you: Option<UserId>) -> String {
+    let named = |author: &UserDto| match Some(author.id) == you {
+        true => "you".to_owned(),
+        false => shown_name(author).to_owned(),
+    };
+    let names: Vec<String> = authors(version).iter().map(named).collect();
+    match (names.join(", "), version.more_authors) {
+        (names, _) if names.is_empty() => "Someone".to_owned(),
+        (names, 0) => names,
+        (names, more) => format!("{names} +{more}"),
+    }
+}
+
+/// "Ada, 5 min ago".
+fn who_and_when(version: &DocSummaryDto, now: OffsetDateTime, tz: &TimeZone) -> String {
+    let ms = |at: OffsetDateTime| at.unix_timestamp().saturating_mul(1000);
+    let when = ago(ms(version.changed_at), ms(now), tz);
+    format!("{}, {when}", who_changed(version))
+}
+
+impl Shell {
+    /// Whether to show docs: on a server that has them, once you're somewhere, or while a copy
+    /// of yours is there to take over.
+    pub(crate) fn offers_docs(&self) -> bool {
+        let is_any = !self.workspaces.is_empty() || self.has_doc_copies;
+        !self.fixture && self.client.server_has_docs() && is_any
+    }
+
+    pub(crate) fn docs_open(&self) -> bool {
+        self.docs_page().is_some()
+    }
+
+    /// The page, while it has the main area.
+    pub(crate) fn docs_page(&self) -> Option<&Entity<DocsPage>> {
+        let docs = self.docs.as_ref().filter(|docs| !docs.aside)?;
+        Some(&docs.page)
+    }
+
+    /// Something is being written that's gone if it isn't saved, also where you left it to go to
+    /// a channel. Not in a page people write in together: that's kept as it's written.
+    pub(crate) fn has_unsaved_doc(&self, cx: &App) -> bool {
+        (self.docs.as_ref()).is_some_and(|docs| docs.page.read(cx).has_unsaved(cx))
+    }
+
+    /// Something else takes the main area.
+    pub(crate) fn close_docs(&mut self, cx: &mut Context<Self>) {
+        if let Some(docs) = self.docs.as_mut().filter(|docs| !docs.aside) {
+            docs.aside = true;
+            docs.page.update(cx, |p, cx| p.put_aside(cx));
+        }
+    }
+
+    /// Something about a page that's open for typing together may be new; `None` for any.
+    pub(crate) fn live_doc_changed(&self, doc: Option<DocId>, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.live_doc_changed(doc, cx));
+        }
+        self.see_doc_mentions(cx);
+    }
+
+    /// The page in front of you is read: where it mentions you is seen. Not in its comments,
+    /// which stand elsewhere ([`yapp_client_core::ClientHandle::saw_doc_mentions`]).
+    pub(crate) fn see_doc_mentions(&self, cx: &App) {
+        if !self.window_active || self.window_covered() {
+            return;
+        }
+        if let Some(doc) = self
+            .docs_page()
+            .and_then(|page| page.read(cx).reads_now(cx))
+        {
+            self.client.saw_doc_mentions(doc, None);
+        }
+    }
+
+    /// Others opened docs in `workspace`, or left them.
+    pub(crate) fn docs_open_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.docs_open_changed(workspace, cx));
+        }
+    }
+
+    /// What you wrote in the doc `new` couldn't be joined with it, or for `None` you discarded a
+    /// copy or some may have come. A new one is said where it can't be seen.
+    pub(crate) fn doc_copies_changed(&mut self, new: Option<DocId>, cx: &mut Context<Self>) {
+        let copies = match self.client.doc_copies() {
+            Ok(copies) => copies,
+            Err(e) => return log::warn!("reading your copies of docs: {e}"),
+        };
+        self.has_doc_copies = !copies.is_empty();
+        let new = copies.iter().find(|copy| Some(copy.doc) == new);
+        let new = new.map(|copy| (copy.doc, copy.title.clone()));
+        let page = self.docs_page().cloned();
+        if let Some(page) = &page {
+            page.update(cx, |p, cx| p.copies_are(copies, cx));
+        }
+        if let Some((doc, title)) = new
+            && !page.is_some_and(|page| page.read(cx).shows_copies_of(doc))
+        {
+            let says = format!(
+                "What you wrote in {title} isn’t all in it. Your copy is above the list in Docs."
+            );
+            self.show_toast(says, None, cx);
+        }
+        cx.notify();
+    }
+
+    /// Someone's name or picture may be another.
+    pub(crate) fn doc_user_changed(&self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.user_changed(user, cx));
+        }
+    }
+
+    /// Which docs there are in `workspace`, or who sees them, changed.
+    pub(crate) fn doc_list_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.list_changed(workspace, cx));
+        }
+    }
+
+    pub(crate) fn retheme_docs(&self, cx: &mut Context<Self>) {
+        if let Some(docs) = &self.docs {
+            let theme = self.theme;
+            docs.page.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
+    }
+
+    /// Your workspaces, the connection or whether this server has docs may have changed.
+    pub(crate) fn docs_changed(&mut self, cx: &mut Context<Self>) {
+        if self.docs.is_none() {
+            return;
+        }
+        // A server on an older version for a moment doesn't cost anyone what they wrote.
+        if !self.client.server_has_docs() {
+            self.close_docs(cx);
+            return cx.notify();
+        }
+        self.tell_docs_where(cx);
+    }
+
+    /// The connection is back: what the list missed is fetched.
+    pub(crate) fn docs_connected(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.connected_again(cx));
+        }
+    }
+
+    fn tell_docs_where(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            let places = self.workspaces.iter().map(|w| (w.id, w.name.clone()));
+            let places = places.collect();
+            page.update(cx, |p, cx| p.set_places(places, cx));
+        }
+    }
+
+    /// Show the Docs page in the main area: its list, or what you were writing.
+    pub(crate) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_docs(DocsPage::opened, window, cx);
+    }
+
+    /// Show the page `doc` of `workspace` in the main area, at that `thread` of its comments if
+    /// it's about one. Something you're writing and didn't save stays instead.
+    pub(crate) fn open_doc_at(
+        &mut self,
+        workspace: WorkspaceId,
+        doc: DocId,
+        thread: Option<DocCommentId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_docs(|p, cx| p.open_at(workspace, doc, thread, cx), window, cx);
+    }
+
+    /// Give the Docs page the main area, and have it `show` something.
+    fn show_docs(
+        &mut self,
+        show: impl FnOnce(&mut DocsPage, &mut Context<DocsPage>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.offers_docs() {
+            return;
+        }
+        if !self.docs_open() {
+            // Menus belong to what's being covered; the other pages give way.
+            self.close_menus();
+            self.close_pages(cx);
+        }
+        match &mut self.docs {
+            Some(docs) => docs.aside = false,
+            None => {
+                let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+                let page = cx.new(|cx| DocsPage::new(rt, client, theme, cx));
+                let sub = cx.subscribe_in(&page, window, Self::docs_ask);
+                self.docs = Some(Docs {
+                    page,
+                    aside: false,
+                    _sub: sub,
+                });
+            }
+        }
+        if let Some(page) = self.docs_page().cloned() {
+            page.update(cx, show);
+            self.tell_docs_where(cx);
+            window.focus(&page.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn docs_ask(
+        &mut self,
+        page: &Entity<DocsPage>,
+        ask: &DocsAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = page.downgrade();
+        match ask {
+            DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
+            DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
+            DocsAsk::Someone(someone) => self.show_someone(someone, window, cx),
+            DocsAsk::PersonInText(name, text) => self.open_card_by_text(name, text, window, cx),
+            DocsAsk::Picture(does, doc, id, shows) => {
+                self.with_doc_picture((*doc, *id, shows.clone()), *does, window, cx)
+            }
+            DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
+            DocsAsk::Deleted(words, doc, workspace) => {
+                let (doc, workspace) = (*doc, *workspace);
+                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.undo_delete(doc, workspace, cx));
+                });
+                self.show_toast(words.clone(), Some(undo), cx);
+            }
+            DocsAsk::Discard => {
+                let sure = Confirmation::new(asks::discard_doc(), cx, move |_, window, cx| {
+                    let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
+                })
+                .or_stay("Keep writing");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::DiscardCopy(copy) => {
+                let (ask, id) = (asks::discard_doc_copy(&copy.title), copy.id);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.discard_copy(id, cx));
+                })
+                .or_stay("Keep it");
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::DeleteComment(comments, id, answers) => {
+                let (comments, id) = (comments.clone(), *id);
+                let ask = asks::delete_doc_comment(*answers);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = comments.update(cx, |c, cx| c.delete(id, cx));
+                });
+                self.ask(sure, window, cx);
+            }
+            DocsAsk::Name(naming) => self.name_doc(naming.clone(), page, window, cx),
+            DocsAsk::Access(target) => self.open_doc_access(target.clone(), page, window, cx),
+            DocsAsk::Move(doc, targets) => {
+                self.move_doc((**doc).clone(), targets.clone(), page, window, cx)
+            }
+            DocsAsk::MoveSeen(doc, to) => {
+                self.ask_to_move_doc((**doc).clone(), to.clone(), page, window, cx)
+            }
+            DocsAsk::Moved(words, moved) => {
+                let moved = moved.clone();
+                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.undo_move(moved.clone(), cx));
+                });
+                self.show_toast(words.clone(), Some(undo), cx);
+            }
+            DocsAsk::Delete(doc, inside) => {
+                let place = self.workspaces.iter().find(|w| w.id == doc.workspace_id);
+                let place = place.map_or("the workspace", |w| &w.name);
+                let ask = asks::delete_doc(&doc.title, kind_in_words(doc.kind), *inside, place);
+                let (doc, inside) = (doc.clone(), *inside);
+                let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.delete(&doc, inside, cx));
+                });
+                self.ask(sure, window, cx);
+            }
+        }
+    }
+
+    /// Do `does` with a picture of a page, as with one in a message: opened, copied or saved.
+    fn with_doc_picture(
+        &mut self,
+        (doc, id, shows): (DocId, DocPictureId, SharedString),
+        does: FileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        let job = (self.rt).spawn(async move { client.doc_picture_file(doc, id, &shows).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let got = Remote::from_result(job.await);
+            let _ = this.update_in(cx, |this, window, cx| match got {
+                Remote::Loaded((file, path)) => {
+                    this.local_files.insert(file.id, LocalFile::Ready(path));
+                    this.run_file(does, &file, None, window, cx);
+                }
+                Remote::Failed(why) => {
+                    this.show_problem(format!("The picture can’t be had now. {why}"));
+                    cx.notify();
+                }
+                Remote::Loading => {}
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn render_docs_place(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let open = self.docs_open();
+        let tint = if open { t.colors.text } else { t.colors.muted };
+        Row::new("open-docs", "Docs")
+            .lead(icon(Icon::Book, t.layout.icon, tint))
+            .selected(open)
+            .build(&t)
+            .role(Role::Button)
+            .aria_label("Docs")
+            .debug_selector(|| "open-docs".to_owned())
+            .on_click(cx.listener(|this, _, window, cx| this.open_docs(window, cx)))
+            .into_any_element()
+    }
+}

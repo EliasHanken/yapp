@@ -1,7 +1,7 @@
 //! Asking about people for their card (#835): one question about each at a time, whoever
 //! wants to know, and the answer goes to their card alone. What was seen before is on the
 //! card meanwhile, so this only brings what changed. Your own card is ready before you open
-//! it, and someone else's is begun as you press on them.
+//! it, and someone else's is begun as you rest or press on them (`ahead.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ pub(super) struct Asks {
     /// Whose profile is asked for, and whether it changed since: then it's asked again.
     profiles: HashMap<UserId, bool>,
     in_common: HashSet<UserId>,
-    /// Whom you pressed on last, and once the answer about them is here, since when.
+    /// Whom you pressed or rested on last, and once the answer about them is here, since when.
     pressed: Option<(UserId, Option<Instant>)>,
     /// The display your own card's pictures were made for, by its scale.
     ready_at: f32,
@@ -54,13 +54,16 @@ impl Shell {
         answer: Result<ProfileDto, ClientError>,
         cx: &mut Context<Self>,
     ) {
-        let again = self.profile_card.asks.profiles.remove(&who);
+        let again = self.profile_card.asks.profiles.remove(&who) == Some(true);
+        let wanted = !self.ahead.moved_on_from(who) || self.card_of(who).is_some();
         if let Some((pressed, here)) = &mut self.profile_card.asks.pressed
             && *pressed == who
         {
-            *here = answer.is_ok().then(|| cx.background_executor().now());
+            *here = (answer.is_ok() && !again).then(|| cx.background_executor().now());
         }
-        if let Ok(profile) = &answer {
+        if let Ok(profile) = &answer
+            && wanted
+        {
             self.make_card_pictures(profile, cx);
         }
         if let Some(card) = self.card_of(who) {
@@ -69,7 +72,7 @@ impl Shell {
             card.not_refreshed = failed && card.profile.value().is_some();
             cx.notify();
         }
-        if again == Some(true) {
+        if again && wanted {
             self.ask_profile(who, false, cx);
         }
     }
@@ -102,26 +105,55 @@ impl Shell {
         if self.fixture || self.card_of(user.id).is_some() {
             return;
         }
+        self.ahead.stop();
+        self.ahead.pressed(user.id);
         let seen = self.client.remembered_profile(user.id);
         let seen = seen.unwrap_or_else(|| ProfileDto::default_for(user.clone()));
         self.make_card_pictures(&seen, cx);
-        self.profile_card.asks.pressed = Some((user.id, None));
-        self.ask_profile(user.id, false, cx);
+        // Resting on them may have brought it.
+        if !self.just_came(user.id, cx) {
+            self.profile_card.asks.pressed = Some((user.id, None));
+            self.ask_profile(user.id, false, cx);
+        }
     }
 
-    /// Whether the answer to the press that opens `who`'s card is here already.
-    pub(super) fn came_with_the_press(&mut self, who: UserId, cx: &Context<Self>) -> bool {
+    /// The pointer rests on `user`: ask for their profile, unless their card is open.
+    pub(crate) fn person_ahead(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
+        let asks = !self.just_came(user, cx) && self.card_of(user).is_none();
+        if asks {
+            self.profile_card.asks.pressed = Some((user, None));
+            self.ask_profile(user, false, cx);
+        }
+        asks
+    }
+
+    /// How many profiles, pictures and banners are on their way.
+    pub(crate) fn profiles_under_way(&self) -> usize {
+        self.profile_card.asks.profiles.len() + self.profile_images.under_way()
+    }
+
+    fn just_came(&self, who: UserId, cx: &Context<Self>) -> bool {
         let now = cx.background_executor().now();
-        let pressed = self.profile_card.asks.pressed.take();
-        pressed.is_some_and(|(pressed, here)| {
+        (self.profile_card.asks.pressed).is_some_and(|(pressed, here)| {
             pressed == who && here.is_some_and(|at| now.duration_since(at) < JUST_NOW)
         })
     }
 
-    /// Someone changed (`None`: anyone may have): what the press brought may be from before.
-    pub(super) fn press_may_be_old(&mut self, whose: Option<UserId>) {
-        let pressed = &mut self.profile_card.asks.pressed;
-        pressed.take_if(|(who, _)| whose.is_none_or(|whose| whose == *who));
+    /// Whether the answer to the press that opens `who`'s card is here already.
+    pub(super) fn came_with_the_press(&mut self, who: UserId, cx: &Context<Self>) -> bool {
+        let came = self.just_came(who, cx);
+        self.profile_card.asks.pressed = None;
+        came
+    }
+
+    /// Someone changed (`None`: anyone may have): what the press brought may be from before,
+    /// and an answer on its way too, so that's asked for again.
+    pub(super) fn asked_may_be_old(&mut self, whose: Option<UserId>) {
+        let is = |who: &UserId| whose.is_none_or(|whose| whose == *who);
+        let asks = &mut self.profile_card.asks;
+        let profiles = asks.profiles.iter_mut().filter(|(who, _)| is(who));
+        profiles.for_each(|(_, again)| *again = true);
+        (asks.pressed).take_if(|(who, here)| here.is_some() && is(who));
     }
 
     /// Your own card is opened most: its pictures are there before, made for a display of

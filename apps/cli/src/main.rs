@@ -3,6 +3,7 @@
 //! Each command is one short-lived process over the same local cache that a desktop
 //! client would use, so it exercises the real sync engine (ADR-0005).
 
+mod agent;
 mod app;
 mod inbox;
 mod mcp;
@@ -91,6 +92,9 @@ enum Cmd {
     /// Make, install and run bots.
     #[command(subcommand)]
     App(app::AppCmd),
+    /// Your agents: a bot that your AI tool speaks through, and the pages it reads.
+    #[command(subcommand)]
+    Agent(agent::AgentCmd),
     /// Bridge an AI tool that speaks MCP over stdio to the server's read-only MCP
     /// endpoint. The token comes from YAPP_MCP_TOKEN, or a file only you can read named
     /// in YAPP_MCP_TOKEN_FILE; never a flag. See docs/guides/ai-tools.md.
@@ -295,22 +299,32 @@ async fn login(cli: &Cli, username: &str, password: &str) -> Result<ClientHandle
     let code = std::env::var("YAPP_CODE").ok();
     match ClientHandle::login(config(cli)?, username, password, code.as_deref()).await {
         Err(ClientError::TwoFactorRequired) if code.is_none() => {
-            let code = rpassword::prompt_password("two-step code: ")
-                .map_err(|e| anyhow!("this account uses two-step sign-in: set YAPP_CODE ({e})"))?;
+            let code = ask_code()?;
             Ok(ClientHandle::login(config(cli)?, username, password, Some(&code)).await?)
         }
         other => Ok(other?),
     }
 }
 
+/// Your password, from `YAPP_PASSWORD` or asked for.
+fn password() -> Result<String> {
+    match std::env::var("YAPP_PASSWORD") {
+        Ok(p) => Ok(p),
+        Err(_) => Ok(rpassword::prompt_password("password: ")?),
+    }
+}
+
+/// The two-step code, asked for.
+fn ask_code() -> Result<String> {
+    rpassword::prompt_password("two-step code: ")
+        .map_err(|e| anyhow!("this account uses two-step sign-in: set YAPP_CODE ({e})"))
+}
+
 async fn run(cli: Cli) -> Result<ExitCode> {
     let wait = Duration::from_secs(cli.wait_s);
     match &cli.cmd {
         Cmd::Login { username } => {
-            let password = match std::env::var("YAPP_PASSWORD") {
-                Ok(p) => p,
-                Err(_) => rpassword::prompt_password("password: ")?,
-            };
+            let password = password()?;
             say_if_moved(&cli);
             let c = login(&cli, username, &password).await?;
             let synced = wait_synced(&c, wait).await?;
@@ -457,6 +471,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::PanelsChanged { .. }
                         | ClientEvent::PanelChanged { .. }
                         | ClientEvent::LiveLinesChanged(_)
+                        | ClientEvent::LiveDocChanged(_)
+                        | ClientEvent::DocsOpenChanged(_)
+                        | ClientEvent::DocCopiesChanged(_)
+                        | ClientEvent::DocsChanged(_)
+                        | ClientEvent::DocMentionsChanged
                         | ClientEvent::TakeThere { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. }
@@ -514,6 +533,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             netsim_prompt(&cli.server, *listen, preset).await?
         }
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
+        Cmd::Agent(cmd) => {
+            let c = restore(&cli).await?;
+            if !wait_synced(&c, wait).await? {
+                bail!(
+                    "couldn't reach {}; is the server running?",
+                    shown(&cli.server)
+                );
+            }
+            let done = agent::run(&c, &cli.server, cmd).await;
+            c.shutdown().await;
+            println!("{}", terminal_safe(&done?));
+        }
         Cmd::Mcp => return mcp::run(&cli.server).await,
         Cmd::Logout => {
             let left = match logged_in(&cli).await? {

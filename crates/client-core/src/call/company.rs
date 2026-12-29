@@ -9,8 +9,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use yapp_domain::UserId;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
-use yapp_protocol::version::{VOICE_COMPANY, VOICE_LISTEN};
+use yapp_protocol::version::{SHARE_SECOND, VOICE_COMPANY, VOICE_LISTEN};
 
+use super::ShareId;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 
@@ -20,6 +21,8 @@ pub(crate) struct Company {
     server_has: AtomicBool,
     /// Likewise sharing only sound, and listening.
     server_has_sounds: AtomicBool,
+    /// Likewise a second share from each person.
+    server_has_second_share: AtomicBool,
     /// What it said last, and in which of your stays ([`crate::voice::Voices::stay`]).
     said: Mutex<Option<Said>>,
 }
@@ -42,6 +45,14 @@ impl Company {
     pub(crate) fn server_has_sounds(&self) -> bool {
         self.server_has_sounds.load(Ordering::Relaxed)
     }
+
+    pub(crate) fn server_has_second_share(&self) -> bool {
+        self.server_has_second_share.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn let_two_share(&self, lets: bool) {
+        self.server_has_second_share.store(lets, Ordering::Relaxed);
+    }
 }
 
 /// After `ready`: note whether the server is one that `has` a feature. What's true now is
@@ -53,12 +64,14 @@ pub(crate) fn connected(sh: &Shared, has: impl Fn(&str) -> bool) {
     let sounds = watching && has(VOICE_LISTEN);
     company.server_has.store(watching, Ordering::Relaxed);
     company.server_has_sounds.store(sounds, Ordering::Relaxed);
+    company.let_two_share(has(SHARE_SECOND));
     *company.said() = None;
 }
 
 /// The server said who is with whom in a call. It may come before the word that you're in.
 pub(crate) fn received(sh: &std::sync::Arc<Shared>, now: VoiceCompanyDto) {
-    let watchers = now.shares.iter().flat_map(|share| &share.watchers);
+    let shares = now.shares.iter().chain(&now.second_shares);
+    let watchers = shares.flat_map(|share| &share.watchers);
     let sounds = now.sounds.iter();
     let listening = sounds.flat_map(|sound| sound.listeners.iter().chain([&sound.user_id]));
     let people = watchers.chain(&now.silent).chain(listening);
@@ -93,10 +106,11 @@ fn here<R>(sh: &Shared, look: impl FnOnce(&VoiceCompanyDto) -> R) -> Option<R> {
     (said.now.channel_id == room).then(|| look(&said.now))
 }
 
-/// Who watches `user`'s share; `None` while that isn't known.
-pub(crate) fn watchers(sh: &Shared, user: UserId) -> Option<Vec<UserId>> {
+/// Who watches the share `of`; `None` while that isn't known.
+pub(crate) fn watchers(sh: &Shared, of: ShareId) -> Option<Vec<UserId>> {
     here(sh, |said| {
-        let share = said.shares.iter().find(|share| share.user_id == user);
+        let mut shares = said.shares_in(of.slot).iter();
+        let share = shares.find(|share| share.user_id == of.user);
         share.map(|s| s.watchers.clone()).unwrap_or_default()
     })
 }
@@ -121,11 +135,11 @@ impl ClientHandle {
         here(&self.shared, |_| ()).is_some()
     }
 
-    /// Who watches the screen `user` shares in your call, yourself included; `None` where that
+    /// Who watches the share `of` in your call, yourself included; `None` where that
     /// isn't known ([`says_who_watches`](Self::says_who_watches), or offline). Changes come
     /// with [`ClientEvent::VoiceChanged`].
-    pub fn share_watchers(&self, user: UserId) -> Option<Vec<UserId>> {
-        watchers(&self.shared, user)
+    pub fn share_watchers(&self, of: impl Into<ShareId>) -> Option<Vec<UserId>> {
+        watchers(&self.shared, of.into())
     }
 
     /// The server may have restarted so recently that someone who watched all through it isn't

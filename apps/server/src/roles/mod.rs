@@ -33,7 +33,7 @@ use crate::channel_access::reach::{self, Moved, Reach};
 use crate::error::AppError;
 use crate::moderation::record;
 use crate::standing::{self, Standing};
-use crate::workspaces;
+use crate::{docs, workspaces};
 
 /// A custom role to make.
 #[derive(Debug, Clone)]
@@ -246,7 +246,9 @@ pub async fn list(
     let unseen = match standing.who().may(Power::ManageRoles) {
         true => {
             let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-            reach::opening_unseen(&mut conn, viewer, &ids).await?
+            let mut unseen = reach::opening_unseen(&mut conn, viewer, &ids).await?;
+            unseen.extend(docs::access::opening_unseen(&mut conn, viewer, &ids).await?);
+            unseen
         }
         false => Default::default(),
     };
@@ -780,6 +782,7 @@ pub async fn give(
     let role = custom_role(&mut tx, workspace, id).await?;
     ensure_covers(&standing, role.turns_on())?;
     let level = member(&mut tx, workspace, target).await?;
+    crate::apps::agents::ensure_none(&mut tx, &[target.as_uuid()]).await?;
     if target != actor {
         // Handed on, managing roles would outlast being taken from whoever handed it on.
         let hands_on = role.turns_on().has(Switch::ManageRoles);
@@ -804,6 +807,7 @@ pub async fn give(
         ));
     }
     reach::ensure_opens_nothing_unseen(&mut tx, actor, id).await?;
+    docs::access::ensure_opens_nothing_unseen(&mut tx, actor, id).await?;
     let reach = Reach::of(&mut tx, workspace, &[target]).await?;
     sqlx::query(
         "INSERT INTO member_roles (workspace_id, user_id, role_id, given_by) \

@@ -591,6 +591,20 @@ const KEPT: &[(&str, &str)] = &[
     ("webhooks", "created_by"),
     ("webhooks", "secrets_holder"),
     ("webhooks", "bot_id"),
+    // An agent's bot is no person either. Who stopped one is as with `member_timeouts.by_user`.
+    ("agents", "bot_id"),
+    ("agents", "stopped_by"),
+    // Docs belong to the server: who changed one last, and whose an edit was, as with
+    // `messages.author_id`. The edits go after a week.
+    ("workspace_doc_versions", "changed_by"),
+    ("workspace_doc_texts", "changed_by"),
+    ("workspace_doc_edits", "user_id"),
+    ("workspace_docs", "deleted_by"),
+    ("workspace_docs", "made_by"),
+    // What they said about a doc, and that they closed a thread.
+    ("doc_comments", "author_id"),
+    ("doc_comments", "done_by"),
+    ("doc_mentions", "by_id"),
 ];
 
 const EMPTIED: &[(&str, &str)] = &[
@@ -610,6 +624,11 @@ const EMPTIED: &[(&str, &str)] = &[
     ("thread_follows", "user_id"),
     ("recovery_codes", "user_id"),
     ("message_reminders", "user_id"),
+    // Where others mentioned them in docs.
+    ("doc_mentions", "user_id"),
+    // Whom they named in docs that wasn't told yet: with their blocks gone, nobody is.
+    ("doc_names", "user_id"),
+    ("doc_names", "by_id"),
     // Keeping the peace (slice 5b): their unposted held messages, a time-out on them,
     // and slow mode's note of when they last posted.
     ("held_messages", "author_id"),
@@ -627,6 +646,9 @@ const EMPTIED: &[(&str, &str)] = &[
     // Personal AI tokens (Connect slice 6): revoked when deletion is asked for, gone
     // with the account.
     ("access_tokens", "user_id"),
+    // Their agents go with them, and with those where they were let in.
+    ("agents", "owner_id"),
+    ("agent_places", "let_in_by"),
     // Friends: friendships and friend requests, both ways.
     ("friendships", "user_lo"),
     ("friendships", "user_hi"),
@@ -636,6 +658,8 @@ const EMPTIED: &[(&str, &str)] = &[
     ("temporary_rooms", "made_by"),
     // A panel stays for the channel, whoever added it.
     ("app_panels", "added_by"),
+    // That they were among those who wrote a doc's version. The version stays.
+    ("workspace_doc_authors", "user_id"),
 ];
 
 /// A temporary room that ends while someone who was in it is being deleted ends first,
@@ -708,6 +732,14 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         "INSERT INTO temporary_rooms (channel_id, workspace_id, made_by) VALUES ($2, $3, $1)",
         "INSERT INTO app_developer_actions (developer_id, action) \
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
+        "WITH doc AS (INSERT INTO workspace_docs (id, workspace_id) \
+         SELECT gen_random_uuid(), $3 WHERE $2::uuid IS NOT NULL RETURNING id) \
+         INSERT INTO doc_mentions (id, doc_id, user_id, line) \
+         SELECT gen_random_uuid(), id, $1, '@bob' FROM doc",
+        "WITH doc AS (INSERT INTO workspace_docs (id, workspace_id) \
+         SELECT gen_random_uuid(), $3 WHERE $2::uuid IS NOT NULL RETURNING id) \
+         INSERT INTO doc_names (doc_id, user_id, by_id, at_char, as_of) \
+         SELECT id, $1, $1, 3, 0 FROM doc",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
          SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
         "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \
@@ -787,6 +819,21 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
+    // An agent of his, let into a doc.
+    let agent = c.bot_app(&alice, "com.example.agent", &["messages:read"], "");
+    let agent = agent.await.installation.id.as_uuid();
+    for seed in [
+        "UPDATE apps SET made = true, agent = true \
+         WHERE id = (SELECT app_id FROM app_installations WHERE id = $1) AND $2::uuid IS NOT NULL",
+        "INSERT INTO agents (installation_id, bot_id, owner_id) \
+         SELECT id, bot_id, $2 FROM app_installations WHERE id = $1",
+        "INSERT INTO agent_places (bot_id, doc_id, may, let_in_by) \
+         SELECT g.bot_id, (SELECT id FROM workspace_docs LIMIT 1), 'read', $2 \
+         FROM agents g WHERE g.installation_id = $1",
+    ] {
+        let seed = sqlx::query(seed).bind(agent).bind(c.s.bob.as_uuid());
+        assert_eq!(seed.execute(&c.pool).await.unwrap().rows_affected(), 1);
+    }
     // And an export waiting to be downloaded.
     sqlx::query(
         "INSERT INTO account_exports (id, user_id, state, size, ready_at, expires_at) \

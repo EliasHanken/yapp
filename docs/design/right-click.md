@@ -119,7 +119,7 @@ A small terminal shows only the last lines, cut off at the right. So on your own
 
 A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
 
-**A game inside YAPP** (there, but no release opens one yet, #804) has this menu on its bar, its place and its tile in a call: Put away / Enlarge · Bigger, Move the tile › (on its tile) · Pop out · Only the picture / Show everything · Chat below, Chat beside (outside a call; in one the stage's own button has them) · Leave, or Close once the game stopped by itself. A double-click on it is the game's own, and so is a right-click while the game has your keys; the bar still has the menu then.
+**A game inside YAPP** ✅ (on macOS 27, #804) has this menu on its bar, under More there, on its place and its tile in a call: Put away / Enlarge · Bigger, Move the tile › (on its tile) · Pop out · Only the picture / Show everything · Chat below, Chat beside (outside a call; in one the stage's own button has them) · Let it know me… or Forget me here (a game with a program) · Leave, or Close once the game stopped by itself. A double-click on it is the game's own, and so is a right-click while the game has your keys; the bar still has the menu then.
 
 **The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen, the terminal and a sound alone together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 
@@ -149,6 +149,8 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 | Add a note (private, only you see it) | to build | to build |
 
 ✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
+
+✅ In Docs it's the same menu, without Mention and Keep out of… (no channel is open): on the picture of someone who has the page open, on their name at their cursor, on a name in the text, and on who wrote a comment or a version. A click there shows their card (in the list of versions it chooses the version, and the names over that have the card); on the picture of someone who writes, it also goes to where they are. On a name in the text it also has Text…, which opens the text's own menu there. With words selected, a right-click on a name has the text's menu at once, with View profile in it. By keyboard: the Menu key or ⇧F10 on a picture or on who wrote a comment, and on a version for the first who wrote it.
 
 A double-click on someone under People in Details opens your messages with them, as Message does ✅. The first click shows their card. All double-clicks are listed in [the design guide](README.md#interaction-rules).
 

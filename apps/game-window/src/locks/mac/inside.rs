@@ -25,15 +25,12 @@ use objc2_foundation::{NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSS
 use objc2_web_kit::WKWebView;
 use winit::window::Window;
 use yapp_web_game::link::inside::{
-    Act, At, Button, Held, Key, Mouse, PictureId, Place, Press, Scroll,
+    Act, At, Button, Held, Key, Mouse, PictureId, Place, Press, Scroll, seen_on,
 };
 
 use super::{Locks, alone};
 use crate::hands::Give;
 use crate::window::{Fault, Limits};
-
-/// The macOS versions on which somebody saw a game inside the app. Add one after looking.
-const SEEN_ON: &[isize] = &[27];
 
 /// Off every display, wherever they stand.
 const AWAY: NSPoint = NSPoint::new(20_000.0, -20_000.0);
@@ -52,7 +49,7 @@ pub fn fits_inside(limits: Limits) -> Result<(), String> {
         Some(Fault::System) => 0,
         _ => system.majorVersion,
     };
-    if !SEEN_ON.contains(&system) && !limits.any_system {
+    if !seen_on(system) && !limits.any_system {
         return Err(format!("nobody has looked at it on macOS {system}"));
     }
     let there = |class: &std::ffi::CStr, needed: &[Sel]| {
