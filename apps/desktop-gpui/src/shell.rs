@@ -1158,6 +1158,7 @@ impl Shell {
                 channel_id,
                 marked_unread,
             }) => self.read_changed(channel_id, marked_unread, cx),
+            Some(ClientEvent::MutesChanged) => self.reload_workspaces(),
             Some(ClientEvent::ThreadChanged { channel_id, root }) => {
                 // A reply moves its post up the forum's list.
                 if self.forum.as_ref().is_some_and(|f| f.channel == channel_id) {

@@ -21,6 +21,8 @@ mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod aside;
+#[cfg(test)]
+mod at_once_tests;
 mod attachments;
 mod avatar;
 mod bench;

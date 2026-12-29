@@ -1,6 +1,7 @@
 //! Muting channels and conversations in the desktop app: a muted row is dimmed and
 //! shows only mentions of you. The setting lives on the server, so the change reaches
-//! the sidebar (here and on your other devices) through the channel list. Where the
+//! your other devices through the channel list; here it shows on the click, and goes back
+//! if the server refuses. Where the
 //! server mutes for a while (`mute.timed.v1`), a channel's menu offers 1 hour, 8 hours or
 //! a day; the row brightens again on time without asking the server ([`soonest_end`]).
 
@@ -73,26 +74,28 @@ impl Shell {
         how_long: MuteFor,
         cx: &mut Context<Self>,
     ) {
-        self.change_mute(channel, Change::On(how_long.duration()), cx);
         let text = format!("Muted {}{}", self.muted_name(channel), how_long.said());
         let undo: OnUndo<Self> =
-            Rc::new(move |this, _, cx| this.change_mute(channel, Change::Off, cx));
+            Rc::new(move |this, _, cx| this.change_mute(channel, Change::Off, None, cx));
         self.show_toast(text, Some(undo), cx);
+        let says_so = self.toasts.id();
+        self.change_mute(channel, Change::On(how_long.duration()), says_so, cx);
     }
 
     /// Unmute `channel`; a toast offers Undo, which mutes it again until the same time.
     pub(crate) fn unmute_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let (_, until) = self.mute_of(channel);
-        self.change_mute(channel, Change::Off, cx);
         let text = format!("Unmuted {}", self.muted_name(channel));
         let undo: OnUndo<Self> = Rc::new(move |this, _, cx| {
             let left = until.map(|end| {
                 let left = end - OffsetDateTime::now_utc();
                 Duration::try_from(left).unwrap_or(Duration::from_secs(1))
             });
-            this.change_mute(channel, Change::On(left), cx)
+            this.change_mute(channel, Change::On(left), None, cx)
         });
         self.show_toast(text, Some(undo), cx);
+        let says_so = self.toasts.id();
+        self.change_mute(channel, Change::Off, says_so, cx);
     }
 
     /// How a toast names `channel`: `#general`, or the conversation's people.
@@ -109,14 +112,19 @@ impl Shell {
         }
     }
 
-    fn change_mute(&mut self, channel: ChannelId, change: Change, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self.rt.spawn(async move {
-            match change {
-                Change::Off => client.set_muted(channel, false).await,
-                Change::On(how_long) => client.mute_for(channel, how_long).await,
-            }
-        });
+    /// Shown at once, and back as it was if the server refuses: then the toast that
+    /// `says_so`, if one does, goes as well.
+    fn change_mute(
+        &mut self,
+        channel: ChannelId,
+        change: Change,
+        says_so: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let job = match change {
+            Change::Off => self.rt.spawn(self.client.set_muted(channel, false)),
+            Change::On(how_long) => self.rt.spawn(self.client.mute_for(channel, how_long)),
+        };
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -125,12 +133,12 @@ impl Shell {
                     Change::Off => "Not unmuted",
                 };
                 match result {
-                    Ok(Ok(())) => {
-                        // The list holds the change already; show it now.
-                        this.reload_workspaces();
-                    }
+                    Ok(Ok(())) => return,
                     Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
                     Err(e) => this.show_problem(format!("{what}: {e}")),
+                }
+                if let Some(toast) = says_so {
+                    this.toasts.take_back(toast);
                 }
                 cx.notify();
             });

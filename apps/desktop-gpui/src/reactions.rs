@@ -145,6 +145,8 @@ impl Shell {
         }
     }
 
+    /// Add (`on`) or take back your reaction: shown at once, and back as it was if the
+    /// server refuses, with why under the composer.
     pub(crate) fn react(
         &mut self,
         channel: ChannelId,
@@ -156,10 +158,7 @@ impl Shell {
         if on {
             self.last_reaction = Some(emoji.clone());
         }
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.react(channel, message, &emoji, on).await });
+        let job = (self.rt).spawn(self.client.react(channel, message, &emoji, on));
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
