@@ -16,7 +16,7 @@ use yapp_bot::types::BotMessageDto;
 use yapp_domain::{MessageId, Seq};
 
 use crate::board::{Board, Show};
-use crate::settings::{HELLO as HELLO_TOOL, PAGES, ours};
+use crate::settings::{HELLO as HELLO_TOOL, ours};
 use crate::steps::Steps;
 use crate::tokens;
 use crate::words::{Me, Word, says_stop, weigh};
@@ -84,8 +84,9 @@ pub const AWAY: &str = "The part of this console that hears YAPP was started aga
     it's refused again, end here: your person can close this console and start it again.";
 const UNREAD: &str = "I couldn't read that once more before I began, so I leave it. Write it \
     again if you want it.";
-const NO_HOOK_HERE: &str = "Our hook told us nothing of this step, so it isn't done. Your person \
-    closes this console, and starts you with the script `start`.";
+const NO_HOOK_HERE: &str = "Our hook told us nothing of this step, so it isn't done. Try it once \
+    more. If it's the same then, your person closes this console, and starts you with the script \
+    `start`.";
 const HELD_BACK: &str = "This was held back and not sent: something in it looks like a token or a \
     password. Say it without.";
 const NO_HOOK: &str = "Our hook isn't there, so I don't take anything on. Close the console, \
@@ -223,8 +224,6 @@ pub struct Channel {
     open: Option<Open>,
     turn: Option<Turn>,
     steps: Steps,
-    /// The steps with pages that the hook told of and that may go on, by their tool.
-    let_through: HashMap<String, u32>,
     stop: Option<Stop>,
     /// Claude Code started us again while its console goes on: what runs may be from YAPP.
     again: bool,
@@ -257,7 +256,6 @@ impl Channel {
             open: None,
             turn: None,
             steps: Steps::default(),
-            let_through: HashMap::new(),
             stop: stopped.then(|| Stop::from_before(now)),
             again: false,
             boards: Vec::new(),
@@ -604,9 +602,6 @@ impl Channel {
         self.hello_seen |= is_hello;
         self.works(now);
         self.steps.begins(id, tool);
-        if PAGES.iter().any(|page| tool == ours(page)) {
-            *self.let_through.entry(tool.to_owned()).or_default() += 1;
-        }
         (May::GoOn, self.and_shown(Vec::new(), now))
     }
 
@@ -757,7 +752,6 @@ impl Channel {
 
     fn ends(&mut self, how: End) {
         self.steps.all_over();
-        self.let_through.clear();
         let was_on = self.turn.take().is_some();
         self.again = false;
         // One that went in and isn't begun yet comes in the next turn. This was the one before.
@@ -853,26 +847,26 @@ impl Channel {
         called
     }
 
-    /// Whether the AI's call of `tool`, one of [`PAGES`], goes to YAPP, where it `puts` these words
-    /// into a page. Only with a step that our hook told of, as nothing else holds it back.
-    pub fn may_use(&mut self, tool: &str, puts: &[&str]) -> Result<(), String> {
+    /// Whether the AI's call of `tool`, one of ours for pages, goes to YAPP, where it `puts` these
+    /// words into a page: the id of its step. Only with a step that our hook told of in this turn,
+    /// as nothing else holds it back.
+    pub fn may_use(&mut self, tool: &str, puts: &[&str]) -> Result<String, String> {
         if self.stop.is_some() {
             return Err(self.stopped());
         }
-        let left = self.let_through.get_mut(&ours(tool));
-        let Some(left) = left.filter(|left| **left > 0) else {
+        let Some(step) = self.steps.calls(&ours(tool)) else {
             return Err(NO_HOOK_HERE.to_owned());
         };
-        *left -= 1;
-        match puts.iter().any(|text| self.looks_like_a_token(text)) {
-            true => Err(HELD_BACK.to_owned()),
-            false => Ok(()),
+        if puts.iter().any(|text| self.looks_like_a_token(text)) {
+            self.steps.ended(&step, false);
+            return Err(HELD_BACK.to_owned());
         }
+        Ok(step)
     }
 
-    /// The AI's call of `tool`, one of [`PAGES`], came to its end.
-    pub fn page_ended(&mut self, tool: &str, well: bool, now: Instant) -> Vec<Do> {
-        self.steps.page_ended(&ours(tool), well);
+    /// The call that [`Channel::may_use`] let through as this `step` came to its end.
+    pub fn page_ended(&mut self, step: &str, well: bool, now: Instant) -> Vec<Do> {
+        self.steps.ended(step, well);
         self.and_shown(Vec::new(), now)
     }
 

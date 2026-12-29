@@ -40,6 +40,8 @@ struct Step {
     how: How,
     /// The console asked its person for a yes to it. Whether they gave it, nobody tells us.
     asked: bool,
+    /// Our tool for pages that this step may call, until it does.
+    may_call: Option<String>,
 }
 
 /// The steps for one order, or for what somebody typed in the console.
@@ -63,6 +65,7 @@ impl Steps {
             file,
             how: How::Open,
             asked: false,
+            may_call: is_page(kind).then(|| tool.to_owned()),
         });
         let over = |step: &Step| step.how != How::Open;
         while self.steps.len() > SHOWN
@@ -104,14 +107,15 @@ impl Steps {
         }
     }
 
-    /// What `tool` was to do with a page is done, or wasn't: the first of those that are open.
-    pub fn page_ended(&mut self, tool: &str, well: bool) {
-        let kind = Kind::of(tool);
+    /// The AI calls `tool`, one of ours for pages: the id of the step that it belongs to. Each step
+    /// is good for one call and only while it's open, so none from before a Stop, an order or a turn
+    /// can count.
+    pub fn calls(&mut self, tool: &str) -> Option<String> {
         let mut steps = self.steps.iter_mut();
-        let step = steps.find(|step| step.how == How::Open && Some(step.kind) == kind);
-        if let Some(step) = step {
-            step.how = if well { How::Done } else { How::Failed };
-        }
+        let step =
+            steps.find(|step| step.how == How::Open && step.may_call.as_deref() == Some(tool))?;
+        step.may_call = None;
+        Some(step.id.clone())
     }
 
     /// The console asks for a yes to a step with `tool`: to the last such one, since it doesn't
@@ -177,6 +181,10 @@ impl Steps {
         let lines = self.steps.iter().skip(from).map(Step::shown);
         lines.collect::<Vec<_>>().join("\n")
     }
+}
+
+fn is_page(kind: Kind) -> bool {
+    matches!(kind, Kind::ReadPage | Kind::ChangePage)
 }
 
 impl Kind {

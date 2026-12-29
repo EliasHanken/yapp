@@ -1057,3 +1057,87 @@ fn a_stop_that_may_have_been_missed_is_said() {
     // If it can't be kept, that's said to the same one.
     assert_eq!(channel.stopped_by(), Some(before[0].id));
 }
+
+/// A step that the hook let through is good for one call, and only as long as it's open.
+#[test]
+fn a_page_is_only_for_a_step_of_this_turn() {
+    let me = me();
+    let now = Instant::now();
+    let read = "mcp__yapp__read_page";
+    let no = |channel: &mut Channel, when: &str| {
+        let why = channel.may_use("read_page", &[]).expect_err(when);
+        assert!(why.contains("hook told us nothing"), "{when}: {why}");
+    };
+    let order = || said(&me, me.owner, "@atlas look");
+    // What goes in or is read again, without what the channel is told.
+    let inner = |mut done: Vec<Do>| {
+        done.retain(|one| matches!(one, Do::Push(_) | Do::Look(..)));
+        done
+    };
+    // The order goes in, after the look at it.
+    let goes_in = |channel: &mut Channel, then: Vec<Do>, order: &BotMessageDto, at: Instant| {
+        assert_eq!(inner(then), [Do::Look(order.id, order.seq.unwrap())]);
+        let then = channel.looked(order.id, Ok(Some(order)), true, at);
+        assert_eq!(pushed(&inner(then))["content"], order.body);
+    };
+
+    // Used twice, or by another tool.
+    let mut channel = greeted(&me);
+    takes(&mut channel, &order(), now);
+    no(&mut channel, "without a step");
+    assert_eq!(step(&mut channel, "1", read, now), May::GoOn);
+    channel.may_use("take_task", &[]).expect_err("another tool");
+    assert_eq!(channel.may_use("read_page", &[]), Ok("1".to_owned()));
+    no(&mut channel, "twice");
+
+    // Its step came to an end without a call, one way or the other.
+    let over = [
+        Tells::Ended("2", true),
+        Tells::AllEnded,
+        Tells::TurnEnded(End::Interrupted),
+        // Esc isn't always told: the next turn begins all the same.
+        Tells::TurnBegan,
+    ];
+    for what in over {
+        assert_eq!(step(&mut channel, "2", read, now), May::GoOn);
+        tells(&mut channel, what, now);
+        no(&mut channel, &format!("{what:?}"));
+    }
+
+    // The next order goes in, and nobody told of the end of the turn before.
+    let mut channel = greeted(&me);
+    takes(&mut channel, &order(), now);
+    assert_eq!(step(&mut channel, "3", read, now), May::GoOn);
+    let next = order();
+    channel.heard(&next, true, now);
+    let later = now + GIVEN_UP;
+    channel.is_alive(later);
+    let then = channel.tick(later);
+    goes_in(&mut channel, then, &next, later);
+    no(&mut channel, "the next order");
+
+    // A Stop, and then the order that lifts it.
+    assert_eq!(step(&mut channel, "4", read, later), May::GoOn);
+    stops(&mut channel, &me, MessageId::new(), later);
+    let why = channel.may_use("read_page", &[]).unwrap_err();
+    assert!(why.contains("stopped you"), "{why}");
+    ends(&mut channel, End::Interrupted, later);
+    let next = order();
+    let then = channel.heard(&next, true, later);
+    assert_eq!(
+        pushed(&inner(then))["meta"],
+        json!({ "from": "yapp-agent" })
+    );
+    channel.is_alive(later);
+    assert_eq!(
+        step(&mut channel, "hello", "mcp__yapp__hello", later),
+        May::GoOn
+    );
+    channel.hello(later);
+    let then = ends(&mut channel, End::Done, later);
+    goes_in(&mut channel, then, &next, later);
+    assert!(!channel.is_stopped());
+    no(&mut channel, "after a Stop");
+    assert_eq!(step(&mut channel, "5", read, later), May::GoOn);
+    assert_eq!(channel.may_use("read_page", &[]), Ok("5".to_owned()));
+}

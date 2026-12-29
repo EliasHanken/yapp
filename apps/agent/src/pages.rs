@@ -484,7 +484,9 @@ mod tests {
         let at = format!("http://{}", server.local_addr().unwrap());
         let (saw, mut requests) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            for n in 1.. {
+            let mut n = 0;
+            loop {
+                n += 1;
                 let (mut stream, _) = server.accept().await.unwrap();
                 let mut all = String::new();
                 while !all.contains("]}") {

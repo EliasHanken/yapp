@@ -261,6 +261,7 @@ impl Agent {
              Takes orders from: {} (@{}, {owner})\n\
              {hears}\
              Listens and speaks in: channel {channel}, where everybody reads what it says\n\
+             In Docs: only the pages that you let it into, and it can tell the channel what they say\n\
              Runs without asking: {runs}\n\
              Also without asking: writes in that folder, and what Claude Code takes for only \
              looking, such as ls, grep, uname or git log\n\

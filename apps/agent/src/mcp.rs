@@ -244,10 +244,10 @@ struct Said {
     shows: bool,
 }
 
-/// What the AI waits for of a page: the id of its call, and its tool.
+/// What the AI waits for of a page: the id of its call, and of its step.
 struct Page {
     call: Value,
-    tool: &'static str,
+    step: String,
     changes: bool,
 }
 
@@ -477,18 +477,20 @@ impl Console {
         };
         let asked = What::read(tool, with);
         let puts = asked.as_ref().map(What::puts).unwrap_or_default();
-        let may = channel.may_use(tool, &puts);
+        let step = match channel.may_use(tool, &puts) {
+            Ok(step) => step,
+            Err(why) => return vec![answer(id, &told(&why, true))],
+        };
         self.posts += 1;
-        let page = |changes| Page {
+        let page = Page {
             call: id.clone(),
-            tool,
-            changes,
+            step,
+            changes: asked.as_ref().is_ok_and(What::changes),
         };
-        let what = match may.and(asked) {
+        let what = match asked {
             Ok(what) => what,
-            Err(why) => return self.page_ended(&page(false), Err(why)),
+            Err(why) => return self.page_ended(&page, Err(why)),
         };
-        let page = page(what.changes());
         let ask = Ask {
             id: self.posts,
             stops: self.way.stops.now(),
@@ -507,7 +509,7 @@ impl Console {
         let Some(channel) = &mut self.channel else {
             return Vec::new();
         };
-        let then = channel.page_ended(page.tool, came.is_ok(), Instant::now());
+        let then = channel.page_ended(&page.step, came.is_ok(), Instant::now());
         let stopped = channel.is_stopped().then(|| channel.stopped());
         let is_error = came.is_err();
         let said = match (came, stopped) {
