@@ -2,7 +2,7 @@
 
 use gpui::TestAppContext;
 use time::OffsetDateTime;
-use yapp_domain::{DocCommentId, DocId, DocMentionId};
+use yapp_domain::{DocCommentId, DocId, DocMentionId, WorkspaceId};
 use yapp_protocol::docs_comments::DocMentionDto;
 
 use super::{Fx, RULES, gamers};
@@ -14,14 +14,18 @@ impl Fx<'_> {
     /// Ada mentioned you in House rules, or in a comment on it, and Activity is open on that.
     pub(super) fn at_the_mention(&mut self, thread: Option<DocCommentId>) {
         let doc = self.kept.lock().unwrap().docs[0][0].summary.clone();
-        self.mentioned_in(doc.id, thread);
+        self.mentioned_in((doc.workspace_id, doc.id), thread);
     }
 
-    fn mentioned_in(&mut self, doc_id: DocId, thread: Option<DocCommentId>) {
+    pub(super) fn mentioned_in(
+        &mut self,
+        (workspace_id, doc_id): (WorkspaceId, DocId),
+        thread: Option<DocCommentId>,
+    ) {
         let mentions = vec![DocMentionDto {
             id: DocMentionId::new(),
             doc_id,
-            workspace_id: self.ws,
+            workspace_id,
             title: "House rules".into(),
             thread,
             by: Some(person("Ada")),
@@ -81,7 +85,7 @@ fn a_mention_opens_its_page_before_docs_were_ever_listed(cx: &mut TestAppContext
 fn a_page_in_a_folder_opened_from_a_mention_has_its_place_in_the_list(cx: &mut TestAppContext) {
     let mut f = super::with_raids(cx, false);
     let bosses = f.kept.lock().unwrap().docs[2][0].summary.id;
-    f.mentioned_in(bosses, None);
+    f.mentioned_in((f.ws, bosses), None);
     f.keys("enter");
     f.sees("Paragraph", "All of them");
     f.sees("Link", "Raids");
@@ -214,7 +218,7 @@ fn without_a_word_from_the_server_about_docs_the_row_says_why_it_doesnt_open(
     let ws = list.workspaces[1].id;
     let kept = Default::default();
     let mut f = Fx { o, kept, ws };
-    f.mentioned_in(DocId::new(), None);
+    f.mentioned_in((f.ws, DocId::new()), None);
     f.keys("enter");
     assert!(f.shell(|s, _, _| s.activity_open()));
     assert!(f.toast().unwrap().contains("connected"));

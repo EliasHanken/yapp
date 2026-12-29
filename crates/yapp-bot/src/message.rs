@@ -10,6 +10,8 @@ use yapp_protocol::interactions::{
     ButtonDto, ButtonStyle, CardDto, ComponentDto, NoteDto, SelectDto,
 };
 
+use yapp_domain::MessageId;
+
 use crate::card::Card;
 
 /// A message to send.
@@ -17,6 +19,8 @@ use crate::card::Card;
 pub struct Message {
     pub body: String,
     pub components: Vec<ComponentDto>,
+    /// The message in the same channel that this one answers. An edit doesn't change it.
+    pub reply_to: Option<MessageId>,
 }
 
 impl Message {
@@ -25,7 +29,14 @@ impl Message {
         Message {
             body: body.into(),
             components: Vec::new(),
+            reply_to: None,
         }
+    }
+
+    /// Say it as the answer to `message`, which has to be in the same channel.
+    pub fn replying_to(mut self, message: MessageId) -> Message {
+        self.reply_to = Some(message);
+        self
     }
 
     /// Add a button (secondary style). Clicking it sends `custom_id` back.

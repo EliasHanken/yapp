@@ -323,7 +323,7 @@ impl DocsPage {
     /// Where a doc stands, over its name: the workspace and what it's in, each to go to.
     fn render_way(&self, about: &DocSummaryDto, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
-        let place = self.places.iter().find(|p| p.id == about.workspace_id);
+        let place = self.place(about.workspace_id);
         let place = place.map(|p| (p.name.clone(), None));
         let over = self.way_to(about).into_iter();
         let over = over.map(|doc| (doc.title.clone(), Some(doc.clone())));
@@ -549,7 +549,7 @@ impl DocsPage {
         let people = live.map_or(&[][..], |live| live.read(cx).people());
         let inside = people.iter().filter_map(|p| p.user.as_ref()?.avatar);
         let listed = self
-            .places
+            .place
             .iter()
             .flat_map(|p| p.open.values().flat_map(|by| &by.people));
         let listed = listed.filter_map(|id| self.known.get(*id)?.avatar);
@@ -567,7 +567,7 @@ impl DocsPage {
             });
         }
         if self.inside.is_none() && self.writing.is_none() {
-            self.ask_for_icons(cx);
+            self.ask_for_icon(cx);
         }
     }
 
