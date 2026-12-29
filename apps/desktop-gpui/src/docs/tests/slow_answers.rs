@@ -92,7 +92,7 @@ fn whats_typed_after_save_stays_and_is_saved_next(cx: &mut TestAppContext) {
 fn a_new_page_typed_on_while_its_saved_is_made_once(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.types("Game night");
     f.slow();
     f.keys("cmd-s");
@@ -121,7 +121,7 @@ fn a_slow_restore_leaves_what_you_write_meanwhile(cx: &mut TestAppContext) {
     f.click("docs-restore");
     f.has_rules(RULES);
     f.keys("escape escape escape");
-    f.click("docs-new-1");
+    f.makes("Page");
     f.types("Game night");
     f.answers();
     f.is_told("House rules is restored.");
@@ -250,7 +250,7 @@ fn a_refusal_is_told_though_the_dialog_was_closed(cx: &mut TestAppContext) {
 fn a_folder_named_in_a_dialog_that_was_closed_is_in_the_list(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-folder-1");
+    f.makes("Folder");
     f.types("Raids");
     f.slow();
     f.keys("enter");
@@ -299,7 +299,7 @@ fn a_delete_confirmed_while_a_move_is_on_its_way_says_it_wasnt_done(cx: &mut Tes
     f.at_docs();
     f.slow();
     f.keys("shift-f10");
-    f.keys("down down down down enter");
+    f.keys("down down down down down enter");
     assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
     f.types("raids bos");
     f.keys("down enter");

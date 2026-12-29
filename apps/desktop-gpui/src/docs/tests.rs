@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod list;
 mod mentioned;
 mod typing_together;
 
@@ -480,6 +481,15 @@ impl Fx<'_> {
         self.sees("TreeItem", "House rules. Ada, just now");
     }
 
+    /// A new "Page" or "Folder", from the New button.
+    fn makes(&mut self, what: &str) {
+        self.click("docs-new");
+        self.click(match what {
+            "Folder" => "menu: Folder",
+            _ => "menu: Page",
+        });
+    }
+
     /// House rules, open.
     fn at_rules(&mut self) {
         self.at_docs();
@@ -532,14 +542,14 @@ fn enter_on_a_button_over_the_list_presses_it(cx: &mut TestAppContext) {
         f.keys("tab");
         let tree = crate::a11y_tree::tree(f.o.cx);
         let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
-        on.any(|n| n.label.as_deref() == Some("New page in Gamers"))
+        on.any(|n| n.label.as_deref() == Some("New in Gamers"))
     });
     assert!(at_it, "Tab never gets to it");
     f.keys("enter");
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
     f.o.cx.simulate_event(gpui::KeyUpEvent { keystroke });
     f.o.cx.run_until_parked();
-    assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
+    assert!(f.has("MenuItem", "Page"), "{:#?}", f.named());
 }
 
 #[gpui::test]
@@ -548,7 +558,7 @@ fn a_member_only_reads(cx: &mut TestAppContext) {
     f.meanwhile("new");
     f.click("open-docs");
     f.sees("TreeItem", "House rules. Tom, just now");
-    assert!(!f.has("Button", "New page in Gamers"));
+    assert!(!f.has("Button", "New in Gamers"));
     f.click("doc-House rules");
     f.sees("Paragraph", "new");
     assert!(!f.has("Button", "Edit") && !f.has("Button", "Delete the page"));
@@ -616,7 +626,7 @@ fn the_newest_version_can_be_restored_while_more_is_typed(cx: &mut TestAppContex
 fn a_new_doc_is_written_previewed_and_saved(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     assert!(f.has("Heading", "New page in Gamers"));
     f.types("Game night");
     f.keys("enter");
@@ -639,7 +649,7 @@ fn a_new_doc_is_written_previewed_and_saved(cx: &mut TestAppContext) {
 fn a_doc_without_a_title_isnt_saved_and_says_why(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.keys("enter");
     f.types("words");
     f.click("doc-save");
@@ -841,7 +851,7 @@ fn something_new_is_made_inside_from_the_menu(cx: &mut TestAppContext) {
     f.at_docs();
     f.keys("down shift-f10");
     assert!(f.has("MenuItem", "New page inside"), "{:#?}", f.named());
-    f.keys("down enter");
+    f.keys("down down enter");
     assert!(f.has("Heading", "New page in Raids"));
     f.types("Loot");
     f.click("doc-save");
@@ -859,13 +869,13 @@ fn something_new_is_made_inside_from_the_menu(cx: &mut TestAppContext) {
 fn a_folder_gets_a_name_and_another_one(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-folder-1");
+    f.makes("Folder");
     assert!(f.has("Dialog", "New folder in Gamers"));
     f.types("Raids");
     f.keys("enter");
     f.sees("TreeItem", "Raids. Folder, Empty");
     f.keys("shift-f10");
-    f.keys("down down down enter");
+    f.keys("down down down down enter");
     assert!(f.has("Dialog", "Rename the folder"), "{:#?}", f.named());
     f.types("!");
     f.keys("enter");
@@ -910,7 +920,9 @@ fn a_member_has_no_menu_and_an_older_server_no_folders(cx: &mut TestAppContext) 
         s.open_docs(window, cx)
     });
     f.sees("Button", "Menu for House rules");
-    assert!(!f.has("Button", "New folder in Gamers"));
+    f.click("docs-new");
+    assert!(f.has("MenuItem", "Page") && !f.has("MenuItem", "Folder"));
+    f.keys("escape");
     f.keys("shift-f10");
     assert!(f.has("MenuItem", "Rename") && !f.has("MenuItem", "New page inside"));
 }
@@ -939,7 +951,7 @@ fn a_page_is_moved_to_a_place_found_by_typing(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.at_docs();
     f.keys("shift-f10");
-    f.keys("down down down down enter");
+    f.keys("down down down down down enter");
     assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
     assert!(!f.has("ListItem", "The top of Gamers"), "it's there");
     assert!(f.has("ListItem", "The first, in Raids › Bosses"));
@@ -980,7 +992,7 @@ fn a_page_is_closed_to_all_but_a_role_and_someone_added(cx: &mut TestAppContext)
     f.click("doc-access-save");
     f.sees(
         "TreeItem",
-        "Bosses. Ada, just now, 1 inside, only some see it",
+        "Bosses. Ada, just now, 1 inside, only for Raiders",
     );
     let kept = f.kept.lock().unwrap();
     let set = kept.access.as_ref().unwrap();
@@ -1036,7 +1048,7 @@ fn a_wide_table_moves_sideways_by_itself(cx: &mut TestAppContext) {
 fn a_table_shows_in_the_preview_before_its_saved(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.keys("tab");
     f.types("| Boss | Tries |\n|:--|--:|\n| Zul | 12 |");
     f.click("doc-preview");
@@ -1100,7 +1112,7 @@ fn a_chosen_picture_is_named_after_its_file_until_you_say_more(cx: &mut TestAppC
 fn words_copied_with_a_picture_of_them_are_pasted_as_words(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.keys("tab");
     copied_picture(&mut f, Some("Boss\r\nZul"));
     f.keys("cmd-v");
@@ -1112,7 +1124,7 @@ fn words_copied_with_a_picture_of_them_are_pasted_as_words(cx: &mut TestAppConte
 fn a_new_doc_is_saved_before_it_has_pictures(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.click("doc-add-picture");
     assert!(!f.o.cx.did_prompt_for_paths());
     let says = "Save it once first. Then it can have pictures.";
@@ -1141,7 +1153,7 @@ fn a_picture_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
 fn quitting_and_signing_out_ask_before_whats_written_is_lost(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     let quit = std::rc::Rc::new(std::cell::Cell::new(0));
     let try_to = |f: &mut Fx<'_>| {
         let quit = quit.clone();

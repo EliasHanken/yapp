@@ -11,13 +11,15 @@ use super::super::moving::{self, Target};
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder};
-use super::{DocsAsk, DocsPage, Place};
+use super::{DocsAsk, DocsPage, Place, Shows};
 use crate::icons::Icon;
+use crate::keys;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 
 /// Something to do with a doc, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DocAction {
+    Open,
     NewPage,
     NewFolder,
     Rename,
@@ -61,7 +63,7 @@ impl DocsPage {
     /// The keys are on a doc that's shown: on what the one they were on is in, if that was
     /// closed.
     pub(super) fn keep_cursor(&mut self) {
-        let shown: Vec<DocId> = self.lines().map(|line| line.doc.id).collect();
+        let shown = self.walked_docs();
         let mut way: Vec<DocId> = Vec::new();
         if let Some(doc) = self.cursor.and_then(|at| self.find(at)) {
             way.extend(self.way_to(doc).iter().map(|d| d.id));
@@ -82,6 +84,12 @@ impl DocsPage {
     /// `doc`'s row was pressed: a page is read, a folder shows what's in it.
     pub(super) fn press(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         match is_folder(&doc) {
+            // Where there's no tree, its place in the tree is what there is to see.
+            true if self.shows() != Shows::Folders => {
+                self.stop_finding(cx);
+                self.show_by_day(false, cx);
+                self.go_to(Some(doc), cx)
+            }
             true => self.toggle(doc.id, cx),
             false => self.open(doc, cx),
         }
@@ -157,21 +165,41 @@ impl DocsPage {
         over && self.may_change(doc) && (self.inside_of(doc).iter()).all(|d| self.may_change(d))
     }
 
-    /// What you can do with `doc` from the list; `None` if that's nothing.
+    /// What you can do with `doc`, over its page; `None` if that's nothing.
     pub(super) fn menu_for(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
+        self.menu_of(doc, false)
+    }
+
+    /// The same from its row in the list, where it can also be opened, and has keys of its own.
+    pub(super) fn menu_in_list(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
+        self.menu_of(doc, true)
+    }
+
+    fn menu_of(&self, doc: &DocSummaryDto, in_list: bool) -> Option<Menu<DocAction>> {
         use DocAction::*;
         let (change, take_out) = (self.may_change(doc), self.may_take_out(doc));
         if !change {
             return None;
         }
         let mut menu = Menu::new("doc-menu", doc.title.clone());
+        if in_list {
+            let open = MenuItem::new(Open, "Open").icon(match is_folder(doc) {
+                true => Icon::ShowInFolder,
+                false => Icon::File,
+            });
+            menu = menu.item(open.shortcut(keys::OPEN_DOC.shown()));
+        }
         if self.client.server_has_doc_trees() {
             menu = menu
                 .item(MenuItem::new(NewPage, "New page inside").icon(Icon::File))
                 .item(MenuItem::new(NewFolder, "New folder inside").icon(Icon::Folder))
                 .separator();
         }
-        menu = menu.item(MenuItem::new(Rename, "Rename").icon(Icon::Edit));
+        let rename = MenuItem::new(Rename, "Rename").icon(Icon::Edit);
+        menu = menu.item(match in_list {
+            true => rename.shortcut(keys::RENAME_DOC.shown()),
+            false => rename,
+        });
         if take_out && self.client.server_has_doc_trees() {
             menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
         }
@@ -206,9 +234,10 @@ impl DocsPage {
                 name: doc.title.clone(),
             };
             match action {
+                DocAction::Open => self.press(doc, cx),
                 DocAction::NewPage => self.write(Subject::New(inside), window, cx),
                 DocAction::NewFolder => cx.emit(DocsAsk::Name(Naming::Folder(inside))),
-                DocAction::Rename => cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc)))),
+                DocAction::Rename => self.ask_for_name(doc, cx),
                 DocAction::Move => self.ask_where_to(doc, cx),
                 DocAction::Access => self.show_access(doc, cx),
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
@@ -234,6 +263,10 @@ impl DocsPage {
     /// Who sees or changes something in `workspace` was set.
     pub(crate) fn access_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         self.reload(workspace, cx);
+    }
+
+    pub(super) fn ask_for_name(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc))));
     }
 
     fn ask_where_to(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {

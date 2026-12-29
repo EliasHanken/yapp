@@ -1,7 +1,7 @@
 //! The Docs page: the docs of every workspace you're in, under its name, as a tree. ↑ ↓ Home
 //! End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
 //! House rules"), and from there its history and the versions in it. Escape and the back key
-//! lead back a step at a time.
+//! lead back a step at a time. How the list is drawn, and its other two ways, are in [`overview`].
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
@@ -12,6 +12,7 @@
 
 mod branches;
 mod copies;
+mod overview;
 mod rows;
 mod text_menu;
 mod view;
@@ -30,6 +31,8 @@ use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceI
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse};
 
 use self::copies::Seeing;
+pub(crate) use self::overview::FIND_CONTEXT;
+use self::overview::{Overview, Shows};
 use self::text_menu::TextSpot;
 use super::access::AccessTarget;
 use super::comments::Comments;
@@ -51,6 +54,8 @@ use crate::ui::menu::ContextMenu;
 
 pub(crate) const LIST_CONTEXT: &str = "Docs";
 pub(crate) const PAGE_CONTEXT: &str = "DocsPage";
+/// The list of pages with what's over it, and nothing that's opened from it.
+pub(crate) const OVERVIEW_CONTEXT: &str = "DocsOverview";
 
 actions!(
     yapp_docs,
@@ -64,7 +69,11 @@ actions!(
         CloseBranch,
         CopyFromDoc,
         CommentOnDoc,
-        BackInDocs
+        BackInDocs,
+        FindDoc,
+        NewDoc,
+        NewDocFolder,
+        RenameDoc
     ]
 );
 
@@ -253,6 +262,7 @@ pub(crate) struct DocsPage {
     /// Of who has a page open.
     images: ProfileImages,
     known: Known,
+    overview: Overview,
 }
 
 impl Focusable for DocsPage {
@@ -283,6 +293,7 @@ impl DocsPage {
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
+        let overview = Overview::new(&client, &theme, cx);
         DocsPage {
             theme,
             rt,
@@ -311,11 +322,13 @@ impl DocsPage {
             shows_comments: false,
             images: ProfileImages::default(),
             known: Known::default(),
+            overview,
         }
     }
 
     pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        self.overview.set_theme(&theme, cx);
         if let Some((editor, _)) = &self.writing {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
@@ -335,6 +348,8 @@ impl DocsPage {
             self.was_in = Some(inside.about);
             cx.notify();
         }
+        self.follow_reading(cx);
+        self.keep_time(false, cx);
         // Coming back starts at the list, unless something is being written.
         if self.writing.is_none() {
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
@@ -487,8 +502,9 @@ impl DocsPage {
     }
 
     /// Hear who has which docs open while the list is what's shown, and only then.
-    fn mind_the_list(&mut self) {
+    fn mind_the_list(&mut self, cx: &mut Context<Self>) {
         let shows_list = self.writing.is_none() && self.inside.is_none();
+        self.keep_time(shows_list, cx);
         let watches = shows_list && self.client.server_has_live_docs();
         for place in &mut self.places {
             if !watches {
@@ -690,10 +706,17 @@ impl DocsPage {
                         this.reveal(doc);
                     }
                     this.keep_cursor();
+                    this.heard_list(ix);
                     cx.notify();
                 }
             });
         }));
+    }
+
+    /// Which docs there are in `workspace`, or who sees them, changed for someone.
+    pub(crate) fn list_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        self.reload(workspace, cx);
+        self.ask_who_its_for(workspace, cx);
     }
 
     pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
@@ -727,7 +750,7 @@ impl DocsPage {
                 inside.at = to(inside.at, last).min(last);
             }
         } else {
-            let all: Vec<DocId> = self.lines().map(|line| line.doc.id).collect();
+            let all = self.walked_docs();
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
                 self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
@@ -756,6 +779,7 @@ impl DocsPage {
     }
 
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        self.stop_finding(cx);
         self.reveal(doc.id);
         self.seeing = None;
         // First: it goes on with the text it had if it's the same page.
@@ -998,7 +1022,7 @@ impl DocsPage {
             return true;
         }
         let Some(inside) = &mut self.inside else {
-            return false;
+            return self.stop_finding(cx);
         };
         match inside.part {
             Part::Old(_) => inside.part = Part::History,

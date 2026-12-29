@@ -18,15 +18,13 @@ use super::super::who_and_when;
 use super::branches::DocAction;
 use super::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
-    LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, Place, PreviousDoc,
-    Together,
+    LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, PreviousDoc, Together,
 };
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, danger_icon_button, icon_button};
 use crate::ui::in_view::follow;
@@ -39,8 +37,8 @@ use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::way_back::{self, GoBack, back_to};
 
-const KEYS: &str = "Up and Down move through the list. Enter opens.";
-const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
+pub(super) const KEYS: &str = "Up and Down move through the list. Enter opens.";
+pub(super) const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
                          it. Enter opens.";
 
 const ONLY_SOME: &str = "Only some see it";
@@ -285,43 +283,6 @@ impl DocsPage {
         Some(more.into_any_element())
     }
 
-    /// What there is to read, or why there's nothing.
-    fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        // The same trouble with every workspace is said once.
-        let whys: Option<Vec<&String>> = (self.places.iter())
-            .map(|p| match &p.docs {
-                Remote::Failed(why) => Some(why),
-                _ => None,
-            })
-            .collect();
-        if let Some(why) = whys.and_then(|all| all.first().map(|why| (*why).clone())) {
-            let again = retry_button("docs-retry-all", &t)
-                .debug_selector(|| "docs-retry-all".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.retry(cx)));
-            return load_failed(why, again, &t).into_any_element();
-        }
-        let loaded = self.places.iter().all(|p| p.docs.loaded().is_some());
-        let may_write = self.places.iter().any(Place::may_write);
-        if loaded && !may_write && self.lines().next().is_none() {
-            let hint =
-                "When someone who runs a workspace writes one, everyone in it finds it here.";
-            return empty_state(Icon::Book, "No docs yet", Some(hint.into()), &t)
-                .into_any_element();
-        }
-        let now = OffsetDateTime::now_utc();
-        let places = self.places.iter().enumerate();
-        let places: Vec<AnyElement> = places
-            .map(|(ix, place)| self.render_place(ix, place, now, window, cx))
-            .collect();
-        self.scrolling("docs-scroll")
-            .p(Theme::space(2))
-            .gap(Theme::space(4))
-            .children(places)
-            .scrolls_with(&self.list_scroll, &t)
-            .into_any_element()
-    }
-
     /// A list in here, which has yet to be given `scrolls_with` for its scrollbar.
     pub(super) fn scrolling(&self, id: &'static str) -> Stateful<Div> {
         div()
@@ -349,7 +310,7 @@ impl DocsPage {
     }
 
     /// A list the keys walk: the docs, or the versions of one.
-    fn walked(
+    pub(super) fn walked(
         &self,
         role: Role,
         label: String,
@@ -382,13 +343,15 @@ impl DocsPage {
             .when(role == Role::Tree, |d| {
                 d.on_action(cx.listener(|this, _: &OpenBranch, _, cx| this.go_in(cx)))
                     .on_action(cx.listener(|this, _: &CloseBranch, _, cx| this.go_out(cx)))
-                    .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                        let at = this.cursor.and_then(|at| this.find(at));
-                        if let Some(id) = at.filter(|d| this.menu_for(d).is_some()).map(|d| d.id) {
-                            this.menu.keyed(id, window, cx);
-                            cx.notify();
-                        }
-                    }))
+            })
+            .when(self.inside.is_none(), |d| {
+                d.on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                    let at = this.cursor.and_then(|at| this.find(at));
+                    if let Some(id) = at.filter(|d| this.menu_for(d).is_some()).map(|d| d.id) {
+                        this.menu.keyed(id, window, cx);
+                        cx.notify();
+                    }
+                }))
             })
             .child(body)
             .into_any_element()
@@ -610,12 +573,20 @@ impl DocsPage {
             .iter()
             .flat_map(|p| p.open.values().flat_map(|by| &by.people));
         let listed = listed.filter_map(|id| self.known.get(*id)?.avatar);
+        let changed = match (&self.inside, &self.writing) {
+            (None, None) => self.pictures_in_list(),
+            _ => Vec::new(),
+        };
         let faces = (inside.map(|picture| (picture, here::IN_HEADER)))
-            .chain(listed.map(|picture| (picture, here::IN_LIST)));
+            .chain(listed.map(|picture| (picture, here::IN_LIST)))
+            .chain(changed.into_iter().map(|picture| (picture, here::IN_LIST)));
         for (picture, size) in faces.collect::<Vec<_>>() {
             (self.images).picture(picture, size, &self.client, &self.rt, cx, |page| {
                 &mut page.images
             });
+        }
+        if self.inside.is_none() && self.writing.is_none() {
+            self.ask_for_icons(cx);
         }
     }
 
@@ -697,7 +668,9 @@ impl Render for DocsPage {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
         self.text_menu.settle(window, cx);
-        self.mind_the_list();
+        self.overview_settles(window, cx);
+        self.follow_reading(cx);
+        self.mind_the_list(cx);
         self.ask_for_pictures(window, cx);
         // Not from what's over the page, such as a question.
         if std::mem::take(&mut self.refocus) && self.scope.contains_focused(window, cx) {
@@ -727,13 +700,7 @@ impl Render for DocsPage {
                 [header].into_iter().chain(copies).chain([body]).collect()
             }
             (None, None) => {
-                let header = self.header().child(self.heading("Docs".into()));
-                let list = self.render_list(window, cx);
-                let label = format!("Docs of your workspaces. {TREE_KEYS}");
-                let list = self.walked(Role::Tree, label, list, window, cx);
-                let header = header.into_any_element();
-                let copies = self.render_copies(cx);
-                [header].into_iter().chain(copies).chain([list]).collect()
+                vec![self.render_overview(cx)]
             }
         };
         let live = self.inside.as_ref().and_then(Inside::live);

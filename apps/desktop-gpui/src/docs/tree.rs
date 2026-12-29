@@ -107,6 +107,37 @@ pub(super) fn inside(docs: &[DocSummaryDto], doc: DocId) -> Vec<&DocSummaryDto> 
     found
 }
 
+/// What's in something, at any depth, in short.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) struct Within<'a> {
+    /// The page in it that was changed last.
+    pub(super) newest: Option<&'a DocSummaryDto>,
+    /// One of them is new to you.
+    pub(super) has_new: bool,
+}
+
+/// [`Within`] for everything that holds a page. `is_new` says whether one is new to you.
+pub(super) fn within(
+    docs: &[DocSummaryDto],
+    is_new: impl Fn(&DocSummaryDto) -> bool,
+) -> HashMap<DocId, Within<'_>> {
+    let by_id: HashMap<DocId, &DocSummaryDto> = docs.iter().map(|d| (d.id, d)).collect();
+    let mut all: HashMap<DocId, Within> = HashMap::new();
+    for page in docs.iter().filter(|d| !is_folder(d)) {
+        let new = is_new(page);
+        let up = |at: &DocId| by_id.get(at)?.parent.filter(|p| by_id.contains_key(p));
+        // No longer than there are docs, should a server ever send a loop.
+        for over in std::iter::successors(up(&page.id), up).take(docs.len()) {
+            let within = all.entry(over).or_default();
+            within.has_new |= new;
+            if (within.newest).is_none_or(|newest| newest.changed_at < page.changed_at) {
+                within.newest = Some(page);
+            }
+        }
+    }
+    all
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use time::OffsetDateTime;
@@ -178,11 +209,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn whats_new_in_something_shows_all_the_way_up() {
+        let mut docs = [doc(1, None), doc(2, Some(1)), doc(3, Some(2)), doc(4, None)];
+        (docs[0].kind, docs[2].changed_at) = (
+            DocKind::Folder,
+            docs[0].changed_at.saturating_add(time::Duration::HOUR),
+        );
+        let within = within(&docs, |d| d.id == id(3));
+        for over in [1, 2] {
+            let over = within[&id(over)];
+            assert_eq!(over.newest.map(|d| d.id), Some(id(3)));
+            assert!(over.has_new);
+        }
+        assert_eq!(within.len(), 2, "nothing is in the others");
+    }
+
+    #[test]
     fn a_doc_in_something_you_arent_sent_stands_at_the_top_and_a_loop_ends() {
         assert_eq!(titles(&[doc(2, Some(1))], &[]), [("2".into(), 1)]);
         let odd = [doc(1, Some(2)), doc(2, Some(1))];
         assert_eq!(titles(&odd, &[1, 2]), []);
         assert_eq!(way_to(&odd, id(1)).len(), 2);
         assert_eq!(inside(&odd, id(1)).len(), 1);
+        assert_eq!(within(&odd, |_| false).len(), 2);
     }
 }
