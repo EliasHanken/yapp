@@ -101,6 +101,10 @@
       "Edit(//Users/mira/agents/shop/**/AGENTS.md)",
       "Edit(//Users/mira/agents/shop/GEMINI.md)",
       "Edit(//Users/mira/agents/shop/**/GEMINI.md)",
+      "Edit(//Users/mira/agents/shop/.cursorrules)",
+      "Edit(//Users/mira/agents/shop/**/.cursorrules)",
+      "Edit(//Users/mira/agents/shop/.windsurfrules)",
+      "Edit(//Users/mira/agents/shop/**/.windsurfrules)",
       "Read(//Users/mira/agents/shop/.env)",
       "Read(//Users/mira/agents/shop/**/.env)",
       "Read(//Users/mira/agents/shop/*.env)",
@@ -278,6 +282,8 @@
         "/Users/mira/agents/shop/CLAUDE.local.md",
         "/Users/mira/agents/shop/AGENTS.md",
         "/Users/mira/agents/shop/GEMINI.md",
+        "/Users/mira/agents/shop/.cursorrules",
+        "/Users/mira/agents/shop/.windsurfrules",
         "/Users/mira/agents/shop/**/.git",
         "/Users/mira/agents/shop/**/.github",
         "/Users/mira/agents/shop/**/.claude",
@@ -295,7 +301,9 @@
         "/Users/mira/agents/shop/**/CLAUDE.md",
         "/Users/mira/agents/shop/**/CLAUDE.local.md",
         "/Users/mira/agents/shop/**/AGENTS.md",
-        "/Users/mira/agents/shop/**/GEMINI.md"
+        "/Users/mira/agents/shop/**/GEMINI.md",
+        "/Users/mira/agents/shop/**/.cursorrules",
+        "/Users/mira/agents/shop/**/.windsurfrules"
       ]
     }
   },

@@ -81,8 +81,9 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   step is refused: Shift+Tab until the bar says the mode it had at the start brings it back.
 - It never writes in `.git`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`, `.idea`,
   `.cursor`, `.zed`, `.gemini`, `.windsurf` or `.husky`, nor `.gitmodules`, `.mcp.json`,
-  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `GEMINI.md`: other tools of yours start programs by
-  them, or take them as orders. So **it doesn't commit**: you do, after you've read the changes.
+  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` or `.windsurfrules`:
+  other tools of yours start programs by them, or take them as orders. So **it doesn't commit**: you
+  do, after you've read the changes.
 - **There are more files like that**, such as `.cargo/config.toml`, `.zshrc` or
   `.pre-commit-config.yaml`. Its file tools ask you before they write one, and so does a command
   that puts its output there. **A program that runs doesn't ask**: a `cargo test` from your list can
@@ -100,8 +101,9 @@ The walls are around the agent. **Your own terminal has none.**
 - **What it made is a stranger's program.** `cargo run`, `npm install` or a test in your terminal
   runs it with all your rights. Ask the agent to run it, or read it first.
 - **An editor can run it by just opening the folder**: many build a project to check it, with its
-  `build.rs`, or load its `eslint.config.js`. Look at the changes with `git diff` before you open
-  them there, or say no when the editor asks whether you trust the folder.
+  `build.rs`, or load its `eslint.config.js`. Before you open the folder there, run
+  `git status --ignored -uall` in its top folder and read what's new: plain `git diff` doesn't show
+  new files. `git diff` shows the rest. Or say no when the editor asks whether you trust the folder.
 - **Git can start programs too.** The agent can't write in `.git`. But it can make a folder that
   only looks like a git folder, with files such as `HEAD` and `config` and folders `objects` and
   `refs`, and a plain `git status` *inside that folder* runs what its `config` says. A prompt that

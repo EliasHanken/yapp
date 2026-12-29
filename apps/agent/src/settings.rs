@@ -67,13 +67,15 @@ const NO_FOLDERS: [&str; 12] = [
     ".windsurf",
     ".husky",
 ];
-const NO_FILES: [&str; 6] = [
+const NO_FILES: [&str; 8] = [
     ".gitmodules",
     ".mcp.json",
     "CLAUDE.md",
     "CLAUDE.local.md",
     "AGENTS.md",
     "GEMINI.md",
+    ".cursorrules",
+    ".windsurfrules",
 ];
 
 /// Files in the project that commonly hold secrets, at any depth. What the agent can't read it
@@ -398,6 +400,8 @@ mod tests {
             "CLAUDE.local.md",
             "AGENTS.md",
             "GEMINI.md",
+            ".cursorrules",
+            ".windsurfrules",
         ] {
             for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
                 let (edit, write) = (format!("Edit(/{at}/{file})"), format!("{at}/{file}"));
