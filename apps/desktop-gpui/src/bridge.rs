@@ -186,8 +186,8 @@ mod tests {
         Servers::new(Some(Url::parse(server).unwrap()), "/data/yapp".into())
     }
 
-    /// The first thing somebody sees when an older copy is opened after a newer one, as the one
-    /// that was still open while YAPP updated itself: a sentence that says what to do.
+    /// The first thing somebody sees when an older copy is opened after a newer one: a sentence
+    /// that says what to do.
     #[test]
     fn an_app_older_than_what_is_saved_here_says_what_to_do_at_its_start() {
         use yapp_client_core::cache::Cache;
