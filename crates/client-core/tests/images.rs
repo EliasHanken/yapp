@@ -117,6 +117,7 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let home = WorkspaceDto {
         id: ws,

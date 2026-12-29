@@ -153,6 +153,7 @@ mod new_direct;
 mod new_item;
 mod notice;
 mod notifications;
+mod number_link;
 mod offline_banner;
 mod older_yapp;
 mod one_at_a_time;
