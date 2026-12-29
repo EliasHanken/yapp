@@ -6,7 +6,12 @@
 #   3. Uploads the download, then the signature, then the manifest.
 #   4. Fetches what was published and checks it again.
 #
-#   scripts/publish-update.sh [--dry-run] <stable|beta> <platform> <download>
+#   scripts/publish-update.sh [--dry-run] [--only <step>] <stable|beta> <platform> <download>
+#
+# --only does one part, for scripts/release-desktop.sh, which signs everything before anything
+# goes out and has every download in place before the first manifest: `sign` (steps 1 and 2),
+# `download` (uploads it and fetches it back), then `manifest` (uploads the signature and the
+# manifest that `sign` left in YAPP_UPDATE_OUT, and checks them).
 #
 # Platforms: macos-aarch64, windows-x86_64, linux-x86_64. --dry-run signs and checks
 # here, then prints the uploads and the checks of what was published instead of running
@@ -20,9 +25,12 @@
 #   YAPP_UPDATE_SOURCE       the update source the apps were built with (https, ends in /)
 #   YAPP_UPDATE_KEY          the public key the apps trust (base64)
 #   YAPP_UPDATE_NEXT_KEY     the next public key, if the apps trust one (optional)
-#   YAPP_UPDATE_SIGNING_KEY  the private key: a file only you can read (0600), or `-`
-#                            (the default) to read it from stdin, say from a password
-#                            manager. Never on a server or in CI.
+#   YAPP_UPDATE_KEY_COMMAND  a command that prints the private key, say your password
+#                            manager's. It goes straight into the signing tool: never into an
+#                            argument, the environment or a file.
+#   YAPP_UPDATE_SIGNING_KEY  without a command: a file only you can read (0600), or `-`
+#                            (the default) to read the key from stdin. Never on a server or
+#                            in CI.
 #   YAPP_UPDATE_UPLOAD       the update source's folder for scp, user@host:/path/ (not
 #                            needed for --dry-run; *the update host is to decide*)
 #   YAPP_UPDATE_SSH_CONFIG   an ssh config file for scp (optional)
@@ -33,17 +41,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { echo "usage: scripts/publish-update.sh [--dry-run] <stable|beta> <platform> <download>" >&2; exit 2; }
+usage() { echo "usage: scripts/publish-update.sh [--dry-run] [--only sign|download|manifest] <stable|beta> <platform> <download>" >&2; exit 2; }
 refuse() { echo "$*" >&2; exit 1; }
 
 dry_run=no
+only=all
 args=()
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --dry-run) dry_run=yes ;;
+        --only) [[ ${2:-} =~ ^(sign|download|manifest)$ ]] || usage; only=$2; shift ;;
         -*) usage ;;
-        *) args+=("$arg") ;;
+        *) args+=("$1") ;;
     esac
+    shift
 done
 [ ${#args[@]} -eq 3 ] || usage
 channel=${args[0]}
@@ -101,37 +112,61 @@ step() {
 tool=${YAPP_UPDATE_TOOL:-}
 if [ -z "$tool" ]; then
     nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
-        cargo build --release --locked -p yapp-update-tool
+        cargo build --release --locked -p yapp-update-tool </dev/null # the key may be there
     tool=target/release/yapp-update
 fi
-# Where the signed files go: emptied first, so only under target/, or a folder that is
-# new or empty.
+# Where the signed files go: emptied before signing, so only under target/, or a folder that
+# is new or empty.
 out=${YAPP_UPDATE_OUT:-target/update-publish}
-if [[ $out == target/* && $out != *..* ]]; then
-    rm -rf "$out"
-elif [ -e "$out" ] && [ -n "$(ls -A "$out" 2>/dev/null || echo file)" ]; then
-    refuse "YAPP_UPDATE_OUT: $out isn't empty; use a folder under target/, or a new one"
-fi
 manifest="$out/$channel/$platform.json"
-
-echo "==> sign $channel $platform $version"
-"$tool" sign --key "${YAPP_UPDATE_SIGNING_KEY:--}" "${keys[@]}" --source "$source" \
-    --channel "$channel" --platform "$platform" --version "$version" --file "$file" \
-    --out "$out" --days "${YAPP_UPDATE_DAYS:-7}"
-"$tool" verify --manifest "$manifest" --sig "$manifest.sig" "${verify_keys[@]}" \
-    --source "$source" --file "$file"
-
-echo "==> upload: the download, then the signature, then the manifest"
-step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$file" "${upload}downloads/$name"
-step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$manifest.sig" "${upload}$channel/$platform.json.sig"
-step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$manifest" "${upload}$channel/$platform.json"
-
-echo "==> check what was published, as an app fetches it"
 published="$out/published"
+
+sign() { # the tool's other arguments
+    if [ -n "${YAPP_UPDATE_KEY_COMMAND:-}" ]; then
+        /bin/bash -c "$YAPP_UPDATE_KEY_COMMAND" </dev/null | "$tool" sign --key - "$@"
+    else
+        "$tool" sign --key "${YAPP_UPDATE_SIGNING_KEY:--}" "$@"
+    fi
+}
+if [ "$only" = all ] || [ "$only" = sign ]; then
+    if [[ $out == target/* && $out != *..* ]]; then
+        rm -rf "${out:?}"
+    elif [ -e "$out" ] && [ -n "$(ls -A "$out" 2>/dev/null || echo file)" ]; then
+        refuse "YAPP_UPDATE_OUT: $out isn't empty; use a folder under target/, or a new one"
+    fi
+    echo "==> sign $channel $platform $version"
+    sign "${keys[@]}" --source "$source" \
+        --channel "$channel" --platform "$platform" --version "$version" --file "$file" \
+        --out "$out" --days "${YAPP_UPDATE_DAYS:-7}"
+fi
+if [ "$only" != download ]; then
+    "$tool" verify --manifest "$manifest" --sig "$manifest.sig" "${verify_keys[@]}" \
+        --source "$source" --file "$file"
+fi
+[ "$only" != sign ] || exit 0
+
 mkdir -p "$published"
 fetch() { # url file
     step curl --fail --silent --show-error --proto =https --max-redirs 0 --output "$2" "$1"
 }
+if [ "$only" = all ]; then
+    echo "==> upload: the download, then the signature, then the manifest"
+else
+    echo "==> upload $channel $platform: the $only"
+fi
+if [ "$only" != manifest ]; then
+    step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$file" "${upload}downloads/$name"
+fi
+if [ "$only" = download ]; then
+    fetch "${source}downloads/$name" "$published/$name"
+    [ "$dry_run" = yes ] || cmp -s "$file" "$published/$name" \
+        || refuse "the published $name isn't the one here (a cache? publish again)"
+    exit 0
+fi
+step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$manifest.sig" "${upload}$channel/$platform.json.sig"
+step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$manifest" "${upload}$channel/$platform.json"
+
+echo "==> check what was published, as an app fetches it"
 fetch "${source}$channel/$platform.json" "$published/$platform.json"
 fetch "${source}$channel/$platform.json.sig" "$published/$platform.json.sig"
 fetch "${source}downloads/$name" "$published/$name"

@@ -6,9 +6,10 @@
 #
 # - macOS: the programs of YAPP.app and their symbols (scripts/build-macos.sh), on the image
 #   with the Xcode this file names. No certificate or key is here.
-# - Last, GitHub attests every file: which workflow built it, from which commit and branch.
-#   The founder's Mac signs nothing without that (scripts/lib/attested.sh). The job that asks
-#   for it runs none of our code or our dependencies'.
+# - Last, GitHub attests the name and SHA-256 of every file the jobs reported, for this
+#   workflow, commit and branch. The founder's Mac signs nothing without that, nor if any job
+#   ran on a machine that isn't GitHub's (scripts/lib/attested.sh). The job that asks for it
+#   runs none of our code or our dependencies'.
 # - Windows: YAPP.exe in a zip, and an installer (Inno Setup, per user, no admin) that
 #   registers yapp:// links; UNSIGNED for now (SmartScreen warns). The signing step is a
 #   marked hook, off until an option is chosen and bought (docs/ops/releasing.md).
@@ -23,6 +24,7 @@
 # draft (`gh release delete desktop-v<version>`) before running it again. `trial` builds only
 # the macOS programs, drafts and attests nothing, and gives them a team that nobody has.
 name: desktop-release
+run-name: ${{ inputs.trial && 'desktop-release, a trial' || 'desktop-release' }}
 
 on:
   workflow_dispatch:
@@ -362,12 +364,8 @@ jobs:
           [ -n "$YAPP_UPDATE_SOURCE" ] && [ -n "$YAPP_TEAM_ID" ] \
             || { echo "::error::set the repository variables YAPP_UPDATE_SOURCE, YAPP_UPDATE_KEY and YAPP_TEAM_ID (docs/ops/releasing.md)"; exit 1; }
           xcodebuild -downloadComponent MetalToolchain
-      # No cache but this one, which is checked: what others may write never gets into a release.
-      - name: libwebrtc download (cached by its tag)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .libwebrtc/downloads
-          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      # No cache in this job: what another run may write never gets into what we sign.
+      # scripts/build-macos.sh fetches libwebrtc itself and checks its SHA-256.
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
       - name: Build
@@ -409,8 +407,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # Which workflow, commit and branch each file is from, signed by GitHub and written to a
-  # public log. A job of its own: only here may a statement be asked for, and no code of ours
+  # That these sums were reported by this workflow, at this commit and branch, signed by GitHub
+  # and written to a public log. A job of its own: only here may a statement be asked for, and no code of ours
   # or of a dependency runs here. It takes the names each system may have and no others.
   attest:
     name: Attest every file

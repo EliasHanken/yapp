@@ -10,8 +10,9 @@
 #
 # --built takes the unsigned programs desktop-release.yml built on GitHub
 # (YAPP-<version>-macos-arm64-unsigned.tar.gz) instead of building them here, which takes a
-# quarter of an hour to over an hour. They're signed only if GitHub attests that this very
-# file was built by that workflow from this commit of main. Without --built, they're built here.
+# quarter of an hour to over an hour. They're signed only if GitHub attests this very file for
+# that workflow and this commit of main, and says that the run was on its own machines
+# (scripts/lib/attested.sh). Without --built, they're built here.
 #
 # Credentials never pass through this script: the signing key stays in the keychain
 # (codesign asks for it there), and notarytool reads the keychain profile the founder
@@ -165,22 +166,25 @@ if [ -n "$built" ]; then
     [ "$(basename "$built")" = "$name-unsigned.tar.gz" ] \
         || { echo "$built isn't $name-unsigned.tar.gz" >&2; exit 1; }
     # Checked, unpacked and signed: one copy of our own, so all three see the same bytes.
-    cp "$built" "$out/built.tar.gz"
+    ours=$out/$name-unsigned.tar.gz
+    cp "$built" "$ours"
     if [ "$dry_run" = yes ]; then
-        attested_command "$out/built.tar.gz" "$head"
+        attested_command "$ours" "$head"
         step "${attested_command[@]}"
+        step gh api "repos/$release_repo/actions/runs/<its run>/jobs"
     else
-        is_attested "$out/built.tar.gz" "$head" || {
-            echo "GitHub doesn't attest that $built was built from $head: not signed" >&2; exit 1; }
-        echo "GitHub attests it: built by desktop-release from $head"
+        is_attested "$ours" "$head" "$name-unsigned.tar.gz" || {
+            echo "GitHub doesn't attest $built for $head: not signed" >&2; exit 1; }
+        is_githubs_run "$attested_run" || { echo "$built: not signed" >&2; exit 1; }
+        echo "GitHub attests it: run $attested_run of desktop-release, at $head"
     fi
     # Only these names, and only files and folders.
-    listed=$(tar -tzf "$out/built.tar.gz")
+    listed=$(tar -tzf "$ours")
     odd=$(grep -vE '^(yapp-(gpui|term|game|panel)|yapp-desktop\.dSYM/([A-Za-z0-9_-][A-Za-z0-9._-]*/?)*)$' <<<"$listed" || true)
     [ -z "$odd" ] || { echo "$built holds something else: $odd" >&2; exit 1; }
     mkdir "$programs"
-    tar -xzf "$out/built.tar.gz" -C "$programs"
-    rm "$out/built.tar.gz"
+    tar -xzf "$ours" -C "$programs"
+    rm "$ours"
     # Its own values: a dry run without them, or without a team, can't compare.
     if [ "$dry_run" = no ]; then
         env "${build_env[@]}" scripts/check-macos-build.sh "$programs"

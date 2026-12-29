@@ -18,8 +18,10 @@ Each vendor fact is either cited or marked *to verify*.
 - **Build profile:** everything is built with `cargo build --profile dist` (`Cargo.toml`):
   fat LTO, no symbols in the shipped binary. The macOS symbols (`.dSYM`) are kept
   for crash reports (beta slice 8) and never shipped.
-- **One word for all files:** at the end of its run, GitHub attests each file it built: its SHA-256, the workflow, the
-  branch and the commit. The founder's Mac signs nothing without that word (`scripts/lib/attested.sh`).
+- **An attestation for all files:** at the end of its run, GitHub attests the name and SHA-256 of each file the jobs
+  reported. It proves the workflow, the commit, the branch and the run, and that these sums were reported there. It doesn't
+  prove on which machine a file was built, so the founder's Mac also asks GitHub for the runner group of every job of that
+  run, and takes only GitHub's own. It signs nothing without both (`scripts/lib/attested.sh`).
 - **Size budget:** `packaging/size-budget.env` is the one place it's set: **110 MB now,
   target 60 or less**. MB means 1,000,000 bytes, as Finder and Explorer count. Every build
   prints its installed size and fails over the budget.
@@ -86,7 +88,21 @@ Each vendor fact is either cited or marked *to verify*.
      are `YAPP_UPDATE_KEY` and `YAPP_UPDATE_NEXT_KEY`, and they aren't secret.
    - Each file is the **private** key, readable only by you (0600); the tool refuses to
      overwrite one. Copy each file's contents into your password manager (or onto an
-     offline drive), then delete the files.
+     offline drive), then **delete the files**: every program you run can read a file of yours.
+   - The current key must come out of it with a command, for step 6: your password manager's own, or
+     macOS's keychain. There, this asks for the key (paste the long line, without the one with `#`), and `-T ""` makes
+     macOS ask you each time a program wants it (*to verify*):
+
+     ```sh
+     security add-generic-password -a "$USER" -s yapp-update-key -T "" -w
+     ```
+
+     The command that prints it is then `security find-generic-password -s yapp-update-key -w`. See that it's the right
+     one before you delete the file; this prints the public key only:
+
+     ```sh
+     <the command> | cargo run --release -p yapp-update-tool -- public-key -
+     ```
    - **Never** put a private key on a server, in CI, in the repository or in a chat.
      `packaging/check.sh` fails if one is committed, and no workflow signs updates.
    - Losing the current key is survivable while the next key is safe: sign with the next
@@ -122,10 +138,14 @@ Each vendor fact is either cited or marked *to verify*.
    YAPP_UPDATE_KEY=<current public key>
    YAPP_UPDATE_NEXT_KEY=<next public key>
    YAPP_UPDATE_UPLOAD=ops@yapp-1:/srv/yapp-updates/
+   YAPP_UPDATE_KEY_COMMAND=<the command that prints the update key>
    ```
 
-   `YAPP_UPDATE_SSH_CONFIG=<file>` too if `scp` needs a config of its own, and `YAPP_UPDATE_SIGNING_KEY=<file>` if the
-   update key isn't `~/yapp-update-current.key`. That file must be there while you release, readable only by you.
+   - The command isn't secret, the key is: never write that here. It runs only after you typed the version, once for each
+     of the six updates (so it may ask you six times), and what it prints goes straight into the signing tool.
+   - Second best, instead of the command: `YAPP_UPDATE_SIGNING_KEY=<file>`, readable only by you (0600). The script reminds
+     you to delete it.
+   - `YAPP_UPDATE_SSH_CONFIG=<file>` too if `scp` needs a config of its own.
 
 ## Each release
 
@@ -161,12 +181,18 @@ If the app needs nothing of it, the app can go alone.
    It takes a few minutes, most of them Apple's, and stops at the first doubt. Started again, it goes on from what is done.
    - **Its own copy of the code**, at the release's commit, which must be on `main`:
      `~/.local/state/yapp/releases/<version>/`. Your own checkout stays as it is.
-   - **Fetches what GitHub built** and checks each file's attestation: this workflow, on GitHub's machines, from this commit
-     of `main`. A file swapped in the draft has none.
-   - **Signs the Mac app** (`scripts/release-macos.sh --built`, below) and puts the DMG in the draft.
+   - **Builds the tool that signs updates**, before any key is in reach.
+   - **Fetches what GitHub built** and checks each file: attested under its own name for this workflow and this commit of
+     `main`, by a run whose jobs were all on GitHub's machines. A file swapped in the draft has no attestation, and a `trial`
+     run doesn't count.
+   - **Looks at what apps are offered now**, and stops if that is newer than this version, or this version with other files.
+   - **Signs the Mac app** (`scripts/release-macos.sh --built`, below) and puts the DMG in the draft. It notes the DMG's
+     SHA-256 in `made`, in the version's folder. Started again, it takes that DMG only; without the note, only the one in a
+     manifest your key signed. If neither is there and the version is out, it stops.
    - **Asks you.** Look at the Mac app first (step 4), then type the version. Until then nobody has seen anything.
-   - **Signs the updates** for `stable` and `beta` and puts them on the update host (`scripts/publish-update.sh`, below),
-     then fetches them as an app does and checks them.
+   - **Signs the updates** for `stable` and `beta`: only now does it ask for the update key (step 6 of the one-time steps).
+   - **Puts them on the update host** (`scripts/publish-update.sh`, below), all downloads before the first manifest, then
+     fetches them as an app does and checks them.
    - **Only then makes the release public**, and downloads each file as a visitor does.
 4. **[Founder] On screen, before you type the version:**
    - In a **fresh macOS user account**, open the DMG and drag YAPP to Applications. YAPP must open with **no Gatekeeper
@@ -191,13 +217,20 @@ There's no need to wait for a big one. A small release is a release like any oth
   commits of `main` are signed. If `main` holds something that can't go out yet, take that out first, in a PR that reverts
   it, and bring it back after. A release branch, as 0.0.7 had, no longer works.
 
+### Releases that can't change
+
+GitHub can make releases **immutable**, a setting of the repository. A release published after that can't have its files
+swapped or its tag moved, by us either, and a deleted one's tag can't be used again
+([GitHub's page](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)). It fits these steps, as every file is in the draft before it's published. It's the
+founder's to turn on, and isn't yet.
+
 ### What `scripts/release-macos.sh --built` does
 
 `release-desktop.sh` runs it, with the unsigned programs. A real release:
 
 - refuses a tree with changes, a missing `YAPP_UPDATE_SOURCE` or `YAPP_UPDATE_KEY`, and an identity without a team ID. It
   compares the commit with the one the draft was made from;
-- takes the programs only with GitHub's attestation for this commit, and only the four programs and the symbols. It never
+- takes the programs only with GitHub's attestation for this commit, from a run on GitHub's machines, and only the four programs and the symbols. It never
   starts one. `YAPP_RELEASE_BINARY` is for `--dry-run` only;
 - checks that they're for Apple silicon, have their shaders compiled in, and were built with your update source, your keys
   and your team (`scripts/check-macos-build.sh`). With the team ID in it, an app installs only updates signed by your
@@ -244,6 +277,9 @@ terminal.) Publish to `stable` and to `beta`. An app follows `stable` unless its
 - It fetches all three back over HTTPS, as an app does (no redirects), compares them with what it signed, and verifies them
   again.
 
+The key comes from `YAPP_UPDATE_KEY_COMMAND`, else from the file in `YAPP_UPDATE_SIGNING_KEY`, else from its input:
+`<command> | scripts/publish-update.sh …`. `--only sign`, `--only download` and `--only manifest` do one part at a time.
+
 `scripts/publish-update.sh --dry-run` signs and checks without the network, and prints the uploads and fetches. **Sign again
 before a manifest expires**, or apps report "the update information has expired" (a freeze, on purpose).
 
@@ -257,6 +293,10 @@ hardened runtime and entitlements with `codesign --verify`, and the DMG. It prin
 notarizing, stapling and Gatekeeper commands instead of running them.
 `packaging/check.sh` runs that dry run with a stand-in binary on every
 `scripts/check.sh`, and checks that a too-big app is refused.
+
+`packaging/rehearse-release.sh` rehearses `release-desktop.sh` on a Mac, in a minute or two: the whole way, a second go, and
+every case where it must stop. GitHub, Apple, the certificate and the update host are stand-ins, and the update key is made
+for it. Nothing leaves the Mac. **Run it whenever one of the release scripts changes.**
 
 ## Symbols (for crash reports, beta slice 8)
 

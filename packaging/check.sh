@@ -8,12 +8,13 @@ cd "$(dirname "$0")/.."
 say() { echo "  $*"; }
 
 for script in release-desktop release-macos build-macos check-macos-build lib/attested; do bash -n "scripts/$script.sh"; done
+bash -n packaging/rehearse-release.sh
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
 bash -n scripts/linux-window-smoke.sh
 sh -n install.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-desktop.sh scripts/release-macos.sh scripts/build-macos.sh scripts/check-macos-build.sh scripts/lib/attested.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
+    shellcheck -x -S warning scripts/release-desktop.sh scripts/release-macos.sh scripts/build-macos.sh scripts/check-macos-build.sh scripts/lib/attested.sh packaging/rehearse-release.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
     say "shellcheck: ok"
 fi
 
@@ -75,10 +76,12 @@ real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\n    update_env
 assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
     "outside --dry-run: no stand-in binary, and a clean tree"
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
-# What GitHub built is signed only with GitHub's word that this workflow built it, on its own
-# machines, from this commit of main; and what is checked is the copy that is signed.
+# What GitHub built is signed only if it's attested for this workflow and this commit of main,
+# under its name, by a run whose jobs were all on GitHub's machines; and what is checked is the
+# copy that is signed. packaging/rehearse-release.sh tries all of it.
 taken = code.split('if [ -n "$built" ]; then', 1)[1].split("\nelif ", 1)[0]
-order = ['cp "$built" "$out/built.tar.gz"', 'is_attested "$out/built.tar.gz" "$head" ||', 'tar -xzf "$out/built.tar.gz"', "scripts/check-macos-build.sh"]
+order = ['cp "$built" "$ours"', 'is_attested "$ours" "$head" "$name-unsigned.tar.gz" ||', 'is_githubs_run "$attested_run" ||',
+         'tar -xzf "$ours"', "scripts/check-macos-build.sh"]
 assert [taken.index(step) for step in order] == sorted(taken.index(step) for step in order), "attested before it is unpacked"
 attested = open("scripts/lib/attested.sh").read()
 for flag in ('--repo "$release_repo"', '--signer-workflow "$release_repo/$release_workflow"', '--signer-digest "$2"',
@@ -86,10 +89,15 @@ for flag in ('--repo "$release_repo"', '--signer-workflow "$release_repo/$releas
     assert flag in attested, f"an attestation is checked with {flag}"
 assert "release_workflow=.github/workflows/desktop-release.yml\n" in attested
 one = "\n".join(l for l in open("scripts/release-desktop.sh").read().splitlines() if not l.lstrip().startswith("#"))
-order = ['is_attested "$work/fetching/$file"', "scripts/release-macos.sh --built", "read -r answer </dev/tty",
-         "scripts/publish-update.sh", "--max-redirs 0", "--draft=false", "releases/download/"]
+order = ["cargo build", 'done < "$settings"', 'is_githubs_run "$one"', 'ours "$work/fetching/$file" "$file" ||', "! older ",
+         "scripts/release-macos.sh --built", "read -r answer </dev/tty", "each_update sign", "publish download stable",
+         "each_update manifest", "--draft=false", "releases/download/"]
 assert [one.index(step) for step in order] == sorted(one.index(step) for step in order), \
-    "checked, signed, asked, updates out, looked at, and only then public"
+    "the tool built, files checked, signed, asked, updates signed, downloads out, manifests out, and only then public"
+assert "SIGNING_KEY:-$HOME" not in one, "no key file is assumed"
+# The update key goes from its command into the tool, and nowhere else.
+assert '/bin/bash -c "$YAPP_UPDATE_KEY_COMMAND" </dev/null | "$tool" sign --key - "$@"' in open("scripts/publish-update.sh").read()
+assert not re.search(r"\$\([^)]*YAPP_UPDATE_KEY_COMMAND|(cat|<) *\"?\$YAPP_UPDATE_SIGNING_KEY", one + open("scripts/publish-update.sh").read())
 # The word itself: asked for by one job, which runs no code of ours or of a dependency.
 jobs = dict(re.findall(r"^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", workflow.split("\njobs:\n", 1)[1], re.S | re.M))
 assert sorted(jobs) == ["attest", "draft", "linux", "macos", "windows"], sorted(jobs)
@@ -98,6 +106,7 @@ assert asks == ["attest"] and "id-token" not in workflow.split("\njobs:\n", 1)[0
 assert re.findall(r"uses: (\S+?)@[0-9a-f]{40} ", jobs["attest"]) == ["actions/attest"] and jobs["attest"].count("uses:") == 1
 assert not re.search(r"checkout|cargo|scripts/|secrets\.", jobs["attest"]), "the attesting job runs nothing of ours"
 assert "needs: [draft, windows, linux, macos]" in jobs["attest"]
+assert "actions/cache" not in jobs["macos"], "what another run may write never gets into what we sign"
 # The macOS job can write nothing and knows no secret, and the Xcode it builds with is named.
 assert "permissions:" not in jobs["macos"] and "secrets." not in workflow and "permissions:\n  contents: read\n" in workflow
 assert re.search(r"DEVELOPER_DIR: /Applications/Xcode_[0-9.]+\.app/Contents/Developer\n", jobs["macos"])
@@ -203,6 +212,35 @@ assert "features trial" not in workflow + build, "yapp-game's walls stay up"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
+
+# Whose machines a run was on, as GitHub's API tells it (scripts/lib/attested.sh).
+stand_in=$(mktemp -d)
+cat > "$stand_in/gh" <<'GH'
+#!/bin/bash
+while [ $# -gt 0 ]; do [ "$1" = --jq ] && exec jq -r "$2" "$JOBS"; shift; done
+GH
+chmod +x "$stand_in/gh"
+machines() { # expect(ok|fail), the Windows job's group id and name, the last job's conclusion
+    python3 - "$stand_in/jobs" "$2" "$3" "$4" <<'PY'
+import json, sys
+names = ["Draft the release", "Windows (x86_64)", "Linux (x86_64)", "macOS (Apple silicon, unsigned)", "Attest every file"]
+jobs = [{"name": n, "conclusion": "success", "runner_group_id": 0, "runner_group_name": "GitHub Actions"} for n in names]
+jobs[1].update(runner_group_id=int(sys.argv[2]), runner_group_name=sys.argv[3])
+jobs[4].update(conclusion=sys.argv[4])
+json.dump({"jobs": jobs}, open(sys.argv[1], "w"))
+PY
+    local got=fail
+    # shellcheck source=scripts/lib/attested.sh
+    ! (. scripts/lib/attested.sh; PATH="$stand_in:$PATH" JOBS="$stand_in/jobs" is_githubs_run 7) 2>/dev/null || got=ok
+    [ "$got" = "$1" ] || { echo "a run with a job on $2 $3, attesting: $4: $got, wanted $1" >&2; exit 1; }
+}
+machines ok 0 "GitHub Actions" success
+machines fail 1 Default success
+machines fail 5 "GitHub Actions" success
+machines fail 0 Default success
+machines fail 0 "GitHub Actions" skipped
+rm -rf "${stand_in:?}"
+say "GitHub's own machines: ok"
 
 # The AppImage starts the app, or yapp-term if asked, with the arguments as they are.
 appdir=$(mktemp -d)

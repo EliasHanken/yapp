@@ -2,21 +2,24 @@
 # Releases a version of the desktop app from the founder's Mac, once GitHub has built it
 # (docs/ops/releasing.md):
 #   1. Fetches the Windows, Linux and unsigned Mac files, and checks that GitHub attests each
-#      was built from the release's commit on main.
+#      for the release's commit on main, from a run on GitHub's own machines
+#      (scripts/lib/attested.sh). Looks at what the update host has now: never an older version.
 #   2. Signs the Mac app and has Apple check it (scripts/release-macos.sh).
-#   3. Asks. Until your yes nobody has seen anything.
-#   4. Publishes the signed updates (scripts/publish-update.sh), and looks at them from
-#      outside, as an app does.
+#   3. Asks. Until your yes nobody has seen anything, and the update key isn't asked for.
+#   4. Signs all updates, then publishes them (scripts/publish-update.sh), every download
+#      before the first manifest, and looks at them from outside, as an app does.
 #   5. Only then makes the release on GitHub public, and looks at that as a visitor does.
 #
 #   scripts/release-desktop.sh <version> [--dry-run]
 #
-# It stops at the first doubt, and can be started again: what is done stays done. --dry-run
-# fetches and checks for real, signs ad hoc, and sends nothing: not to Apple, GitHub or the
-# update host.
+# It stops at the first doubt, and can be started again: what is done stays done. The DMG made
+# here is known by its SHA-256 (<version>/made), and no other is ever taken for it. --dry-run
+# fetches and checks for real, signs ad hoc and the updates with a key made for that, and
+# sends nothing: not to Apple, GitHub or the update host.
 #
-# Keys stay on this Mac: codesign asks the keychain for the certificate, notarytool for its
-# profile, and scripts/publish-update.sh gets the path of the update key, never its content.
+# Keys stay on this Mac: codesign asks the keychain for the certificate, and notarytool for its
+# profile. The update key goes from the command that prints it straight into the signing tool,
+# once for each of the six updates; this script never sees it. That tool is built first.
 #
 # It reads ~/.local/state/yapp/release.env (or YAPP_RELEASE_ENV), lines of NAME=value. None of
 # it is secret, but it's this Mac's own word for what an app may trust, so it isn't taken from
@@ -27,7 +30,8 @@
 #   YAPP_UPDATE_NEXT_KEY
 #   YAPP_UPDATE_UPLOAD       where updates go (user@host:/path/)
 #   YAPP_UPDATE_SSH_CONFIG   an ssh config file for that (optional)
-#   YAPP_UPDATE_SIGNING_KEY  the update key's file, 0600 (default ~/yapp-update-current.key)
+#   YAPP_UPDATE_KEY_COMMAND  a command that prints the update key, say your password manager's
+#   YAPP_UPDATE_SIGNING_KEY  or, second best, the key's file, 0600
 #   YAPP_NOTARY_PROFILE      (default yapp-notary)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -74,25 +78,31 @@ fi
 commit=$YAPP_RELEASE_COMMIT
 
 say "YAPP $version, commit ${commit:0:9}"
-[ "$(git rev-parse HEAD)" = "$commit" ] || refuse "$PWD isn't at $commit: delete that folder and start again"
-[ -z "$(git status --porcelain)" ] || refuse "$PWD has changes: delete that folder and start again"
+[ "$(git rev-parse HEAD)" = "$commit" ] || refuse "$PWD isn't at $commit: delete $work and start again"
+[ -z "$(git status --porcelain)" ] || refuse "$PWD has changes: delete $work and start again"
 [ "$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)" = "$version" ] \
     || refuse "the app at $commit isn't version $version"
 [ "$(release targetCommitish .targetCommitish)" = "$commit" ] || refuse "the release's commit has changed"
 
+unset YAPP_TEAM_ID YAPP_UPDATE_SOURCE YAPP_UPDATE_KEY YAPP_UPDATE_NEXT_KEY YAPP_UPDATE_UPLOAD \
+    YAPP_UPDATE_SSH_CONFIG YAPP_UPDATE_KEY_COMMAND YAPP_UPDATE_SIGNING_KEY YAPP_NOTARY_PROFILE \
+    YAPP_RELEASE_BINARY YAPP_RELEASE_OUT YAPP_UPDATE_OUT YAPP_UPDATE_VERSION YAPP_UPDATE_TOOL
+
+# Before anything about a key is known here: building runs code of others.
+say "build the tool that signs updates"
+nice -n 19 cargo build --release --locked -p yapp-update-tool </dev/null
+export YAPP_UPDATE_TOOL=$PWD/target/release/yapp-update YAPP_UPDATE_VERSION=$version YAPP_UPDATE_DAYS=14
+
 # ── What this Mac knows ───────────────────────────────────────────────────────────────────
 settings=${YAPP_RELEASE_ENV:-$HOME/.local/state/yapp/release.env}
 [ -f "$settings" ] || refuse "$settings isn't there (docs/ops/releasing.md, one-time steps)"
-unset YAPP_TEAM_ID YAPP_UPDATE_SOURCE YAPP_UPDATE_KEY YAPP_UPDATE_NEXT_KEY YAPP_UPDATE_UPLOAD \
-    YAPP_UPDATE_SSH_CONFIG YAPP_UPDATE_SIGNING_KEY YAPP_NOTARY_PROFILE \
-    YAPP_RELEASE_BINARY YAPP_RELEASE_OUT YAPP_UPDATE_OUT YAPP_UPDATE_VERSION YAPP_UPDATE_TOOL
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | '#'*) continue ;; esac
     name=${line%%=*}
     value=${line#*=}
     case "$name" in
         YAPP_TEAM_ID | YAPP_UPDATE_SOURCE | YAPP_UPDATE_KEY | YAPP_UPDATE_NEXT_KEY | YAPP_UPDATE_UPLOAD | \
-            YAPP_UPDATE_SSH_CONFIG | YAPP_UPDATE_SIGNING_KEY | YAPP_NOTARY_PROFILE) export "$name=$value" ;;
+            YAPP_UPDATE_SSH_CONFIG | YAPP_UPDATE_KEY_COMMAND | YAPP_UPDATE_SIGNING_KEY | YAPP_NOTARY_PROFILE) export "$name=$value" ;;
         *) refuse "$settings: what is \"$name\"?" ;;
     esac
 done < "$settings"
@@ -102,24 +112,24 @@ done < "$settings"
 [[ ${YAPP_UPDATE_SOURCE:-} =~ $update_source_re ]] || refuse "$settings: no YAPP_UPDATE_SOURCE"
 [[ ${YAPP_UPDATE_KEY:-} =~ $update_key_re ]] || refuse "$settings: no YAPP_UPDATE_KEY"
 [ -n "${YAPP_UPDATE_UPLOAD:-}" ] || refuse "$settings: no YAPP_UPDATE_UPLOAD"
-export YAPP_UPDATE_SIGNING_KEY="${YAPP_UPDATE_SIGNING_KEY:-$HOME/yapp-update-current.key}"
 
 identity=$(security find-identity -v -p codesigning \
     | sed -n "s/.*\"\(Developer ID Application: .*($YAPP_TEAM_ID)\)\"\$/\1/p" | head -n1)
-have_key=yes
-[ -f "$YAPP_UPDATE_SIGNING_KEY" ] || have_key=no
 if [ "$dry_run" = no ]; then
     [ -n "$identity" ] || refuse "the Developer ID certificate of team $YAPP_TEAM_ID isn't in the keychain"
-    [ "$have_key" = yes ] || refuse "the update key isn't at $YAPP_UPDATE_SIGNING_KEY. Never paste it anywhere"
+    if [ -z "${YAPP_UPDATE_KEY_COMMAND:-}" ]; then
+        [ -n "${YAPP_UPDATE_SIGNING_KEY:-}" ] \
+            || refuse "$settings: no YAPP_UPDATE_KEY_COMMAND, so nothing says where the update key is"
+        [ -f "$YAPP_UPDATE_SIGNING_KEY" ] || refuse "the update key isn't at $YAPP_UPDATE_SIGNING_KEY. Never paste it anywhere"
+        [ "$(stat -f %Lp "$YAPP_UPDATE_SIGNING_KEY")" = 600 ] || refuse "others can read the update key: chmod 600 $YAPP_UPDATE_SIGNING_KEY"
+    fi
     # Now, not after half of it is out.
     ssh ${YAPP_UPDATE_SSH_CONFIG:+-F "$YAPP_UPDATE_SSH_CONFIG"} -o BatchMode=yes -o ConnectTimeout=15 \
         "${YAPP_UPDATE_UPLOAD%%:*}" true </dev/null || refuse "the update host doesn't answer"
 fi
-[ -n "$identity" ] || echo "note: no Developer ID certificate here (a dry run needs none)"
-[ "$have_key" = yes ] || echo "note: no update key here: signing the updates isn't tried"
 
 # ── What GitHub built ─────────────────────────────────────────────────────────────────────
-say "fetch what GitHub built, and check who built it"
+say "fetch what GitHub built, and check that it did"
 zip=YAPP-$version-windows-x86_64.zip
 setup=YAPP-$version-windows-x86_64-setup.exe
 appimage=YAPP-$version-linux-x86_64.AppImage
@@ -129,9 +139,15 @@ unsigned=YAPP-$version-macos-arm64-unsigned.tar.gz
 files=$work/files
 mkdir -p "$files"
 
-run=$(gh run list --repo "$release_repo" --workflow desktop-release.yml --branch main --commit "$commit" \
-    --event workflow_dispatch --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+# The newest run that built all of it on GitHub's machines. A `trial` succeeds too, without that.
+run=''
+runs=$(gh run list --repo "$release_repo" --workflow desktop-release.yml --branch main --commit "$commit" \
+    --event workflow_dispatch --status success --limit 20 --json databaseId --jq '.[].databaseId')
+for one in $runs; do
+    if is_githubs_run "$one"; then run=$one; break; fi
+done
 [ -n "$run" ] || refuse "no finished run of desktop-release for $commit: wait for it, or look at what failed"
+echo "run $run"
 
 assets=$(release assets '.assets[].name')
 while IFS= read -r asset; do
@@ -153,25 +169,90 @@ fetch() { # file
     fi
     [ -f "$new/$1" ] || refuse "$1 isn't there"
 }
+# Attested under its own name, and by that run.
+ours() { is_attested "$1" "$commit" "$2" && [ "$attested_run" = "$run" ]; } # file name
 for file in "$zip" "$setup" "$appimage" "$targz" "$unsigned"; do
-    if [ ! -f "$files/$file" ] || ! is_attested "$files/$file" "$commit" 2>/dev/null; then
+    if [ ! -f "$files/$file" ] || ! ours "$files/$file" "$file" 2>/dev/null; then
         fetch "$file"
-        is_attested "$work/fetching/$file" "$commit" \
-            || refuse "GitHub doesn't attest that $file was built from $commit"
+        ours "$work/fetching/$file" "$file" || refuse "GitHub doesn't attest $file for run $run at $commit"
         mv -f "$work/fetching/$file" "$files/$file"
     fi
     echo "ok: $file"
 done
 
-# ── The Mac app ───────────────────────────────────────────────────────────────────────────
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# ── What the update host has now ──────────────────────────────────────────────────────────
+say "what apps are offered now"
+now=$work/now
+mkdir -p "$now"
+verify_keys=(--key "$YAPP_UPDATE_KEY")
+[ -z "${YAPP_UPDATE_NEXT_KEY:-}" ] || verify_keys+=(--next-key "$YAPP_UPDATE_NEXT_KEY")
+
+older() { # version version: whether the first comes before the second
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        pa = index(a, "-"); pb = index(b, "-")
+        split(pa ? substr(a, 1, pa - 1) : a, x, "."); split(pb ? substr(b, 1, pb - 1) : b, y, ".")
+        for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0)
+        # 0.0.12-rc.1 comes before 0.0.12. Between two of those the updater decides.
+        exit !(pa && !pb) }'
+}
+# The version and SHA-256 the host offers, from a manifest that our key signed, an expired one
+# too. Nothing if it has none yet.
+offered() { # channel platform
+    local file=$now/$1-$2.json end code said
+    for end in '' .sig; do
+        code=$(curl --silent --show-error --proto =https --max-redirs 0 --output "$file$end" \
+            --write-out '%{http_code}' "$YAPP_UPDATE_SOURCE$1/$2.json$end") || return 1
+        [ "$code" != 404 ] || { [ -z "$end" ] && return 0; return 1; }
+        [ "$code" = 200 ] || { echo "the update host answers $code" >&2; return 1; }
+    done
+    # The signature is what it looks at first: "it expired" means that it was ours.
+    said=$("$YAPP_UPDATE_TOOL" verify --manifest "$file" --sig "$file.sig" "${verify_keys[@]}" 2>&1) \
+        || [[ $said == "yapp-update: it expired at "* ]] || { echo "$said" >&2; return 1; }
+    echo "$(plutil -extract version raw "$file") $(plutil -extract sha256 raw "$file")"
+}
+dmg_out=''
+for channel in stable beta; do
+    for platform in windows-x86_64 linux-x86_64 macos-aarch64; do
+        there=$(offered "$channel" "$platform") || refuse "the $channel manifest for $platform on the update host isn't right"
+        [ -n "$there" ] || { echo "$channel $platform: nothing yet"; continue; }
+        read -r its_version its_sha <<<"$there"
+        [[ $its_version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ && $its_sha =~ ^[0-9a-f]{64}$ ]] \
+            || refuse "the $channel manifest for $platform can't be read"
+        echo "$channel $platform: $its_version"
+        ! older "$version" "$its_version" || refuse "apps are offered $its_version already, which is newer than $version"
+        [ "$its_version" = "$version" ] || continue
+        case "$platform" in
+            windows-*) [ "$its_sha" = "$(sha "$files/$zip")" ] || refuse "apps are offered another $zip" ;;
+            linux-*) [ "$its_sha" = "$(sha "$files/$appimage")" ] || refuse "apps are offered another $appimage" ;;
+            *) [ -z "$dmg_out" ] || [ "$dmg_out" = "$its_sha" ] || refuse "stable and beta offer different DMGs"
+                dmg_out=$its_sha ;;
+        esac
+    done
+done
+
+# ── The Mac app ───────────────────────────────────────────────────────────────────────────
 # GitHub's own SHA-256 of a file of the release, or nothing.
 published_sha() { release assets ".assets[] | select(.name == \"$1\") | .digest" | sed 's/^sha256://'; }
-# A DMG of ours that Apple has checked.
+team_only="anchor apple generic and certificate leaf[subject.OU] = \"$YAPP_TEAM_ID\""
+# A DMG of ours that Apple has checked, with this version's app in it, which it has too.
 finished() { # file
-    [ -f "$1" ] && xcrun stapler validate "$1" >/dev/null 2>&1 \
-        && codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$YAPP_TEAM_ID\"" "$1" 2>/dev/null \
-        && spctl --assess --type open --context context:primary-signature "$1" 2>/dev/null
+    local at=$work/mounted app good=no
+    xcrun stapler validate "$1" >/dev/null 2>&1 || return 1
+    codesign --verify --strict -R="$team_only" "$1" 2>/dev/null || return 1
+    spctl --assess --type open --context context:primary-signature "$1" 2>/dev/null || return 1
+    mkdir -p "$at"
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$at" "$1" || return 1
+    app=$at/YAPP.app
+    if [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist" 2>/dev/null)" != "$version" ]; then
+        echo "the app in $1 isn't $version" >&2
+    elif codesign --verify --deep --strict -R="$team_only and identifier \"dev.yapp.desktop\"" "$app" 2>/dev/null \
+        && xcrun stapler validate "$app" >/dev/null 2>&1; then
+        good=yes
+    fi
+    hdiutil detach -quiet "$at" || hdiutil detach -quiet -force "$at" || return 1
+    [ "$good" = yes ]
 }
 
 draft=$(release isDraft .isDraft)
@@ -180,29 +261,45 @@ if [ "$dry_run" = yes ]; then
     say "sign the Mac app (dry run: ad hoc)"
     scripts/release-macos.sh --dry-run --built "$files/$unsigned"
     mac=$PWD/target/release-macos/$dmg
-elif [ "$draft" = false ] || { finished "$mac" && [ "$(sha "$mac")" = "$(published_sha "$dmg")" ]; }; then
-    # A second go. What people may already have is never made anew.
-    say "the Mac app is signed already"
-    if [ ! -f "$mac" ] || [ "$(sha "$mac")" != "$(published_sha "$dmg")" ]; then
-        fetch "$dmg"
-        finished "$work/fetching/$dmg" || refuse "the published $dmg isn't signed by you and checked by Apple"
-        mv -f "$work/fetching/$dmg" "$mac"
-    fi
-    finished "$mac" || refuse "$dmg isn't signed by you and checked by Apple"
 else
-    say "sign the Mac app, and have Apple check it (some minutes)"
-    YAPP_SIGN_IDENTITY=$identity scripts/release-macos.sh --built "$files/$unsigned"
-    cp "target/release-macos/$dmg" "target/release-macos/$dmg.sha256" "$files/"
-    finished "$mac" || refuse "$dmg isn't signed by you and checked by Apple"
-    tar -czf "$work/symbols-$version-macos-arm64.tar.gz" -C target/release-macos "YAPP-$version-macos-arm64.dSYM"
-    gh release upload "$tag" "$mac" "$mac.sha256" --repo "$release_repo" --clobber
+    # Which DMG is this version's: the one noted as it was made here, or else the one apps are
+    # offered in a manifest that our key signed. Every older DMG of ours is signed and checked
+    # by Apple too, so that alone says nothing.
+    want=''
+    if [ -f "$work/made" ]; then
+        read -r want made_from < "$work/made"
+        [[ $want =~ ^[0-9a-f]{64}$ && $made_from = "$commit" ]] || refuse "$work/made isn't about $commit"
+        [ -z "$dmg_out" ] || [ "$dmg_out" = "$want" ] || refuse "apps are offered another $dmg than the one made here"
+    fi
+    want=${want:-$dmg_out}
+    if [ -n "$want" ] && [ -f "$mac" ] && [ "$(sha "$mac")" = "$want" ]; then
+        say "the Mac app is signed already"
+    elif [ -n "$want" ] && [ "$(published_sha "$dmg")" = "$want" ]; then
+        say "the Mac app is signed already: fetch it"
+        fetch "$dmg"
+        [ "$(sha "$work/fetching/$dmg")" = "$want" ] || refuse "GitHub gives another $dmg than the one made here"
+        mv -f "$work/fetching/$dmg" "$mac"
+    elif [ "$draft" = false ] || [ -n "$dmg_out" ]; then
+        # What people may already have is never made anew.
+        refuse "$version is out, and its $dmg isn't here: nothing says that the one on GitHub is the one made here"
+    else
+        say "sign the Mac app, and have Apple check it (some minutes)"
+        YAPP_SIGN_IDENTITY=$identity scripts/release-macos.sh --built "$files/$unsigned"
+        cp "target/release-macos/$dmg" "$files/"
+        finished "$mac" || refuse "$dmg isn't YAPP $version, signed by you and checked by Apple"
+        want=$(sha "$mac")
+        echo "$want $commit" > "$work/made"
+        tar -czf "$work/symbols-$version-macos-arm64.tar.gz" -C target/release-macos "YAPP-$version-macos-arm64.dSYM"
+    fi
+    finished "$mac" || refuse "$dmg isn't YAPP $version, signed by you and checked by Apple"
+    if [ "$(published_sha "$dmg")" != "$want" ]; then
+        [ "$draft" = true ] || refuse "the public release has another $dmg than the one made here"
+        (cd "$files" && shasum -a 256 "$dmg" > "$dmg.sha256")
+        gh release upload "$tag" "$mac" "$mac.sha256" --repo "$release_repo" --clobber
+    fi
 fi
 
 # ── Your yes ──────────────────────────────────────────────────────────────────────────────
-say "build the tool that signs updates"
-nice -n 19 cargo build --release --locked -p yapp-update-tool
-export YAPP_UPDATE_TOOL=$PWD/target/release/yapp-update YAPP_UPDATE_VERSION=$version YAPP_UPDATE_DAYS=14
-
 if [ "$dry_run" = no ]; then
     say "ready"
     echo "Checked: Windows, Linux and Mac, all built from ${commit:0:9}. Look at the Mac app first:"
@@ -215,7 +312,8 @@ if [ "$dry_run" = no ]; then
     # It may have waited for hours.
     [ "$(release targetCommitish .targetCommitish)" = "$commit" ] || refuse "the release's commit has changed"
 fi
-# What visitors will download is what was checked here.
+# What visitors will download is what was checked here, and nothing here has changed since.
+[ "$dry_run" = yes ] || [ "$(sha "$mac")" = "$want" ] || refuse "$mac has changed"
 for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
     if [ "$file" = "$dmg" ] && [ "$dry_run" = yes ]; then continue; fi
     [ "$(sha "$files/$file")" = "$(published_sha "$file")" ] || refuse "$file in the release isn't the one checked here"
@@ -226,25 +324,43 @@ done
 updates="windows-x86_64 $files/$zip
 linux-x86_64 $files/$appimage
 macos-aarch64 $mac"
-if [ "$have_key" = yes ]; then
-    say "sign the updates"
-    dry=()
-    [ "$dry_run" = no ] || dry=(--dry-run)
+dry=()
+[ "$dry_run" = no ] || dry=(--dry-run)
+publish() { # step channel platform file
+    YAPP_UPDATE_OUT=target/signed-$2-$3 \
+        scripts/publish-update.sh ${dry[@]+"${dry[@]}"} --only "$1" "$2" "$3" "$4" </dev/null
+}
+each_update() { # step
+    local channel platform file
     for channel in stable beta; do
         while read -r platform file; do
-            YAPP_UPDATE_OUT=target/signed-$channel-$platform \
-                scripts/publish-update.sh ${dry[@]+"${dry[@]}"} "$channel" "$platform" "$file" </dev/null
+            publish "$1" "$channel" "$platform" "$file"
         done <<<"$updates"
     done
+}
+
+if [ "$dry_run" = yes ]; then
+    # The real key isn't asked for: this one is made now and trusted by nobody.
+    keys=$(mktemp -d)
+    trap 'rm -rf "${keys:?}"' EXIT
+    YAPP_UPDATE_KEY=$("$YAPP_UPDATE_TOOL" keygen "$keys/of-this-dry-run")
+    export YAPP_UPDATE_KEY YAPP_UPDATE_SIGNING_KEY="$keys/of-this-dry-run"
+    unset YAPP_UPDATE_NEXT_KEY YAPP_UPDATE_KEY_COMMAND
 fi
+say "sign the updates"
+each_update sign
+
+say "publish the downloads, then the manifests"
+while read -r platform file; do
+    publish download stable "$platform" "$file"
+done <<<"$updates"
+each_update manifest
 [ "$dry_run" = no ] || { say "dry run: all fine, nothing was sent"; exit 0; }
 
 # ── From outside ──────────────────────────────────────────────────────────────────────────
 say "look at the updates from outside, as an app does"
 look=$work/outside
 mkdir -p "$look"
-verify_keys=(--key "$YAPP_UPDATE_KEY")
-[ -z "${YAPP_UPDATE_NEXT_KEY:-}" ] || verify_keys+=(--next-key "$YAPP_UPDATE_NEXT_KEY")
 as_an_app() { # path under the source, file
     curl --fail --silent --show-error --proto =https --max-redirs 0 --output "$2" "$YAPP_UPDATE_SOURCE$1"
 }
@@ -276,5 +392,9 @@ for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
     echo "ok: $file"
 done
 echo
+[ -n "${YAPP_UPDATE_KEY_COMMAND:-}" ] || {
+    echo "REMINDER: the update key is a file that every program you run can read. Put it in your password"
+    echo "manager, set YAPP_UPDATE_KEY_COMMAND, and delete $YAPP_UPDATE_SIGNING_KEY (docs/ops/releasing.md)."
+    echo; }
 echo "DONE. YAPP $version is out for Windows, Linux and Mac."
 echo "Keep the Mac symbols: $work/symbols-$version-macos-arm64.tar.gz"
