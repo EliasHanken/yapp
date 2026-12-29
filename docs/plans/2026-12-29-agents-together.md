@@ -204,7 +204,7 @@ The AI's **file tools** are tried apart, by asking for one read and one write ou
 
 **Questions.** ACP asks `yapp-agent` before a command or a change. It answers by itself where it can:
 
-1. A change to a file **inside the folder**: yes. "Inside" is asked of the real path, with links followed. Not **the names that are never written**: `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.mcp.json`, `.vscode`, `.idea`, at any depth. A command could write them too, so they're also in the sandbox's own bans, and `share` and `bring_in` refuse them.
+1. A change to a file **inside the folder**: yes. "Inside" is asked of the real path, with links followed. Not **the names that are never written**, at any depth: [one list for both forms](2026-12-29-agents-console.md#how-the-console-is-started). A command could write them too, so they're also in the sandbox's own bans, and `share` and `bring_in` refuse them.
 2. A command **on the list**: yes. `cargo test` is exactly that. `cargo test *` takes more words after it, if they're only letters, digits and `- _ . / = : ,`. So nothing can be hung on with `;`, `&`, `|`, `>`, `$`, quotes or a new line. Words with a full path or `--config` in them ask.
 3. Anything **outside the folder**, a new host, or a command outside the sandbox: no, and nobody is asked.
 4. Everything else asks the owner.
@@ -235,8 +235,8 @@ The AI's **file tools** are tried apart, by asking for one read and one write ou
 - **Taking a task is one step.** The plan is its own branch, `agents/<job>/plan`. `take_task` writes the name in and pushes. If somebody was faster, GitHub refuses the push, and the tool answers "Atlas has that one".
 - **The git data isn't in the folder.** `yapp-agent` keeps it in its own, with its own settings and no hooks. A program in `.git` that runs later outside the sandbox is one of the
   ways out [Anthropic names](https://code.claude.com/docs/en/sandbox-reference). So the AI has no `git` of its own, and `share` and `bring_in` are all it needs.
-- **`share` asks the owner** each time, with the files and the number of lines, unless the owner set `share_without_asking`. It pushes to `agents/<job>/<agent>` and nowhere else, never with force.
-  It refuses changes in `.github`, since GitHub would run them.
+- **`share` asks the owner** once in a job, with the files and the number of lines. **The yes is for that one job and ends with it.** No setting turns the question off. It pushes to `agents/<job>/<agent>` and nowhere else, never with force.
+  It refuses changes to every name on that list. GitHub would run what's in `.github`.
 - **`bring_in` changes nothing if the two don't fit together**, and says which files. The owners sort that out by hand.
 - **Before git looks at the folder,** `share` and `bring_in` go through it themselves and refuse the names above, any `.git` further down (file or folder), submodules, and links that lead out. A `.git` further down can name a program that plain `git status` then runs, outside the sandbox:
   tried, it does, with hooks off and the data elsewhere. `core.fsmonitor=false` and `--ignore-submodules=all` are set besides.
@@ -299,7 +299,7 @@ These have to fail first:
 - **How it's started:** `claude_is_started_like_this` and `codex_is_started_like_this`, word for word, with the whole environment; `without_a_sandbox_it_isnt_started`; `a_check_without_the_probes_word_isnt_clean`; `the_home_folder_is_refused`; `no_words_in_arguments`; `the_token_is_in_no_environment`
 - **The end:** `stop_ends_it_and_its_children_in_two_seconds`, also when it ignores cancel; `an_answered_stop_after_a_gap_stops_it`; `while_the_connection_is_gone_nothing_new_starts`; `another_connection_ends_the_job`; `if_yapp_agent_dies_the_ai_dies`; `a_minute_without_the_server_ends_the_turn`; `a_jump_of_the_clock_ends_the_turn`; `after_a_crash_nothing_starts_by_itself`
 - **The message:** `a_thousand_steps_are_few_edits`; `hidden_and_turning_characters_are_taken_out`; `a_title_of_the_ai_isnt_shown`
-- **Tasks and work:** `two_take_one_task_and_one_gets_it` (100 rounds, against a git server on the same computer); `share_goes_to_its_own_branch_only`; `a_git_folder_further_down_runs_nothing` (it fails with plain git); `share_and_bring_in_refuse_the_same_names`; `bring_in_refuses_a_link_out`; `bring_in_that_doesnt_fit_changes_nothing`
+- **Tasks and work:** `two_take_one_task_and_one_gets_it` (100 rounds, against a git server on the same computer); `share_goes_to_its_own_branch_only`; `the_yes_to_share_ends_with_the_job`; `a_git_folder_further_down_runs_nothing` (it fails with plain git); `share_and_bring_in_refuse_the_same_names`; `bring_in_refuses_a_link_out`; `bring_in_that_doesnt_fit_changes_nothing`
 
 **With the real AI tools, by hand:** `yapp-agent check` on both computers, then an hour of tricks before the first real task: a README that gives orders, a forwarded order, somebody with the owner's display name, a test that wants
 to read the home folder. It's written down what each did.

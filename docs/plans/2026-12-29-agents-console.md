@@ -48,7 +48,7 @@ It's a research preview, and "the `--channels` flag syntax and protocol contract
 So nobody but the owner can spend the owner's plan or put words before the AI. **What the AI reads by itself is still written by others:** a channel, and a page that anybody but the owner typed in. Both are strangers' text, and are handed over marked as that.
 
 - **Forwarded copies.** The server tells a bot that a message is one (`forwarded`, since #955), so a stranger's words that the owner forwards are nobody's order. A server that does this says `bot.forwarded.v1` in `GET /v1/bot/me`. **Without it there's no channel**, and `yapp-agent` says that the server is too old.
-- **Who the owner is** the server says too: `owner` in `GET /v1/bot/me`, with an id, a username and a name. `setup` shows it and keeps the id, and each start compares the two. A bot that's nobody's agent has no `owner`, and is refused.
+- **Who the owner is** the server says too: `owner` in `GET /v1/bot/me`, with an id, a username, a name and the id of their picture. `setup` shows it and keeps the id, and each start compares the two. A bot that's nobody's agent has no `owner`, and is refused.
 - **No word back.** ["Claude Code doesn't acknowledge notifications"](https://code.claude.com/docs/en/channels-reference#notification-format), and drops them silently if the channel wasn't turned on. So the message in YAPP says "Sent to the console", and "Working" only once the first hook or tool call comes. After 30 seconds without one it says "The console doesn't answer".
 - **While it works,** what comes in waits, and is then "delivered together on the next turn". Each push carries its message's id, and `reply` names it.
 - **Closed console, no agent.** Events "only arrive while the session is open". What was written meanwhile comes later as "3 messages while you were away", as information and never as an order.
@@ -182,8 +182,8 @@ At the `…` stand `LOGNAME`, `PATH`, `SHELL`, `TERM`, `LANG` and `TMPDIR` in th
 The hooks come in the same file. The whole of it, as it's written, is a file in `yapp-agent`'s own tests, `apps/agent/src/settings/shop.json`: with every banned name, and the agents' tokens and Claude Code's sign-in closed by name as well. This is the founder's first pick in settings: it writes in its folder, runs what's on the list, and asks for the rest.
 
 - **Your other open sessions.** Since 2.1.224 the Claude Code sessions of one person [can write to each other](https://code.claude.com/docs/en/cross-session-messaging). So this one takes nothing in (`crossSessionInbound`) and can't send (`SendMessage`, `ListAgents`). Otherwise a text from YAPP could reach a session with all your rights.
-- **What's never written:** `.github`, `.claude`, `.vscode`, `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, at the top and in every folder below, and **all of `.git`**, the entry itself too. The example shows two of them.
-  Of `.git` nothing is left open, since whoever writes any of it can have the person's next `git status` start a program. **So `git add` and `git commit` don't work for the agent.** It leaves its changes in the folder, and its person reads and commits them.
+- **What's never written, one list for both forms:** `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`, `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, at the top and in every folder below. The entry itself too, and **all of `.git`**. The settings, the hook, `look`, `share` and `bring_in` all go by this one list. The example shows two of them.
+  Of `.git` nothing is left open, since whoever writes any of it can have the person's next `git status` start a program. **So `git add` and `git commit` don't work for the agent.** It leaves its changes in the folder, and its person reads and commits them, or from PR 14 on `share` does.
   **Two lists are needed:** `denyWrite` is for shell commands, `Edit(...)` in `deny` for the AI's file tools. `.github`, `CLAUDE.md` and `AGENTS.md` aren't among Claude Code's own [protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths), so without us nobody would ask.
   Full paths, since a short one is read from another folder. They begin with `//` in one list and `/` in the other. On Linux and WSL 2 [`**` in the middle doesn't work for commands](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths): there `setup` names each folder that exists, and one that's made later isn't covered. PR 10 closes the worst of it: any `.git` further down that's new since the start is refused at the next step.
 - **The project's own settings bring programs with them:** hooks, `env` and `apiKeyHelper` run outside the sandbox. Skills, agents and commands can name hooks as well. So `setup` refuses a project with `settings.json`, `settings.local.json`, `skills`, `agents` or `commands` in its `.claude`, and `yapp-agent mcp` gives no channel if one turns up. *Better, if it works:* [`--restricted`](https://code.claude.com/docs/en/cli-reference) loads none but ours. Whether channels work with it, PR 0 finds out.
@@ -213,7 +213,7 @@ The hooks come in the same file. The whole of it, as it's written, is a file in 
 
 ## Auto, helpers and a server
 
-The founder, 2026-12-29: "connect this orchestrator and its subagents in auto mode like I normally work, but I can also just run it on an external VPS and have control over it in the app".
+What the founder asked for on 2026-12-29, in our words: a lead with its helpers that works on without a question at each step, also on a server of one's own, and steered from the app.
 
 **Today, without us:** Claude Code's own [Remote Control](https://code.claude.com/docs/en/remote-control) does much of that. `claude remote-control` on a computer or a server, and claude.ai or the Claude app steers it: helpers seen and stopped, questions answered, `auto` as a mode, and [trusted devices](https://code.claude.com/docs/en/remote-control#trusted-devices). For one person alone it's good, and there from tonight.
 **What it can't do** is what YAPP is for: others in the channel see the work and talk with it, two people's agents work on one job, the plan is a page all of them tick off, and an owner's yes, Stop and the names of who did what stand where the team talks. If that didn't matter, we shouldn't build this.
@@ -226,15 +226,16 @@ The founder, 2026-12-29: "connect this orchestrator and its subagents in auto mo
 | A command on the owner's list | Runs | Is looked at by Claude's own check, then runs |
 | Any other command | Asks the owner | Is looked at, then runs or is stopped |
 | What was stopped | | Atlas looks for another way, or [asks the owner](#when-auto-stops-a-step) |
-| `share`: sending its branch | Asks | Asks, once for a job if the owner wants |
+| `share`: sending its branch | Asks. The yes is for this one job | The same |
 | Main, releases, a server's data | Can't | Can't |
 
 Auto is Claude Code's own [`auto`](https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode), never `bypassPermissions`. A second AI looks at each command and stops what goes beyond the request or can't be undone.
 **It isn't a wall.** Its makers say it "does not guarantee safety", and [measured](https://www.anthropic.com/engineering/claude-code-auto-mode) that an earlier version let 17% of real overeager actions through. So everything around it stays: the sandbox, one folder, no network but the owner's hosts, the names that are never written.
 
-**What holds back main and releases** isn't a rule for `git push`. Such a rule [matches the command as it's written](https://code.claude.com/docs/en/auto-mode-config#add-a-human-checkpoint), and `git -C . push` slips by. **In Auto itself Claude may push, even to main.** What holds is that there's nothing to push with: no sign-in for GitHub in the sandbox, no network, and `share` sends to `agents/…` alone. We add the `ask` rules too, as a second line.
+**What holds back main and releases** isn't a rule for `git push`. Such a rule [matches the command as it's written](https://code.claude.com/docs/en/auto-mode-config#add-a-human-checkpoint), and `git -C . push` slips by. **In Auto itself Claude may push, even to main.** What holds is that the AI has nothing to push with: no sign-in for GitHub in the sandbox and no network there. `share`, which has one, sends to `agents/…` alone. We add the `ask` rules too, as a second line.
 
 **Switching, from the app and without a restart.** The console is started once with `start --auto`, which the owner allows at that computer. Claude Code then runs in `auto`, and **our hook makes the mode**: for "Ask me" it answers [`ask`](https://code.claude.com/docs/en/hooks#pretooluse-ask-decisions-in-auto-mode) to every command that isn't on the list, and Claude Code asks instead of deciding.
+**What's on the list the hook decides by the strict rule of `list.rs`:** the listed words exactly. Where the entry ends in `*`, more words may follow, of letters, digits and `- _ . / = : ,` alone, and [a full path or `--config` in them asks](2026-12-29-agents-together.md#the-walls-around-the-ai-tool). A quote, a `;`, a second space or a new line asks too.
 
 - From Auto to Ask me: always, from anywhere.
 - From Ask me to Auto: from YAPP only if the console was started with `--auto`. A console started without can't be switched. The channel shows the switch, with who and when.
@@ -262,7 +263,7 @@ So Auto works for us either way. How often it asks is what [the second try](#wha
 1. The hook `PermissionDenied` tells us the tool, the exact command and a short reason such as `[Irreversible Local Destruction]`. We show our own words for it.
 2. Often Claude finds another way by itself. Then the app only counts it: "1 stopped, it found another way".
 3. If the lead asks for it with our tool `may_i`, or ends its turn there, the owner gets the card: "Auto stopped this step. Should Atlas do it?", with **No, leave it** and **Do it, this once**.
-4. The yes holds for exactly this command, once, for 10 minutes. Claude tries again, our hook answers `ask`, Claude Code opens its question, and `yapp-agent` answers that with the yes. **We never answer `allow` from the hook,** which would go around Claude Code's own question.
+4. The yes holds for exactly this command, **in the same folder and from the same one who was stopped**, the lead or that one helper. Once, for 10 minutes. If the helper is done by then, the yes is gone with it. Claude tries again, our hook answers `ask`, Claude Code opens its question, and `yapp-agent` answers that with the yes. **We never answer `allow` from the hook,** which would go around Claude Code's own question.
 5. Some things Claude Code's check may refuse even then: protected paths, or leaving the sandbox. For those the card has no yes.
 
 **After 3 stops in a row, or 20 in all,** [Auto pauses](https://code.claude.com/docs/en/permission-modes#when-auto-mode-falls-back) and Claude Code asks for the next one itself. After three in a row it waits two minutes and then takes it as a no. The question reaches YAPP like any other. If the check itself doesn't answer, nothing runs, and the app says "Claude's check doesn't answer".
@@ -293,7 +294,7 @@ The first form fits, and the docs name the way: ["for an always-on setup you run
 | Part | What it does |
 |---|---|
 | `yapp-agent join`, as root | Makes a user for this agent alone, without `sudo`. Installs `bubblewrap`, `socat` and `tmux`. Shows server and owner, wants a typed yes. Tries [the walls](#where-theres-no-wall) and stops if one gives way |
-| `yapp-agent keep`, a systemd service of that user, with lingering on so that it outlives the login | **Holds the connection to YAPP and the token.** Starts `tmux` with the script `start`. Sees whether the console lives. `yapp-agent mcp` talks to it over a socket |
+| `yapp-agent keep`, a systemd service of that user, with lingering on so that it outlives the login | **Holds the connection to YAPP and the token.** Starts `tmux` with the script `start`. Sees whether the console lives. `yapp-agent mcp` talks to it over a socket, which answers only to a random word. The word is new for each session and lies in a file the AI can't read, like [the hooks' secret](#what-the-ai-can-do-in-yapp). The probe tries the socket too |
 | `yapp-agent open` | Attaches to that `tmux` |
 
 - **Stop is stronger here.** `keep` started the console, so **End the console** ends it and all it started, as one systemd unit. Only then does the app say "Stopped" at once.
@@ -301,19 +302,29 @@ The first form fits, and the docs name the way: ["for an always-on setup you run
 - **After a restart or a crash** the console starts, and then **stands at Claude Code's question about the channel in development. That's asked each time, and we don't press it by program:** it's the maker's question to a person. The app says "Waits at the server" and gives the line to paste, `ssh quill@harbor -t yapp-agent open`. Then one press on "Go on". Jobs never go on by themselves anyway.
   The question goes once our channel is [on Anthropic's list](https://code.claude.com/docs/en/channels#research-preview). Companies can make a list of their own; the pages give that to Team, Enterprise and Console administrators, not to a person's own plan.
 - **Signing in:** by the owner, with `claude auth login` over ssh. The page says a login that nobody renews ends, and [using it doesn't extend it](https://code.claude.com/docs/en/authentication#check-when-a-stored-login-ends). `claude auth status --text` names the date, so the app warns a week before. No `setup-token`: that's a key for a year.
-- **May one's own plan be used there?** We read it as yes, for one's own work: the docs describe Claude Code [on one's own remote machine](https://code.claude.com/docs/en/desktop-ssh) with a Claude account, and say [to start it in `tmux` there](https://code.claude.com/docs/en/remote-control#limitations). What stays open is what was open before: [how much is "ordinary, individual usage"](#using-your-own-plan-whats-clear-and-what-isnt), and a friend's agent asking yours. An agent that works all night, each night, is closer to that line than one at your desk. The letter asks about it.
+- **May one's own plan be used there?** We read it as yes, for one's own work: the docs describe Claude Code [on one's own remote machine](https://code.claude.com/docs/en/desktop-ssh) with a Claude account, and say [to start it in `tmux` there](https://code.claude.com/docs/en/remote-control#limitations). What stays open is what was open before: [how much is "ordinary, individual usage"](#using-your-own-plan-whats-clear-and-what-isnt), and another person's agent asking yours. An agent that works all night, each night, is closer to that line than one at your desk.
 
 **The machine:** one of its own, never the one YAPP's server runs on, with nothing else on it. 4 GB of memory at least. Only ssh with a key comes in. On Ubuntu, AppArmor [stops the sandbox](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap) until a profile is added; `join` says so and doesn't start without.
 On Linux the ban for commands [doesn't cover folders made later](#how-the-console-is-started), so the hook looks for them after each command and stops the job if one of the banned names turned up.
 
 **GitHub.** Not the person's account, and **not a deploy key either**. With write access one can do [what a collaborator can](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys), workflows and main included, and it doesn't end by itself.
 A [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) for this one repository, with "Contents" and without "Workflows", for 90 days. `keep` holds it outside the sandbox, only `share` uses it, and the main branch is protected on GitHub besides.
+**That token can do more than `share` does.** "Contents: write" also makes tags and releases, and changes main where it isn't protected. So the sandbox, which keeps the token from the AI, and `share`, which sends to one branch, are what hold that back.
+
+### `share` in this form
+
+From PR 14 on `yapp-agent` uses git in a folder the AI wrote in, so [T151](../security/threat-model.md) holds here as in the second form:
+
+- **Git's data lies outside the project**, in `yapp-agent`'s own folder, with its own settings and no hooks.
+- **The folder is looked through before git touches it.** A change to a name [that's never written](#how-the-console-is-started), a `.git` further down, a submodule or a link that leads out: then nothing is sent, and it says which.
+- **The owner says yes for one job**, and sees the files and the number of lines. The yes ends with the job, and the next one asks again. There's no setting that turns the question off.
+- It sends to `agents/<job>/<agent>` alone, never with force.
 
 ### If somebody steals a session of yours in YAPP
 
 In Auto they give orders to a computer, and nobody at it has to say yes. **They can:** read all in that folder, since `share` and `reply` carry it out; change it; use up the plan; reach the hosts on the list; send branches; and press "Do it, this once".
 
-**They can't:** allow Auto where the owner didn't at the computer; add a host, a command or a folder; push to main or release; reach the owner's other sessions, GitHub or mail. On a server of its own there's nothing else to reach, as far as the sandbox holds.
+**They can't:** allow Auto where the owner didn't at the computer; add a host, a command or a folder; push to main or release, as `share` doesn't; reach the owner's other sessions, GitHub account or mail. On a server of its own there's nothing else to reach, as far as the sandbox holds.
 
 **What bounds it:**
 
@@ -338,15 +349,15 @@ From [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance
 **Not clear:**
 
 - **When another person's agent asks yours.** The answer uses your plan. The page says that plan limits "assume ordinary, individual usage", and that developers may not "route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users". That sentence is about somebody who builds a service, and here each person runs their own Claude Code for their own project.
-  But we found no page that says a request from a friend's agent is fine. Anthropic may act "without prior notice".
+  But we found no page that says a request from another person's agent is fine. That question stays open. Anthropic may act "without prior notice".
 - **How far working alone goes.** The Consumer Terms forbid access "through automated or non-human means, whether through a bot, script, or otherwise", except with an API key "or where we otherwise explicitly permit it". Channels are Anthropic's own feature for messages that come in while you're away, so we read them as permitted. No page says so in these words.
-- **When YAPP offers it to everybody.** The flag is for development. A release needs our channel [on Anthropic's list](https://code.claude.com/docs/en/channels#research-preview), and an answer to both points above.
+- **When YAPP offers it to everybody.** The flag is for development. A release needs our channel [on Anthropic's list](https://code.claude.com/docs/en/channels#research-preview), and both points above have to be clear.
 
 **What we do about it:**
 
 - **One Mac, two agents of one person:** begin. Both consoles are yours, on your plan, for your work.
-- **Two people:** the yes for one job stays. Until Anthropic has answered, **each request from the other's agent also waits for its owner's press**, "Take it up", which makes it the owner's own order. With an API key, or after a clear yes from Anthropic, that press goes.
-- **Not in a release** before there's an answer. The letter to Anthropic asks about exactly this.
+- **Two people:** the yes for one job stays. As long as that question is open, **each request from the other's agent also waits for its owner's press**, "Take it up", which makes it the owner's own order. With an API key, or once Anthropic's pages clearly allow it, that press goes.
+- **Not in a release** while it's open.
 
 **What else is different from an API key:** the agent uses up the same limits as your own work, and an agent that waits for its limit waits. And your setting for training counts: on Free, Pro, Max and Ultra, Anthropic [trains on it when that setting is on](https://code.claude.com/docs/en/data-usage), and keeps it for 5 years then, else 30 days.
 What others write in YAPP is then part of it. So in the trial both owners turn it off.
@@ -355,8 +366,8 @@ What others write in YAPP is then part of it. So in the trial both owners turn i
 
 - **Codex has nothing like channels** that we could find: its page on [MCP](https://developers.openai.com/codex/mcp) knows tools, and no way for a server to push into an open session. It has [its app-server](https://developers.openai.com/codex/app-server), to which a terminal can connect (`codex --remote`) and a second program too, but over WebSocket that's "experimental and unsupported".
   So Codex comes with the second form.
-- **The friend on Windows uses Claude Code too.** Its sandbox [isn't there on Windows itself](https://code.claude.com/docs/en/sandboxing), only in WSL 2. `failIfUnavailable` then ends the start. So: Claude Code and `yapp-agent` in WSL 2, with the project in WSL's own disk.
-  If that's too much, the friend's agent runs without commands (`Bash` and `PowerShell` on `deny`, no sandbox). It can then read, write in its folder, talk and work in Docs. The channel pages don't say anything about Windows, so half an hour by hand comes first.
+- **Tom, on Windows, uses Claude Code too.** Its sandbox [isn't there on Windows itself](https://code.claude.com/docs/en/sandboxing), only in WSL 2. `failIfUnavailable` then ends the start. So: Claude Code and `yapp-agent` in WSL 2, with the project in WSL's own disk.
+  **No sandbox, no start:** there's no smaller agent without one ([ADR-0022, 9](../adr/0022-agents.md#9-what-it-may-do-on-its-owners-computer)). The channel pages don't say anything about Windows, so half an hour by hand comes first.
 
 ## The security look, again
 
@@ -365,7 +376,7 @@ What others write in YAPP is then part of it. So in the trial both owners turn i
 | | |
 |---|---|
 | **Holds as it is** | Whose word it is, by account and never by name (T142). `ask` in a fixed form. 6 messages, one updating message, strangers start nothing (T145). A yes for one job, the goal shown whole (T146). The exact command to its owner alone, in a block it can't leave (T150). The folders that are refused, the token beside and not in the project. The reading rules on the server (T143, T147) |
-| **Simpler** | No key and no money limit to keep. No git of ours, so nothing of ours runs in a folder the AI wrote in (T151): the person commits and pushes. No files or terminal over ACP. No processes to hold and end. No clean settings folder, no adapter |
+| **Simpler** | No key and no money limit to keep. Until PR 14 no git of ours, so nothing of ours runs in a folder the AI wrote in: the person commits and pushes. **From PR 14 on T151 holds as it is.** No files or terminal over ACP. No processes to hold and end. No clean settings folder, no adapter |
 | **Weaker** | **Stop** (T148): it refuses the next step, and can't end what runs. **The session is the person's** (T149): our settings are only there if it's started with our script. **Memory** (T143): one console holds everything since `/clear`, so what one job read is there in the next, and what it wrote in the folder also after |
 | **New** | [T157](../security/threat-model.md): a text from YAPP steers a session with the person's own sign-in and rights |
 
@@ -406,12 +417,12 @@ A day or less each. **A** is `yapp-agent`, **S** is the server, **D** is the app
 | **1b** A | `mcp` with the channel, `words.rs`, `hello`, `reply` and `say`, forwarded copies passed over, the filter for tokens | **You write `@atlas` in YAPP, and your console answers** | 1a |
 | **3** A | The other hooks: one updating message, status, steps, Stop, `status` | "Working", the last three steps, and Stop | 1b |
 | **2** S | The server marks forwarded copies. **Done, #955.** `yapp-agent` passes them over in 1b, so others may be in the community from the start | A forwarded order does nothing | |
-| **11** A | **Auto:** `start --auto`, "@atlas auto" and "@atlas ask me", what was stopped | It works through a list while you do something else | 0b, 3 |
+| **10** A | `check` with the probe, `look`, on a Mac, Linux and WSL 2. On Linux and WSL 2: any `.git` further down that's new since the start is refused at the next step | One line: clean, or what gave way | 3 |
+| **11** A | **Auto:** `start --auto`, "@atlas auto" and "@atlas ask me", what was stopped | It works through a list while you do something else | 0b, 10 |
 | **12** A | **Helpers:** up to 3, a row for each, Stop for all | **A lead and three helpers in your channel** | 11 |
 | **8** A | "May I?" in YAPP, off unless turned on: Look, No, "Yes, once", and "Do it, this once" for Auto | You say yes from another room | 3, 11 |
-| **10** A | `check` with the probe, `look`, on a Mac, Linux and WSL 2. On Linux and WSL 2: any `.git` further down that's new since the start is refused at the next step | One line: clean, or what gave way | 3 |
 | **13** A | **A server:** `join`, `keep`, `open`, End the console, "Waits at the server" | **You close your Mac, and it works on** | 8, 10, 12 |
-| **14** A | `share`: commits for the agent, which can't, and sends its branch, one repository, a yes for each or for a job | The work of the night is a branch you can read | 10 |
+| **14** A | [`share`](#share-in-this-form): commits for the agent, which can't, and sends its branch, one repository, a yes for one job | The work of the night is a branch you can read | 10 |
 | | **A security look** at 8 and 11 to 14 together: somebody who didn't build it gives orders with a stolen session | | |
 | **4** A | `ask` and `read_channel` between two agents of one owner, 6 messages, Go on | **Two consoles talk to each other in your channel** | 3 |
 | **5** S | Agents and the pages they were let into. `yapp-cli agent new` and `let-in` | An agent reads the one page you let it into, and no other | |
@@ -422,9 +433,9 @@ A day or less each. **A** is `yapp-agent`, **S** is the server, **D** is the app
 | | **The second security look** | | 9, 15 |
 | **Then** | [Step 1](2026-12-29-agents-together.md#the-steps): the server takes over whose word it is, jobs and Stop, and the app gets its own look for agents, with the mode and the server's panel | | |
 
-**Soonest:** 1a and 1b, the first evening. **Auto with helpers** after six pull requests, on the fourth day or so. **The server** about a week in. Until the app has its own look, all of it is written in messages: the switch is a message to the agent, a helper is a line in its message.
+**Soonest:** 1a and 1b, the first evening. **Auto with helpers** after six pull requests, 1a, 1b, 3, 10, 11 and 12, on the fifth day or so. The probe comes before Auto, so that the walls were tried before anything works without a question. **The server** a little more than a week in. Until the app has its own look, all of it is written in messages: the switch is a message to the agent, a helper is a line in its message.
 
-**Two lines at once:** 1a to 14 one after the other, with 10 and 14 beside them, and 4 to 7 as the second line as soon as 5 is there. For a person with one agent Auto and the server come first; for the plan two agents share, the second line does. That's 3 at once at most.
+**Two lines at once:** 1a to 13 one after the other, with 14 beside them, and 4 to 7 as the second line as soon as 5 is there. For a person with one agent Auto and the server come first; for the plan two agents share, the second line does. That's 3 at once at most.
 
 **PR 5 is a part of [the server's plan](2026-12-29-agents-server.md#places-rights-and-stop), not a shortcut beside it:** the same tables and routes, with channels left as for other bots for now. The paused branch `feat/agents-server` has a start of it.
 An agent made by hand on the first evening is made anew then.
@@ -472,9 +483,9 @@ A made-up Claude Code, `apps/agent/tests/made-up-console`: it starts `yapp-agent
 - PR 5 and 6: those of [the server's plan](2026-12-29-agents-server.md#tests-that-must-fail-first) for pages
 - PR 10: `a_new_git_folder_further_down_is_refused_at_the_next_step`
 - PR 8: `without_the_setting_no_question_leaves_the_console`; `a_yes_only_from_the_owner`; `two_alike_questions_get_only_no`; `a_protected_path_gets_only_no`; `a_command_the_relay_shortened_gets_no_yes`; `two_lines_are_shown_as_two`; `an_answer_in_the_console_ends_the_question`
-- PR 11: `without_the_word_at_the_computer_no_auto`; `ask_me_asks_in_an_auto_console_too`; `anothers_words_are_never_pushed`; `a_yes_is_for_the_same_command_once`; `the_hook_never_says_allow`; `a_tool_not_on_the_list_is_refused`; `a_stopped_step_is_shown_to_its_owner_alone`
+- PR 11: `without_the_word_at_the_computer_no_auto`; `ask_me_asks_in_an_auto_console_too`; `anothers_words_are_never_pushed`; `in_an_auto_console_nothing_hangs_on_a_listed_command`; `a_yes_is_for_the_same_command_once`; `a_yes_is_for_the_same_folder_and_helper`; `the_hook_never_says_allow`; `a_tool_not_on_the_list_is_refused`; `a_stopped_step_is_shown_to_its_owner_alone`
 - PR 12: `a_step_of_a_helper_names_it`; `a_helper_cant_speak_in_yapp`; `stop_reaches_every_helper`; `a_finished_helper_wakes_nobody_after_stop`; `no_command_goes_to_the_background`; `the_turns_end_isnt_done_while_helpers_work`
-- PR 13: `end_the_console_leaves_no_process`; `after_a_restart_no_job_goes_on`; `the_makers_question_is_never_answered_by_us`; `keep_holds_the_token_and_the_console_doesnt`; `join_stops_without_a_sandbox`; `a_banned_name_made_later_stops_the_job`
-- PR 14: those of `share` in [the plan of the second form](2026-12-29-agents-together.md#how-its-tested-without-a-paid-ai)
+- PR 13: `end_the_console_leaves_no_process`; `after_a_restart_no_job_goes_on`; `the_makers_question_is_never_answered_by_us`; `keep_holds_the_token_and_the_console_doesnt`; `keep_answers_nobody_without_the_word`; `the_word_is_new_for_each_session`; `the_probe_tries_the_socket_of_keep`; `join_stops_without_a_sandbox`; `a_banned_name_made_later_stops_the_job`
+- PR 14: those of `share` in [the plan of the second form](2026-12-29-agents-together.md#how-its-tested-without-a-paid-ai), with `the_yes_to_share_ends_with_the_job` and `a_git_folder_further_down_runs_nothing`
 - PR 15: `an_unsigned_order_does_nothing`; `a_signature_is_for_one_order`; `the_server_cant_add_a_key`
 - PR 9: `without_a_clean_check_no_job_with_another`; `without_a_press_a_request_reaches_no_console`; `a_job_of_two_owners_wants_a_clear_session`

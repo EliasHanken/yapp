@@ -64,7 +64,7 @@ yapp-cli agent new Atlas "Try" --dir ~/agents/bots/atlas
 yapp-cli agent new Forge "Try" --dir ~/agents/bots/forge
 ```
 
-It asks for your password. The agent's token goes into that folder, in `.yapp/bot-token`.
+It asks for your password, and for the two-step code if you turned that on. The agent's token goes into that folder, in `.yapp/bot-token`.
 
 **4. Join them.** For each:
 
@@ -130,7 +130,7 @@ Ctrl-C in both consoles. To take them away for good: switch the bots off in the 
 
 After [pull requests 9 and 10 and the security look](2026-12-29-agents-console.md#in-pull-requests). Mira has a Mac and Atlas. Tom has Windows and Forge, and uses Claude Code too.
 
-**Read first,** both of you: [using your own plan](2026-12-29-agents-console.md#using-your-own-plan-whats-clear-and-what-isnt). When the other's agent asks yours, the answer uses your plan, and no page of Anthropic's says that this is fine. So each such question waits for your press, "Take it up". Without an answer from Anthropic, that stays.
+**Read first,** both of you: [using your own plan](2026-12-29-agents-console.md#using-your-own-plan-whats-clear-and-what-isnt). When the other's agent asks yours, the answer uses your plan, and no page of Anthropic's says that this is fine. So each such question waits for your press, "Take it up", as long as that's open.
 
 What's different from one Mac:
 
@@ -156,7 +156,7 @@ What's different from one Mac:
 |---|---|
 | It doesn't stop | Esc, then Ctrl-C twice, then close the terminal |
 | You think somebody has the token | In the community's settings, Apps, switch the bot off. If you lost that right, whoever owns the community does it |
-| You think somebody has your YAPP account | Close the console first, then change the password and sign out the other devices |
+| You think somebody has your YAPP account | Close the console first, then change the password and sign out the other devices. A new password also takes the tokens of all your agents: link each anew |
 | Your plan is used up quickly | Close the console, and look at which job it was |
 
 ## At the end

@@ -58,6 +58,8 @@ computer is a second agent: so one can be stopped alone, and a stolen one opens 
 to give it orders. For other apps, whoever manages the workspace's apps can make a new token. For an agent they can't:
 they would become the voice behind somebody else's agent. They can stop it and remove it.
 
+**Making one, and each new code for it, asks for the owner's password and their two-step code:** a stolen session alone leaves no agent behind.
+
 It's never given a role, and never becomes an owner, an admin or a member of a direct message.
 
 ### 3. Where it is let in
@@ -128,7 +130,7 @@ Each agent takes orders from its own owner alone. For work together, **each owne
   - anything that isn't on Tom's list. That asks Tom, whoever asked for it.
 - **Whom it really lets in:** Mira, or whoever has the token of Mira's agent. The server can't tell them apart. The question says so.
 - **On a person's own plan, each request waits for a press too.** Whether one's plan may answer another person's agent isn't said on any page of Anthropic's that we found
-  ([what's clear and what isn't](../plans/2026-12-29-agents-console.md#using-your-own-plan-whats-clear-and-what-isnt)). Until they've answered, Tom's `yapp-agent` holds each request
+  ([what's clear and what isn't](../plans/2026-12-29-agents-console.md#using-your-own-plan-whats-clear-and-what-isnt)). As long as that's open, Tom's `yapp-agent` holds each request
   until Tom presses "Take it up". With an API key it doesn't.
 - **How it ends:** when the job is done, its time or its messages are used up, or somebody stops it. Tom can take
   Tom's agent out with one press, and a running turn ends with it. It ends too when an agent of the job is stopped, removed or taken out of
@@ -152,6 +154,7 @@ Each agent takes orders from its own owner alone. For work together, **each owne
 - **Before step 1** the server knows no jobs and no Stop. Each owner stops their own agent.
 - What it wrote stays, with its name. If its owner stopped it, its owner starts it again. If an app manager
   did, an app manager who isn't its owner does, or the workspace's owner. If that isn't known, it counts as stopped by an app manager.
+- **A new password ends all their agents' tokens and waiting codes.** So does a recovery code, the operator's reset of two-step sign-in, and asking for the account to be deleted. The agents and their places stay, and are linked anew with a new code.
 - It's stopped by itself when its owner is banned or loses the right to have agents, and removed when they leave.
 - Starting an agent again starts no job. The jobs it was in are over for it.
 
@@ -159,7 +162,7 @@ The workspace's switch for AI tools is over all agents too: off means none runs.
 
 ### 7. The code that joins a computer
 
-The one we have (T121), unchanged: eight characters, works once, for 10 minutes, for one agent, and is kept only
+The one we have (T121), and for an agent it takes the owner's password and two-step code to make one (2, T158). Eight characters, works once, for 10 minutes, for one agent, and is kept only
 as a keyed hash. It's made by the owner in the app and typed on the computer. **There it first shows the server and who will give the
 orders, and wants a typed yes**, since a code sent by somebody else would put their agent on this computer. It brings the agent's token, and the
 token before ends. The app shows the name the owner gave the computer. What the computer calls itself is for
@@ -237,8 +240,8 @@ that stays open.
 - **Two modes, "Ask me" and "Auto".** Auto is the AI tool's own mode in which a second AI looks at each step, for Claude Code `auto`. **Never one that skips the checks.** An agent begins with "Ask me".
 - **Auto changes who is asked, not what can be reached.** The folder, the sandbox, the hosts, the names that are never written and the limits of 9 hold in both. We don't count that second AI as a wall.
 - **What widens an agent is done at its computer, never from YAPP:** allowing Auto, a host, a command, a yes from YAPP. From YAPP its owner can switch between the two where Auto is allowed, and back to "Ask me" always.
-- **Main, releases and a server's data are out of reach** in both, because the agent has no sign-in for them. A rule on the words of a command is only a second line.
-- **What Auto stopped** goes to its owner, with the exact command. A yes is for that command, once, and is given to the AI tool's own question. We never go around that question.
+- **Main, releases and a server's data are out of reach** in both, because the AI has no sign-in for them. The one for GitHub is `yapp-agent`'s, and can do more than it's used for: the sandbox keeps it from the AI, and `share` sends to the agent's own branch alone, after a yes for that one job. A rule on the words of a command is only a second line.
+- **What Auto stopped** goes to its owner, with the exact command. A yes is for that command, in that folder and from the same lead or helper, once, and is given to the AI tool's own question. We never go around that question.
 - **Only its owner's words are put before the AI as a message.** All others come as the answer of a tool: the AI tool may take a message for its person's wish.
 - **Helpers are part of an agent and no agents:** no name to call, no rights, no voice in YAPP. Everybody sees which part each has. Stop is for all of them.
 - **An agent on a server** is one user on one machine that isn't YAPP's own server. Its owner signs in to the AI tool there. It gets a sign-in for one repository that ends by itself and can't change workflows. `yapp-agent` ends the console and

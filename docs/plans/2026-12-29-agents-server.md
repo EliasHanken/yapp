@@ -103,12 +103,16 @@ For people, in `apps/server/src/apps/agents/http.rs`, feature `agents.v1`. The s
 
 | | Who | |
 |---|---|---|
-| `POST /v1/workspaces/{id}/agents` `{name, computer_label, scopes}` | may manage apps, and register them | Made as `making::make` does, without a panel. Answers with the agent and a `LinkCodeDto` |
+| `POST /v1/workspaces/{id}/agents` `{name, computer_label, scopes, password, code}` | may manage apps, and register them | Asks for the password, and the two-step code if that's on. Made as `making::make` does, without a panel. Answers with the agent and a `LinkCodeDto` |
 | `GET /v1/workspaces/{id}/agents` | every member | Name, owner, connected or since when not (`app_installations.heard_at`). Label and places: only those whoever asks can see |
 | `PUT /v1/agents/{bot}/places` `{channel_id or doc_id, may}` | the owner, see below | `DELETE` too, also for whoever manages the place |
 | `POST /v1/agents/{bot}/stop` | its owner, **with no other right needed**, or whoever may manage apps | `POST /v1/account/agents/stop`: all of one's own |
 | `POST /v1/agents/{bot}/start` | see Stop | |
-| `POST /v1/installations/{id}/link` | exists; for agents the owner alone, as it is | |
+| `POST /v1/agents/{bot}/link` `{password, code}` | the owner alone | A new code for a computer. Asks for the password and the two-step code, as making one does |
+
+**The password and the two-step code** (built in #956, T158): a stolen session alone makes no agent and links no computer. Wrong ones count together with guesses at changing the password.
+**All tokens and waiting codes of a person's agents end** in the same transaction when their password changes, a recovery code is used, the operator turns their two-step sign-in off, or they ask for their account to be deleted. Open connections close.
+The agents and their places stay, and their owner looks at them and links them anew.
 
 To let it in, the owner must read the place, and for `write` may write or change it themselves. For a closed one they must also be
 allowed to add people: `docs::access::set`'s rule, or the channel's. If it would then read a place that fewer people read than one it writes in,
@@ -178,6 +182,8 @@ could be stopped for good by somebody who has left. Stopping what's stopped alre
 3. In the same transaction its jobs end for it, and its open questions are void.
 4. After the commit: `BotGateways::end(installation, STOPPED)`, new beside `take_over`; it cancels `Open` with a reason.
 5. Then the answer.
+
+**A new password isn't Stop.** It, a recovery code, the operator's reset and asking for deletion take the tokens and waiting codes of all the person's agents ([above](#endpoints)), and the connections close. Nothing is marked as stopped: a new code, with the password, links each again.
 
 With several server processes, the others notice at their next look at the token, as today.
 
