@@ -486,7 +486,7 @@ fn mentions_in_docs_are_counted_and_listed_among_the_others(cx: &mut TestAppCont
     // The page is another one now, or you lost it.
     client.pretend_doc_mentions(Vec::new());
     o.settle();
-    assert!(o.has("Activity, 4 new"));
+    assert!(o.has("Activity, open, 4 new"));
 }
 
 #[gpui::test]
@@ -500,14 +500,14 @@ fn a_mention_in_a_doc_is_done_undone_and_refused_as_one_in_a_message(cx: &mut Te
     o.press("e");
     o.wait_for_toast();
     assert_eq!((o.rows(), o.toast().as_deref()), (4, Some("Done")));
-    assert!(o.has("Activity, 5 new"));
+    assert!(o.has("Activity, open, 5 new"));
     o.press("cmd-z");
     assert_eq!(o.rows(), 5);
     assert!(
         o.on().ends_with("@offline which one?"),
         "back, and the keys on it"
     );
-    assert!(o.has("Activity, 6 new"));
+    assert!(o.has("Activity, open, 6 new"));
 
     o.press("e");
     assert_eq!(o.rows(), 4);
