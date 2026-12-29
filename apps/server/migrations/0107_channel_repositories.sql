@@ -13,7 +13,7 @@ ALTER TABLE github_items DROP CONSTRAINT github_items_wanted_for_check;
 ALTER TABLE github_items ADD CONSTRAINT github_items_wanted_for_check
     CHECK (wanted_for IN ('link', 'number', 'visit'));
 
--- Choosing one is audited: the list from 0099_docs_access.sql, plus one.
+-- Choosing one is audited: the list from 0106_agents.sql, plus one.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -42,4 +42,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'panel_lines_opened', 'panel_lines_closed',
     'doc_added', 'doc_changed', 'doc_deleted', 'doc_moved',
     'doc_access_changed', 'doc_restored',
+    'agent_added', 'agent_let_in', 'agent_taken_out',
     'channel_repository_changed'));
