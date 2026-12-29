@@ -176,9 +176,19 @@ call that goes on: `POST /v1/channels/{id}/call/ring/{user_id}`.
   round the 5 minutes: the peace would then have to outlive the call.
 - An older server isn't asked: the app offers it only with the feature.
 
+**Where someone is who doesn't come.** Once it no longer rings them, their tile says Offline or
+In another call instead of No answer or Not in the call. The app puts that together from what it
+shows of them anyway (`ClientHandle::elsewhere`): their status as it's sent to you, and the seats
+in rooms you can read. The server isn't asked and tells nothing new, so there's nothing to keep
+in step: someone invisible, or with a block between you, is Offline as in every list; a call you
+can't see isn't mentioned; which call it is, or with whom, isn't said even where you see it. While
+the app has lost the server it says nothing, as everyone would seem to be offline. While it rings
+them the tile says only that, whatever they show: the ring goes out all the same.
+
 Considered: only the caller may ring again (the one still waiting is often not the one who
 started); ringing everyone who isn't there (it's one person you miss); telling the one who
-asks that it didn't ring (it would tell of a block).
+asks that it didn't ring (it would tell of a block); the server saying why nobody answered (it
+would need its own rules for who may know what, next to presence's).
 
 ## Calls outlive a restart (2026-12-22)
 

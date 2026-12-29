@@ -4,7 +4,7 @@
 use gpui::{App, Global, Modifiers, TestAppContext};
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::call::YourCamera;
-use yapp_domain::{Role, Seq};
+use yapp_domain::{Role, Seq, Status};
 
 use super::*;
 use crate::a11y_tree::{A11yNode, tree};
@@ -301,6 +301,49 @@ fn the_tiles_menu_has_it_where_theres_no_room_for_a_button(cx: &mut TestAppConte
     let _ = &call.noa;
 }
 
+/// No more than their status and the rooms you see say of them anyway, and never which call.
+#[gpui::test]
+fn a_quiet_tile_says_where_they_show_to_be(cx: &mut TestAppContext) {
+    let mut call = nobody_came(cx);
+    let (id, mira, noa) = (call.id, call.mira.id, call.noa.clone());
+    call.o.shell(|s, _, cx| {
+        let yours = seat(id, s.client.user_id());
+        s.client.pretend_in_voice(id, vec![yours]);
+        s.client.pretend_shown(mira, Status::Online, None);
+        s.client.pretend_shown(noa.id, Status::Offline, None);
+        cx.notify();
+    });
+    let said = tree(call.o.cx);
+    said.labelled("Mira, No answer");
+    said.labelled("Noa, Offline");
+
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_voice_joined(seat(ChannelId::new(), mira));
+        cx.notify();
+    });
+    tree(call.o.cx).labelled("Mira, In another call");
+
+    // While it rings them they look like anyone, and what comes of it is said with it.
+    let person = noa.clone();
+    call.o.shell(|s, _, cx| s.ring_again(&person, cx));
+    call.rung(noa.id, Instant::now());
+    tree(call.o.cx).labelled("Noa, Ringing…");
+    call.rung(noa.id, long_ago());
+    let outcome = "Noa didn't answer. They're offline.";
+    assert_eq!(call.said().as_deref(), Some(outcome));
+
+    // The server is away: nobody is said to be anywhere.
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_voice_unknown();
+        cx.notify();
+    });
+    let said = tree(call.o.cx);
+    assert!(!said.nodes.iter().any(|n| {
+        let label = n.label.as_deref().unwrap_or_default();
+        label.contains("Offline") || label.contains("another call")
+    }));
+}
+
 #[test]
 fn what_came_of_it_is_told_once_and_only_in_time() {
     let start = Instant::now();
@@ -312,16 +355,23 @@ fn what_came_of_it_is_told_once_and_only_in_time() {
     };
     let soon = start + Duration::from_secs(1);
     let mut a = asked();
-    assert_eq!(a.see(Some(Ghost::NoAnswer), soon), News::None, "as before");
+    assert_eq!(
+        a.see(Some(Ghost::NoAnswer(None)), soon),
+        News::None,
+        "as before"
+    );
     assert_eq!(a.see(Some(Ghost::Declined), soon), News::None, "as before");
     assert_eq!(a.see(Some(Ghost::Ringing), soon), News::Rings);
     assert_eq!(a.see(Some(Ghost::Ringing), soon), News::None, "once");
     assert_eq!(a.see(Some(Ghost::Declined), soon), News::Declined);
     let rung_out = start + RING_FOR + Duration::from_secs(1);
-    assert_eq!(a.see(Some(Ghost::NoAnswer), rung_out), News::NoAnswer);
+    assert_eq!(
+        a.see(Some(Ghost::NoAnswer(None)), rung_out),
+        News::NoAnswer(None)
+    );
     assert_eq!(a.see(None, soon), News::Over, "they came in");
     let much_later = start + RING_FOR * 2;
-    assert_eq!(a.see(Some(Ghost::NoAnswer), much_later), News::Over);
+    assert_eq!(a.see(Some(Ghost::NoAnswer(None)), much_later), News::Over);
 }
 
 #[test]
@@ -329,11 +379,11 @@ fn its_there_once_the_first_ring_is_over_and_waits_while_they_rest() {
     let (none, some) = (Duration::ZERO, Duration::from_secs(5));
     assert_eq!(again(Ghost::Ringing, false, some), None);
     assert_eq!(again(Ghost::Ringing, true, some), Some(Again::Rings));
-    for quiet in [Ghost::NoAnswer, Ghost::Away, Ghost::Declined] {
+    for quiet in [Ghost::NoAnswer(None), Ghost::Away(None), Ghost::Declined] {
         assert_eq!(again(quiet, true, none), Some(Again::Now));
     }
     assert_eq!(
-        again(Ghost::NoAnswer, false, some),
+        again(Ghost::NoAnswer(None), false, some),
         Some(Again::Rests(some))
     );
     assert_eq!(

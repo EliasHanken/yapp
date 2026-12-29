@@ -13,9 +13,9 @@ use sqlx::PgPool;
 use support::{Env, PW, back_online, cut_off, eventually};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{
-    ClientError, ClientEvent, ClientHandle, ConnectionState, IncomingCall, RingEnd,
+    ClientError, ClientEvent, ClientHandle, ConnectionState, Elsewhere, IncomingCall, RingEnd,
 };
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Presence, UserId};
 use yapp_protocol::http::RateLimitKind;
 
 const T: Duration = support::PATIENCE;
@@ -456,5 +456,93 @@ async fn a_block_shows_nothing_when_someone_is_rung_again(pool: PgPool) {
     // And alice, who blocks him too, sees nothing more of him.
     alice.block(bob_id).await.unwrap();
     assert!(rung_again(&alice, group).is_empty());
+    env.stop_server().await;
+}
+
+/// Someone invisible is where someone gone is, and someone you can't see in a call is in none.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_someone_is_says_no_more_than_you_see_of_them_anyway(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let (alice, bob, carol, group) = group_call(&env).await;
+    let (bob_id, carol_id) = (env.s.bob, env.s.carol);
+    let shown = |user| alice.elsewhere(user, group);
+    let all_there = || async { shown(bob_id).is_none() && shown(carol_id).is_none() };
+    assert!(eventually(T, all_there).await, "both online, in no call");
+
+    // bob and carol talk to each other: alice, who isn't in that conversation, hears nothing
+    // of it.
+    let theirs = bob.open_direct(&[carol_id]).await.unwrap();
+    bob.join_voice(theirs).await.unwrap();
+    let they_know = || async { carol.voice_channel_of(bob_id) == Some(theirs) };
+    assert!(eventually(T, they_know).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        shown(bob_id),
+        None,
+        "nothing is said of a call she can't see"
+    );
+
+    // In a room she can read she sees him anyway: that he's in a call, and here not which.
+    let open = (ChannelKind::Public, ChannelMedium::Voice);
+    let lounge = alice.create_channel(env.s.ws_a, "lounge", open.0, open.1);
+    let lounge = lounge.await.unwrap();
+    let known = || async { bob.join_voice(lounge).await.is_ok() };
+    assert!(eventually(T, known).await);
+    let in_a_call = || async { shown(bob_id) == Some(Elsewhere::InAnotherCall) };
+    assert!(eventually(T, in_a_call).await);
+    bob.leave_voice().await.unwrap();
+    let back = || async { shown(bob_id).is_none() };
+    assert!(eventually(T, back).await);
+
+    // bob goes invisible, carol goes: there's no telling which is which.
+    bob.set_presence(Presence::Invisible).await.unwrap();
+    carol.shutdown().await;
+    let both_gone =
+        || async { shown(bob_id) == Some(Elsewhere::Offline) && shown(bob_id) == shown(carol_id) };
+    assert!(eventually(T, both_gone).await);
+    env.stop_server().await;
+}
+
+/// Whoever blocked whom, it's what their status says: offline, as for someone who is gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_block_either_way_is_offline_as_everywhere(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let (alice, bob, _carol, group) = group_call(&env).await;
+    let (bob_id, carol_id) = (env.s.bob, env.s.carol);
+    let there = || async {
+        [bob_id, carol_id]
+            .iter()
+            .all(|user| alice.elsewhere(*user, group).is_none())
+    };
+    assert!(eventually(T, there).await);
+    bob.block(env.s.alice).await.unwrap();
+    alice.block(carol_id).await.unwrap();
+    let gone = || async {
+        [bob_id, carol_id]
+            .iter()
+            .all(|user| alice.elsewhere(*user, group) == Some(Elsewhere::Offline))
+    };
+    assert!(eventually(T, gone).await);
+    env.stop_server().await;
+}
+
+/// Without the server everyone would seem to be offline: nothing is said instead.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_outage_calls_nobody_offline(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let proxy = support::proxy::FaultProxy::start(env.addr).await;
+    let (alice, bob) = (
+        env.client_via(&proxy, "alice").await,
+        env.client("bob").await,
+    );
+    online(&[&alice, &bob]).await;
+    let dm = conversation(&alice, &bob, env.s.bob).await;
+    alice.join_voice(dm).await.unwrap();
+    bob.shutdown().await;
+    let bob = env.s.bob;
+    let gone = || async { alice.elsewhere(bob, dm) == Some(Elsewhere::Offline) };
+    assert!(eventually(T, gone).await);
+    cut_off(&proxy, &alice).await;
+    assert_eq!(alice.elsewhere(bob, dm), None);
     env.stop_server().await;
 }

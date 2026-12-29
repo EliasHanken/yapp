@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task, div, px,
 };
-use yapp_client_core::ClientError;
+use yapp_client_core::{ClientError, Elsewhere};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::calls::REST_UNANSWERED;
 use yapp_protocol::http::UserDto;
@@ -72,7 +72,7 @@ fn again(ghost: Ghost, rung_again: bool, rests: Duration) -> Option<Again> {
         Ghost::Ringing => rung_again.then_some(Again::Rings),
         _ if rests.is_zero() => Some(Again::Now),
         Ghost::Declined => Some(Again::Declined(rests)),
-        Ghost::NoAnswer | Ghost::Away => Some(Again::Rests(rests)),
+        Ghost::NoAnswer(_) | Ghost::Away(_) => Some(Again::Rests(rests)),
     }
 }
 
@@ -93,7 +93,7 @@ enum News {
     Rings,
     /// What came of it, which ends it.
     Declined,
-    NoAnswer,
+    NoAnswer(Option<Elsewhere>),
     /// It's over with nothing to tell: they came in, or it was long ago.
     Over,
 }
@@ -114,7 +114,7 @@ impl Asked {
             // As before you asked: the server hasn't answered yet.
             Some(_) if !self.rings => News::None,
             Some(Ghost::Declined) => News::Declined,
-            Some(Ghost::NoAnswer | Ghost::Away) => News::NoAnswer,
+            Some(Ghost::NoAnswer(at) | Ghost::Away(at)) => News::NoAnswer(at),
         }
     }
 }
@@ -208,7 +208,14 @@ impl Shell {
                 News::None => (None, false),
                 News::Rings => (Some(format!("Ringing {name}.")), false),
                 News::Declined => (Some(format!("{name} declined.")), true),
-                News::NoAnswer => (Some(format!("{name} didn't answer.")), true),
+                News::NoAnswer(at) => {
+                    let at = match at {
+                        None => "",
+                        Some(Elsewhere::Offline) => " They're offline.",
+                        Some(Elsewhere::InAnotherCall) => " They're in another call.",
+                    };
+                    (Some(format!("{name} didn't answer.{at}")), true)
+                }
                 News::Over => (Some(String::new()), true),
             };
             if let Some(words) = words {

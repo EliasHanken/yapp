@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use yapp_client_core::Elsewhere;
 use yapp_domain::{ChannelId, UserId};
 
 use super::signs::Sign;
@@ -20,20 +21,25 @@ pub(crate) enum Ghost {
     Ringing,
     /// They turned it down.
     Declined,
-    /// It rang out.
-    NoAnswer,
+    /// It rang out. They may show to be elsewhere, as they do outside the call.
+    NoAnswer(Option<Elsewhere>),
     /// You joined a call someone else started: whether it rang them isn't known here.
-    Away,
+    Away(Option<Elsewhere>),
 }
 
 impl Ghost {
-    /// What their tile says.
+    /// What their tile says. Where they are is no more than you see of them anyway, and it
+    /// never says which call, or with whom.
     pub(crate) fn line(self) -> &'static str {
         match self {
             Ghost::Ringing => "Ringing…",
             Ghost::Declined => "Declined",
-            Ghost::NoAnswer => "No answer",
-            Ghost::Away => "Not in the call",
+            Ghost::NoAnswer(None) => "No answer",
+            Ghost::Away(None) => "Not in the call",
+            Ghost::NoAnswer(Some(at)) | Ghost::Away(Some(at)) => match at {
+                Elsewhere::Offline => "Offline",
+                Elsewhere::InAnotherCall => "In another call",
+            },
         }
     }
 
@@ -43,20 +49,23 @@ impl Ghost {
         match self {
             Ghost::Ringing => Some(Sign::ComingIn),
             Ghost::Declined => Some(Sign::Declined),
-            Ghost::NoAnswer => Some(Sign::NoAnswer),
-            Ghost::Away => None,
+            Ghost::NoAnswer(_) => Some(Sign::NoAnswer),
+            Ghost::Away(_) => None,
         }
     }
 }
 
 /// The conversation's `others` who aren't `in_call`, and why. `rung_for` is how long
-/// ago you started the call, if you did; `again` how long ago each was rung again who was.
+/// ago you started the call, if you did; `again` how long ago each was rung again who was;
+/// and `elsewhere` where someone shows to be. Someone who is still rung isn't said to be
+/// anywhere: it rings them whatever they show.
 pub(crate) fn ghosts(
     others: &[UserId],
     in_call: &[UserId],
     declined: &[UserId],
     again: &[(UserId, Duration)],
     rung_for: Option<Duration>,
+    elsewhere: impl Fn(UserId) -> Option<Elsewhere>,
 ) -> Vec<(UserId, Ghost)> {
     others
         .iter()
@@ -69,8 +78,8 @@ pub(crate) fn ghosts(
             let ghost = match again.or(rung_for) {
                 _ if declined.contains(&u) => Ghost::Declined,
                 Some(d) if d < RING_FOR => Ghost::Ringing,
-                Some(_) => Ghost::NoAnswer,
-                None => Ghost::Away,
+                Some(_) => Ghost::NoAnswer(elsewhere(u)),
+                None => Ghost::Away(elsewhere(u)),
             };
             (u, ghost)
         })
@@ -100,15 +109,23 @@ impl RingClock {
 mod tests {
     use super::*;
 
+    /// Nothing is seen of where anyone is.
+    fn unseen(_: UserId) -> Option<Elsewhere> {
+        None
+    }
+
     #[test]
     fn a_call_you_started_rings_the_others_then_rings_out() {
         let (a, b) = (UserId::new(), UserId::new());
         let soon = Some(Duration::from_secs(5));
-        assert_eq!(ghosts(&[a, b], &[a], &[], &[], soon), [(b, Ghost::Ringing)]);
+        assert_eq!(
+            ghosts(&[a, b], &[a], &[], &[], soon, unseen),
+            [(b, Ghost::Ringing)]
+        );
         let later = Some(RING_FOR);
         assert_eq!(
-            ghosts(&[a, b], &[], &[], &[], later),
-            [(a, Ghost::NoAnswer), (b, Ghost::NoAnswer)]
+            ghosts(&[a, b], &[], &[], &[], later, unseen),
+            [(a, Ghost::NoAnswer(None)), (b, Ghost::NoAnswer(None))]
         );
     }
 
@@ -116,16 +133,22 @@ mod tests {
     fn someone_who_declined_says_so_whenever() {
         let a = UserId::new();
         for rung in [Some(Duration::ZERO), Some(RING_FOR * 2), None] {
-            assert_eq!(ghosts(&[a], &[], &[a], &[], rung), [(a, Ghost::Declined)]);
+            assert_eq!(
+                ghosts(&[a], &[], &[a], &[], rung, unseen),
+                [(a, Ghost::Declined)]
+            );
         }
     }
 
     #[test]
     fn a_call_you_joined_shows_the_others_as_not_in_it() {
         let a = UserId::new();
-        assert_eq!(ghosts(&[a], &[], &[], &[], None), [(a, Ghost::Away)]);
+        assert_eq!(
+            ghosts(&[a], &[], &[], &[], None, unseen),
+            [(a, Ghost::Away(None))]
+        );
         assert!(
-            ghosts(&[a], &[a], &[], &[], None).is_empty(),
+            ghosts(&[a], &[a], &[], &[], None, unseen).is_empty(),
             "in it: no ghost"
         );
     }
@@ -134,11 +157,29 @@ mod tests {
     fn someone_rung_again_rings_from_then_whoever_started_the_call() {
         let (a, b) = (UserId::new(), UserId::new());
         for started in [Some(RING_FOR * 3), None] {
-            let rest = started.map_or(Ghost::Away, |_| Ghost::NoAnswer);
-            let shown = |rung| ghosts(&[a, b], &[], &[], &[(b, rung)], started);
+            let rest = started.map_or(Ghost::Away(None), |_| Ghost::NoAnswer(None));
+            let shown = |rung| ghosts(&[a, b], &[], &[], &[(b, rung)], started, unseen);
             let soon = Duration::from_secs(5);
             assert_eq!(shown(soon), [(a, rest), (b, Ghost::Ringing)]);
-            assert_eq!(shown(RING_FOR), [(a, rest), (b, Ghost::NoAnswer)]);
+            assert_eq!(shown(RING_FOR), [(a, rest), (b, Ghost::NoAnswer(None))]);
+        }
+    }
+
+    #[test]
+    fn where_someone_is_said_once_it_no_longer_rings_them() {
+        let a = UserId::new();
+        for (at, words) in [
+            (Elsewhere::Offline, "Offline"),
+            (Elsewhere::InAnotherCall, "In another call"),
+        ] {
+            let shown = |declined: &[UserId], rung| {
+                let ghosts = ghosts(&[a], &[], declined, &[], rung, |_| Some(at));
+                ghosts[0].1.line()
+            };
+            assert_eq!(shown(&[], Some(RING_FOR)), words);
+            assert_eq!(shown(&[], None), words, "a call you joined");
+            assert_eq!(shown(&[], Some(Duration::ZERO)), "Ringing…");
+            assert_eq!(shown(&[a], Some(RING_FOR)), "Declined");
         }
     }
 
@@ -147,12 +188,12 @@ mod tests {
         let (here, there) = (ChannelId::new(), ChannelId::new());
         let t0 = Instant::now();
         let mut clock = RingClock::default();
-        assert_eq!(clock.rung_for(here, t0), None);
+        assert_eq!(clock.rung_for(here, t0), None, unseen);
         clock.started(here, t0);
         assert_eq!(
             clock.rung_for(here, t0 + Duration::from_secs(3)),
             Some(Duration::from_secs(3))
         );
-        assert_eq!(clock.rung_for(there, t0), None);
+        assert_eq!(clock.rung_for(there, t0), None, unseen);
     }
 }

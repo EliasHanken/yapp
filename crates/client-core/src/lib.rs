@@ -117,6 +117,7 @@ mod voice_messages;
 pub mod waves;
 pub mod webhooks;
 mod welcome;
+mod whereabouts;
 mod word_filter;
 
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
@@ -164,5 +165,6 @@ pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{MOVED_PAUSE, MovedYou, VoiceChoice, VoiceHeard, VoiceInput};
 pub use voice_host::{HeldBack, VoicePowers};
 pub use voice_messages::VoiceSpeed;
+pub use whereabouts::Elsewhere;
 pub use yapp_protocol::gateway::RingEnd;
 pub use yapp_server_address as server_address;

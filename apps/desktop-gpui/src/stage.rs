@@ -560,7 +560,8 @@ impl Shell {
         let again = self.client.rung_again_in(channel).into_iter();
         let again = again.map(|(user, at)| (user, now.saturating_duration_since(at)));
         let again: Vec<(UserId, Duration)> = again.collect();
-        ringing::ghosts(&others, &in_call, &declined, &again, rung_for)
+        let elsewhere = |user| self.client.elsewhere(user, channel);
+        ringing::ghosts(&others, &in_call, &declined, &again, rung_for, elsewhere)
     }
 
     /// Whether `user` has a face on the open channel's stage.
