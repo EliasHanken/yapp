@@ -196,14 +196,7 @@ fn its_menu_puts_a_bell_on_and_takes_it_off(cx: &mut TestAppContext) {
     let studio = r.studio;
     assert!(r.row_says("hangout") && !r.row_says("studio"));
     for on in [true, false] {
-        r.o.shell(|s, window, cx| {
-            s.channel_keyed(
-                studio,
-                crate::channel_menu::opening::Place::Sidebar,
-                window,
-                cx,
-            )
-        });
+        r.o.shell(|s, window, cx| s.channel_keyed(studio, window, cx));
         r.o.cx.run_until_parked();
         // Join voice, Join muted, and it.
         r.o.cx.simulate_keystrokes("down down down enter");

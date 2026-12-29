@@ -2,6 +2,7 @@
 //! to look around and write the settings anew ([`prepare`]), and then becomes Claude Code.
 
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -127,6 +128,16 @@ pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
     };
     let settings = settings::claude(&at, &config.list.runs, &secret, &below)?;
     let servers = settings::servers(ours, own.path())?;
+    // Whoever starts it sits here, so a Stop from before is over, and nothing runs yet.
+    for left in [own.stopped(), own.read_up_to()] {
+        match std::fs::remove_file(&left) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                let left = left.display();
+                return Err(e).with_context(|| format!("Can't take away {left}, from last time"));
+            }
+            _ => {}
+        }
+    }
     own.put(&own.secret(), &secret, Kind::Kept)?;
     own.put(&own.settings(), &format!("{settings:#}\n"), Kind::Kept)?;
     own.put(&own.servers(), &format!("{servers:#}\n"), Kind::Kept)

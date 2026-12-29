@@ -473,6 +473,104 @@ async fn bots_search_and_conversations_have_no_cards(pool: PgPool) {
     assert_eq!(c.newest(&alice, dm).await.link_cards, None);
 }
 
+// ---- what goes by a name ---------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn commits_releases_and_lines_of_files_get_cards(pool: PgPool) {
+    let c = linked(pool).await;
+    let alice = c.login("alice").await;
+    let ch = c.s.a_general;
+    let commit = json!({
+        "sha": "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d",
+        "html_url": "https://github.com/acme/app/commit/1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d",
+        "commit": {"message": "Make the login faster\n\nMore."}, "author": {"login": "ada"},
+    });
+    let release = json!({
+        "tag_name": "v1.2.0", "name": "Faster login", "prerelease": true,
+        "html_url": "https://github.com/acme/app/releases/tag/v1.2.0",
+        "author": {"login": "ada"},
+    });
+    // "one\ntwo\nthree\n"
+    let file = json!({
+        "html_url": "https://github.com/acme/app/blob/main/src/a.rs",
+        "content": "b25lCnR3bwp0\naHJlZQo=\n", "encoding": "base64",
+    });
+    let asked = [
+        "/repos/acme/app/commits/1a2b3c4?per_page=1",
+        "/repos/acme/app/releases/tags/v1.2.0",
+        "/repos/acme/app/contents/src/a.rs?ref=main",
+    ];
+    for (path, answer) in asked.iter().zip([commit, release, file]) {
+        c.github.reply(path, Reply::ok(&answer));
+    }
+    let mut ws = c.gateway(&alice).await;
+    let page = "https://github.com/acme/app";
+    let text =
+        format!("{page}/commit/1a2b3c4 {page}/releases/tag/v1.2.0 {page}/blob/main/src/a.rs#L2-L3");
+    c.say(&alice, ch, &text).await;
+    let cards = loop {
+        let change = changed(&mut ws).await;
+        if change.cards.len() == 3 {
+            break change.cards;
+        }
+    };
+    assert_eq!(c.github.asked(), asked);
+    let kinds: Vec<_> = cards.iter().map(|c| c.kind).collect();
+    let (commit, release, file) = (
+        LinkCardKind::Commit,
+        LinkCardKind::Release,
+        LinkCardKind::File,
+    );
+    assert_eq!(kinds, [commit, release, file]);
+    assert_eq!(cards[0].title, "Make the login faster");
+    assert_eq!(cards[1].state, LinkCardState::PreRelease);
+    let lines = cards[2].lines.as_ref().expect("its lines");
+    assert_eq!(lines.text, ["two", "three"]);
+    // Read again as they're held.
+    assert_eq!(c.newest(&alice, ch).await.link_cards, Some(cards));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_commit_of_a_renamed_repository_is_found_only_by_its_own_name(pool: PgPool) {
+    let c = linked(pool).await;
+    let alice = c.login("alice").await;
+    let mut ws = c.gateway(&alice).await;
+    let api = c.github.url.clone();
+    let there = "/repositories/77/commits/1a2b3c4?per_page=1";
+    let sha = "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d";
+    c.github.reply(
+        there,
+        Reply::ok(&json!({
+            "sha": sha, "html_url": format!("https://github.com/acme/app/commit/{sha}"),
+            "commit": {"message": "Renamed"}, "author": null,
+        })),
+    );
+    for (old, to) in [
+        ("1a2b3c4", there.to_owned()),
+        ("2222222", there.to_owned()),
+        (
+            "3333333",
+            "/repositories/77/commits/../../../user".to_owned(),
+        ),
+    ] {
+        let path = format!("/repos/old/name/commits/{old}?per_page=1");
+        c.github.reply(&path, Reply::moved(format!("{api}{to}")));
+    }
+    let say = async |id: &str| {
+        let link = format!("https://github.com/old/name/commit/{id}");
+        c.say(&alice, c.s.a_general, &link).await;
+    };
+    say("1a2b3c4").await;
+    assert_eq!(only(&changed(&mut ws).await.cards).repo, "acme/app");
+    assert_eq!(c.github.asked().len(), 2);
+    for (id, asked) in [("2222222", 3), ("3333333", 4)] {
+        say(id).await;
+        c.github.until_asked(asked).await;
+        quiet(&mut ws).await;
+        assert_eq!(c.github.asked().len(), asked, "not followed");
+    }
+}
+
 // ---- what the server may ask -----------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]

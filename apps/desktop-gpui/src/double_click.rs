@@ -15,8 +15,6 @@ use crate::shell::Shell;
 pub(crate) enum On {
     /// A channel's or conversation's row in the side bar.
     Row(ChannelId),
-    /// A face in the rail, where it does no more than one click.
-    Face(ChannelId),
     /// Someone among the people in Details.
     Person(UserId),
 }
@@ -89,7 +87,7 @@ impl FirstClick {
         let First { on, joins } = self.0.take()?;
         match on {
             On::Row(channel) => Some((channel, joins?)),
-            On::Face(_) | On::Person(_) => None,
+            On::Person(_) => None,
         }
     }
 

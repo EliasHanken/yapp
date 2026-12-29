@@ -46,6 +46,7 @@ pub(crate) fn channel(ws: WorkspaceId, name: &str, kind: ChannelKind) -> Channel
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     }
 }
 

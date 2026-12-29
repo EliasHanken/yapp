@@ -296,8 +296,8 @@ fn goes_elsewhere(words: &Words) -> bool {
     let links = links_in(&words.segments);
     let of = |range: &Range<usize>| {
         let mut links = links.iter();
-        let (_, address) = links.find(|(l, _)| l.start < range.end && range.start < l.end)?;
-        Some(address)
+        let link = links.find(|l| l.range.start < range.end && range.start < l.range.end)?;
+        Some(&link.address)
     };
     words.edits.windows(2).any(|pair| {
         let [(old, Edit::Removed), (new, Edit::Added)] = pair else {

@@ -781,7 +781,7 @@ pub(super) async fn shares_through(
 ) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
     let (bo, said) = joins(heard, sources, url).await;
     let started = bo
-        .share(ShareSlot::First, ShareTarget::Screen(1))
+        .share(ShareSlot::First, ShareTarget::Screen(1), true)
         .await
         .unwrap();
     assert_eq!(started.sound, Some(SoundOf::Computer));
@@ -1129,7 +1129,7 @@ async fn a_shares_sound_is_turned_on_and_off_without_the_picture() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     // Another share starts without.
-    bo.share(ShareSlot::First, ShareTarget::Screen(2))
+    bo.share(ShareSlot::First, ShareTarget::Screen(2), true)
         .await
         .unwrap();
     heard.shares.stays_quiet(quiet, "of another share").await;
@@ -1295,6 +1295,7 @@ impl ScreenSource for Stalling {
     fn open(
         &self,
         _: ShareTarget,
+        _: bool,
         _: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Ok(Box::new(self.clone()))
@@ -1359,7 +1360,7 @@ async fn shares_with_its_sound_on_its_way(heard: &Heard) -> (LiveKitCall, Stalli
     let (bo, _) = LiveKitCall::connect(engine, pass, controls, people, devices, events)
         .await
         .unwrap();
-    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+    bo.share(ShareSlot::First, ShareTarget::Screen(1), true)
         .await
         .unwrap();
     captured(&screen, true).await;

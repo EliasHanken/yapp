@@ -12,6 +12,7 @@ use super::{Mode, SignIn};
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::{Asked, run_jobs, run_jobs_until, serve};
 use crate::servers::Servers;
+use crate::shell_fixture::SIGNED_IN;
 
 const NAME: &str = "What should we call you?";
 const PASSWORD: &str = "Choose a password";
@@ -967,11 +968,6 @@ fn a_new_accounts_server_is_kept_before_its_codes_are_read(cx: &mut TestAppConte
     let kept: Vec<_> = kept.iter().map(|k| k.address.to_string()).collect();
     assert_eq!(kept, [format!("http://{}/", s.host)]);
 }
-
-/// The answer to signing in as Ida.
-const SIGNED_IN: &str = r#"{"token":"made-up","expires_at":"2099-01-01T00:00:00Z",
-    "user":{"id":"01890a5d-ac96-774b-bcce-b302099a8057","username":"ida",
-            "display_name":"Ida"}}"#;
 
 /// Where the session for the screen's own server is saved.
 fn session_file(s: &Screen<'_>) -> std::path::PathBuf {

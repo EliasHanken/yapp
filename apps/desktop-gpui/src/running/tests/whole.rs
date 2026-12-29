@@ -129,7 +129,7 @@ fn each_switch_opens_its_pages_and_no_others() {
             Switch::ReadAuditLog => &[People, Log],
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
-            Switch::ManageApps => &[People, Apps, Webhooks],
+            Switch::ManageApps => &[People, Apps, Webhooks, GitHub],
             Switch::ChangeLook => &[People, Look],
             Switch::ManageWorkspace => &[
                 Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,

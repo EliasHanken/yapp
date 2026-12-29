@@ -126,6 +126,7 @@ pub struct Console {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     asked: u32,
+    steps: u32,
     /// What came by the channel, and nobody took yet.
     pushed: VecDeque<Value>,
     /// What it said of itself at the start.
@@ -155,6 +156,7 @@ impl Console {
             input,
             output,
             asked: 0,
+            steps: 0,
             pushed: VecDeque::new(),
             hello: Value::Null,
             folder: folder.to_owned(),
@@ -187,11 +189,12 @@ impl Console {
         (read > 0).then(|| serde_json::from_str(&line).unwrap())
     }
 
-    /// The next message that comes by the channel, however long that takes.
+    /// The next message that comes by the channel, however long that takes. A turn begins with it.
     pub fn push(&mut self) -> Value {
         let mut said = self.pushed.pop_front().or_else(|| self.next()).unwrap();
         assert_eq!(said["method"], "notifications/claude/channel", "{said}");
         assert_eq!(said.get("id"), None);
+        self.tells("UserPromptSubmit", "");
         said["params"].take()
     }
 
@@ -203,8 +206,12 @@ impl Console {
 
     /// The AI calls our `tool`: the hook first, as Claude Code does. What it's told.
     pub fn use_ours(&mut self, tool: &str, with: &Value) -> Result<String, String> {
-        self.step(&format!("mcp__yapp__{tool}"), "default")?;
-        self.call_ours(tool, with)
+        let name = format!("mcp__yapp__{tool}");
+        self.step(&name, "default")?;
+        let answer = self.call_ours(tool, with);
+        self.tells("PostToolUse", &name);
+        self.tells("PostToolBatch", "");
+        answer
     }
 
     /// The same, where no hook is.
@@ -237,35 +244,15 @@ impl Console {
     /// code.claude.com/docs/en/hooks: with `onFailure: "block"` a server that's gone, an error,
     /// and an answer that isn't `{}` or a hook's own form are a no.
     pub fn step(&mut self, tool: &str, mode: &str) -> Result<(), String> {
+        self.steps += 1;
         let group = &self.settings["hooks"]["PreToolUse"][0];
         assert_eq!(group["matcher"], "*");
         let hook = group["hooks"][0].clone();
-        assert_eq!(
-            (&hook["type"], &hook["server"]),
-            (&json!("mcp_tool"), &json!("yapp"))
-        );
         let blocks = hook["onFailure"] == "block";
         let failed = |why: &str| if blocks { Err(why.to_owned()) } else { Ok(()) };
-        let mut input = hook["input"].clone();
-        for value in input.as_object_mut().unwrap().values_mut() {
-            let text = value.as_str().unwrap();
-            let text = text
-                .replace("${tool_name}", tool)
-                .replace("${permission_mode}", mode)
-                .replace("${cwd}", self.folder.to_str().unwrap());
-            *value = text.into();
-        }
-        let call = json!({ "name": hook["tool"], "arguments": input });
-        let Some(answer) = self.ask("tools/call", &call) else {
+        let Some(said) = self.hook(&hook, tool, mode, "") else {
             return failed("the hook failed");
         };
-        let result = &answer["result"];
-        if result["isError"] != false {
-            return failed("the hook failed");
-        }
-        let content = result["content"].as_array().unwrap();
-        assert_eq!(content.len(), 1);
-        let said: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
         if said == json!({}) {
             return Ok(());
         }
@@ -277,6 +264,53 @@ impl Console {
                 .to_owned()),
             _ => failed("the hook said something else"),
         }
+    }
+
+    /// A step with `tool` for the file at `path`, and both hooks on it.
+    pub fn step_on(&mut self, tool: &str, path: &str) -> Result<(), String> {
+        self.step(tool, "default")?;
+        let group = &self.settings["hooks"]["PreToolUse"][1];
+        let tools = group["matcher"].as_str().unwrap();
+        assert!(tools.split('|').any(|one| one == tool));
+        let hook = group["hooks"][0].clone();
+        assert_eq!(self.hook(&hook, tool, "default", path), Some(json!({})));
+        Ok(())
+    }
+
+    /// Claude Code tells of `event`, about the last step with `tool` if it's about one.
+    pub fn tells(&mut self, event: &str, tool: &str) -> Value {
+        let hook = self.settings["hooks"][event][0]["hooks"][0].clone();
+        assert!(hook.is_object(), "{event}");
+        self.hook(&hook, tool, "default", "")
+            .expect("our own answer")
+    }
+
+    fn hook(&mut self, hook: &Value, tool: &str, mode: &str, path: &str) -> Option<Value> {
+        assert_eq!(
+            (&hook["type"], &hook["server"]),
+            (&json!("mcp_tool"), &json!("yapp"))
+        );
+        let mut input = hook["input"].clone();
+        let id = format!("toolu_{}", self.steps);
+        for value in input.as_object_mut().unwrap().values_mut() {
+            let text = value.as_str().unwrap();
+            let text = text
+                .replace("${tool_name}", tool)
+                .replace("${tool_use_id}", &id)
+                .replace("${tool_input.file_path}", path)
+                .replace("${permission_mode}", mode)
+                .replace("${cwd}", self.folder.to_str().unwrap());
+            *value = text.into();
+        }
+        let call = json!({ "name": hook["tool"], "arguments": input });
+        let answer = self.ask("tools/call", &call)?;
+        let result = &answer["result"];
+        if result["isError"] != false {
+            return None;
+        }
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        Some(serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap())
     }
 
     /// The AI calls the hook's tool itself, and Claude Code lets it.

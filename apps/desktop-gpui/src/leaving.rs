@@ -50,6 +50,11 @@ pub(crate) enum Leaving {
 }
 
 impl Leaving {
+    /// The answer hasn't come: it may take this account off this device.
+    pub(crate) fn is_asking(self) -> bool {
+        self != Leaving::No
+    }
+
     /// The server ended this session: sign out now? Not while asking.
     fn session_ended(&mut self) -> bool {
         match self {
@@ -92,6 +97,7 @@ impl Shell {
         if self.leaving.refused() {
             self.end_session(Some(SIGNED_OUT_ELSEWHERE.into()), cx);
         }
+        self.restart_may_wait(cx);
     }
 
     /// Signing in just now cancelled a deletion: say so, once.
