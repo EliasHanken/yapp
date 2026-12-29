@@ -40,9 +40,12 @@ use super::editor::room_left;
 use super::here::{Known, Paints, Person, name_of};
 use super::marks::Rewrite;
 use super::nameable::{self, Everyone, Nameable};
+use super::person::Someone;
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
-use super::text_editor::{Edited, NotTaken, Other, PressedName, PressedOn, TextEditor};
+use super::text_editor::{
+    Edited, NotTaken, Other, PressedName, PressedOn, PressedOther, TextEditor,
+};
 use crate::icons::Icon;
 use crate::job::Jobs;
 use crate::text_input::{Cancel, Navigate, PastedFiles};
@@ -74,7 +77,9 @@ pub(crate) enum TogetherEvent {
     Link(SharedString, SharedString),
     /// Somebody's name was pressed, for their card under there.
     Name(SharedString, Point<Pixels>),
-    /// The same in the text that's written, which keeps the keys.
+    /// Somebody at their cursor, or who wrote a comment.
+    Someone(Someone),
+    /// A name in the text that's written, which keeps the keys.
     NameInText(PressedName, Entity<TextEditor>),
     /// Why a picture couldn't be sent.
     NotAdded(String),
@@ -401,6 +406,7 @@ impl Together {
                 cx.emit(TogetherEvent::Link(text.clone(), address.clone()))
             }
             CommentsEvent::Name(who, at) => cx.emit(TogetherEvent::Name(who.clone(), *at)),
+            CommentsEvent::Someone(someone) => cx.emit(TogetherEvent::Someone(someone.clone())),
             CommentsEvent::Delete(id, answers) => {
                 cx.emit(TogetherEvent::DeleteComment(*id, *answers))
             }
@@ -520,6 +526,14 @@ impl Together {
                 if let Some(comments) = this.comments_shown() {
                     let comments = comments.clone();
                     comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
+                }
+            }),
+            cx.subscribe(&editor, |this, _, pressed: &PressedOther, cx| {
+                let mut cursors = this.now.cursors.iter();
+                let who = cursors.find(|c| c.device == pressed.0).map(|c| c.user_id);
+                if let Some(user) = who.and_then(|who| this.who_is(who, cx)) {
+                    let wants = pressed.1;
+                    cx.emit(TogetherEvent::Someone(Someone { user, wants }));
                 }
             }),
             cx.subscribe(&editor, |_, editor, pressed: &PressedName, cx| {

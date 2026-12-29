@@ -46,6 +46,7 @@ use gpui::{
 use yapp_client_core::composer::ListKey;
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
+pub(crate) use self::flags::PressedOther;
 pub(crate) use self::moves::*;
 pub(crate) use self::named::PressedName;
 pub(crate) use self::noted::{Noted, PressedOn};
@@ -150,6 +151,8 @@ pub(crate) struct TextEditor {
     named: HashMap<u32, Task<()>>,
     /// Whose cursor the pointer is on, which shows their name too.
     pointed: Option<u32>,
+    #[cfg(test)]
+    flags_at: Vec<gpui::Bounds<gpui::Pixels>>,
     /// Words with comments.
     noted: Vec<Noted>,
     /// Words somebody is about to say something about, in characters. Empty once they're gone.
@@ -182,6 +185,7 @@ pub(crate) struct TextEditor {
 impl EventEmitter<Edited> for TextEditor {}
 impl EventEmitter<PressedOn> for TextEditor {}
 impl EventEmitter<PressedName> for TextEditor {}
+impl EventEmitter<PressedOther> for TextEditor {}
 impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
@@ -228,6 +232,8 @@ impl TextEditor {
             others: Vec::new(),
             named: HashMap::new(),
             pointed: None,
+            #[cfg(test)]
+            flags_at: Vec::new(),
             noted: Vec::new(),
             held_words: None,
             nameable: None,
@@ -320,6 +326,12 @@ impl TextEditor {
     }
 
     /// The name at `other`'s cursor is to be read.
+    /// Where names are shown at others' cursors, as last drawn.
+    #[cfg(test)]
+    pub(crate) fn flags_for_tests(&self) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        self.flags_at.clone()
+    }
+
     fn shows_name(&self, id: u32) -> bool {
         self.pointed == Some(id) || self.named.contains_key(&id)
     }

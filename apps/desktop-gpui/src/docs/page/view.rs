@@ -13,9 +13,9 @@ use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::here;
 use super::super::nameable::Nameable;
+use super::super::person::{Wants, is_someone};
 use super::super::reader::{COLUMN, Heard, OnHeard};
 use super::super::together::Status;
-use super::super::who_and_when;
 use super::branches::DocAction;
 use super::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
@@ -372,6 +372,9 @@ impl DocsPage {
                         }
                     }))
             })
+            .when(role == Role::List, |d| {
+                d.on_action(cx.listener(|this, _: &ShowMenu, _, cx| this.show_author(cx)))
+            })
             .child(body)
             .into_any_element()
     }
@@ -453,11 +456,11 @@ impl DocsPage {
         });
         let about = &text.doc.summary;
         let people = Nameable::of(&self.client, Some(about.workspace_id), cx);
-        let saved = who_and_when(about, OffsetDateTime::now_utc(), &self.tz);
-        let under = match about.closed {
-            true => format!("Saved by {saved} · {ONLY_SOME}"),
-            false => format!("Saved by {saved}"),
-        };
+        let closed = about.closed.then_some(ONLY_SOME);
+        let under = div()
+            .flex()
+            .child("Saved by\u{a0}")
+            .child(self.render_who(about, closed, true, cx));
         let words = match text.reader.is_empty() {
             true => div()
                 .text_color(c.muted)
@@ -479,7 +482,7 @@ impl DocsPage {
             .flex_1()
             .min_h_0()
             .p(Theme::space(6))
-            .child(self.column(about, Some(under), words, cx))
+            .child(self.column(about, Some(under.into_any_element()), words, cx))
             .scrolls_with(&self.text_scroll, &t)
             .into_any_element()
     }
@@ -501,7 +504,7 @@ impl DocsPage {
                 live.reading_keys().clone(),
             )
         };
-        let under = about.closed.then(|| ONLY_SOME.to_owned());
+        let under = about.closed.then(|| ONLY_SOME.into_any_element());
         let region = div()
             .on_children_prepainted(follow(&scroll))
             .id("doc-live")
@@ -547,11 +550,18 @@ impl DocsPage {
         .into_any_element()
     }
 
-    /// Who else has the page open, in the header. Pressing one goes to where they are in it.
-    fn render_people(&self, live: &Entity<Together>, wide: Pixels, cx: &App) -> Option<AnyElement> {
+    /// Who else has the page open, in the header. Pressing one shows their card, and goes to where
+    /// they are in the text.
+    fn render_people(
+        &self,
+        live: &Entity<Together>,
+        wide: Pixels,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let c = self.theme.colors;
         let now = live.read(cx);
         let writes_too = !now.reads();
+        let page = cx.entity().downgrade();
         let most = match wide {
             _ if wide >= px(NAME_FROM) => here::AT_MOST,
             _ if wide >= px(FACES_FROM) || now.people().len() + now.unnamed_people() <= 2 => 2,
@@ -564,19 +574,22 @@ impl DocsPage {
             &self.images,
             &self.theme,
             |face, person| {
-                if !person.writes || !writes_too {
+                let Some(user) = &person.user else {
                     return face;
-                }
-                let (live, user) = (live.clone(), person.id);
-                reachable(face)
-                    .role(Role::Button)
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .on_click(move |_, window, cx| {
-                        live.update(cx, |l, cx| l.go_to(user, window, cx))
-                    })
+                };
+                let goes = person.writes && writes_too;
+                let (live, id) = (live.clone(), person.id);
+                let page = page.clone();
+                is_someone(reachable(face), user, move |someone, window, cx| {
+                    if goes && matches!(someone.wants, Wants::Card(..)) {
+                        live.update(cx, |live, cx| live.go_to(id, window, cx));
+                    }
+                    let _ = page.update(cx, |_, cx| cx.emit(DocsAsk::Someone(someone)));
+                })
+                .role(Role::Button)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(c.focus_ring))
             },
         )
     }
@@ -668,7 +681,7 @@ impl DocsPage {
     fn column(
         &self,
         about: &DocSummaryDto,
-        under: Option<String>,
+        under: Option<AnyElement>,
         words: AnyElement,
         cx: &mut Context<Self>,
     ) -> Div {

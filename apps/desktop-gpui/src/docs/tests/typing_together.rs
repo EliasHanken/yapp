@@ -3,6 +3,7 @@
 
 mod comments;
 mod mentions;
+mod people;
 mod pictures;
 mod right_click;
 mod saved;
@@ -523,7 +524,7 @@ fn the_header_shows_who_else_has_the_page_open(cx: &mut TestAppContext) {
         "{:#?}",
         f.named()
     );
-    assert!(f.has("Button", "Mira, writing") && f.has("Image", "Jonas, reading"));
+    assert!(f.has("Button", "Mira, writing") && f.has("Button", "Jonas, reading"));
     // The server is asked anew for a moment: they're still there.
     let doc_id = f.rules().id;
     f.said(ServerFrame::DocOver { doc_id });
@@ -538,7 +539,7 @@ fn more_than_five_are_counted_and_still_named(cx: &mut TestAppContext) {
     let people: Vec<UserDto> = (0..8).map(|n| person(&format!("P{n}"))).collect();
     f.knows(&people.iter().collect::<Vec<_>>());
     f.are_there(people.iter().map(|p| is_there(p, false)).collect());
-    assert!(f.has("Image", "P4, reading") && !f.has("Image", "P5, reading"));
+    assert!(f.has("Button", "P4, reading") && !f.has("Button", "P5, reading"));
     let rest = "P5, reading. P6, reading. P7, reading.";
     assert!(f.has("Label", rest), "{:#?}", f.named());
     // The server names only so many.
@@ -568,6 +569,9 @@ fn pressing_someone_goes_to_where_they_write_and_your_caret_stays(cx: &mut TestA
         "{:?}",
         scroll.offset()
     );
+    // Their card is there too. Once it's closed you write on.
+    f.sees("Dialog", "Profile of Mira");
+    f.keys("escape");
     f.types("x");
     assert!(f.page().starts_with("xParagraph 0"));
 }
