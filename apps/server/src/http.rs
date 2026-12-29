@@ -2310,6 +2310,19 @@ pub async fn decline_call(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /v1/channels/{id}/call/ring/{user_id}`: ring one person of the call you're in
+/// again ([`yapp_protocol::calls`]).
+pub async fn ring_again(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let user = parse_id::<UserId>(&user)?;
+    calls::ring_again(&state, session.user.id, user, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Leave voice (from any of your devices). Leaving when not in voice is fine.
 pub async fn leave_voice(State(state): State<AppState>, session: AuthedSession) -> StatusCode {
     state.hub.leave_voice(session.user.id);

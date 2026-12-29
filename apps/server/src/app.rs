@@ -208,6 +208,9 @@ pub struct Config {
     pub crash_reports_per_day: usize,
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
+    /// How long someone in a conversation's call is left in peace before it may ring them
+    /// again (`calls.again.v1`).
+    pub ring_rests: crate::calls::RingRests,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
     pub trusted_proxies: crate::client_addr::TrustedProxies,
     /// IPv6 ranges where each address, not each /64, is one client (`--per-address-ipv6`).
@@ -365,6 +368,7 @@ impl Default for Config {
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
             ring_timeout: crate::calls::RING_TIMEOUT,
+            ring_rests: Default::default(),
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
@@ -1559,6 +1563,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::report_voice_ping),
         )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
+        .route(
+            "/v1/channels/{id}/call/ring/{user_id}",
+            post(http::ring_again),
+        )
         .route(
             "/v1/calls/{conversation}/signal",
             post(crate::direct_calls::http::signal),

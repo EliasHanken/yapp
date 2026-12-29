@@ -54,7 +54,7 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
-pub use calls::CallEnded;
+pub use calls::{CallEnded, RingRefused};
 pub use company::{CompanyRefused, OnlySound};
 pub use docs::{
     DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,

@@ -544,6 +544,7 @@ fn negotiation() {
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
+    assert_eq!(yapp_protocol::version::CALLS_AGAIN, "calls.again.v1");
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
@@ -2317,6 +2318,14 @@ fn call_types() {
             user_id: UserId::from_uuid(uid(2)),
         },
     );
+    check(
+        "frame_call_rung",
+        &ServerFrame::CallRung {
+            channel_id: dm,
+            user_id: UserId::from_uuid(uid(2)),
+        },
+    );
+    check("rate_limit_rings", &RateLimitKind::Rings);
     let record = CallRecordDto {
         started_at: datetime!(2026-12-15 09:00:00 UTC),
         ended_at: datetime!(2026-12-15 09:12:30 UTC),

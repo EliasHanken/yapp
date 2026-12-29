@@ -17,12 +17,31 @@ use yapp_protocol::http::{CallRecordDto, MessageDto, RateLimitKind, VoiceStateDt
 use crate::app::AppState;
 use crate::blocks;
 use crate::error::AppError;
-use crate::hub::{Arrival, CallEnded, JoinRefused};
+use crate::hub::{Arrival, CallEnded, JoinRefused, RingRefused};
 use crate::messaging::{MessageRow, select_messages};
 use crate::voice;
 
 /// How long a call rings before it gives up on whoever hasn't answered.
-pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
+pub const RING_TIMEOUT: Duration = yapp_protocol::calls::RINGS_FOR;
+
+/// How long someone isn't rung again by a call after a ring of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingRests {
+    /// Nobody answered, or they were in the call and left: counted from when the ring ended,
+    /// or from their leaving.
+    pub unanswered: Duration,
+    /// They declined.
+    pub declined: Duration,
+}
+
+impl Default for RingRests {
+    fn default() -> Self {
+        Self {
+            unanswered: yapp_protocol::calls::REST_UNANSWERED,
+            declined: yapp_protocol::calls::REST_DECLINED,
+        }
+    }
+}
 
 /// For tests: holds a join that would start or answer a call after its checks and
 /// before the hub takes it, so a test can make something happen in between.
@@ -70,13 +89,8 @@ pub(crate) async fn join(
         pause.hold().await;
     }
     // Asked under the hub's lock, only when this join really starts the call.
-    let may_start = || match state.limit_at(RateLimitKind::Calls, user) {
-        Ok(at) => Ok(at),
-        Err(AppError::RateLimited { retry_after_s, .. }) => {
-            Err(JoinRefused::Limited { retry_after_s })
-        }
-        Err(_) => Err(JoinRefused::Limited { retry_after_s: 1 }),
-    };
+    let may_start =
+        || count(state, user).map_err(|retry_after_s| JoinRefused::Limited { retry_after_s });
     let (states, rang) = state
         .hub
         .join_call(user, session, channel, arrival, &ring, may_start)
@@ -90,19 +104,86 @@ pub(crate) async fn join(
     }
     if let Some(id) = rang {
         state.hub.announce_rings(channel, id);
-        let (hub, wait, shutdown) = (
-            state.hub.clone(),
-            state.config.ring_timeout,
-            state.shutdown.clone(),
-        );
-        tokio::spawn(async move {
-            tokio::select! {
-                () = shutdown.cancelled() => {}
-                () = tokio::time::sleep(wait) => hub.ring_timed_out(channel, id),
-            }
-        });
+        give_up_later(state, channel, id);
     }
     Ok(states)
+}
+
+/// Count a call that `user` starts, or someone they ring again: when it was counted, or how
+/// many seconds until they may.
+fn count(state: &AppState, user: UserId) -> Result<std::time::Instant, u64> {
+    (state.limit_at(RateLimitKind::Calls, user)).map_err(|e| match e {
+        AppError::RateLimited { retry_after_s, .. } => retry_after_s,
+        _ => 1,
+    })
+}
+
+/// Ring `id` in `channel` stops by itself once it has rung long enough.
+fn give_up_later(state: &AppState, channel: ChannelId, id: u64) {
+    let (hub, shutdown) = (state.hub.clone(), state.shutdown.clone());
+    let wait = state.config.ring_timeout;
+    tokio::spawn(async move {
+        tokio::select! {
+            () = shutdown.cancelled() => {}
+            () = tokio::time::sleep(wait) => hub.ring_timed_out(channel, id),
+        }
+    });
+}
+
+/// `by` rings `user` again in the call in `channel` that `by` is in (`calls.again.v1`): only
+/// them, as the call's start did, on all their devices. Someone it may not ring isn't rung,
+/// and `by` is answered, limited and told just as if they were; how long someone is left in
+/// peace is the call's to say ([`RingRests`]).
+pub async fn ring_again(
+    state: &AppState,
+    by: UserId,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    if !voice::can_read(state, by, channel).await? {
+        return Err(AppError::NotFound);
+    }
+    state.limit_change(by)?;
+    let mut conn = state.pool.acquire().await?;
+    let may_ring = may_ring(&mut conn, by, user, channel).await?;
+    let may_ring = may_ring.ok_or(AppError::NotFound)?;
+    drop(conn);
+    if let Some(pause) = &state.config.call_join_pause {
+        pause.hold().await;
+    }
+    let counted = || match count(state, by) {
+        Ok(_) => Ok(()),
+        Err(retry_after_s) => Err(RingRefused::Limited { retry_after_s }),
+    };
+    let (ring, rests) = (state.config.ring_timeout, state.config.ring_rests);
+    let rung = (state.hub).ring_again(by, user, channel, may_ring, ring, rests, counted);
+    let limited = |retry_after_s, limit| AppError::RateLimited {
+        retry_after_s,
+        limit: Some(limit),
+    };
+    let id = match rung {
+        Ok(Some(id)) => id,
+        Ok(None) => return Ok(()),
+        Err(RingRefused::NotInCall) => return Err(AppError::NotFound),
+        Err(RingRefused::Resting { retry_after_s }) => {
+            return Err(limited(retry_after_s, RateLimitKind::Rings));
+        }
+        Err(RingRefused::Limited { retry_after_s }) => {
+            return Err(limited(retry_after_s, RateLimitKind::Calls));
+        }
+    };
+    // As in [`join`]: a block that landed since, before the hub had this ring, is looked for
+    // before it sounds. Failing closed: one we can't vouch for never does.
+    let still = async {
+        let mut conn = state.pool.acquire().await?;
+        self::may_ring(&mut conn, by, user, channel).await
+    };
+    if !matches!(still.await, Ok(Some(true))) {
+        state.hub.ring_timed_out(channel, id);
+    }
+    state.hub.announce_ring_again(by, user, channel, id);
+    give_up_later(state, channel, id);
+    Ok(())
 }
 
 /// After `user` joined `channel`'s call: refused if a block now stands between them and
@@ -126,27 +207,54 @@ async fn recheck_blocks(
     Ok(())
 }
 
-/// Whom `caller` starting a call in `channel` rings: the conversation's others, less
-/// anyone with a block between them and the caller, either way, and anyone it waits on
-/// (a message request: nothing of it reaches them until they accept).
+/// Whom `caller` starting a call in `channel` rings: the conversation's others, less those
+/// they may not ring ([`others`]).
 async fn ring_targets(
     db: &mut PgConnection,
     caller: UserId,
     channel: ChannelId,
 ) -> Result<Vec<UserId>, AppError> {
-    let users: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT cm.user_id FROM channel_members cm \
-         JOIN channels c ON c.id = cm.channel_id AND c.kind = 'direct' \
-         WHERE cm.channel_id = $1 AND cm.user_id <> $2 AND cm.request IS NULL AND NOT EXISTS ( \
+    let others = others(db, caller, channel).await?;
+    let rung = others.into_iter().filter(|(_, may_ring)| *may_ring);
+    Ok(rung.map(|(user, _)| user).collect())
+}
+
+/// Whether `caller` may ring `user` in `channel` ([`others`]). None if they aren't another
+/// person of that conversation.
+async fn may_ring(
+    db: &mut PgConnection,
+    caller: UserId,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<Option<bool>, AppError> {
+    let others = others(db, caller, channel).await?;
+    let found = others.into_iter().find(|(other, _)| *other == user);
+    Ok(found.map(|(_, may_ring)| may_ring))
+}
+
+/// The other people of the conversation `channel`, and whether `caller` may ring each: not
+/// with a block between the two, either way, nor when the conversation waits on them
+/// (a message request: nothing of it reaches them until they accept).
+async fn others(
+    db: &mut PgConnection,
+    caller: UserId,
+    channel: ChannelId,
+) -> Result<Vec<(UserId, bool)>, AppError> {
+    let others: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT cm.user_id, cm.request IS NULL AND NOT EXISTS ( \
              SELECT 1 FROM user_blocks b WHERE \
              (b.blocker_id = $2 AND b.blocked_id = cm.user_id) \
-             OR (b.blocker_id = cm.user_id AND b.blocked_id = $2))",
+             OR (b.blocker_id = cm.user_id AND b.blocked_id = $2)) \
+         FROM channel_members cm \
+         JOIN channels c ON c.id = cm.channel_id AND c.kind = 'direct' \
+         WHERE cm.channel_id = $1 AND cm.user_id <> $2",
     )
     .bind(channel.as_uuid())
     .bind(caller.as_uuid())
     .fetch_all(db)
     .await?;
-    Ok(users.into_iter().map(UserId::from_uuid).collect())
+    let id = |(user, may_ring)| (UserId::from_uuid(user), may_ring);
+    Ok(others.into_iter().map(id).collect())
 }
 
 /// Decline the call ringing `user` in `channel`: it stops ringing on all their devices,

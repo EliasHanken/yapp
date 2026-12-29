@@ -3,7 +3,10 @@
 //! ring and the end. Taking the first seat starts the call and rings the people the
 //! caller may ring, on every connection of theirs that negotiated `calls.v1`, until each
 //! answers (takes a seat there), declines, the ring times out, or the caller leaves.
+//! Anyone in the call may then ring one of them again ([`again`]).
 //! When the last seat in it ends, the call is reported ([`CallEnded`]) for its record.
+
+mod again;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -17,24 +20,49 @@ use yapp_protocol::http::VoiceStateDto;
 use super::voice::{Arrival, Outbox};
 use super::{Hub, Inner, JoinRefused, encode};
 
+use again::Last;
+pub use again::RingRefused;
+
+/// Someone a call rings now.
+struct Ring {
+    /// Tells its timeout from a later ring's. All that a call's start rings have one id.
+    id: u64,
+    /// Whoever started the call, or rang them again ([`Hub::ring_again`]).
+    from: UserId,
+    since: OffsetDateTime,
+    /// They were told ([`Hub::announce_rings`]). Until then nobody hears of the ring, not
+    /// even that it stopped.
+    announced: bool,
+}
+
+impl Ring {
+    fn dto(&self, channel: ChannelId) -> RingDto {
+        RingDto {
+            channel_id: channel,
+            from: self.from,
+            since: self.since,
+        }
+    }
+}
+
 /// A call going on in a conversation, or one from before the server restarted whose people
 /// may still take their seats back ([`Hub::hold_call`]).
 struct Call {
-    /// Tells this call's ring timeout from a later call's in the same conversation.
-    id: u64,
     caller: UserId,
     started_at: OffsetDateTime,
     /// Someone besides the caller took a seat.
     answered: bool,
-    /// Someone it rang picked up, while it rang them.
+    /// Someone the caller rang picked up, while it rang them.
     picked_up: bool,
     /// When its start was counted against the caller's limit.
     counted_at: Option<Instant>,
-    /// Whom it rings now (since `started_at`).
-    ringing: HashSet<UserId>,
-    /// Those rung were told ([`Hub::announce_rings`]). Until then nobody hears of the
-    /// rings, not even that they stopped.
-    announced: bool,
+    /// Whom it rings now.
+    ringing: HashMap<UserId, Ring>,
+    /// When it started, for [`Self::last`].
+    began: Instant,
+    /// What was last between it and each who isn't in it, for how long they're left in
+    /// peace. Missing for those it knows nothing of since it began.
+    last: HashMap<UserId, Last>,
     /// From before the server restarted, while its people may still take their seats back
     /// (until [`Hub::end_unclaimed_calls`]): it goes on with nobody in it.
     held: bool,
@@ -85,45 +113,61 @@ impl Outbox {
         self.deliver(chosen, &text);
     }
 
-    /// Stop `user`'s ring in `channel` on all their devices, if they were told of it.
-    fn ring_ended(&mut self, inner: &Inner, user: UserId, channel: ChannelId, reason: RingEnd) {
-        let announced = inner
-            .calls
-            .by_channel
-            .get(&channel)
-            .is_some_and(|c| c.announced);
-        if !announced {
+    /// Ring those of ring `id` in `channel` who weren't told of it yet.
+    fn announce(&mut self, inner: &mut Inner, channel: ChannelId, id: u64) {
+        let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
             return;
+        };
+        let quiet = (call.ringing.iter_mut()).filter(|(_, ring)| ring.id == id && !ring.announced);
+        let rung: Vec<(UserId, RingDto)> = quiet
+            .map(|(user, ring)| {
+                ring.announced = true;
+                (*user, ring.dto(channel))
+            })
+            .collect();
+        for (user, ring) in rung {
+            self.tell_rung(inner, user, &ServerFrame::CallRinging(ring), |_| true);
         }
+    }
+
+    /// Stop those of `channel`'s rings that `which` picks, for `reason`, on all devices of
+    /// each who was told of theirs. Returns them.
+    fn stop_rings(
+        &mut self,
+        inner: &mut Inner,
+        channel: ChannelId,
+        reason: RingEnd,
+        which: impl Fn(UserId, &Ring) -> bool,
+    ) -> Vec<(UserId, Ring)> {
+        let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
+            return Vec::new();
+        };
+        let picked = call.ringing.extract_if(|user, ring| which(*user, ring));
+        let stopped: Vec<(UserId, Ring)> = picked.collect();
         let frame = ServerFrame::CallRingEnded {
             channel_id: channel,
             reason,
         };
-        self.tell_rung(inner, user, &frame, |_| true);
+        for (user, _) in stopped.iter().filter(|(_, ring)| ring.announced) {
+            self.tell_rung(inner, *user, &frame, |_| true);
+        }
+        stopped
     }
 
-    /// `user`'s seat in `channel` ended: a caller who leaves stops their rings, and the
+    /// `user`'s seat in `channel` ended: whomever they ring there stops being rung, and the
     /// last one out ends the call, unless others may still be on their way back into it.
     pub(super) fn left_call(&mut self, inner: &mut Inner, user: UserId, channel: ChannelId) {
         let still_on = inner.seats.anyone_in(channel);
+        let theirs = |_, ring: &Ring| ring.from == user;
+        self.stop_rings(inner, channel, RingEnd::CallerLeft, theirs);
         let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
             return;
         };
-        let reason = if user == call.caller {
-            RingEnd::CallerLeft
-        } else {
-            RingEnd::Ended
-        };
+        call.last.insert(user, Last::Left(Instant::now()));
         if !still_on && call.held {
-            // It rings nobody: nothing else to stop.
             call.stopped_at = Some(OffsetDateTime::now_utc());
         } else if !still_on {
-            self.end_call(inner, channel, reason);
-        } else if user == call.caller {
-            let stopped: Vec<UserId> = call.ringing.drain().collect();
-            for rung in stopped {
-                self.ring_ended(inner, rung, channel, reason);
-            }
+            self.end_call(inner, channel, RingEnd::Ended);
         }
     }
 
@@ -135,9 +179,10 @@ impl Outbox {
         };
         call.stopped_at = None;
         call.answered |= user != call.caller;
-        let was_rung = call.ringing.remove(&user);
-        call.picked_up |= was_rung;
-        if was_rung && call.announced {
+        call.last.remove(&user);
+        let ring = call.ringing.remove(&user);
+        call.picked_up |= ring.as_ref().is_some_and(|r| r.from == call.caller);
+        if ring.is_some_and(|r| r.announced) {
             let here = |s| s == Some(session);
             let answered = |reason| ServerFrame::CallRingEnded {
                 channel_id: channel,
@@ -157,14 +202,7 @@ impl Outbox {
     /// `channel`'s call is over: whomever it still rings stops being rung, for `reason`,
     /// and it's reported for its record, ending now.
     fn end_call(&mut self, inner: &mut Inner, channel: ChannelId, reason: RingEnd) {
-        let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
-            return;
-        };
-        let stopped: Vec<UserId> = call.ringing.drain().collect();
-        // Told before the call goes, while it still says whether its rings were heard.
-        for rung in stopped {
-            self.ring_ended(inner, rung, channel, reason);
-        }
+        self.stop_rings(inner, channel, reason, |_, _| true);
         if let Some(call) = inner.calls.by_channel.remove(&channel) {
             self.calls_ended.push(CallEnded {
                 channel,
@@ -293,17 +331,15 @@ impl Hub {
         stopped_at: OffsetDateTime,
     ) {
         let mut inner = self.write();
-        let id = inner.calls.next_id;
-        inner.calls.next_id += 1;
         let call = Call {
-            id,
             caller,
             started_at,
             answered: true,
             picked_up: false,
             counted_at: None,
-            ringing: HashSet::new(),
-            announced: true,
+            ringing: HashMap::new(),
+            began: Instant::now(),
+            last: HashMap::new(),
             held: true,
             stopped_at: Some(stopped_at),
         };
@@ -333,28 +369,13 @@ impl Hub {
         going_on
     }
 
-    /// Ring those call `id` in `channel` still rings, now that its start stands. Does
-    /// nothing if that call is over.
+    /// Ring those whom the start of `channel`'s call `id` still rings, now that it stands.
+    /// Does nothing if that call is over.
     pub fn announce_rings(&self, channel: ChannelId, id: u64) {
         let mut out = Outbox::default();
         {
             let mut inner = self.write();
-            let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
-                return;
-            };
-            if call.id != id || call.announced {
-                return;
-            }
-            call.announced = true;
-            let frame = ServerFrame::CallRinging(RingDto {
-                channel_id: channel,
-                from: call.caller,
-                since: call.started_at,
-            });
-            let rung: Vec<UserId> = call.ringing.iter().copied().collect();
-            for user in rung {
-                out.tell_rung(&inner, user, &frame, |_| true);
-            }
+            out.announce(&mut inner, channel, id);
         }
         self.finish_voice(out);
     }
@@ -364,22 +385,14 @@ impl Hub {
         self.read().calls.by_channel.contains_key(&channel)
     }
 
-    /// The ring of call `id` in `channel` has gone on long enough: stop it for everyone
-    /// it still rings. A later call in the same conversation keeps ringing.
+    /// Ring `id` in `channel` has gone on long enough: stop it for everyone it still rings.
+    /// Later ones, of this call or the next in the same conversation, keep ringing.
     pub fn ring_timed_out(&self, channel: ChannelId, id: u64) {
         let mut out = Outbox::default();
         {
             let mut inner = self.write();
-            let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
-                return;
-            };
-            if call.id != id {
-                return;
-            }
-            let stopped: Vec<UserId> = call.ringing.drain().collect();
-            for user in stopped {
-                out.ring_ended(&inner, user, channel, RingEnd::TimedOut);
-            }
+            let this = |_, ring: &Ring| ring.id == id;
+            out.stop_rings(&mut inner, channel, RingEnd::TimedOut, this);
         }
         self.finish_voice(out);
     }
@@ -388,18 +401,12 @@ impl Hub {
     /// wasn't ringing them.
     pub fn stop_ring(&self, user: UserId, channel: ChannelId, reason: RingEnd) -> bool {
         let mut out = Outbox::default();
-        {
+        let stopped = {
             let mut inner = self.write();
-            let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
-                return false;
-            };
-            if !call.ringing.remove(&user) {
-                return false;
-            }
-            out.ring_ended(&inner, user, channel, reason);
-        }
+            out.stop_rings(&mut inner, channel, reason, |rung, _| rung == user)
+        };
         self.finish_voice(out);
-        true
+        !stopped.is_empty()
     }
 
     /// `user` declined the call ringing them in `channel`: it stops ringing them on all
@@ -411,15 +418,15 @@ impl Hub {
         let mut out = Outbox::default();
         {
             let mut inner = self.write();
-            let Some(call) = inner.calls.by_channel.get_mut(&channel) else {
+            let theirs = |rung, _: &Ring| rung == user;
+            let stopped = out.stop_rings(&mut inner, channel, RingEnd::Declined, theirs);
+            let Some((_, ring)) = stopped.first() else {
                 return false;
             };
-            if !call.ringing.remove(&user) {
-                return false;
-            }
-            let announced = call.announced;
-            out.ring_ended(&inner, user, channel, RingEnd::Declined);
-            if announced {
+            if ring.announced {
+                if let Some(call) = inner.calls.by_channel.get_mut(&channel) {
+                    call.last.insert(user, Last::Declined(Instant::now()));
+                }
                 let frame = ServerFrame::CallDeclined {
                     channel_id: channel,
                     user_id: user,
@@ -439,7 +446,7 @@ impl Hub {
     pub fn in_or_rung(&self, users: &[UserId]) -> Vec<UserId> {
         let inner = self.read();
         let calls = inner.calls.by_channel.values();
-        let rung: HashSet<UserId> = calls.flat_map(|c| c.ringing.iter().copied()).collect();
+        let rung: HashSet<UserId> = calls.flat_map(|c| c.ringing.keys().copied()).collect();
         let reached = |u: &&UserId| inner.seats.channel_of(**u).is_some() || rung.contains(*u);
         users.iter().filter(reached).copied().collect()
     }
@@ -451,12 +458,9 @@ impl Hub {
             .calls
             .by_channel
             .iter()
-            .filter(|(_, call)| call.announced && call.ringing.contains(&user))
-            .map(|(channel, call)| RingDto {
-                channel_id: *channel,
-                from: call.caller,
-                since: call.started_at,
-            })
+            .filter_map(|(channel, call)| Some((channel, call.ringing.get(&user)?)))
+            .filter(|(_, ring)| ring.announced)
+            .map(|(channel, ring)| ring.dto(*channel))
             .collect();
         rings.sort_by_key(|r| (r.since, r.channel_id));
         rings
@@ -484,7 +488,7 @@ impl Hub {
 }
 
 /// `caller` took the first seat in `channel`: the call starts, to ring those of `ring`
-/// who aren't in it already once announced. Returns the call's id.
+/// who aren't in it already once announced. Returns the id of its rings.
 fn start(
     inner: &mut Inner,
     caller: UserId,
@@ -495,22 +499,28 @@ fn start(
     let id = inner.calls.next_id;
     inner.calls.next_id += 1;
     let started_at = OffsetDateTime::now_utc();
-    let ringing: HashSet<UserId> = ring
-        .iter()
-        .copied()
-        .filter(|u| *u != caller && inner.seats.channel_of(*u) != Some(channel))
-        .collect();
+    let away = |u: &UserId| *u != caller && inner.seats.channel_of(*u) != Some(channel);
+    let rung = |u| {
+        let ring = Ring {
+            id,
+            from: caller,
+            since: started_at,
+            announced: false,
+        };
+        (u, ring)
+    };
+    let ringing = ring.iter().copied().filter(away).map(rung).collect();
     inner.calls.by_channel.insert(
         channel,
         Call {
-            id,
             caller,
             started_at,
             answered: false,
             picked_up: false,
             counted_at,
             ringing,
-            announced: false,
+            began: Instant::now(),
+            last: HashMap::new(),
             held: false,
             stopped_at: None,
         },

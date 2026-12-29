@@ -5,6 +5,7 @@
 //! conversation gets a record of the call that nobody can forge, edit or delete.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod ring_again;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -26,7 +27,7 @@ use yapp_protocol::http::{
 };
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
-use yapp_server::calls::JoinPause;
+use yapp_server::calls::{JoinPause, RingRests};
 use yapp_server::hub::Arrival;
 use yapp_server::testing::{add_member, insert_user};
 
