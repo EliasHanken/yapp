@@ -74,6 +74,10 @@ pub(super) struct MadeUpCall {
     pub out: bool,
     pub folded: bool,
     pub chip: bool,
+    /// And you hold it without a key.
+    pub held: bool,
+    /// Nobody else is there: the app leaves it soon.
+    pub alone: bool,
     /// Two others watch what is shared.
     pub watched: bool,
     /// Someone else shares their screen.
@@ -183,7 +187,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -200,6 +204,8 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         out: false,
         folded: false,
         chip: false,
+        held: false,
+        alone: false,
         watched: false,
         theirs: false,
         plays: false,
@@ -216,6 +222,8 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "out" => call.out = true,
             "folded" => call.folded = true,
             "chip" => call.chip = true,
+            "held" => (call.chip, call.held) = (true, true),
+            "alone" => call.alone = true,
             "watched" => call.watched = true,
             "theirs" => call.theirs = true,
             "plays" => call.plays = true,

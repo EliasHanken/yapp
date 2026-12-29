@@ -73,6 +73,10 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
   pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+- The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
+  `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
+  something, press `Esc` or press beside it. The rail always stays, and has your call
+  meanwhile: the room, the microphone and Leave (`sidebar.rs`).
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or

@@ -856,7 +856,9 @@ async fn a_comment_stays_on_its_words_on_everyones_screen(pool: PgPool) {
     assert_eq!(on(&bobs), jam(), "before the server says a word");
     // She hears of her own as he does.
     assert!(eventually(T, || async { on(&alices) == jam() }).await);
-    alices.write(12, 3, "with");
+    // Bob's "Please " may be there by now, and may not.
+    let and = alices.shows.borrow().find("and").unwrap();
+    alices.write(and, 3, "with");
     assert_eq!(on(&alices), jam());
     bobs.all_sent().await;
     alices.all_sent().await;

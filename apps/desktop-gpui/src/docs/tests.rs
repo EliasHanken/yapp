@@ -592,6 +592,7 @@ fn in_the_narrowest_window_every_button_is_inside_it(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     (f.o.cx).simulate_resize(gpui::size(wide, gpui::px(400.0)));
+    f.o.lay_sidebar_over();
     f.at_rules();
     for button in ["docs-copy", "docs-history", "docs-edit", "docs-delete"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
@@ -956,6 +957,7 @@ fn the_deepest_row_fits_the_narrowest_window(cx: &mut TestAppContext) {
     }
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     (f.o.cx).simulate_resize(gpui::size(wide, gpui::px(600.0)));
+    f.o.lay_sidebar_over();
     f.at_docs();
     f.keys("down right right right right right right right right right right");
     let last = f.o.cx.debug_bounds("doc-Level 6").expect("shown");
