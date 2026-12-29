@@ -8,8 +8,9 @@ use livekit::webrtc::stats::RtcStats;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, placed_with, turn};
+use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, placed_sharing, placed_with, turn};
 use super::*;
+use crate::capture::test_screens::NotesHiding;
 use crate::{Headless, Pace};
 
 /// How long each amount of what is sent is measured over.
@@ -62,7 +63,10 @@ async fn two() -> Option<Two> {
     let ada = placed_in(channel, silent()).await?;
     let you = placed_in(channel, silent()).await?;
     for (slot, screen) in [(ShareSlot::First, 1), (ShareSlot::Second, 2)] {
-        let started = ada.call.share(slot, ShareTarget::Screen(screen)).await;
+        let started = ada
+            .call
+            .share(slot, ShareTarget::Screen(screen), true)
+            .await;
         let sound = started.unwrap().sound;
         assert_eq!(
             sound.is_some(),
@@ -212,6 +216,36 @@ async fn the_right_to_share_covers_both() {
     call.over().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn each_share_is_told_for_itself_whether_to_hide_this_app() {
+    let Some(media) = super::reconnect_tests::livekit() else {
+        return;
+    };
+    let _turn = turn().await;
+    let channel = ChannelId::new();
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::SecondScreen,
+    ];
+    let pass = pass(&media, channel, &sources);
+    let screens = Arc::new(NotesHiding::default());
+    let ada = placed_sharing(media, channel, pass, silent(), screens.clone()).await;
+    let (first, second) = (ShareTarget::Screen(1), ShareTarget::Screen(2));
+    for (slot, target, hide_app) in [
+        (ShareSlot::First, first, true),
+        (ShareSlot::Second, second, false),
+        (ShareSlot::First, first, false),
+        (ShareSlot::Second, second, true),
+    ] {
+        let started = ada.call.share(slot, target, hide_app).await.unwrap();
+        assert_eq!(screens.told().last(), Some(&(target, hide_app)), "{slot:?}");
+        assert_eq!(started.leaves_app_out, hide_app, "{slot:?}");
+        assert_eq!(started.shows_this_app, !hide_app, "{slot:?}");
+    }
+    Box::new(ada.call).hang_up().await;
+}
+
 /// LiveKit holds what has no source to the pass too.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_no_second_share_gets_in() {
@@ -224,10 +258,13 @@ async fn without_the_right_no_second_share_gets_in() {
     let pass = pass(&media, channel, &sources);
     let ada = placed_with(media, channel, pass, silent()).await;
     let screen = ShareTarget::Screen(1);
-    let refused = ada.call.share(ShareSlot::Second, screen).await;
+    let refused = ada.call.share(ShareSlot::Second, screen, true).await;
     assert!(refused.is_err(), "{refused:?}");
     assert!(!ada.carried("UNKNOWN").await);
-    ada.call.share(ShareSlot::First, screen).await.unwrap();
+    ada.call
+        .share(ShareSlot::First, screen, true)
+        .await
+        .unwrap();
     assert!(ada.comes_to_carry("SCREEN_SHARE", true).await);
     Box::new(ada.call).hang_up().await;
 }

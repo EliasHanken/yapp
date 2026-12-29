@@ -194,6 +194,7 @@ async fn open_already(
             made_by: Some(maker),
         }),
         access: Default::default(),
+        repository: None,
     }))
 }
 

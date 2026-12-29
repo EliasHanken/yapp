@@ -1,5 +1,19 @@
--- Somebody else's comment on a doc is deleted (docs/plans/2026-12-27-docs.md, slice 15).
--- The list from 0106_agents.sql, plus one.
+-- A channel's repository on GitHub (docs/plans/2026-12-22-github-cards.md, "Numbers"): what
+-- `#123` in its messages means. Chosen by whoever may manage webhooks there; one a channel, so
+-- a number never means two things.
+CREATE TABLE channel_repositories (
+    channel_id uuid PRIMARY KEY REFERENCES channels (id) ON DELETE CASCADE,
+    -- As it was written, for showing it. GitHub compares them in lower case.
+    owner      text NOT NULL CHECK (owner ~ '^[A-Za-z0-9-]{1,39}$'),
+    repo       text NOT NULL CHECK (repo ~ '^[A-Za-z0-9._-]{1,100}$')
+);
+
+-- An item can also be looked at because someone's pointer rests on its number.
+ALTER TABLE github_items DROP CONSTRAINT github_items_wanted_for_check;
+ALTER TABLE github_items ADD CONSTRAINT github_items_wanted_for_check
+    CHECK (wanted_for IN ('link', 'number', 'visit'));
+
+-- Choosing one is audited: the list from 0106_agents.sql, plus one.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -29,4 +43,4 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'doc_added', 'doc_changed', 'doc_deleted', 'doc_moved',
     'doc_access_changed', 'doc_restored',
     'agent_added', 'agent_let_in', 'agent_taken_out',
-    'doc_comment_deleted'));
+    'channel_repository_changed'));

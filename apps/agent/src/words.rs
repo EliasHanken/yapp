@@ -45,6 +45,19 @@ pub enum Word {
     Nothing,
 }
 
+/// Whether `text` tells the agent to stop: it begins with that word, but for the agent's name.
+/// "Stopp" is the same in Norwegian.
+/// `Some(true)` if it says nothing else. "Stop using tabs" is a wish while nothing runs.
+pub fn says_stop(text: &str, me: &Me) -> Option<bool> {
+    let mut words = text.split_whitespace().filter(|word| !me.is_named_in(word));
+    let sign = |c: char| !c.is_alphanumeric();
+    let first = words.next()?.trim_matches(sign);
+    ["stop", "stopp"]
+        .iter()
+        .any(|stop| first.eq_ignore_ascii_case(stop))
+        .then(|| words.next().is_none())
+}
+
 /// What `message` is, `age` after it was written. `is_ours` knows the agent's own messages.
 ///
 /// The server has to be one that marks what's passed on (`bot.forwarded.v1`). Whoever calls
@@ -103,6 +116,28 @@ pub(crate) mod tests {
 
     fn now(message: &BotMessageDto, me: &Me) -> Word {
         weigh(message, me, |_| false, Duration::from_secs(1))
+    }
+
+    #[test]
+    fn stop_is_the_first_word() {
+        let me = me();
+        for (text, says) in [
+            ("@atlas stop", Some(true)),
+            ("@Atlas-bot, STOP!", Some(true)),
+            ("stop.", Some(true)),
+            ("@atlas Stopp!", Some(true)),
+            ("@atlas stopp nå", Some(false)),
+            ("@atlas stoppp", None),
+            ("Stop @atlas", Some(true)),
+            ("@atlas stop that now", Some(false)),
+            ("@atlas stop using tabs", Some(false)),
+            ("@atlas don't stop", None),
+            ("@atlas stopwatch", None),
+            ("@atlas", None),
+            ("", None),
+        ] {
+            assert_eq!(says_stop(text, &me), says, "{text}");
+        }
     }
 
     #[test]

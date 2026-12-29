@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -113,6 +113,16 @@ pub fn check(folder: &Path, around: &Around) -> Result<PathBuf> {
     no_settings_of_its_own(&folder, &around.home)?;
     nothing_planted(&folder)?;
     Ok(folder)
+}
+
+/// Whether `path` is in `folder`, which is a real path, with links followed as far as it's there.
+pub fn holds(folder: &Path, path: &Path) -> bool {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    let path = folder.join(path);
+    let real = path.ancestors().find_map(|there| there.canonicalize().ok());
+    real.is_some_and(|real| real.starts_with(folder))
 }
 
 /// Itself, and not by a link.
@@ -304,6 +314,37 @@ mod tests {
         fn refused(&self, path: &str, why: &str) {
             let refused = self.check(path).unwrap_err().to_string();
             assert!(refused.contains(why), "{path}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_folder_holds_only_whats_really_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let shop = dir.join("shop");
+        fs::create_dir_all(shop.join("src")).unwrap();
+        fs::create_dir(dir.join("shop2")).unwrap();
+        fs::write(dir.join("divorce.pdf"), "").unwrap();
+        let new = Path::new("src").join("new").join("deeper.rs");
+        for inside in [Path::new("src"), &new, Path::new("README.md")] {
+            assert!(holds(&shop, inside), "{}", inside.display());
+            assert!(holds(&shop, &shop.join(inside)), "{}", inside.display());
+        }
+        for outside in [
+            dir.join("divorce.pdf"),
+            dir.join("shop2").join("a.txt"),
+            dir.join("gone").join("a.txt"),
+            shop.join("..").join("divorce.pdf"),
+            Path::new("..").join("divorce.pdf"),
+        ] {
+            assert!(!holds(&shop, &outside), "{}", outside.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, shop.join("out")).unwrap();
+            for name in ["divorce.pdf", "new.pdf"] {
+                assert!(!holds(&shop, &shop.join("out").join(name)));
+            }
         }
     }
 

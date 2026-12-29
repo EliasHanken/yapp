@@ -212,6 +212,11 @@ pub const EVENTS: &str = "events.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
+/// `PUT /v1/channels/{id}/repository` to choose it, and `GET …/repository/{number}` for what
+/// a `#123` there leads to. Older apps show the number as text.
+pub const CHANNEL_REPOSITORY: &str = "channel.repository.v1";
+
 /// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
 /// [`crate::voice_messages`]): `voice` when uploading a message's file, and
 /// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
@@ -463,6 +468,7 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
     VIDEOS,
