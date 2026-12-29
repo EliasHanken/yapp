@@ -9,15 +9,17 @@ Each vendor fact is either cited or marked *to verify*.
 
 | Platform | Built by | What ships | Signed |
 |---|---|---|---|
-| macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
+| macOS (Apple silicon) | GitHub Actions, unsigned: the same workflow as below. The founder's Mac signs it: `scripts/release-desktop.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
 | Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe`, `yapp-term.exe`, which shares a terminal, `yapp-game.exe`, the window of web games, and `yapp-panel.exe`, which keeps a panel of your own going | **No, not yet** (see "Windows signing") |
 | Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
   `desktop-v<version>`.
 - **Build profile:** everything is built with `cargo build --profile dist` (`Cargo.toml`):
-  fat LTO, no symbols in the shipped binary. The macOS symbols (`.dSYM`) are kept beside
-  the DMG for crash reports (beta slice 8) and never shipped.
+  fat LTO, no symbols in the shipped binary. The macOS symbols (`.dSYM`) are kept
+  for crash reports (beta slice 8) and never shipped.
+- **One word for all files:** at the end of its run, GitHub attests each file it built: its SHA-256, the workflow, the
+  branch and the commit. The founder's Mac signs nothing without that word (`scripts/lib/attested.sh`).
 - **Size budget:** `packaging/size-budget.env` is the one place it's set: **110 MB now,
   target 60 or less**. MB means 1,000,000 bytes, as Finder and Explorer count. Every build
   prints its installed size and fails over the budget.
@@ -69,7 +71,7 @@ Each vendor fact is either cited or marked *to verify*.
 
    `xcodebuild -showComponent MetalToolchain` then says `Status: installed`. Until then,
    the release script refuses to build a real release; a dry run falls back to compiling
-   shaders at launch.
+   shaders at launch. Only building on your own Mac needs this (see "If GitHub can't build").
 4. **The update keys** (beta slice 3, ADR-0018). Apps install an update only if its
    manifest is signed by a key compiled into them: the current one, or the next one, so
    the key can change without stranding anyone.
@@ -108,8 +110,22 @@ Each vendor fact is either cited or marked *to verify*.
    its base URL, ending in `/`. `YAPP_UPDATE_UPLOAD` is the same folder for `scp`
    (`user@host:/path/`), with `stable/`, `beta/` and `downloads/` made in it. Once it
    exists, set the repository variables `YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and
-   `YAPP_UPDATE_NEXT_KEY` (Settings → Secrets and variables → Actions → Variables), so the
-   Windows and Linux builds check for updates too.
+   `YAPP_UPDATE_NEXT_KEY` (Settings → Secrets and variables → Actions → Variables), so what
+   GitHub builds checks for updates too, and `YAPP_TEAM_ID`, your team's ID, for the Mac app. It isn't
+   secret: every signed app carries it.
+6. **What your Mac trusts**, in `~/.local/state/yapp/release.env`. None of it is secret. It is here as well as on GitHub
+   so that nobody who gets into the repository can change what an app trusts: an app built with other values isn't signed.
+
+   ```sh
+   YAPP_TEAM_ID=<team id>
+   YAPP_UPDATE_SOURCE=https://<chat domain>/desktop/
+   YAPP_UPDATE_KEY=<current public key>
+   YAPP_UPDATE_NEXT_KEY=<next public key>
+   YAPP_UPDATE_UPLOAD=ops@yapp-1:/srv/yapp-updates/
+   ```
+
+   `YAPP_UPDATE_SSH_CONFIG=<file>` too if `scp` needs a config of its own, and `YAPP_UPDATE_SIGNING_KEY=<file>` if the
+   update key isn't `~/yapp-update-current.key`. That file must be there while you release, readable only by you.
 
 ## Each release
 
@@ -124,98 +140,115 @@ newer app on an older one leaves out what that server doesn't know, right after 
 
 If the app needs nothing of it, the app can go alone.
 
-1. **[Lead]** Raise the version in `apps/desktop-gpui/Cargo.toml` in a PR, and merge it.
-2. **[Lead]** GitHub → Actions → **desktop-release** → Run workflow. It:
+1. **[Lead]** Raise the version in `apps/desktop-gpui/Cargo.toml` in a PR, with its What's new, and merge it.
+2. **[Lead]** GitHub → Actions → **desktop-release** → Run workflow, on `main`, `trial` off. It:
    - makes a **draft** release `desktop-v<version>`;
-   - builds Windows and Linux, checks their size, and uploads them;
-   - writes each asset's size and SHA-256 to its job's summary.
-3. **[Founder]** On your Mac, on `main` at the same commit:
+   - builds Windows and Linux, checks their size, and uploads them to the draft;
+   - builds the Mac app **unsigned** and keeps it, with its symbols, as the run's artifact `macos-unsigned-<version>`;
+   - writes each file's size and SHA-256 to its job's summary, and has GitHub attest them all.
+3. **[Founder]** On your Mac, in the repository, on `main`:
 
    ```sh
-   YAPP_SIGN_IDENTITY="Developer ID Application: <your name> (<team id>)" \
-   YAPP_UPDATE_SOURCE=https://<update host>/desktop/ \
-   YAPP_UPDATE_KEY=<current public key> YAPP_UPDATE_NEXT_KEY=<next public key> \
-       scripts/release-macos.sh
+   git pull
+   scripts/release-desktop.sh <version> --dry-run   # if you like: nothing is sent
+   scripts/release-desktop.sh <version>
    ```
 
-   A real release refuses to start without `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY`, or
-   without a team ID at the end of the identity. The app is built with that team ID
-   (`YAPP_TEAM_ID`), so it installs only updates signed by your team, as
-   `dev.yapp.desktop`. A dry run has no team: its app says "unsigned build" and doesn't
-   update itself.
-
-   It works through these steps:
-   - refuses a tree with changes, prints the commit, and compares it with the commit the
-     draft release (and so the Windows and Linux assets) was built from, when the draft
-     exists (`gh release view`, metadata only);
-   - builds `--profile dist` with the precompiled shaders (never a binary handed to it:
-     `YAPP_RELEASE_BINARY` is for `--dry-run` only);
-   - bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is
-     `dev.yapp.desktop.dev`), with `yapp-term`, `yapp-game` and `yapp-panel` beside the app's binary in
-     `Contents/MacOS`,
-     and refuses a `yapp-game` built for its trial;
-   - **fails over the size budget**;
-   - signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the
-     microphone and the camera only) and a secure timestamp, then runs
-     `codesign --verify --deep --strict`; the three beside the app are signed first, without entitlements;
-   - notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading
-     the verdict from its JSON), staples it, and runs `stapler validate` and
-     `spctl --assess -vv`;
-   - makes the DMG, then signs, notarizes, staples and assesses it the same way;
-   - writes its SHA-256.
-
-   macOS may ask you to allow `codesign` to use the key in your keychain: that is the
-   signing key never leaving the keychain. The script prints the upload command:
-
-   ```sh
-   gh release upload desktop-v<version> target/release-macos/YAPP-<version>-macos-arm64.dmg target/release-macos/YAPP-<version>-macos-arm64.dmg.sha256
-   ```
-4. **[Founder] On screen, before publishing:**
-   - In a **fresh macOS user account**, download the DMG from the draft, open it, and
-     drag YAPP to Applications. YAPP must open with **no Gatekeeper warning**.
+   It takes a few minutes, most of them Apple's, and stops at the first doubt. Started again, it goes on from what is done.
+   - **Its own copy of the code**, at the release's commit, which must be on `main`:
+     `~/.local/state/yapp/releases/<version>/`. Your own checkout stays as it is.
+   - **Fetches what GitHub built** and checks each file's attestation: this workflow, on GitHub's machines, from this commit
+     of `main`. A file swapped in the draft has none.
+   - **Signs the Mac app** (`scripts/release-macos.sh --built`, below) and puts the DMG in the draft.
+   - **Asks you.** Look at the Mac app first (step 4), then type the version. Until then nobody has seen anything.
+   - **Signs the updates** for `stable` and `beta` and puts them on the update host (`scripts/publish-update.sh`, below),
+     then fetches them as an app does and checks them.
+   - **Only then makes the release public**, and downloads each file as a visitor does.
+4. **[Founder] On screen, before you type the version:**
+   - In a **fresh macOS user account**, open the DMG and drag YAPP to Applications. YAPP must open with **no Gatekeeper
+     warning**.
    - Joining a voice channel must ask for the microphone with YAPP's sentence.
-5. **[Lead]** Publish the draft: `gh release edit desktop-v<version> --draft=false`. It
-   stays marked as a pre-release during the beta.
-6. **[Founder] Publish the updates**, once per platform, from the release's assets:
-   - The macOS DMG.
-   - The Windows zip (*to verify: whether the swap unpacks the zip as shipped*). 0.0.4 and
-     before take only `YAPP.exe` out of it: whoever updates from those inside the app needs
-     the installer once to share a terminal.
-   - The Linux AppImage.
 
-   Take the private key from your password manager straight into the script:
+### Small releases, on any day
 
-   ```sh
-   <your password manager's read command> | \
-     YAPP_UPDATE_SOURCE=https://<update host>/desktop/ YAPP_UPDATE_KEY=<current public key> \
-     YAPP_UPDATE_UPLOAD=<user>@<update host>:/<path>/ \
-       scripts/publish-update.sh stable macos-aarch64 target/release-macos/YAPP-<version>-macos-arm64.dmg
-   ```
+There's no need to wait for a big one. A small release is a release like any other, with the next number.
 
-   Publish to `stable` and to `beta`. An app follows `stable` unless its own version is a
-   pre-release one, so with `beta` alone nobody on 0.0.2 or 0.0.3 would see the update.
+- **The number:** versions have three numbers, as Cargo and the updater read them: after 0.0.11 comes 0.0.12, for one fix
+  too. 0.0.11.1 isn't a version, and the build refuses it. Numbers cost nothing.
+- **Green before step 2**, on the commit that is released:
+  - the pull requests in it had their required checks (Linux, Windows, the title);
+  - `ci` ran on `main` as it is now: Actions → **ci** → Run workflow. Pull requests are tested by themselves, so two that
+    are fine alone can break each other;
+  - `scripts/check.sh` passed on a Mac: `ci` has no macOS;
+  - somebody has used the app built from `main`, at least what changed;
+  - if the app needs a newer server, that server runs already (above).
+- **Green before step 3:** the whole run of **desktop-release**, its last job (Attest every file) too. The script looks.
+- **An urgent fix goes through `main` too**: a small PR with the next number, reviewed and merged, then these same steps. Only
+  commits of `main` are signed. If `main` holds something that can't go out yet, take that out first, in a PR that reverts
+  it, and bring it back after. A release branch, as 0.0.7 had, no longer works.
 
-   The script does these steps:
-   - It refuses a file that isn't this version's.
-   - It signs the manifest with the key (a serial from the time it signs, live 7 days;
-     `YAPP_UPDATE_DAYS` up to 14), and refuses a key the apps don't trust.
-   - It checks the manifest with the app's own verifier.
-   - It uploads **the download, then the signature, then the manifest**. An app checking
-     mid-upload sees a pair that doesn't match, fetches again, and says "changed, retry
-     later", never tampering.
-   - It fetches all three back over HTTPS, as an app does (no redirects), compares them
-     with what it signed, and verifies them again.
+### What `scripts/release-macos.sh --built` does
 
-   `scripts/publish-update.sh --dry-run` signs and checks without the network, and prints
-   the uploads and fetches. **Sign again before a manifest expires**, or apps report "the
-   update information has expired" (a freeze, on purpose).
+`release-desktop.sh` runs it, with the unsigned programs. A real release:
+
+- refuses a tree with changes, a missing `YAPP_UPDATE_SOURCE` or `YAPP_UPDATE_KEY`, and an identity without a team ID. It
+  compares the commit with the one the draft was made from;
+- takes the programs only with GitHub's attestation for this commit, and only the four programs and the symbols. It never
+  starts one. `YAPP_RELEASE_BINARY` is for `--dry-run` only;
+- checks that they're for Apple silicon, have their shaders compiled in, and were built with your update source, your keys
+  and your team (`scripts/check-macos-build.sh`). With the team ID in it, an app installs only updates signed by your
+  team, as `dev.yapp.desktop`;
+- bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is `dev.yapp.desktop.dev`), with `yapp-term`,
+  `yapp-game` and `yapp-panel` beside the app's binary in `Contents/MacOS`, and refuses a `yapp-game` built for its trial;
+- **fails over the size budget**;
+- signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the microphone and the camera only) and a
+  secure timestamp, then runs `codesign --verify --deep --strict`; the three beside the app are signed first, without
+  entitlements;
+- notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading the verdict from its JSON),
+  staples it, and runs `stapler validate` and `spctl --assess -vv`;
+- makes the DMG, then signs, notarizes, staples and assesses it the same way, and writes its SHA-256.
+
+macOS may ask you to allow `codesign` to use the key in your keychain: that is the signing key never leaving the keychain.
+
+**If GitHub can't build**, the same script without `--built` builds on your Mac, from a clean checkout of the release's commit,
+with the Metal Toolchain. It took 19 to 80 minutes and about 13 GB of memory:
+
+```sh
+YAPP_SIGN_IDENTITY="Developer ID Application: <your name> (<team id>)" \
+YAPP_UPDATE_SOURCE=https://<update host>/desktop/ \
+YAPP_UPDATE_KEY=<current public key> YAPP_UPDATE_NEXT_KEY=<next public key> \
+    scripts/release-macos.sh
+```
+
+It prints the command that puts the DMG in the draft. `release-desktop.sh` doesn't take such a DMG for a finished run it
+can't find: publish the updates with `publish-update.sh`, once per channel and platform, and the draft with
+`gh release edit desktop-v<version> --draft=false`.
+
+### What `scripts/publish-update.sh` does
+
+It publishes one update, for one channel and platform: the macOS DMG, the Windows zip or the Linux AppImage. (0.0.4 and
+before take only `YAPP.exe` out of the zip: whoever updates from those inside the app needs the installer once to share a
+terminal.) Publish to `stable` and to `beta`. An app follows `stable` unless its own version is a pre-release one, so with
+`beta` alone nobody on 0.0.2 or 0.0.3 would see the update.
+
+- It refuses a file that isn't this version's.
+- It signs the manifest with the key (a serial from the time it signs, live 7 days; `YAPP_UPDATE_DAYS` up to 14, which
+  `release-desktop.sh` uses), and refuses a key the apps don't trust.
+- It checks the manifest with the app's own verifier.
+- It uploads **the download, then the signature, then the manifest**. An app checking mid-upload sees a pair that doesn't
+  match, fetches again, and says "changed, retry later", never tampering.
+- It fetches all three back over HTTPS, as an app does (no redirects), compares them with what it signed, and verifies them
+  again.
+
+`scripts/publish-update.sh --dry-run` signs and checks without the network, and prints the uploads and fetches. **Sign again
+before a manifest expires**, or apps report "the update information has expired" (a freeze, on purpose).
 
 The **download page** the apps send people to when they can't update themselves is a
 constant, `DOWNLOAD_PAGE` in `apps/desktop-gpui/src/updates.rs`: this repository's GitHub
 releases page for now (*to decide: a site of our own*).
 
 `scripts/release-macos.sh --dry-run` runs everything that needs no certificate and no
-network: the build, the bundle, the size gate, an ad hoc signature under the same
+network: the build (or, with `--built <file>`, the programs GitHub built), the bundle, the size gate, an ad hoc signature under the same
 hardened runtime and entitlements with `codesign --verify`, and the DMG. It prints the
 notarizing, stapling and Gatekeeper commands instead of running them.
 `packaging/check.sh` runs that dry run with a stand-in binary on every
@@ -225,12 +258,13 @@ notarizing, stapling and Gatekeeper commands instead of running them.
 
 The shipped binaries carry no symbols. Each release keeps them, never as public
 release assets:
-- **macOS:** `target/release-macos/YAPP-<version>-macos-arm64.dSYM`, on the founder's
-  Mac, beside the DMG. Back it up with the release (where: *to decide with slice 8*).
+- **macOS:** `symbols-<version>-macos-arm64.tar.gz`, on the founder's Mac, in
+  `~/.local/state/yapp/releases/<version>/`. Back it up (where: *to decide with slice 8*). They're also in the run's
+  artifact `macos-unsigned-<version>`.
 - **Windows:** `yapp_desktop.pdb`, the workflow artifact `symbols-<version>-windows-x86_64`.
 - **Linux:** `yapp-desktop.dwp`, the artifact `symbols-<version>-linux-x86_64`.
 
-Both artifacts are kept 90 days. Download them with
+The artifacts are kept 90 days. Download them with
 `gh run download <run id> --name symbols-<version>-<platform>`. Slice 8 must move them
 somewhere permanent before they expire. The file names are what cargo writes with
 `split-debuginfo = "packed"`; the upload fails if a file is missing.
