@@ -1580,6 +1580,14 @@ pub enum AuditAction {
     /// A deleted doc was restored, with what was deleted with it (`docs.v1`); `detail` is its
     /// title.
     DocRestored,
+    /// Someone brought an agent (`agents.v1`); the target is it, `detail` its name, version and
+    /// scopes.
+    AgentAdded,
+    /// An agent was let into a page: `detail` is the agent's name and the page's title. Only those
+    /// who see the page see this.
+    AgentLetIn,
+    /// An agent was taken out of a page: the same.
+    AgentTakenOut,
     /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
     /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
     DocCommentDeleted,

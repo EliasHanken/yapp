@@ -318,3 +318,31 @@ fn a_closed_folder_says_the_newest_change_in_it(cx: &mut TestAppContext) {
         Some("Last changed in it: The first, by Mo, 3 min ago.")
     );
 }
+
+#[gpui::test]
+fn the_keys_bring_back_the_page_they_go_to_after_scrolling_away(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let ws = f.ws;
+    for n in 0..100 {
+        f.kept.lock().unwrap().add(ws, &format!("Page {n}"), RULES);
+    }
+    f.at_docs();
+    f.keys("home");
+    let wheel = |f: &mut Fx| {
+        f.o.cx.simulate_event(ScrollEvent {
+            position: point(px(900.0), px(550.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
+            ..ScrollEvent::default()
+        });
+        f.o.cx.run_until_parked();
+        assert!(f.o.cx.debug_bounds("doc-House rules").is_none());
+    };
+    wheel(&mut f);
+    f.keys("home");
+    assert!(f.o.cx.debug_bounds("doc-House rules").is_some(), "home");
+    wheel(&mut f);
+    f.keys("tab");
+    assert!(f.o.cx.debug_bounds("doc-House rules").is_none());
+    f.keys("shift-tab");
+    assert!(f.o.cx.debug_bounds("doc-House rules").is_some(), "tab");
+}

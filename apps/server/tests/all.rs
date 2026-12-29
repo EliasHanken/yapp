@@ -11,6 +11,7 @@
 mod account;
 mod account_deletion;
 mod account_export;
+mod agents;
 mod ai_tokens;
 mod app_directory;
 mod apps;

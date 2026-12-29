@@ -591,6 +591,9 @@ const KEPT: &[(&str, &str)] = &[
     ("webhooks", "created_by"),
     ("webhooks", "secrets_holder"),
     ("webhooks", "bot_id"),
+    // An agent's bot is no person either. Who stopped one is as with `member_timeouts.by_user`.
+    ("agents", "bot_id"),
+    ("agents", "stopped_by"),
     // Docs belong to the server: who changed one last, and whose an edit was, as with
     // `messages.author_id`. The edits go after a week.
     ("workspace_doc_versions", "changed_by"),
@@ -643,6 +646,9 @@ const EMPTIED: &[(&str, &str)] = &[
     // Personal AI tokens (Connect slice 6): revoked when deletion is asked for, gone
     // with the account.
     ("access_tokens", "user_id"),
+    // Their agents go with them, and with those where they were let in.
+    ("agents", "owner_id"),
+    ("agent_places", "let_in_by"),
     // Friends: friendships and friend requests, both ways.
     ("friendships", "user_lo"),
     ("friendships", "user_hi"),
@@ -821,6 +827,21 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     .execute(&c.pool)
     .await
     .unwrap();
+    // An agent of his, let into a doc.
+    let agent = c.bot_app(&alice, "com.example.agent", &["messages:read"], "");
+    let agent = agent.await.installation.id.as_uuid();
+    for seed in [
+        "UPDATE apps SET made = true, agent = true \
+         WHERE id = (SELECT app_id FROM app_installations WHERE id = $1) AND $2::uuid IS NOT NULL",
+        "INSERT INTO agents (installation_id, bot_id, owner_id) \
+         SELECT id, bot_id, $2 FROM app_installations WHERE id = $1",
+        "INSERT INTO agent_places (bot_id, doc_id, may, let_in_by) \
+         SELECT g.bot_id, (SELECT id FROM workspace_docs LIMIT 1), 'read', $2 \
+         FROM agents g WHERE g.installation_id = $1",
+    ] {
+        let seed = sqlx::query(seed).bind(agent).bind(c.s.bob.as_uuid());
+        assert_eq!(seed.execute(&c.pool).await.unwrap().rows_affected(), 1);
+    }
     // And an export waiting to be downloaded.
     sqlx::query(
         "INSERT INTO account_exports (id, user_id, state, size, ready_at, expires_at) \

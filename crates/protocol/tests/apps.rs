@@ -139,6 +139,26 @@ fn golden_apps() {
             version: "1.0.0".into(),
             scopes: vec!["messages:read".into()],
             features: Vec::new(),
+            owner: None,
+        },
+    );
+    check(
+        "app_bot_self_agent",
+        &BotSelfDto {
+            user: bot(),
+            installation_id: InstallationId::from_uuid(uid(21)),
+            app_id: AppId::from_uuid(uid(22)),
+            workspace_id: WorkspaceId::from_uuid(uid(2)),
+            version: "1.0.0".into(),
+            scopes: vec!["docs:read".into()],
+            features: Vec::new(),
+            owner: Some(UserDto {
+                id: UserId::from_uuid(uid(1)),
+                username: "ada".into(),
+                display_name: "Ada".into(),
+                avatar: None,
+                bot: false,
+            }),
         },
     );
 }

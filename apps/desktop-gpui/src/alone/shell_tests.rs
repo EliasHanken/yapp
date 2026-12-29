@@ -264,3 +264,20 @@ fn with_the_sidebar_away_the_page_says_it_and_has_stay(cx: &mut TestAppContext) 
     o.cx.run_until_parked();
     assert!(!said(&mut o, LEFT));
 }
+
+/// What the rail says of the end hides nothing else it says.
+#[gpui::test]
+fn in_the_rail_the_end_is_said_beside_the_rest(cx: &mut TestAppContext) {
+    let (mut o, _) = in_the_lounge(cx);
+    leaving(&mut o, SOON);
+    o.shell(|s, _, cx| {
+        s.client.pretend_mute_not_told();
+        cx.notify();
+    });
+    o.press("cmd-shift-b");
+    let tree = tree(o.cx);
+    let room = tree.labelled("Show the call in the sidebar");
+    let hint = room.description.clone().expect("why");
+    assert!(hint.starts_with(LEAVING), "{hint}");
+    assert!(hint.contains("they may see you unmuted"), "{hint}");
+}
