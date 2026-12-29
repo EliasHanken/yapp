@@ -523,7 +523,11 @@ impl Scene {
 
     /// A window goes to all from now on, with its sound, and Bo and Cem have it open.
     async fn share(&mut self) {
-        self.you.call.share(ShareSlot::First, WINDOW).await.unwrap();
+        self.you
+            .call
+            .share(ShareSlot::First, WINDOW, true)
+            .await
+            .unwrap();
         self.share_sound().await;
     }
 
@@ -1029,7 +1033,7 @@ async fn sounds_that_were_never_sent_leave_no_place_to_take() {
     scene
         .you
         .call
-        .share(ShareSlot::First, WINDOW)
+        .share(ShareSlot::First, WINDOW, true)
         .await
         .unwrap();
     (scene.you.call.own_sound).offer(Some(Arc::new(NoSound)));
@@ -1142,7 +1146,7 @@ async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
     scene
         .you
         .call
-        .share(ShareSlot::First, WINDOW)
+        .share(ShareSlot::First, WINDOW, true)
         .await
         .unwrap();
     // The media server knows of what's announced from here on, and the call isn't told yet.

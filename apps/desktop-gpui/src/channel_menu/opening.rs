@@ -19,8 +19,6 @@ use crate::ui::menu::MenuEvent;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
     Sidebar,
-    /// A group's face in the rail (`faces.rs`).
-    Rail,
     Header,
 }
 
@@ -61,18 +59,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Menu key or ⇧F10 on `channel`'s sidebar row, or a group's face.
+    /// The Menu key or ⇧F10 on `channel`'s sidebar row.
     pub(crate) fn channel_keyed(
         &mut self,
         channel: ChannelId,
-        place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.fixture {
             return;
         }
-        let target = ChannelMenuTarget::new(channel, place);
+        let target = ChannelMenuTarget::new(channel, Place::Sidebar);
         self.channel_menu.keyed(target, window, cx);
         cx.notify();
     }
@@ -169,8 +166,6 @@ impl Shell {
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
             // They have submenus.
             ChannelAction::NotifyAbout | ChannelAction::Move => {}
-            // A group's.
-            ChannelAction::KeepHere(_) => {}
         }
     }
 

@@ -54,8 +54,6 @@ use super::{
 
 /// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
 const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
-/// Frames a second, at most.
-const FPS: i32 = 60;
 /// Frames ScreenCaptureKit may hold for us before dropping: the spike's 5, and 2 more
 /// for your own share drawn in the app, which holds the frame waiting to be drawn and
 /// the one on screen (its own surfaces, not copies; at most 8).
@@ -111,6 +109,7 @@ impl ScreenSource for ScreenCaptureKit {
     fn open(
         &self,
         target: ShareTarget,
+        hide_app: bool,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         if !at_least(14, 4) {
@@ -120,8 +119,8 @@ impl ScreenSource for ScreenCaptureKit {
         }
         let (filter, left_out) = match target {
             ShareTarget::Window(id) => (window_filter(id)?, false),
-            ShareTarget::Screen(id) => screen_filter(id)?,
-            ShareTarget::SystemPicker => pick(wanted)?,
+            ShareTarget::Screen(id) => screen_filter(id, hide_app)?,
+            ShareTarget::SystemPicker => leaving_us_out(pick(wanted)?, hide_app)?,
         };
         // SAFETY: a class method of ScreenCaptureKit (macOS 14+) on a valid filter.
         let info = unsafe { SCShareableContent::infoForFilter(&filter) };
@@ -144,6 +143,7 @@ impl ScreenSource for ScreenCaptureKit {
             size,
             window,
             shows_this_app,
+            leaves_app_out: display && left_out,
             sound,
         }))
     }
@@ -181,14 +181,14 @@ enum Answer {
 }
 
 /// Show macOS's own picker (`SCContentSharingPicker`) and wait for the person's choice:
-/// one window or one whole display (M2b decision 2), a display without this app's own
-/// windows ([`leaving_us_out`]). ScreenCaptureKit captures what they pick without
+/// one window or one whole display (M2b decision 2), this app's own windows still on it
+/// ([`leaving_us_out`] takes them out). ScreenCaptureKit captures what they pick without
 /// Screen Recording permission, and nothing is listed or captured before they choose.
 ///
 /// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
 /// runs; this thread only waits for the answer, until the share is no longer `wanted`.
 /// The app can't close the picker, so the person answers or cancels it there.
-fn pick(wanted: &dyn Fn() -> bool) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
+fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureError> {
     let (tx, rx) = mpsc::channel();
     run_on_main(move |_| {
         OBSERVER.with(|observer| {
@@ -219,7 +219,7 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<(Retained<SCContentFilter>, bool), 
     let answer = answer_unless_called_off(&rx, wanted, PICK_WAIT);
     drop(rx);
     match answer {
-        Ok(Answer::Picked(Picked(filter))) => leaving_us_out(filter),
+        Ok(Answer::Picked(Picked(filter))) => Ok(filter),
         Ok(Answer::Cancelled) | Err(NoAnswer::CalledOff) => Err(CaptureError::Cancelled),
         Ok(Answer::Failed(why)) => Err(CaptureError::Failed(why)),
         Err(NoAnswer::TimedOut) => Err(CaptureError::Failed(
@@ -255,23 +255,24 @@ fn is_ours(id: u32) -> bool {
 }
 
 /// Whether a filter from the system's picker is rebuilt to leave this app's windows out:
-/// only a whole display (a window is just that window), and only where macOS says which
-/// display a filter holds (`includedDisplays`, 15.2).
-fn leave_us_out(is_display: bool, says_which: bool) -> bool {
-    is_display && says_which
+/// only when you want that (`hide_app`), only a whole display (a window is just that
+/// window), and only where macOS says which display a filter holds (`includedDisplays`, 15.2).
+fn leave_us_out(hide_app: bool, is_display: bool, says_which: bool) -> bool {
+    hide_app && is_display && says_which
 }
 
-/// `filter` as picked in the system's picker, but a whole display without this app's
+/// `filter` as picked in the system's picker, but with `hide_app` a whole display without this app's
 /// windows, as a screen shared by id is ([`screen_filter`]): your messages and the share
 /// you are watching (which would show itself, smaller and smaller) don't go out. Before
 /// macOS 15.2 a filter doesn't say which display it holds, so it is shared as picked,
 /// this app's windows included. Also says whether this app was left out.
 fn leaving_us_out(
     filter: Retained<SCContentFilter>,
+    hide_app: bool,
 ) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
     let is_display = unsafe { filter.style() } == SCShareableContentStyle::Display;
-    if !leave_us_out(is_display, at_least(15, 2)) {
+    if !leave_us_out(hide_app, is_display, at_least(15, 2)) {
         return Ok((filter, false));
     }
     // SAFETY: `includedDisplays` exists from macOS 15.2, checked above.
@@ -395,8 +396,13 @@ impl<T> Waiting<T> {
     }
 
     /// The picker answered (or was cancelled): to the share waiting, if it still is.
-    /// Returns whether it was waiting; an answer nobody waits for is thrown away.
-    fn answer(&mut self, answer: T) -> bool {
+    /// Returns whether it was waiting; an answer nobody waits for is thrown away. One about a
+    /// share that `runs` already (changed from the menu bar) is for no one: the share waiting
+    /// goes on waiting for its own.
+    fn answer(&mut self, answer: T, runs: bool) -> bool {
+        if runs {
+            return false;
+        }
         self.waiter
             .take()
             .is_some_and(|waiter| waiter.send(answer).is_ok())
@@ -451,8 +457,8 @@ define_class!(
 
     unsafe impl SCContentSharingPickerObserver for PickerObserver {
         #[unsafe(method(contentSharingPicker:didCancelForStream:))]
-        fn did_cancel(&self, _picker: &SCContentSharingPicker, _stream: Option<&SCStream>) {
-            self.answer(Answer::Cancelled);
+        fn did_cancel(&self, _picker: &SCContentSharingPicker, stream: Option<&SCStream>) {
+            self.answer(Answer::Cancelled, stream.is_some());
         }
 
         #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
@@ -460,14 +466,17 @@ define_class!(
             &self,
             _picker: &SCContentSharingPicker,
             filter: &SCContentFilter,
-            _stream: Option<&SCStream>,
+            stream: Option<&SCStream>,
         ) {
-            self.answer(Answer::Picked(Picked(filter.retain())));
+            self.answer(Answer::Picked(Picked(filter.retain())), stream.is_some());
         }
 
         #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
         fn did_fail(&self, error: &NSError) {
-            self.answer(Answer::Failed(error.localizedDescription().to_string()));
+            self.answer(
+                Answer::Failed(error.localizedDescription().to_string()),
+                false,
+            );
         }
     }
 );
@@ -489,10 +498,17 @@ impl PickerObserver {
     }
 
     /// The picker's answer, to the share waiting if one still is; then, once the picker
-    /// is done telling its observers, off it.
-    fn answer(&self, answer: Answer) {
-        if !self.waiting().answer(answer) {
-            tracing::debug!("the system's picker answered a share no longer wanted");
+    /// is done telling its observers, off it. Nothing of one about a share that `runs`
+    /// already.
+    fn answer(&self, answer: Answer, runs: bool) {
+        if !self.waiting().answer(answer, runs) {
+            tracing::debug!(
+                runs,
+                "the system's picker answered another share than the one waiting"
+            );
+        }
+        if runs {
+            return;
         }
         DispatchQueue::main().exec_async(let_go_of_picker);
     }
@@ -573,10 +589,13 @@ fn window_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
     })
 }
 
-/// The filter for display `id`, all of it but this app's own windows: your messages and
-/// the share you are watching (which would show itself, smaller and smaller) don't go
-/// out. Needs Screen Recording, already granted.
-fn screen_filter(id: u64) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
+/// The filter for display `id`, all of it, but with `hide_app` not this app's own windows:
+/// your messages and the share you are watching (which would show itself, smaller and
+/// smaller) don't go out. Also says whether they were left out. Needs Screen Recording, already granted.
+fn screen_filter(
+    id: u64,
+    hide_app: bool,
+) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     if !CGPreflightScreenCaptureAccess() {
         return Err(CaptureError::NotPermitted);
     }
@@ -586,7 +605,18 @@ fn screen_filter(id: u64) -> Result<(Retained<SCContentFilter>, bool), CaptureEr
         .iter()
         .find(|d| u64::from(unsafe { d.displayID() }) == id)
         .ok_or(CaptureError::NotFound)?;
-    without_us(&display)
+    if hide_app {
+        return without_us(&display);
+    }
+    // SAFETY: a standard initialiser with a display ScreenCaptureKit gave us, and no windows.
+    let whole = unsafe {
+        SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::new(),
+        )
+    };
+    Ok((whole, false))
 }
 
 pub(super) enum Shareable {
@@ -634,6 +664,7 @@ struct Opened {
     /// The window's number, when sharing a window.
     window: Option<u32>,
     shows_this_app: bool,
+    leaves_app_out: bool,
     /// What its sound is of, if that can go with it.
     sound: Option<SoundOf>,
 }
@@ -649,6 +680,10 @@ impl OpenSource for Opened {
 
     fn shows_this_app(&self) -> bool {
         self.shows_this_app
+    }
+
+    fn leaves_app_out(&self) -> bool {
+        self.leaves_app_out
     }
 
     fn sound(&self) -> Option<ShareSound> {
@@ -667,7 +702,7 @@ impl OpenSource for Opened {
             config.setHeight(size.height as usize);
             config.setScalesToFit(true);
             config.setPreservesAspectRatio(true);
-            config.setMinimumFrameInterval(CMTime::new(1, FPS));
+            config.setMinimumFrameInterval(CMTime::new(1, out.fps().cast_signed()));
             config.setPixelFormat(NV12_FULL_RANGE);
             config.setQueueDepth(QUEUE_DEPTH);
             config.setShowsCursor(true);
@@ -886,12 +921,19 @@ mod tests {
     #[test]
     fn a_display_picked_in_the_system_picker_leaves_this_app_out_where_macos_allows() {
         assert!(
-            leave_us_out(true, true),
+            leave_us_out(true, true, true),
             "a whole display on macOS 15.2 or later"
         );
-        assert!(!leave_us_out(false, true), "a window is only that window");
         assert!(
-            !leave_us_out(true, false),
+            !leave_us_out(false, true, true),
+            "you'd rather have it in the picture"
+        );
+        assert!(
+            !leave_us_out(true, false, true),
+            "a window is only that window"
+        );
+        assert!(
+            !leave_us_out(true, true, false),
             "before 15.2 macOS doesn't say which display a filter holds"
         );
     }
@@ -920,9 +962,9 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         assert!(waiting.ask(tx), "the observer goes on the picker");
         assert!(!waiting.let_go(), "not before the answer");
-        assert!(waiting.answer(1));
+        assert!(waiting.answer(1, false));
         assert_eq!(rx.try_recv(), Ok(1));
-        assert!(!waiting.answer(2), "only the first answer counts");
+        assert!(!waiting.answer(2, false), "only the first answer counts");
         assert!(waiting.let_go(), "answered: off the picker");
         assert!(!waiting.let_go(), "once");
     }
@@ -935,7 +977,7 @@ mod tests {
         drop(rx); // Called off: the share stopped waiting, the picker is still open.
         assert!(!waiting.let_go(), "kept on the picker until it answers");
         assert!(
-            !waiting.answer(1),
+            !waiting.answer(1, false),
             "nobody waits: thrown away, no share starts"
         );
         assert!(waiting.let_go());
@@ -949,13 +991,25 @@ mod tests {
         drop(gone);
         let (tx, rx) = mpsc::channel();
         assert!(!waiting.ask(tx), "the observer is on the picker already");
-        assert!(waiting.answer(7));
+        assert!(waiting.answer(7, false));
         assert_eq!(rx.try_recv(), Ok(7));
 
         // Asked again between an answer and letting go: the observer stays.
         let (tx, _rx) = mpsc::channel();
         assert!(!waiting.ask(tx));
         assert!(!waiting.let_go(), "a share waits again");
+    }
+
+    #[test]
+    fn a_change_of_the_share_that_runs_isnt_taken_for_the_one_being_picked() {
+        let mut waiting = Waiting::default();
+        let (tx, rx) = mpsc::channel();
+        assert!(waiting.ask(tx));
+        assert!(!waiting.answer(1, true), "about the first share");
+        assert!(rx.try_recv().is_err());
+        assert!(!waiting.let_go(), "the second is still being picked");
+        assert!(waiting.answer(2, false));
+        assert_eq!(rx.try_recv(), Ok(2));
     }
 
     #[test]

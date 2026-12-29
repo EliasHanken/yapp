@@ -115,6 +115,13 @@ impl Sidebar {
 impl Shell {
     /// Where the sidebar is in a window as big as at the last draw.
     pub(crate) fn sidebar_is(&self) -> Sits {
+        // The settings' list is there instead, also with the sidebar hidden.
+        if self.settings_page().is_some() {
+            return match self.sidebar_fits() {
+                true => Sits::Beside,
+                false => Sits::Away,
+            };
+        }
         match (&self.sidebar.over, self.sidebar_fits()) {
             (_, true) if !self.left_at.sidebar_hidden => Sits::Beside,
             (Some(_), _) => Sits::Over,
@@ -194,7 +201,8 @@ impl Shell {
     /// place again, and nothing of it is left open or has the keys once it's away.
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
-        if chose || self.sidebar_is() == Sits::Beside || self.picture_alone() {
+        let own_place = self.sidebar_is() == Sits::Beside || self.settings_page().is_some();
+        if chose || own_place || self.picture_alone() {
             self.sidebar.went |= chose;
             self.sidebar.over = None;
         }
@@ -224,7 +232,11 @@ impl Shell {
         }
     }
 
-    fn close_what_hangs_in_the_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_what_hangs_in_the_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_menus();
         self.channel_list.dismiss_menu();
         let of_the_name = |menu: &crate::workspace_menu::MenuFor| menu.from == Hangs::Name;
@@ -255,9 +267,8 @@ impl Shell {
                 true => window.focus_next(cx),
                 false => window.focus_prev(cx),
             }
-            let there = self.sidebar.around.contains_focused(window, cx)
-                || self.rail.has_keys(window)
-                || self.faces.has_keys(window);
+            let there =
+                self.sidebar.around.contains_focused(window, cx) || self.rail.has_keys(window);
             if there || window.focused(cx) == first {
                 return;
             }
@@ -324,14 +335,13 @@ impl Shell {
     /// Whether something waits that only the sidebar says: a conversation, Activity, a request,
     /// replies in a thread you follow, a reminder, a friend who waves or a new version.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
-        (self.directs.iter()).any(|d| d.unread > 0 && !d.muted && !self.faces.shows(d.id))
+        self.directs.iter().any(|d| d.unread > 0 && !d.muted)
             || self.activity.number > 0
             || self.requests_waiting() + self.friend_requests_waiting() > 0
             || (self.offers_follows() && self.followed.threads_with_unread() > 0)
             || (self.offers_reminders() && self.reminders_due() > 0)
             || (self.friends_in_sidebar().iter())
-                .filter(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
-                .any(|friend| !self.has_a_face(friend.id))
+                .any(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
             || crate::updates::dot(cx)
     }
 
@@ -500,9 +510,11 @@ impl Shell {
                 move |this, press: &ClickEvent, window, cx| match to_the_box {
                     true => {
                         let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
-                        this.lay_sidebar_over(keys, window, cx)
+                        this.leave_settings_then(window, cx, move |this, window, cx| {
+                            this.lay_sidebar_over(keys, window, cx)
+                        })
                     }
-                    false => this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    false => this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                         this.select_channel(channel, cx)
                     }),
                 },

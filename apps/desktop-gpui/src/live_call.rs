@@ -20,7 +20,7 @@ use yapp_protocol::http::VoiceStateDto;
 
 use crate::call_button;
 use crate::lit_faces::Face;
-use crate::share::share_action;
+use crate::share::{on_the_button, share_action};
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::sidebar::Sits;
@@ -91,9 +91,9 @@ impl Shell {
     }
 
     /// Which share the card shows: the one you had large, else the first you watch. None while
-    /// the sidebar, which has the card, is away.
+    /// the sidebar, which has the card, is away or has the settings' list in its place.
     pub(crate) fn share_on_card(&self) -> Option<ShareId> {
-        if self.sidebar_is() == Sits::Away {
+        if self.sidebar_is() == Sits::Away || self.settings_page().is_some() {
             return None;
         }
         let people = self.client.voice_in(self.call_elsewhere()?);
@@ -304,7 +304,7 @@ impl Shell {
     /// Share your screen, or stop: the call's own button, here too.
     fn render_card_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let action = share_action(&self.client)?;
-        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
+        let button = call_button::screen(&on_the_button(&self.client), self.call_is_connected())
             .build("live-call-share", None, &self.theme)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

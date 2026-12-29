@@ -1,0 +1,39 @@
+[package]
+name = "yapp-agent"
+version = "0.0.1"
+description = "Joins a person's own AI tool to YAPP as their agent, on their computer."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+yapp-bot = { path = "../../crates/yapp-bot" }
+yapp-domain = { path = "../../crates/domain" }
+yapp-mcp-lines = { path = "../../crates/mcp-lines" }
+# What the other helper on people's computers has already: private folders, safe words.
+yapp-panel = { path = "../panel" }
+yapp-server-address = { path = "../../crates/server-address" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = "0.3"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "process", "rt", "time"] }
+# `agent.toml`.
+toml = "1"
+url = { version = "2", features = ["serde"] }
+# The secret of each start.
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+# The server itself (AGPL), for `setup` against the real one.
+yapp-server = { path = "../server", features = ["testing"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

@@ -242,14 +242,7 @@ fn going_somewhere_else_closes_the_menus(cx: &mut TestAppContext) {
         o.shell(go);
         assert!(menus(&mut o).is_empty());
         o.shell(|s, _, cx| s.select_channel(general, cx));
-        o.shell(|s, window, cx| {
-            s.channel_keyed(
-                general,
-                crate::channel_menu::opening::Place::Sidebar,
-                window,
-                cx,
-            )
-        });
+        o.shell(|s, window, cx| s.channel_keyed(general, window, cx));
         assert!(o.shell(|s, _, _| s.channel_menu.target().is_some()));
         o.shell(go);
         assert!(o.shell(|s, _, _| s.channel_menu.target().is_none()));

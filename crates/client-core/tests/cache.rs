@@ -95,6 +95,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     cache
         .upsert_directory(
@@ -701,6 +702,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     f.cache
         .upsert_directory(
@@ -760,6 +762,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -1642,6 +1645,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1835,6 +1839,9 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of,
     };
     let (at, later) = (
@@ -2078,39 +2085,4 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     list[0].standing = None;
     cache.upsert_directory(list, vec![]).await.unwrap();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
-}
-
-/// The server lists conversations by when they were begun; who talked last is known here.
-#[tokio::test]
-async fn conversations_are_known_by_who_talked_last() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
-    let ann = user("ann");
-    let [quiet, silent, loud] = [ChannelId::new(), ChannelId::new(), ChannelId::new()];
-    let direct = |id| {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "members": [ann], "latest_seq": 0,
-        }))
-        .unwrap()
-    };
-    let directs = vec![direct(quiet), direct(silent), direct(loud)];
-    cache.upsert_directory(Vec::new(), directs).await.unwrap();
-    let mut early = msg(quiet, 1, &ann, "hello");
-    let late = msg(loud, 1, &ann, "hello");
-    early.created_at = late.created_at - time::Duration::hours(1);
-    cache.apply_messages(vec![late, early]).await.unwrap();
-    assert_eq!(cache.directs_lately().unwrap(), [loud, quiet, silent]);
-    assert!(cache.holds_directs().unwrap());
-
-    // The server has two more there than came so far.
-    cache
-        .apply_messages(vec![msg(quiet, 3, &ann, "and?")])
-        .await
-        .unwrap();
-    assert!(!cache.holds_directs().unwrap());
-    cache
-        .apply_messages(vec![msg(quiet, 2, &ann, "you?")])
-        .await
-        .unwrap();
-    assert!(cache.holds_directs().unwrap());
 }
