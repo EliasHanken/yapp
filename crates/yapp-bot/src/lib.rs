@@ -78,5 +78,6 @@ pub mod types {
     pub use yapp_protocol::panels::{
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
+    pub use yapp_protocol::version::BOT_FORWARDED;
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

@@ -598,7 +598,7 @@ impl DocsPage {
     /// The workspaces whose lists the server tells of.
     #[cfg(test)]
     pub(in super::super) fn watched(&self) -> Vec<yapp_domain::WorkspaceId> {
-        let watched = self.places.iter().filter(|p| p.watching.is_some());
+        let watched = self.place.iter().filter(|p| p.watching.is_some());
         watched.map(|p| p.id).collect()
     }
 
