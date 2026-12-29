@@ -34,6 +34,7 @@ pub struct Env {
 pub fn server_config() -> Config {
     Config {
         sends_per_user: (100_000, Duration::from_secs(1)),
+        docs: true,
         ..Config::default()
     }
 }
@@ -62,6 +63,14 @@ impl Env {
             s,
             dir: tempfile::tempdir().unwrap(),
         }
+    }
+
+    /// Only those who manage the workspace change `doc`.
+    #[allow(dead_code)]
+    pub async fn for_managers(&self, doc: yapp_domain::DocId) {
+        let set = "UPDATE workspace_docs SET changers = 'managers' WHERE id = $1";
+        let set = sqlx::query(set).bind(doc.as_uuid()).execute(&self.pool);
+        set.await.unwrap();
     }
 
     /// A server that knows its own address, `http://localhost:<port>`, before it starts,

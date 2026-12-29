@@ -9,10 +9,10 @@ use gpui::{
 };
 
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 
 /// The row: `lead` (an icon) before `name`, `detail` in small under it. One that isn't
-/// `enabled` can't be reached with the keyboard, and shows how it stands.
+/// `enabled` can't be reached with the keyboard, says so, and shows how it stands.
 pub fn switch_row(
     id: impl Into<ElementId>,
     lead: impl IntoElement,
@@ -39,7 +39,7 @@ pub fn switch_row(
                 .hover(|s| s.bg(c.hover))
                 .focus_visible(|s| s.bg(c.hover))
         })
-        .when(!enabled, |d| d.opacity(0.6))
+        .when(!enabled, |d| says_disabled(d).opacity(0.6))
         .flex()
         .items_center()
         .gap(Theme::space(3))
@@ -91,25 +91,47 @@ mod tests {
 
     use super::*;
 
-    struct Row(bool);
+    struct Row {
+        on: bool,
+        enabled: bool,
+    }
 
     impl Render for Row {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let detail = Some("They can read, but not write".into());
             let t = Theme::load(false);
-            switch_row("s", div(), "Time people out", detail, self.0, true, &t)
+            switch_row(
+                "s",
+                div(),
+                "Time people out",
+                detail,
+                self.on,
+                self.enabled,
+                &t,
+            )
         }
     }
 
     #[gpui::test]
     fn a_switch_says_what_it_is_and_whether_its_on(cx: &mut TestAppContext) {
         for (on, said) in [(true, "True"), (false, "False")] {
-            let (_, cx) = cx.add_window_view(|_, _| Row(on));
+            let (_, cx) = cx.add_window_view(|_, _| Row { on, enabled: true });
             let tree = crate::a11y_tree::tree(cx);
             let row = tree.one("Switch");
             let label = row.label.as_deref();
             assert_eq!(label, Some("Time people out. They can read, but not write"));
             assert_eq!(row.toggled.as_deref(), Some(said));
+        }
+    }
+
+    #[gpui::test]
+    fn a_switch_you_cant_turn_says_so_and_still_how_it_stands(cx: &mut TestAppContext) {
+        for enabled in [true, false] {
+            let (_, cx) = cx.add_window_view(|_, _| Row { on: true, enabled });
+            let tree = crate::a11y_tree::tree(cx);
+            let row = tree.one("Switch");
+            assert_eq!(row.disabled, !enabled);
+            assert_eq!(row.toggled.as_deref(), Some("True"));
         }
     }
 }

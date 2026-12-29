@@ -12,6 +12,7 @@ use time::{Date, Duration};
 
 use crate::icons::Icon;
 use crate::theme::Theme;
+use crate::ui::focus::says_disabled;
 use crate::ui::icon_button::IconButton;
 
 actions!(
@@ -157,7 +158,7 @@ impl DayGrid {
                     .text_color(c.accent_text)
             })
             .when(other_month || gone, |d| d.text_color(c.muted))
-            .when(gone, |d| d.opacity(0.5))
+            .when(gone, |d| says_disabled(d).opacity(0.5))
             .when(!gone, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(c.hover))
@@ -206,7 +207,7 @@ impl Render for DayGrid {
                             .flex()
                             .child(
                                 turn("month-before", Icon::Previous, "Month before")
-                                    .when(!earlier, |d| d.opacity(0.4))
+                                    .when(!earlier, |d| says_disabled(d).opacity(0.4))
                                     .on_click(cx.listener(|this, _, _, cx| this.months(-1, cx))),
                             )
                             .child(
@@ -283,6 +284,21 @@ mod tests {
             months_on(date!(2027 - 01 - 15), -1),
             Some(date!(2026 - 12 - 15))
         );
+    }
+
+    #[gpui::test]
+    fn days_and_months_gone_by_say_they_cant_be_picked(cx: &mut TestAppContext) {
+        let today = date!(2026 - 12 - 23);
+        let (_, cx) = cx.add_window_view(|_, cx| DayGrid::new(Theme::load(true), today, today, cx));
+        let tree = crate::a11y_tree::tree(cx);
+        for (name, disabled) in [
+            ("Tuesday 22 December 2026", true),
+            ("Wednesday 23 December 2026, today", false),
+            ("Month before", true),
+            ("Month after", false),
+        ] {
+            assert_eq!(tree.labelled(name).disabled, disabled, "{name}");
+        }
     }
 
     #[gpui::test]

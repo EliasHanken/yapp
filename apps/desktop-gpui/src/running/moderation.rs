@@ -457,6 +457,17 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::SoundboardChanged => {
             format!("{actor} turned the soundboard {}", entry.detail)
         }
+        AuditAction::DocAdded => format!("{actor} made the doc “{}”", entry.detail),
+        AuditAction::DocChanged => format!("{actor} changed the doc “{}”", entry.detail),
+        AuditAction::DocDeleted => format!("{actor} deleted the doc “{}”", entry.detail),
+        AuditAction::DocRestored => format!("{actor} restored the doc “{}”", entry.detail),
+        AuditAction::DocMoved => format!("{actor} moved the doc “{}”", entry.detail),
+        AuditAction::DocAccessChanged => {
+            format!(
+                "{actor} changed who can see or change a doc: {}",
+                entry.detail
+            )
+        }
         // Custom roles: the detail is the role, and what was turned on or off.
         AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
         AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),
