@@ -1,6 +1,6 @@
 //! The rail: your workspaces' icons down the window's left edge, and a button for a new
 //! one. The open one has a ring around it, and what's unread or mentions you sits on an
-//! icon's corner.
+//! icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
     App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
@@ -39,6 +39,11 @@ pub(crate) struct Rail {
 }
 
 impl Rail {
+    /// Whether an icon has the keys, or the button for a new workspace.
+    pub(crate) fn has_keys(&self, window: &Window) -> bool {
+        self.keys.iter().any(|keys| keys.is_focused(window))
+    }
+
     /// Before each draw: bring the icon that has the keys into view, or else the open one,
     /// once that's another. Until then the rail stays where it was scrolled, as it does
     /// while an icon's menu is open (`held`), which has the icon's keys.
@@ -100,16 +105,13 @@ impl Shell {
         let icons: Vec<_> = (0..self.workspaces.len())
             .map(|i| self.render_rail_icon(i, cx))
             .collect();
-        div()
+        let icons = div()
             .id("rail")
             .role(Role::Navigation)
             .aria_label("Workspaces")
-            .flex_none()
-            .w(px(t.layout.rail_width))
-            .h_full()
-            .bg(c.rail)
-            .border_r_1()
-            .border_color(c.line)
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
@@ -131,7 +133,19 @@ impl Shell {
                 )
             })
             .scrolls_with(&self.rail.scroll, &t)
-            .slim()
+            .slim();
+        div()
+            .flex_none()
+            .w(px(t.layout.rail_width))
+            .h_full()
+            .bg(c.rail)
+            .border_r_1()
+            .border_color(c.line)
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(icons)
+            .children(self.render_call_in_rail(cx))
     }
 
     /// Start fetching the pictures on icons, so they show.
@@ -194,6 +208,10 @@ impl Shell {
                 t,
             ))
             .on_click(cx.listener(move |this, press, window, cx| {
+                if this.sidebar.is_over() {
+                    // Its channels show there now, and the page is covered.
+                    return this.switch_workspace(i, cx);
+                }
                 this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
                     this.switch_workspace(i, cx)
                 })

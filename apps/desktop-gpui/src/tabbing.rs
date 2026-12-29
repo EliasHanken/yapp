@@ -13,7 +13,7 @@ actions!(yapp_shell_tabs, [NextControl, PreviousControl]);
 impl Shell {
     /// Move the keys to the next control, or the one before, but never to what's covered:
     /// under a dialog they stay (it takes Tab itself), under the image viewer they go
-    /// back into it.
+    /// back into it, and with the sidebar over the page they go round that and the rail.
     pub(crate) fn step_control(
         &mut self,
         forward: bool,
@@ -33,6 +33,9 @@ impl Shell {
             .all(|l| !l.is_over_the_page())
         {
             self.game_inside.you_went_on();
+        }
+        if self.sidebar.is_over() {
+            return self.step_beside_the_page(forward, window, cx);
         }
         match forward {
             true => window.focus_next(cx),

@@ -13,7 +13,8 @@ use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, docs, dropdown, emoji_picker, form, gif_shelf,
     image_viewer, listen_together, message_row, paged, panels, quick_capture, search, settings,
-    sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
+    sidebar, sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message,
+    watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -88,6 +89,10 @@ pub const SETTINGS: Key = Key::new(&["mod-,"], "Settings", SHELL, || {
 pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || {
     Box::new(shell::ToggleInspector)
 });
+/// In a small window, where it can't be beside the page, it goes over it and away again.
+pub const SIDEBAR: Key = Key::new(&["mod-shift-b"], "Show or hide the sidebar", SHELL, || {
+    Box::new(sidebar::ToggleSidebar)
+});
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
@@ -126,6 +131,7 @@ const ANYWHERE: &[Key] = &[
     BACK,
     BACK_IN_PAGES,
     BACK_SIGNING_IN,
+    SIDEBAR,
     DETAILS,
     UNDO,
     Key::new(

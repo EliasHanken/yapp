@@ -155,6 +155,7 @@ fn readable(o: &mut Opened<'_>, name: &'static str) -> Bounds<Pixels> {
 fn both_fit_the_smallest_window(cx: &mut TestAppContext) {
     let (mut o, lounge) = in_the_lounge(cx);
     o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    o.lay_sidebar_over();
     leaving(&mut o, SOON);
     readable(&mut o, "leaving-alone");
     left(&mut o, lounge);

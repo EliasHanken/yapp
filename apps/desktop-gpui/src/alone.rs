@@ -69,6 +69,11 @@ impl Shell {
         })
     }
 
+    /// The same in one sentence that doesn't change by the second, for the rail.
+    pub(crate) fn about_to_leave_alone(&self) -> Option<&'static str> {
+        self.client.leaving_alone().map(|_| LEAVING)
+    }
+
     /// In your bar, that you're about to leave the call you're alone in, and Stay. It has
     /// the place of all else the bar says of the call: this alone can't wait.
     pub(crate) fn render_leaving_alone(&self, cx: &mut Context<Self>) -> Option<Div> {

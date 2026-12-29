@@ -263,7 +263,7 @@ impl CallLine {
     }
 
     /// All of it for a screen reader, for a call in `place`.
-    fn said(&self, place: &str) -> String {
+    pub(crate) fn said(&self, place: &str) -> String {
         let heading = Some(self.heading.as_str()).filter(|heading| *heading != place);
         let rest = heading.into_iter().chain(self.detail.as_deref());
         rest.fold(format!("In voice: {place}"), |said, more| {
@@ -599,17 +599,9 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    /// The top of your bar while you're in voice: where, how the connection is, and Leave;
-    /// what's wrong, if something is; then the microphone, the headphones, the camera and
-    /// your screen.
-    pub(crate) fn render_voice_bar(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let channel = self.client.my_voice_channel()?;
-        let t = self.theme;
-        let c = t.colors;
+    /// How your call in `channel` is, for the voice bar and for the rail (`sidebar.rs`), so that
+    /// they never disagree.
+    pub(crate) fn how_your_call_is(&self, channel: ChannelId) -> CallLine {
         let name = self.call_name(channel);
         let here = self.client.voice_here() == Some(channel);
         let call = self.client.call_state();
@@ -637,6 +629,25 @@ impl Shell {
                 None => "Set a push-to-talk key in Settings".to_owned(),
             });
         }
+        line
+    }
+
+    /// The top of your bar while you're in voice: where, how the connection is, and Leave;
+    /// what's wrong, if something is; then the microphone, the headphones, the camera and
+    /// your screen.
+    pub(crate) fn render_voice_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let channel = self.client.my_voice_channel()?;
+        let t = self.theme;
+        let c = t.colors;
+        let name = self.call_name(channel);
+        let here = self.client.voice_here() == Some(channel);
+        let call = self.client.call_state();
+        let microphone = self.client.microphone_state();
+        let line = self.how_your_call_is(channel);
         let color = tone_color(line.tone, &c);
         let no_devices = here && call == CallState::NoDevices;
         let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
@@ -644,10 +655,7 @@ impl Shell {
         // cut short.
         let explain = matches!(line.tone, Tone::Warn | Tone::Bad);
         let said = SharedString::from(line.said(&name));
-        let leave = IconButton::new("voice-leave", Icon::LeaveVoice, "Leave voice")
-            .tint(c.danger)
-            .build(&t)
-            .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx)));
+        let leave = self.render_leave_voice("voice-leave", cx);
         let place = div()
             .flex()
             .items_center()
@@ -725,6 +733,18 @@ impl Shell {
                         .children(controls),
                 ),
         )
+    }
+
+    /// Leave, for the voice bar and the rail.
+    pub(crate) fn render_leave_voice(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        IconButton::new(id, Icon::LeaveVoice, "Leave voice")
+            .tint(self.theme.colors.danger)
+            .build(&self.theme)
+            .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx)))
     }
 
     /// Bars for the connection; pressing them shows the call's details above the bar.
