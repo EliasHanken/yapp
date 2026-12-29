@@ -101,6 +101,37 @@ pub fn underlined(runs: Vec<TextRun>, range: Option<&Range<usize>>) -> Vec<TextR
     }
 }
 
+/// Whether words came or went, where two versions of a text are shown as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Added,
+    Removed,
+}
+
+/// `runs` with each of `edits` (byte ranges, in order) as it's written on paper: underlined if it
+/// came, struck through if it went, so that it reads without its colour.
+pub fn edited(runs: Vec<TextRun>, edits: &[(Range<usize>, Edit)], t: &Theme) -> Vec<TextRun> {
+    let c = t.colors;
+    edits.iter().fold(runs, |runs, (range, edit)| {
+        restyle(runs, range, |run| match edit {
+            Edit::Added => {
+                run.underline = Some(UnderlineStyle {
+                    thickness: px(1.5),
+                    ..underline(c.success)
+                })
+            }
+            Edit::Removed => {
+                run.color = c.danger;
+                run.underline = None;
+                run.strikethrough = Some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: None,
+                });
+            }
+        })
+    })
+}
+
 fn underline(color: Hsla) -> UnderlineStyle {
     UnderlineStyle {
         color: Some(color),

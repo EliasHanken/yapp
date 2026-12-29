@@ -1,7 +1,7 @@
 //! The Docs page: the docs of every workspace you're in, under its name, as a tree. ↑ ↓ Home
 //! End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
-//! House rules"), and from there its history and the versions in it. Escape and the back key
-//! lead back a step at a time.
+//! House rules"), and from there its history ([`history`]). Escape and the back key lead back a
+//! step at a time.
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
@@ -12,6 +12,7 @@
 
 mod branches;
 mod copies;
+mod history;
 mod rows;
 mod text_menu;
 mod view;
@@ -27,9 +28,10 @@ use time::OffsetDateTime;
 use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
-use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse};
+use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use self::copies::Seeing;
+use self::history::History;
 use self::text_menu::TextSpot;
 use super::access::AccessTarget;
 use super::comments::Comments;
@@ -146,10 +148,8 @@ struct Text {
 enum Part {
     /// Its newest version.
     Newest,
-    /// The kept versions, and the one the keys are on.
-    History,
-    /// An older one, from its history.
-    Old(Box<DocSummaryDto>),
+    /// Its versions, and the one of them that's chosen.
+    History(Box<History>),
 }
 
 /// The doc open inside the page.
@@ -157,11 +157,8 @@ struct Inside {
     /// As the list, or the last answer, had it.
     about: DocSummaryDto,
     part: Part,
-    /// Of the newest version, or the older one.
+    /// Of the newest version.
     text: Remote<Text>,
-    versions: Remote<DocVersionsResponse>,
-    /// Where the keys are in the history.
-    at: usize,
     /// Its newest text, on a server where people type together.
     live: Option<Entity<Together>>,
     _load: Option<Task<()>>,
@@ -263,8 +260,10 @@ impl Focusable for DocsPage {
             (None, Some(inside)) if inside.live().is_some() => inside
                 .live()
                 .map_or(self.reading.clone(), |live| live.focus_handle(cx)),
-            (None, Some(inside)) if !matches!(inside.part, Part::History) => match inside.text {
-                Remote::Loaded(_) => self.reading.clone(),
+            (None, Some(inside)) => match (&inside.part, &inside.text) {
+                (Part::History(history), _) if history.has_keys_in_page() => self.reading.clone(),
+                (Part::History(history), _) if history.is_listed() => self.rows.clone(),
+                (Part::Newest, Remote::Loaded(_)) => self.reading.clone(),
                 // Nothing in it takes the keys yet, and Back has to work.
                 _ => self.scope.clone(),
             },
@@ -474,7 +473,11 @@ impl DocsPage {
         if let Some(live) = live
             && doc.is_none_or(|doc| doc == live.read(cx).id())
         {
-            live.clone().update(cx, |live, cx| live.follow(cx));
+            let live = live.clone();
+            live.update(cx, |live, cx| live.follow(cx));
+            if let Some(text) = self.history().and_then(|_| live.read(cx).text(cx)) {
+                self.history_goes_on(&text, cx);
+            }
         }
     }
 
@@ -689,6 +692,16 @@ impl DocsPage {
                         // It may have been opened before it was known where it is.
                         this.reveal(doc);
                     }
+                    if this
+                        .inside
+                        .as_ref()
+                        .is_some_and(|i| i.about.workspace_id == id)
+                    {
+                        let open = this.inside.as_ref().map(|i| i.about.id);
+                        let mut listed = this.places[ix].docs().iter();
+                        let listed = listed.find(|d| Some(d.id) == open).cloned();
+                        this.history_is_listed(listed, cx);
+                    }
                     this.keep_cursor();
                     cx.notify();
                 }
@@ -721,11 +734,8 @@ impl DocsPage {
     }
 
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
-        if let Some(inside) = &mut self.inside {
-            let count = inside.versions.loaded().map_or(0, |all| all.versions.len());
-            if let Some(last) = count.checked_sub(1) {
-                inside.at = to(inside.at, last).min(last);
-            }
+        if self.inside.is_some() {
+            self.step_in_history(to);
         } else {
             let all: Vec<DocId> = self.lines().map(|line| line.doc.id).collect();
             if let Some(last) = all.len().checked_sub(1) {
@@ -738,13 +748,9 @@ impl DocsPage {
 
     fn open_at_keys(&mut self, cx: &mut Context<Self>) {
         match &self.inside {
-            Some(inside) => {
-                let version = inside
-                    .versions
-                    .loaded()
-                    .and_then(|all| all.versions.get(inside.at));
-                if let Some(version) = version.cloned() {
-                    self.open_version(version, cx);
+            Some(_) => {
+                if let Some(at) = self.history().map(History::at) {
+                    self.open_version(at, true, cx);
                 }
             }
             None => {
@@ -764,8 +770,6 @@ impl DocsPage {
             about: doc,
             part: Part::Newest,
             text: Remote::Loading,
-            versions: Remote::Loading,
-            at: 0,
             live,
             _load: None,
         });
@@ -797,20 +801,12 @@ impl DocsPage {
         let Some(inside) = &mut self.inside else {
             return;
         };
-        let old = match &inside.part {
-            Part::Newest if inside.live.is_some() => return,
-            Part::Newest => None,
-            Part::Old(version) => Some(version.version),
-            Part::History => return,
-        };
+        if inside.live.is_some() || !matches!(inside.part, Part::Newest) {
+            return;
+        }
         nameable::ask(inside.about.workspace_id, &self.client, &self.rt, cx);
         let (client, doc) = (self.client.clone(), inside.about.id);
-        let job = self.rt.spawn(async move {
-            match old {
-                Some(version) => client.doc_version(doc, version).await,
-                None => client.doc(doc).await,
-            }
-        });
+        let job = self.rt.spawn(async move { client.doc(doc).await });
         inside.text = Remote::Loading;
         inside._load = Some(cx.spawn(async move |this, cx| {
             let doc = Remote::from_result(job.await);
@@ -837,56 +833,10 @@ impl DocsPage {
         }));
     }
 
-    fn open_history(&mut self, cx: &mut Context<Self>) {
-        self.cover_live(cx);
-        let Some(inside) = &mut self.inside else {
-            return;
-        };
-        (inside.part, inside.at) = (Part::History, 0);
-        self.load_versions(cx);
-        self.turned(cx);
-    }
-
-    fn load_versions(&mut self, cx: &mut Context<Self>) {
-        let Some(inside) = &mut self.inside else {
-            return;
-        };
-        let (client, doc) = (self.client.clone(), inside.about.id);
-        let job = (self.rt).spawn(async move { client.doc_versions(doc).await });
-        inside.versions = Remote::Loading;
-        inside._load = Some(cx.spawn(async move |this, cx| {
-            let versions = Remote::from_result(job.await);
-            let _ = this.update(cx, |this, cx| {
-                if let Some(inside) = &mut this.inside {
-                    inside.versions = versions;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    /// Open `version` of the open doc. The newest is the doc itself, unless more was written since.
-    fn open_version(&mut self, version: DocSummaryDto, cx: &mut Context<Self>) {
-        let Some(inside) = &mut self.inside else {
-            return;
-        };
-        let versions = inside.versions.loaded();
-        let newest = versions.filter(|all| !all.changed_since);
-        let newest = newest
-            .and_then(|all| all.versions.first())
-            .map(|v| v.version);
-        inside.part = match newest == Some(version.version) {
-            true => Part::Newest,
-            false => Part::Old(Box::new(version)),
-        };
-        self.load_text(cx);
-        self.turned(cx);
-    }
-
     /// Try again what couldn't be loaded.
     fn retry(&mut self, cx: &mut Context<Self>) {
         match self.inside.as_ref().map(|i| &i.part) {
-            Some(Part::History) => self.load_versions(cx),
+            Some(Part::History(_)) => self.load_versions(cx),
             Some(_) => self.load_text(cx),
             None => {
                 for ix in 0..self.places.len() {
@@ -953,8 +903,6 @@ impl DocsPage {
                 doc: doc.clone(),
                 reader,
             }),
-            versions: Remote::Loading,
-            at: 0,
             live,
             _load: None,
         });
@@ -997,16 +945,15 @@ impl DocsPage {
             window.focus(&self.focus_handle(cx), cx);
             return true;
         }
-        let Some(inside) = &mut self.inside else {
+        if self.inside.is_none() {
             return false;
-        };
-        match inside.part {
-            Part::Old(_) => inside.part = Part::History,
-            Part::History => {
-                inside.part = Part::Newest;
-                self.load_text(cx);
-            }
-            Part::Newest => self.inside = None,
+        }
+        if self.back_to_versions() {
+            // The list is under it.
+        } else if self.history().is_some() {
+            self.close_history(cx);
+        } else {
+            self.inside = None;
         }
         self.turned(cx);
         window.focus(&self.focus_handle(cx), cx);
@@ -1033,7 +980,10 @@ impl DocsPage {
             (None, Some(inside)) if inside.live().is_some() => {
                 inside.live().and_then(|live| live.read(cx).selection())
             }
-            (None, Some(inside)) => (inside.text.loaded()).and_then(|text| text.reader.selection()),
+            (None, Some(inside)) => match &inside.part {
+                Part::History(history) => history.reader()?.selection(),
+                Part::Newest => inside.text.loaded()?.reader.selection(),
+            },
             (None, None) => None,
         }
     }
@@ -1088,10 +1038,9 @@ impl DocsPage {
 
     /// That older version of `doc` is what's shown, with nothing being written over it.
     fn shows_old(&self, doc: DocId, version: u32) -> bool {
-        let inside = self.inside.as_ref().filter(|_| self.writing.is_none());
-        inside.is_some_and(|i| {
-            i.about.id == doc && matches!(&i.part, Part::Old(old) if old.version == version)
-        })
+        let old = self.history().filter(|_| self.writing.is_none());
+        let old = old.and_then(History::to_restore).map(|old| &old.summary);
+        old.is_some_and(|old| old.id == doc && old.version == version)
     }
 
     /// Make the older version that's shown the newest: it's saved again, so what was newest
@@ -1100,14 +1049,12 @@ impl DocsPage {
         let Some(inside) = self.inside.as_ref().filter(|_| self.asking.is_none()) else {
             return;
         };
-        let newest = inside
-            .versions
-            .loaded()
-            .and_then(|all| all.versions.first());
-        let (Some(text), Some(newest)) = (inside.text.loaded(), newest) else {
+        let history = self.history();
+        let old = history.and_then(History::to_restore).cloned();
+        let (Some(old), Some(newest)) = (old, history.and_then(History::newest)) else {
             return;
         };
-        let (client, old, newest) = (self.client.clone(), text.doc.clone(), newest.version);
+        let client = self.client.clone();
         let (about, workspace) = (inside.about.clone(), inside.about.workspace_id);
         let (id, version) = (old.summary.id, old.summary.version);
         let job = self

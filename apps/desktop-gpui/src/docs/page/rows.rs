@@ -1,5 +1,4 @@
-//! The rows of the Docs page's lists: the tree under each workspace's name, and the versions
-//! of a doc.
+//! The rows of the Docs page's list: the tree under each workspace's name.
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
@@ -7,23 +6,20 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
-use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::editor::Subject;
 use super::super::here;
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder, who_and_when};
-use super::{DocsAsk, DocsPage, Inside, Place};
+use super::{DocsAsk, DocsPage, Place};
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::load_failed::retry_button;
-use crate::ui::pill;
 use crate::ui::problem::problem;
-use crate::ui::scrollbar::Scrolls as _;
 
 /// Around a row, so its ⋯ shows with the pointer anywhere on it.
 const ROW: &str = "doc-row";
@@ -89,7 +85,12 @@ impl DocsPage {
     }
 
     /// A row the keys are on stays in sight.
-    fn kept_in_sight(&self, row: Stateful<Div>, chosen: bool, window: &Window) -> AnyElement {
+    pub(super) fn kept_in_sight(
+        &self,
+        row: Stateful<Div>,
+        chosen: bool,
+        window: &Window,
+    ) -> AnyElement {
         if !chosen || !self.rows.is_focused(window) || !window.last_input_was_keyboard() {
             return row.into_any_element();
         }
@@ -325,56 +326,5 @@ impl DocsPage {
                 .into_any_element()
         });
         folder.into_iter().chain([page]).collect()
-    }
-
-    pub(super) fn render_history(
-        &self,
-        inside: &Inside,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let versions = match &inside.versions {
-            Remote::Loading => return self.render_loading(),
-            Remote::Failed(why) => return self.render_failed(why, cx),
-            Remote::Loaded(all) => &all.versions,
-        };
-        let now = OffsetDateTime::now_utc();
-        let rows: Vec<AnyElement> = (versions.iter().enumerate())
-            .map(|(ix, version)| {
-                let chosen = inside.at == ix;
-                let name = match ix {
-                    0 => format!("Version {}, the newest", version.version),
-                    _ => format!("Version {}", version.version),
-                };
-                let mut under = who_and_when(version, now, &self.tz);
-                // Only when it was called something else.
-                if version.title != inside.about.title {
-                    under = format!("{under} · {}", version.title);
-                }
-                let id = format!("doc-version-{}", version.version);
-                let selector = id.clone();
-                let says = format!("{name}. {under}");
-                let version: DocSummaryDto = version.clone();
-                let row = (self.row(id.into(), Role::ListItem, says, chosen, window))
-                    .debug_selector(move || selector.clone())
-                    .child(self.two_lines(name, under))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(inside) = &mut this.inside {
-                            inside.at = ix;
-                        }
-                        this.open_version(version.clone(), cx)
-                    }));
-                self.kept_in_sight(row, chosen, window)
-            })
-            .collect();
-        self.scrolling("docs-versions-scroll")
-            .p(Theme::space(2))
-            .when(versions.len() == 1, |d| {
-                d.child(pill::tag("No older versions yet", &t))
-            })
-            .children(rows)
-            .scrolls_with(&self.list_scroll, &t)
-            .into_any_element()
     }
 }

@@ -245,6 +245,57 @@ pub fn selection_quads(
     quads
 }
 
+/// Where the letters of `range` are, in the layout's own place: a box for each row, as wide as its
+/// letters and a little lower than the row. There are more where the text goes both ways, as
+/// letters beside each other in it may then be apart.
+pub fn rows_of_words(layout: &Layout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    let height = layout.line_height;
+    let inset = height * 0.1;
+    let mut boxes: Vec<Bounds<Pixels>> = Vec::new();
+    for laid in &layout.lines {
+        let (from, to) = (laid.start, laid.start + laid.line.len());
+        if from >= range.end || to <= range.start {
+            continue;
+        }
+        let here = range.start.max(from) - from..range.end.min(to) - from;
+        let shaped = &laid.line.unwrapped_layout;
+        let glyphs = (shaped.runs.iter().enumerate()).flat_map(|(run, of)| {
+            of.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(n, g)| ((run, n), g))
+        });
+        let mut glyphs = glyphs.peekable();
+        let mut breaks = laid.line.wrap_boundaries().iter().peekable();
+        let (mut top, mut starts) = (laid.y, px(0.));
+        // Whether the letter before, on the same row, is in the last box.
+        let mut goes_on = false;
+        while let Some((at, glyph)) = glyphs.next() {
+            let left = glyph.position.x;
+            if breaks.next_if(|b| (b.run_ix, b.glyph_ix) == at).is_some() {
+                (top, starts, goes_on) = (top + height, left, false);
+            }
+            let right = glyphs.peek().map_or(shaped.width, |(_, g)| g.position.x);
+            if !here.contains(&glyph.index) {
+                goes_on = false;
+                continue;
+            }
+            let right_bottom = point(right - starts, top + height - inset);
+            match boxes.last_mut() {
+                Some(last) if goes_on => {
+                    *last = Bounds::from_corners(last.origin, right_bottom);
+                }
+                _ => boxes.push(Bounds::from_corners(
+                    point(left - starts, top + inset),
+                    right_bottom,
+                )),
+            }
+            goes_on = true;
+        }
+    }
+    boxes
+}
+
 /// A box behind the whole rows `range` is on, `width` wide, with the layout drawn at
 /// `origin`: a code block's while it's written.
 pub fn block_quad(

@@ -13,6 +13,7 @@
 mod access;
 mod adding;
 mod cells;
+mod changes;
 mod comments;
 mod editor;
 mod here;
@@ -26,6 +27,7 @@ mod naming;
 mod page;
 mod pictures;
 mod reader;
+mod said;
 mod table;
 #[cfg(test)]
 mod tests;

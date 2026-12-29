@@ -10,6 +10,9 @@ use gpui::{
     InspectorElementId, LayoutId, Pixels, ScrollHandle, Style, Window, point, px, relative,
 };
 
+/// How much of the view is left over a block that's brought into it.
+const ROOM_OVER: f32 = 0.2;
+
 /// Where the blocks were drawn last, kept from one draw to the next.
 #[derive(Clone, Default)]
 pub(super) struct Places(Rc<RefCell<Drawn>>);
@@ -22,6 +25,8 @@ struct Drawn {
     blocks: Vec<Range<Pixels>>,
     /// The block that's to be drawn with its top there.
     hold: Option<(usize, Pixels)>,
+    /// The block that's to be drawn in view.
+    show: Option<usize>,
 }
 
 impl Places {
@@ -51,6 +56,11 @@ impl Places {
         let blocks = drawn.blocks.iter().enumerate();
         let mut seen = blocks.filter(|(_, at)| at.end > view);
         drawn.hold = seen.find_map(|(ix, at)| Some((now(ix)?, at.start)));
+    }
+
+    /// Have the block at `ix` in view when they're drawn next, if it isn't by then.
+    pub(super) fn show(&self, ix: usize) {
+        self.0.borrow_mut().show = Some(ix);
     }
 
     /// `blocks`, drawn where they belong.
@@ -119,6 +129,21 @@ impl Element for InPlace {
             if shift != px(0.) {
                 scroll.set_offset(point(offset.x, to));
                 // What's around the blocks goes along in the next.
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        }
+        if let Some(ix) = drawn.show.take()
+            && let (Some(id), Some(scroll)) = (ids.get(ix), &drawn.scroll)
+        {
+            let (offset, view) = (scroll.offset(), scroll.bounds());
+            let (at, room) = (window.layout_bounds(*id), view.size.height * ROOM_OVER);
+            let is_seen = at.top() >= view.top() && at.bottom() <= view.bottom();
+            if !is_seen {
+                let furthest = -scroll.max_offset().y.abs();
+                let to = offset.y + view.top() + room - at.top();
+                let to = to.max(furthest).min(px(0.));
+                shift = to - offset.y;
+                scroll.set_offset(point(offset.x, to));
                 window.on_next_frame(|window, _| window.refresh());
             }
         }

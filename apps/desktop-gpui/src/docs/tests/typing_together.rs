@@ -262,7 +262,7 @@ fn its_history_is_a_step_away_and_the_page_goes_on(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.types("New ");
     f.at_the_history();
-    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.sees_version(1, "Ada, ");
     f.elsewhere(1, DocEdit::replacing(0, 0, "Theirs "));
     f.keys("escape");
     assert_eq!(f.written(), Some(format!("New Theirs {RULES}")));

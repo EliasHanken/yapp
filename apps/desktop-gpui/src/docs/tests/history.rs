@@ -1,0 +1,309 @@
+//! The history of a page: its versions by day, what changed in each, and the way back.
+
+use gpui::{TestAppContext, px, size};
+use time::Duration;
+
+use super::*;
+
+const THIRD: &str = "# Be kind\n\n- [x] Read this\n- [x] Say hi\n\nMore on [our site](https://a.example).\n\nBring snacks.";
+
+impl Fx<'_> {
+    /// Wait until version `n` is in the list and its row starts with `says`.
+    pub(super) fn sees_version(&mut self, n: u32, says: &str) {
+        let row: &'static str = format!("doc-version-{n}").leak();
+        let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| cx.debug_bounds(row).is_some());
+        assert!(came, "no version {n}: {:#?}", self.named());
+        let rows = self.versions();
+        assert!(
+            rows.iter().any(|r| r.starts_with(says)),
+            "{says}: {rows:#?}"
+        );
+    }
+
+    /// The versions that are listed, as they're read out.
+    fn versions(&mut self) -> Vec<String> {
+        let nodes = a11y_tree::tree(self.o.cx).nodes.into_iter();
+        let rows = nodes
+            .filter(|n| n.role == "ListItem")
+            .filter_map(|n| n.label);
+        // Those of the page have no time.
+        rows.filter(|label| label.contains(", ") || label.starts_with("Being written"))
+            .collect()
+    }
+
+    /// Wait until the words over the version begin with `says`, as they're read out.
+    fn sees_change(&mut self, says: &str) {
+        let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
+            let nodes = a11y_tree::tree(cx).nodes;
+            let mut said = nodes.iter().filter(|n| n.role == "Status");
+            said.any(|n| n.label.as_deref().is_some_and(|l| l.starts_with(says)))
+        });
+        assert!(came, "no {says:?}: {:#?}", self.named());
+    }
+
+    /// The history of House rules with three versions: Ada's, Tom's from yesterday, and Mo's.
+    fn at_three(&mut self) {
+        {
+            let mut kept = self.kept.lock().unwrap();
+            let second = RULES.replace("Say hi", "Say hello");
+            kept.save(0, "Tom", "House rules".into(), second);
+            kept.save(0, "Mo", "House rules".into(), THIRD.into());
+            for (ix, days) in [(0, 20), (1, 1)] {
+                kept.docs[0][ix].summary.changed_at -= Duration::days(days);
+            }
+        }
+        self.click("open-docs");
+        self.sees("TreeItem", "House rules. Mo, just now");
+        self.click("doc-House rules");
+        self.sees("Heading", "Be kind");
+        self.click("docs-history");
+        self.sees_version(3, "Mo, Today, ");
+        self.sees_change("Change 1 of ");
+    }
+
+    fn is_narrow(&mut self) {
+        let wide = px(crate::NARROWEST_WINDOW);
+        self.o.cx.simulate_resize(size(wide, px(500.0)));
+        self.o.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn versions_stand_by_day_and_the_newest_shows_what_changed(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    let rows = f.versions();
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert!(rows[0].ends_with(". The page now"), "{rows:#?}");
+    assert!(rows[1].starts_with("Tom, Yesterday, "), "{rows:#?}");
+    assert!(rows[2].ends_with(". Made the page"), "{rows:#?}");
+    // The task that was done, and the paragraph that came.
+    f.sees_change("Change 1 of 2. ");
+    assert!(
+        f.has("Paragraph", "Added: Bring snacks."),
+        "{:#?}",
+        f.named()
+    );
+    assert!(f.has("Note", "Was not done"), "{:#?}", f.named());
+    assert!(!f.has("Button", "Restore"), "it's the page as it is");
+}
+
+#[gpui::test]
+fn the_arrows_move_through_the_versions_and_show_each(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.keys("down");
+    f.sees_change("Change 1 of 1. Say (removed: hi) (added: hello)");
+    assert!(f.has("Button", "Restore"));
+    f.keys("down");
+    f.sees("ListItem", "Not done: Say hi");
+    assert!(!f.has("Button", "The next change"), "nothing is before it");
+    f.keys("up up");
+    f.sees("Paragraph", "Added: Bring snacks.");
+}
+
+#[gpui::test]
+fn enter_goes_into_the_version_and_a_press_on_a_row_back_to_the_list(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    let on = |f: &mut Fx| f.shell(|s, window, cx| s.docs_page().unwrap().read(cx).has_keys(window));
+    f.keys("enter");
+    assert_eq!(on(&mut f), (false, true), "in the version");
+    f.click("doc-version-2");
+    f.sees_change("Change 1 of 1. ");
+    assert_eq!(on(&mut f), (true, false), "in the list");
+    f.keys("down");
+    f.sees("ListItem", "Not done: Say hi");
+    assert_eq!(on(&mut f), (true, false), "and there they stay");
+}
+
+#[gpui::test]
+fn the_buttons_go_from_change_to_change_and_round(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.click("doc-change-next");
+    f.sees_change("Change 2 of 2. Added: Bring snacks.");
+    f.click("doc-change-next");
+    f.sees_change("Change 1 of 2. ");
+    f.click("doc-change-before");
+    f.sees_change("Change 2 of 2. ");
+}
+
+#[gpui::test]
+fn the_page_can_be_read_without_its_changes(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.click("doc-show-page");
+    f.sees("Paragraph", "Bring snacks.");
+    assert!(!f.has("Button", "The next change"), "{:#?}", f.named());
+    f.click("doc-version-2");
+    f.sees("ListItem", "Not done: Say hello");
+    f.click("doc-show-changes");
+    f.sees_change("Change 1 of 1. ");
+}
+
+#[gpui::test]
+fn a_page_with_one_version_says_what_will_be_here(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    f.click("docs-history");
+    f.sees_version(1, "Ada, Today, ");
+    f.sees("Heading", "Be kind");
+    assert!(f.o.says("The page as it is now"), "{:#?}", f.named());
+    assert!(f.o.says("Each time someone changes the page"));
+    for button in ["Restore", "The next change"] {
+        assert!(!f.has("Button", button), "{button}: {:#?}", f.named());
+    }
+    assert!(f.o.cx.debug_bounds("doc-show-changes").is_none());
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_list_is_first_and_then_the_version(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.is_narrow();
+    assert!(f.o.cx.debug_bounds("doc-version-2").is_some());
+    assert!(
+        f.o.cx.debug_bounds("doc-reading").is_none(),
+        "only the list"
+    );
+    f.click("doc-version-2");
+    f.sees_change("Change 1 of 1. ");
+    assert!(
+        f.o.cx.debug_bounds("doc-version-2").is_none(),
+        "only the version"
+    );
+    let wide = px(crate::NARROWEST_WINDOW);
+    let buttons = [
+        "docs-restore",
+        "docs-copy",
+        "doc-change-next",
+        "doc-show-page",
+    ];
+    for button in buttons {
+        let at = f.o.cx.debug_bounds(button).expect(button);
+        assert!(
+            at.right() <= wide && at.left() >= px(0.),
+            "{button} is at {at:?}"
+        );
+    }
+    f.keys("escape");
+    f.sees("Heading", "History of House rules");
+    assert!(
+        f.o.cx.debug_bounds("doc-version-2").is_some(),
+        "back in the list"
+    );
+    f.keys("up enter");
+    f.sees("Paragraph", "Added: Bring snacks.");
+    f.keys("escape escape");
+    f.sees("Button", "History");
+}
+
+#[gpui::test]
+fn the_list_and_the_version_are_one_stop_each_for_tab(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    let on = |f: &mut Fx| f.shell(|s, window, cx| s.docs_page().unwrap().read(cx).has_keys(window));
+    assert_eq!(on(&mut f), (true, false), "the list has the keys first");
+    let mut stops = Vec::new();
+    for _ in 0..40 {
+        f.keys("tab");
+        stops.push(on(&mut f));
+    }
+    let first = stops.iter().position(|at| at.0).expect("it comes round");
+    let round = &stops[..=first];
+    assert_eq!(round.iter().filter(|at| at.1).count(), 1, "{round:?}");
+}
+
+#[gpui::test]
+fn what_is_being_written_now_is_over_the_versions(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.kept.lock().unwrap().typing = true;
+    f.at_rules();
+    f.click("docs-history");
+    f.sees_version(1, "Being written now");
+    assert!(!f.versions()[1].contains("The page now"));
+    assert!(!f.has("Button", "Restore"));
+    f.keys("down");
+    f.sees("Button", "Restore");
+}
+
+#[gpui::test]
+fn who_may_no_longer_change_the_page_is_led_out_of_its_history(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    let ws = f.ws;
+    f.sees("Paragraph", "Added: Bring snacks.");
+    f.kept.lock().unwrap().may_write = false;
+    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.gone("Paragraph", "Added: Bring snacks.");
+    f.sees("Paragraph", "Bring snacks.");
+    assert!(f.versions().is_empty(), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn a_version_that_is_gone_says_so_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.kept.lock().unwrap().docs[0].remove(0);
+    f.keys("down");
+    // What it's compared with is gone, and it is there itself.
+    f.sees("ListItem", "Not done: Say hello");
+    assert!(f.has("Button", "Restore"));
+    f.keys("down");
+    f.sees("Button", "Try again");
+    f.click("docs-retry-inside");
+    let went = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+        cx.debug_bounds("doc-version-1").is_none()
+    });
+    assert!(went, "still listed: {:#?}", f.versions());
+    assert_eq!(f.versions().len(), 2);
+}
+
+#[gpui::test]
+fn a_new_version_joins_the_open_list_and_the_keys_stay(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    let ws = f.ws;
+    f.keys("down");
+    f.sees_change("Change 1 of 1. ");
+    f.meanwhile("All new.");
+    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.sees_version(4, "Tom, Today, ");
+    f.sees_change("Change 1 of 1. Say (removed: hi) (added: hello)");
+}
+
+#[gpui::test]
+fn an_emptied_page_shows_what_went_and_says_that_its_empty(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.meanwhile("");
+    f.click("open-docs");
+    f.sees("TreeItem", "House rules. Tom, just now");
+    f.click("doc-House rules");
+    f.sees("Button", "History");
+    f.click("docs-history");
+    f.sees_change("Change 1 of 1. Removed: Be kind");
+    f.click("doc-show-page");
+    f.gone("Heading", "Removed: Be kind");
+    assert!(f.o.says("The page had nothing in it."));
+}
+
+#[gpui::test]
+fn holding_an_arrow_down_ends_at_the_version_the_keys_are_on(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        for n in 2..=30 {
+            kept.save(0, "Tom", "House rules".into(), format!("Text {n}."));
+        }
+    }
+    f.click("open-docs");
+    f.sees("TreeItem", "House rules. Tom, just now");
+    f.click("doc-House rules");
+    f.sees("Paragraph", "Text 30.");
+    f.click("docs-history");
+    f.sees_version(30, "Tom, ");
+    f.keys(&["down"; 20].join(" "));
+    f.click("doc-show-page");
+    f.sees("Paragraph", "Text 10.");
+}
