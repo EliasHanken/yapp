@@ -1604,6 +1604,9 @@ pub enum AuditAction {
     AgentLetIn,
     /// An agent was taken out of a page: the same.
     AgentTakenOut,
+    /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
+    /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
+    DocCommentDeleted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

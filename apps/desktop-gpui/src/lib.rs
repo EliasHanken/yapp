@@ -149,6 +149,7 @@ mod message_row;
 mod mic_test;
 mod motion;
 mod moved;
+mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
