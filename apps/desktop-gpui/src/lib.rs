@@ -215,6 +215,7 @@ mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
+mod sidebar;
 mod sign_in;
 mod small_moves;
 mod soundboard;
@@ -402,7 +403,8 @@ pub fn run() {
     drop(rt);
 }
 
-/// The narrowest the window gets: the sidebar, and a message box you can write in.
+/// The narrowest the window gets: the sidebar over the page, and enough of the page beside it to
+/// press on.
 pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
 
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks

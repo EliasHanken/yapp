@@ -1,9 +1,10 @@
 //! A page or a folder as a row of the list.
 
 use gpui::{
-    AnyElement, Context, HighlightStyle, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    StyledText, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, HighlightStyle, InteractiveElement as _, IntoElement as _,
+    MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
@@ -120,7 +121,7 @@ impl DocsPage {
         (room, held): (Room, Held),
         now: OffsetDateTime,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<gpui::Div> {
         let (t, c) = (self.theme, self.theme.colors);
         let doc = listed.doc;
         let (id, title) = (doc.id, doc.title.clone());
@@ -200,7 +201,18 @@ impl DocsPage {
                 )
             })
             .children(shown)
-            .into_any_element()
+    }
+
+    /// For a button in a row: a press on it is its own, also one that slips, so the row isn't
+    /// picked up by it. The keys go to the list, as with a press beside it.
+    fn keeps_the_press(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            window.focus(&this.rows, cx);
+        })
     }
 
     /// The arrow of something that holds others: it shows them, and opens nothing.
@@ -222,6 +234,7 @@ impl DocsPage {
             .justify_center()
             .rounded(px(t.radius.xs))
             .hover(|s| s.bg(c.selected))
+            .on_mouse_down(MouseButton::Left, self.keeps_the_press(cx))
             .child(icon(glyph, CHEVRON, c.muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -243,6 +256,7 @@ impl DocsPage {
             .debug_selector(move || selector)
             // The Menu key opens it on the row the keys are on.
             .tab_stop(false)
+            .on_mouse_down(MouseButton::Left, self.keeps_the_press(cx))
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
                 this.menu.button_clicked(id, click, window, cx);

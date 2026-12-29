@@ -21,6 +21,7 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::replies;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::stage::stage_mode;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -177,10 +178,15 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// How wide the window is without the workspaces and the sidebar, as of the last draw.
+    /// How wide the page is with all that's beside it: the window without the workspaces, and
+    /// without the sidebar where that has a place of its own. As of the last draw.
     pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
         let layout = self.theme.layout;
-        self.window_is.width - layout.rail_width - layout.sidebar_width
+        let sidebar = match self.sidebar_is() {
+            Sits::Beside => layout.sidebar_width,
+            Sits::Away | Sits::Over => 0.0,
+        };
+        self.window_is.width - layout.rail_width - sidebar
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
