@@ -24,6 +24,31 @@ impl ClientHandle {
         self.shared.presence.status(user)
     }
 
+    /// Whether others' statuses ([`Self::status_of`]) are known: online, with this
+    /// connection's snapshot in. While they aren't, everyone looks offline.
+    pub fn presence_known(&self) -> bool {
+        self.connection() == ConnectionState::Online && self.shared.presence.known()
+    }
+
+    /// Pretend the server just said that these people are shown so, and nobody else, for an
+    /// app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_statuses(&self, shown: &[(UserId, Status)]) {
+        let entry = |&(user_id, status): &(UserId, Status)| PresenceEntry {
+            user_id,
+            status,
+            status_text: None,
+        };
+        let statuses = shown.iter().map(entry).collect();
+        self.shared.presence.replace(statuses);
+    }
+
+    /// Pretend the server hasn't said yet who is shown as connected.
+    #[cfg(feature = "testing")]
+    pub fn pretend_presence_unknown(&self) {
+        self.shared.presence.forget();
+    }
+
     /// The status you chose (as of the last connection, or your last change).
     pub fn my_presence(&self) -> Presence {
         self.shared.presence.mine()
@@ -77,6 +102,8 @@ pub(crate) struct Presences {
 
 #[derive(Default)]
 struct State {
+    /// The snapshot is in: whoever isn't among `others` is offline.
+    known: bool,
     others: HashMap<UserId, Status>,
     /// Others' status sentences, for those the server shows as connected.
     sentences: HashMap<UserId, StatusTextDto>,
@@ -90,6 +117,11 @@ impl Presences {
     /// What `user` is shown as; anyone the server hasn't named is offline.
     pub(crate) fn status(&self, user: UserId) -> Status {
         self.lock().others.get(&user).copied().unwrap_or_default()
+    }
+
+    /// Whether the server has said who is shown as connected since we are.
+    pub(crate) fn known(&self) -> bool {
+        self.lock().known
     }
 
     pub(crate) fn mine(&self) -> Presence {
@@ -140,6 +172,7 @@ impl Presences {
     /// A fresh snapshot replaces everything we knew.
     pub(crate) fn replace(&self, statuses: Vec<PresenceEntry>) {
         let mut state = self.lock();
+        state.known = true;
         state.others.clear();
         state.sentences.clear();
         for entry in statuses {
@@ -155,6 +188,7 @@ impl Presences {
     pub(crate) fn forget(&self) -> bool {
         let mut state = self.lock();
         let had = !state.others.is_empty();
+        state.known = false;
         state.others.clear();
         state.sentences.clear();
         had
@@ -260,6 +294,16 @@ mod tests {
             Status::Offline,
             "a snapshot replaces what we knew"
         );
+    }
+
+    #[test]
+    fn who_is_offline_is_known_only_once_the_snapshot_is_in() {
+        let p = Presences::default();
+        assert!(!p.known());
+        p.replace(vec![]);
+        assert!(p.known(), "nobody is there, and that's known");
+        p.forget();
+        assert!(!p.known(), "until the next one");
     }
 
     #[test]
