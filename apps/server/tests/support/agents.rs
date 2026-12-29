@@ -12,7 +12,7 @@ use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, MadeAgentResponse,
 };
 use yapp_protocol::docs::DocAccessResponse;
-use yapp_protocol::http::AuditAction;
+use yapp_protocol::http::{AuditAction, AuditLogResponse};
 use yapp_protocol::making::TradeCodeResponse;
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
@@ -248,9 +248,11 @@ impl Agents {
     }
 
     pub async fn log(&self, action: AuditAction) -> Vec<String> {
-        let log = self.c.audit(&self.alice, self.ws()).await;
-        log.into_iter()
-            .filter_map(|(a, detail)| (a == action).then_some(detail))
+        let path = format!("/v1/workspaces/{}/audit", self.ws());
+        let log: AuditLogResponse = ok(self.c.get(&self.alice, &path).await).await;
+        let entries = log.entries.into_iter();
+        entries
+            .filter_map(|e| (e.action == action).then_some(e.detail))
             .collect()
     }
 }

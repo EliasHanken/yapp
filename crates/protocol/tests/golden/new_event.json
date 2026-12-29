@@ -1,14 +1,14 @@
 {
   "client_message_id": "01900000-0000-7000-8000-000000000004",
   "event": {
-    "minutes": 120,
     "name": "Board games",
+    "text": "Bring snacks",
     "starts": {
-      "clock": "20:00",
       "day": "2027-01-08",
+      "clock": "20:00",
       "zone": "Europe/London"
     },
-    "text": "Bring snacks",
+    "minutes": 120,
     "voice_channel": "01900000-0000-7000-8000-000000000005"
   }
 }

@@ -19,22 +19,19 @@ mod tree;
 use std::time::Duration;
 
 use agent_support::{Agents, Linked, config, ok, refused};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use uuid::Uuid;
-use yapp_domain::{DocId, UserId, Username, WorkspaceId};
-use yapp_protocol::agents::{
-    AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, MadeAgentResponse,
-};
+use yapp_domain::{DocId, Username};
+use yapp_protocol::agents::{AgentDto, MadeAgentResponse};
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, LoginResponse};
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
-use yapp_server::apps::limits::Budget;
 use yapp_server::two_factor;
 
 // ---- What kind of app it is, and whose ----
@@ -493,7 +490,7 @@ async fn an_agent_sees_no_page_until_its_let_in(pool: PgPool) {
     // Folders come later.
     let r = a.place(Method::PUT, &a.bob, agent.bot(), folder).await;
     refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
-    let more = json!({ "doc_id": plan, "may": "write" });
+    let more = json!({ "doc_id": plan, "may": "suggest" });
     let path = format!("/v1/agents/{}/places", agent.bot());
     let r = a.ask(Method::PUT, &a.bob, &path, Some(more)).await;
     refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;

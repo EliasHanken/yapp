@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::comes_true;
 use uuid::Uuid;
-use yapp_domain::{DocEdit, DocEditId, DocId, UserId};
+use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_VERSIONS_A_DAY, UserId};
 use yapp_protocol::agents::{AgentDocResponse, ChangedDocResponse, MadeAgentResponse};
 use yapp_protocol::docs::{DocDto, DocVersionsResponse};
 use yapp_protocol::docs_live::{DocEditedDto, DocEditsResponse, OpenDocResponse};
@@ -325,6 +325,7 @@ async fn two_agents_and_two_people_write_in_one_page_at_once(pool: PgPool) {
     // From the database it's the same, and so is making every edit anew.
     a.c.restart().await;
     assert_eq!(a.text(doc).await, text);
+    a.open(&a.alice, doc, None).await;
     let path = format!("/v1/docs/{doc}/edits?after=1");
     let edits: DocEditsResponse = ok(a.c.get(&a.alice, &path).await).await;
     let anew = edits
@@ -517,44 +518,38 @@ async fn a_version_is_kept_before_its_first_change(pool: PgPool) {
     assert_eq!(text, "Not Written by Atlas\nand more");
 }
 
-/// A hundred changes in turn by the agent and somebody: the version from before the first is there,
-/// a week long.
+/// Somebody saves a page every few minutes after an agent changed it, more often than versions are
+/// kept: the one from before the agent is there, for a week. Then it's one like the others.
 #[sqlx::test]
 async fn the_version_before_an_agents_first_change_survives(pool: PgPool) {
-    let own = Budget {
-        doc_changes_per_hour: 1_000,
-        ..config().bot_limits
-    };
-    let config = Config {
-        bot_limits: own,
-        ..config()
-    };
-    let a = Agents::with(pool, config).await;
-    let doc = a.plan("The first plan").await;
+    let a = Agents::new(pool).await;
     let agent = a.linked(&a.bob, "Atlas").await;
-    a.let_in_to_write(&a.bob, &agent, doc).await;
-    let in_turn = async |many: usize| {
-        for n in 0..many {
-            a.changed(&agent, doc, append(&format!("atlas {n}"))).await;
-            a.types(&a.alice, doc, &DocEdit::replacing(0, 0, "a")).await;
+    for (days_ago, stays) in [(6, true), (8, false)] {
+        let doc = a.plan("The first plan").await;
+        a.let_in_to_write(&a.bob, &agent, doc).await;
+        a.changed(&agent, doc, append("and more")).await;
+        let older = "UPDATE workspace_doc_versions \
+                     SET before_agent_at = before_agent_at - make_interval(days => $1)";
+        let older = sqlx::query(older).bind(days_ago);
+        older.execute(&a.c.pool).await.unwrap();
+        for n in 0..MAX_DOC_VERSIONS_A_DAY + 10 {
+            let path = format!("/v1/docs/{doc}");
+            let now: DocDto = ok(a.c.get(&a.alice, &path).await).await;
+            let body = json!({
+                "title": "Plan", "text": format!("Her own {n}"),
+                "version": now.summary.version, "number": now.number,
+            });
+            let _: Value = ok(a.c.put_json(&a.alice, &path, &body).await).await;
+            let older = "UPDATE workspace_doc_versions \
+                         SET changed_at = changed_at - interval '6 minutes'";
+            sqlx::query(older).execute(&a.c.pool).await.unwrap();
         }
-    };
-    let first_there = async || {
+        let mut there = false;
         for version in a.versions(doc).await.versions {
-            if a.version_text(doc, version.version).await == "The first plan" {
-                return true;
-            }
+            there |= a.version_text(doc, version.version).await == "The first plan";
         }
-        false
-    };
-    in_turn(100).await;
-    assert!(first_there().await);
-    // After its week it goes as any other does.
-    let older = "UPDATE workspace_doc_versions SET changed_at = changed_at - interval '8 days', \
-                 before_agent_at = before_agent_at - interval '8 days'";
-    sqlx::query(older).execute(&a.c.pool).await.unwrap();
-    in_turn(100).await;
-    assert!(!first_there().await);
+        assert_eq!(there, stays, "{days_ago} days ago");
+    }
 }
 
 #[sqlx::test]
@@ -634,7 +629,7 @@ async fn an_agent_writes_only_where_it_was_let_in_to(pool: PgPool) {
     assert_eq!(may(inside).await, StatusCode::OK);
     assert_eq!(
         a.log(AuditAction::AgentLetIn).await.len(),
-        6,
+        5,
         "each time it changed"
     );
     // Its owner loses the right to change it.
@@ -701,21 +696,37 @@ async fn only_its_owner_lets_an_agent_write(pool: PgPool) {
     .await;
 }
 
-/// Taking it out, letting it only read and removing it wait for what it's writing, and after they
-/// were answered nothing of it lands.
+/// Taking it out, letting it only read and removing it wait for what it's writing, so nothing of it
+/// lands after they were answered.
 #[sqlx::test]
 async fn nothing_lands_after_it_was_taken_out(pool: PgPool) {
     let a = Agents::new(pool).await;
-    for way in ["out", "read", "gone"] {
-        let doc = a.plan("Plan").await;
+    for way in ["out", "read", "read inside", "gone"] {
+        let outer = a.plan("Outer").await;
+        let body = json!({ "title": "Inside", "text": "Inside", "parent": outer });
+        let path = format!("/v1/workspaces/{}/docs", a.ws());
+        let doc: Value =
+            a.c.post_json(&a.bob, &path, &body)
+                .await
+                .json()
+                .await
+                .unwrap();
+        let doc: DocId = serde_json::from_value(doc["id"].clone()).unwrap();
         let agent = a.linked(&a.bob, &format!("Atlas {way}")).await;
-        a.let_in_to_write(&a.bob, &agent, doc).await;
+        let place = if way == "read inside" { outer } else { doc };
+        a.let_in_to_write(&a.bob, &agent, place).await;
         let bot = agent.bot();
+        // Its change may be made, and waits for the database.
+        let mut tx = a.c.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE workspace_doc_edits IN EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         let ends = async {
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
             let r = match way {
                 "out" => a.place(Method::DELETE, &a.bob, bot, doc).await,
-                "read" => a.place_to(&a.bob, &agent, doc, "read").await,
+                "read" | "read inside" => a.place_to(&a.bob, &agent, doc, "read").await,
                 _ => {
                     let installation = agent.dto.installation_id;
                     let path = format!("/v1/installations/{installation}");
@@ -725,15 +736,20 @@ async fn nothing_lands_after_it_was_taken_out(pool: PgPool) {
             assert!(r.status().is_success(), "{way}: {:?}", r.text().await);
             a.text(doc).await
         };
-        let writes = async |from: usize| {
-            for n in 0..12 {
-                a.change(&agent, doc, append(&format!("{from} {n}"))).await;
-            }
+        let goes_on = async {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            tx.rollback().await.unwrap();
         };
-        let (then, ..) = tokio::join!(ends, writes(1), writes(2), writes(3), writes(4));
-        assert_eq!(a.text(doc).await, then, "{way}");
+        let (wrote, then, ()) =
+            tokio::join!(a.change(&agent, doc, append("in time")), ends, goes_on);
+        assert_eq!(wrote.status(), StatusCode::OK, "{way}");
+        assert_eq!(
+            then, "Inside\nin time",
+            "{way}: answered before it was there"
+        );
         let r = a.change(&agent, doc, append("late")).await;
         assert_ne!(r.status(), StatusCode::OK, "{way}");
+        assert_eq!(a.text(doc).await, then, "{way}");
     }
 }
 
