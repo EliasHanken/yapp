@@ -211,7 +211,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let undo = |_: &ClickEvent, _: &mut Window, _: &mut App| {};
             let t = Theme::load(true);
-            div().child(toast(1, "Muted #general".into(), Some(undo), &t))
+            div().child(toast(1, "Muted #general".into(), false, Some(undo), &t))
         }
     }
 
