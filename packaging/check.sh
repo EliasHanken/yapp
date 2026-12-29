@@ -111,6 +111,7 @@ assert "actions/cache" not in jobs["macos"], "what another run may write never g
 assert "permissions:" not in jobs["macos"] and "secrets." not in workflow and "permissions:\n  contents: read\n" in workflow
 assert re.search(r"DEVELOPER_DIR: /Applications/Xcode_[0-9.]+\.app/Contents/Developer\n", jobs["macos"])
 assert "!inputs.trial" in jobs["draft"], "a trial makes no draft"
+assert "group: ${{ inputs.trial && 'desktop-release-trial' || 'desktop-release' }}\n" in workflow, "a release never waits for a trial"
 # Symbols for crash reports: kept as workflow artifacts, with a retention period.
 steps = workflow.split("\n      - ")
 for path in ("target/dist/yapp_desktop.pdb", "target/dist/yapp-desktop.dwp"):

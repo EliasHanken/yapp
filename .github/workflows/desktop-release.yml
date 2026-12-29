@@ -37,8 +37,9 @@ on:
 permissions:
   contents: read
 
+# One release at a time. A trial has a place of its own, so a release never waits for it.
 concurrency:
-  group: desktop-release
+  group: ${{ inputs.trial && 'desktop-release-trial' || 'desktop-release' }}
   cancel-in-progress: false
 
 env:
