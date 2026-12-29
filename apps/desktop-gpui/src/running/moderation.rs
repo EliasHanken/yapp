@@ -472,6 +472,12 @@ pub fn describe(entry: &AuditEntryDto) -> String {
                 entry.detail
             )
         }
+        // Agents: the detail is what it's called, and which page.
+        AuditAction::AgentAdded => format!("{actor} added the agent {}", entry.detail),
+        AuditAction::AgentLetIn => format!("{actor} let an agent into a doc: {}", entry.detail),
+        AuditAction::AgentTakenOut => {
+            format!("{actor} took an agent out of a doc: {}", entry.detail)
+        }
         // Custom roles: the detail is the role, and what was turned on or off.
         AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
         AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),
