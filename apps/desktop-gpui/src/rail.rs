@@ -208,10 +208,6 @@ impl Shell {
                 t,
             ))
             .on_click(cx.listener(move |this, press, window, cx| {
-                if this.sidebar.is_over() {
-                    // Its channels show there now, and the page is covered.
-                    return this.switch_workspace(i, cx);
-                }
                 this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
                     this.switch_workspace(i, cx)
                 })

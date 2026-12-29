@@ -497,3 +497,142 @@ fn your_card_opens_in_sight_while_your_bar_is_away(cx: &mut TestAppContext) {
         "at the foot of the window: {card:?}"
     );
 }
+
+/// Its message box is covered: what you type next isn't for it.
+#[gpui::test]
+fn another_workspace_by_its_keys_leaves_the_covered_box_alone(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    o.shell(|s, window, cx| {
+        s.show_friends(true, crate::friends::no_lists(), cx);
+        s.open_friends(window, cx);
+    });
+    o.press(HIDE);
+    for keys in [true, false] {
+        click(&mut o, "sidebar-button");
+        match keys {
+            true => o.press("cmd-2"),
+            false => click(&mut o, "ws-0"),
+        }
+        assert_eq!(sits(&mut o), Sits::Over);
+        assert!(!writing(&mut o), "keys {keys}");
+        o.press("escape");
+        assert!(writing(&mut o), "keys {keys}: there now");
+        o.shell(|s, window, cx| s.open_friends(window, cx));
+    }
+}
+
+#[gpui::test]
+fn the_button_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    o.press(HIDE);
+    let mira = person("Mira");
+    let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
+    let dot = |o: &mut Opened<'_>| o.cx.debug_bounds("new-in-the-sidebar").is_some();
+    assert!(!dot(&mut o));
+
+    let lists = serde_json::from_value(serde_json::json!({
+        "friends": [{"user": mira, "since": "2026-01-01T00:00:00Z", "status": "online"}],
+        "incoming": [], "outgoing": [], "blocked": [],
+    }))
+    .expect("a friend");
+    o.shell(|s, _, cx| {
+        s.show_friends(true, lists, cx);
+        s.client.pretend_wave(mira.id);
+        cx.notify();
+    });
+    assert!(dot(&mut o), "a wave");
+    o.shell(|s, _, cx| {
+        s.show_friends(true, crate::friends::no_lists(), cx);
+        cx.notify();
+    });
+    assert!(!dot(&mut o));
+
+    let due = time::OffsetDateTime::UNIX_EPOCH;
+    let reminder = yapp_protocol::reminders::ReminderDto {
+        message: message(general, 1, &mira, "hello"),
+        remind_at: due,
+        only_if_no_reply: false,
+        due_since: Some(due),
+    };
+    let remind = |o: &mut Opened<'_>, list| {
+        o.shell(|s, _, cx| {
+            s.client.pretend_reminders(list);
+            cx.notify();
+        })
+    };
+    remind(&mut o, vec![reminder]);
+    assert!(dot(&mut o), "a reminder");
+    remind(&mut o, Vec::new());
+    assert!(!dot(&mut o));
+
+    o.shell(|s, _, cx| {
+        s.client.pretend_thread_follows();
+        s.followed.set(&[yapp_client_core::cache::FollowedThread {
+            channel_id: general,
+            root_id: yapp_domain::MessageId::new(),
+            unread: 2,
+        }]);
+        cx.notify();
+    });
+    assert!(dot(&mut o), "replies in a thread");
+}
+
+/// Others may see you unmuted: the rail says so, and leads to where it can be tried again.
+#[gpui::test]
+fn what_the_server_wasnt_told_is_in_the_rail(cx: &mut TestAppContext) {
+    let mut o = looking_elsewhere(cx, YourCamera::Off);
+    o.press(HIDE);
+    o.shell(|s, _, cx| {
+        s.client.pretend_mute_not_told();
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(o.cx);
+    let (_, room) = says(&tree, "Show the call in the sidebar");
+    let room = room.expect("why");
+    assert!(room.contains("they may see you unmuted"), "{room}");
+    click(&mut o, "rail-call-room");
+    assert!(a11y_tree::tree(o.cx).has("Button", "Try again"));
+}
+
+#[gpui::test]
+fn the_palette_brings_it_over_in_a_small_window(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    wide(&mut o, 600.0);
+    o.press("cmd-k");
+    o.cx.simulate_input("hide the sidebar");
+    o.run_jobs();
+    o.press("enter");
+    assert_eq!(sits(&mut o), Sits::Over);
+    assert!(!writing(&mut o), "the message box is covered");
+}
+
+/// Escape closes one thing at a time.
+#[gpui::test]
+fn a_rows_menu_closes_before_it_does(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    wide(&mut o, 600.0);
+    o.press(HIDE);
+    let row = at(&mut o, "row-plans").center();
+    let (right, none) = (gpui::MouseButton::Right, Modifiers::none());
+    o.cx.simulate_mouse_down(row, right, none);
+    o.cx.simulate_mouse_up(row, right, none);
+    o.cx.run_until_parked();
+    let menus = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).with_role("Menu").len();
+    assert_eq!((menus(&mut o), sits(&mut o)), (1, Sits::Over));
+    o.press("escape");
+    assert_eq!((menus(&mut o), sits(&mut o)), (0, Sits::Over));
+    o.press("escape");
+    assert_eq!(sits(&mut o), Sits::Away);
+    assert!(writing(&mut o));
+}
+
+#[gpui::test]
+fn your_card_closed_you_write_again(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    o.press(HIDE);
+    o.shell(|s, window, cx| s.write_status(window, cx));
+    o.press("escape");
+    o.press("escape");
+    assert!(!o.shell(|s, _, cx| s.is_open(Layer::ProfileCard, cx)));
+    assert!(writing(&mut o));
+}

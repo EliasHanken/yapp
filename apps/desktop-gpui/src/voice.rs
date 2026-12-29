@@ -803,7 +803,7 @@ impl Shell {
     /// Under "Microphone unavailable": try again, and on macOS, where to allow it.
     /// Your mute (or deafen) never reached the server: nothing is sent, but others may
     /// see you unmuted. Says so, with a way to tell them again.
-    fn not_told(&self) -> Option<&'static str> {
+    pub(crate) fn not_told(&self) -> Option<&'static str> {
         let client = &self.client;
         not_told_line(
             client.voice_out_of_step(),

@@ -3942,7 +3942,9 @@ impl Render for Shell {
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
+                let alone_bar = self.render_alone_bar(cx);
                 let bars = (terminal_question.into_iter())
+                    .chain(alone_bar)
                     .chain(ended_unseen)
                     .chain(sign.flatten())
                     .chain(share_note)

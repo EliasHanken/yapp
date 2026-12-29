@@ -33,12 +33,22 @@ back the same way. In a small window it's away by itself. The rail always stays.
 Room, microphone and leave, only while the sidebar is away. They're the call box's own: the same microphone button, and the
 same line about how the call is (`Shell::how_your_call_is`), which is the room's hint and colour here. So muted, muted by a
 moderator, "Hold V to talk", no microphone and a bad connection say the same in both. Your camera is there too while it's on:
-what others see of you never hides. The rest is one press away, in the sidebar over the page.
+what others see of you never hides. What else the box has a line for is in the room's words and colour, and read out: that
+your mute didn't reach the server, whom you talk aside to and how that stands, who talks aside to you, and whom you can't
+hear. While you hold an aside the room has its sign, and pressing it lays the sidebar over the page, where the chip is. An
+aside held by Enter stays held as the sidebar goes; one held with the mouse is let go of, as the release couldn't be heard.
+That the app is about to leave a call you're alone in, with Stay, and that it did, is a line at the top of the page
+meanwhile. The rest is one press away, in the sidebar over the page.
+
+## A double-click on a row
+
+The first click opens the channel and the sidebar goes from over the page at once. The second is still the row's: it joins
+the call as always, and is never a press on the page that's there by then.
 
 ## Unread
 
-The rail's dots and numbers are as before. Direct messages, Activity, requests and a new version are told of
-only in the sidebar, so its button has a dot while something new waits there.
+The rail's dots and numbers are as before. Direct messages, Activity, requests, followed threads, reminders that
+are due, a friend who waves and a new version are told of only in the sidebar, so its button has a dot while something new waits there.
 
 ## Not in it
 

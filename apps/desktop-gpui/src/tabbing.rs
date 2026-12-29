@@ -53,7 +53,7 @@ impl Shell {
     ) {
         let put_away = self.chat_put_away();
         open(self, cx);
-        if put_away && !self.chat_put_away() {
+        if put_away && !self.chat_put_away() && !self.sidebar.stays_over() {
             self.focus_composer(window, cx);
         }
     }
@@ -84,7 +84,8 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
         open(self, cx);
-        if !self.channel_covered() && !self.writing_beside(window, cx) {
+        let covered = self.channel_covered() || self.sidebar.stays_over();
+        if !covered && !self.writing_beside(window, cx) {
             self.focus_composer(window, cx);
         }
     }

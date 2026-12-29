@@ -15,6 +15,7 @@ use gpui::{
 };
 use yapp_client_core::VoiceInput;
 use yapp_client_core::call::YourCamera;
+use yapp_client_core::waves::Wave;
 
 use crate::icons::Icon;
 use crate::profile_card::Opener;
@@ -22,7 +23,7 @@ use crate::shell::Shell;
 use crate::small_moves::{just_now, sliding_over, time};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
-use crate::voice::tone_color;
+use crate::voice::{Tone, tone_color};
 use crate::workspace_menu::Hangs;
 
 #[cfg(test)]
@@ -55,6 +56,9 @@ struct Over {
 
 pub(crate) struct Sidebar {
     over: Option<Over>,
+    /// It went from over the page with a press that was in it, or beside it. If that was the
+    /// first of a double-click, the second comes where the page is by now.
+    went: bool,
     /// Where it was drawn last.
     was: Sits,
     /// The button's keys, wherever it is.
@@ -67,6 +71,7 @@ impl Sidebar {
     pub(crate) fn new(cx: &App) -> Self {
         Sidebar {
             over: None,
+            went: false,
             was: Sits::Beside,
             button: cx.focus_handle().tab_stop(true),
             around: cx.focus_handle(),
@@ -75,6 +80,21 @@ impl Sidebar {
 
     pub(crate) fn is_over(&self) -> bool {
         self.over.is_some()
+    }
+
+    /// It's over the page and stays there: nothing was chosen.
+    pub(crate) fn stays_over(&self) -> bool {
+        self.over.as_ref().is_some_and(|over| !over.chose)
+    }
+
+    /// A press that's no part of the last one's double-click.
+    pub(crate) fn pressed_anew(&mut self) {
+        self.went = false;
+    }
+
+    /// Whether what the press before this was on went with it.
+    pub(crate) fn went_under_the_press(&self) -> bool {
+        self.went
     }
 
     /// Something was opened: over the page, the sidebar is in its way now.
@@ -175,9 +195,13 @@ impl Shell {
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
         if chose || self.sidebar_is() == Sits::Beside || self.picture_alone() {
+            self.sidebar.went |= chose;
             self.sidebar.over = None;
         }
         let now = self.sidebar_is();
+        if now == Sits::Away || self.picture_alone() {
+            self.chip_out_of_sight(cx);
+        }
         let was = std::mem::replace(&mut self.sidebar.was, now);
         if now != Sits::Away {
             return;
@@ -296,12 +320,16 @@ impl Shell {
         }
     }
 
-    /// Whether something waits that only the sidebar says: a conversation, Activity, a request
-    /// or a new version.
+    /// Whether something waits that only the sidebar says: a conversation, Activity, a request,
+    /// replies in a thread you follow, a reminder, a friend who waves or a new version.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
         self.directs.iter().any(|d| d.unread > 0 && !d.muted)
             || self.activity.number > 0
             || self.requests_waiting() + self.friend_requests_waiting() > 0
+            || (self.offers_follows() && self.followed.threads_with_unread() > 0)
+            || (self.offers_reminders() && self.reminders_due() > 0)
+            || (self.friends_in_sidebar().iter())
+                .any(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
             || crate::updates::dot(cx)
     }
 
@@ -389,6 +417,7 @@ impl Shell {
             .bg(t.colors.scrim)
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.put_sidebar_back(window, cx);
+                this.sidebar.went = true;
                 // The window would take the keys now.
                 window.prevent_default();
             }));
@@ -426,26 +455,64 @@ impl Shell {
         let name = self.call_name(channel);
         let here = self.client.voice_here() == Some(channel);
         let line = self.how_your_call_is(channel);
-        let said = SharedString::from(line.said(&name));
-        let leaving = (here.then(|| self.about_to_leave_alone())).flatten();
-        let color = match leaving {
-            Some(_) => c.warning,
-            None => tone_color(line.tone, &c),
+        let leaving = here.then(|| self.about_to_leave_alone()).flatten();
+        let not_told = here.then(|| self.not_told()).flatten();
+        let aside = self.aside_in_words();
+        // What else the box has a line for. It can't be seen here, so it's in what's said.
+        let mut more: Vec<String> = not_told.into_iter().map(str::to_owned).collect();
+        more.extend(aside.iter().flat_map(|aside| aside.says.clone()));
+        let more = SharedString::from(more.join(". "));
+        let said = match more.is_empty() {
+            true => SharedString::from(line.said(&name)),
+            false => SharedString::from(format!("{}. {more}", line.said(&name))),
+        };
+        let held = aside.as_ref().is_some_and(|aside| aside.held);
+        let wrong = aside.as_ref().is_some_and(|aside| aside.wrong);
+        let to_you = aside.as_ref().is_some_and(|aside| aside.to_you);
+        let color = match line.tone {
+            Tone::Bad => c.danger,
+            _ if leaving.is_some() || not_told.is_some() || wrong => c.warning,
+            _ if held || to_you => c.accent_text,
+            tone => tone_color(tone, &c),
         };
         let hint = match leaving {
             Some(leaving) => SharedString::from(leaving),
             None => said.clone(),
         };
-        let back = SharedString::from(format!("Back to the call in {name}"));
-        let room = IconButton::new("rail-call-room", Icon::Voice, back)
+        // Only the box has what ends these.
+        let to_the_box = held || not_told.is_some();
+        let (glyph, does) = match (held, to_the_box) {
+            (true, _) => (
+                Icon::TalkAside,
+                "You're talking aside. Show the call in the sidebar".to_owned(),
+            ),
+            (false, true) => (Icon::Voice, "Show the call in the sidebar".to_owned()),
+            (false, false) => (Icon::Voice, format!("Back to the call in {name}")),
+        };
+        let room = IconButton::new("rail-call-room", glyph, SharedString::from(does))
             .hint(hint)
             .tint(color)
             .build(&t)
-            .on_click(cx.listener(move |this, press, window, cx| {
-                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
-                    this.select_channel(channel, cx)
-                })
-            }));
+            .on_click(cx.listener(
+                move |this, press: &ClickEvent, window, cx| match to_the_box {
+                    true => {
+                        let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
+                        this.lay_sidebar_over(keys, window, cx)
+                    }
+                    false => this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                        this.select_channel(channel, cx)
+                    }),
+                },
+            ));
+        // Read out as it changes, as the box's own lines are.
+        let announced = (!more.is_empty()).then(|| {
+            div()
+                .id("rail-call-says")
+                .role(Role::Status)
+                .aria_label(more)
+                .absolute()
+                .size_0()
+        });
         // What the box says in words, "Talking".
         let talks =
             here && self.client.voice_input() == VoiceInput::PushToTalk && self.client.mic_open();
@@ -462,6 +529,7 @@ impl Shell {
                 .debug_selector(|| "rail-call".into())
                 .role(Role::Region)
                 .aria_label(said)
+                .relative()
                 .flex_none()
                 .my(Theme::space(2))
                 .w(px(t.layout.rail_tile))
@@ -475,6 +543,7 @@ impl Shell {
                 .border_1()
                 .border_color(c.line)
                 .bg(c.panel)
+                .children(announced)
                 .child(room)
                 .child(microphone)
                 .children(camera)

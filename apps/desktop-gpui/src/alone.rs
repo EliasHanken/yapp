@@ -6,14 +6,16 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, div, px,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, div, px,
 };
 use yapp_client_core::AloneBecause;
 
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
+use crate::sidebar::Sits;
+use crate::theme::Theme;
 
 /// What a screen reader says once: the seconds would be read out one by one.
 const LEAVING: &str =
@@ -31,6 +33,25 @@ fn left_line(because: AloneBecause, call: &str) -> String {
         AloneBecause::NobodyCame => "nobody else came",
     };
     format!("You left {call}, as {why}.")
+}
+
+fn stay_link(id: &'static str, t: &Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
+    form::link(id, "Stay", t.colors.accent_text, t)
+        .aria_label("Stay in the call")
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.client.stay_alone();
+            // Stay goes, and the keys were on it.
+            this.focus_where_you_were(window, cx);
+            cx.notify();
+        }))
+}
+
+fn seen_link(id: &'static str, t: &Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
+    form::link(id, "OK", t.colors.accent_text, t).on_click(cx.listener(|this, _, window, cx| {
+        this.client.seen_left_alone();
+        this.focus_where_you_were(window, cx);
+        cx.notify();
+    }))
 }
 
 #[cfg(test)]
@@ -79,15 +100,53 @@ impl Shell {
     pub(crate) fn render_leaving_alone(&self, cx: &mut Context<Self>) -> Option<Div> {
         let left = self.client.leaving_alone()?;
         let t = self.theme;
-        let stay = form::link("voice-stay", "Stay", t.colors.accent_text, &t)
-            .aria_label("Stay in the call")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.client.stay_alone();
-                // Stay goes, and the keys were on it.
-                this.focus_where_you_were(window, cx);
-                cx.notify();
-            }));
+        let stay = stay_link("voice-stay", &t, cx);
         Some(self.render_line("leaving-alone", leaving_line(left), LEAVING.into(), stay))
+    }
+
+    /// Both of these at the top of the main area, while your bar is out of sight with the
+    /// sidebar. While that's over the page, which mustn't move, only the line's place.
+    pub(crate) fn render_alone_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let over = self.sidebar_is() == Sits::Over && !self.picture_alone();
+        if self.sidebar_is() == Sits::Beside && !self.picture_alone() {
+            return None;
+        }
+        let t = self.theme;
+        let c = t.colors;
+        let (line, said, action) = match (self.client.leaving_alone(), self.client.left_alone()) {
+            (Some(left), _) => {
+                let stay = stay_link("alone-bar-stay", &t, cx);
+                (leaving_line(left), LEAVING.to_owned(), stay)
+            }
+            // In a call again, that's over.
+            (None, Some(left)) if self.client.my_voice_channel().is_none() => {
+                let line = left_line(left.because, &self.room_name(left.channel));
+                (line.clone(), line, seen_link("alone-bar-seen", &t, cx))
+            }
+            _ => return None,
+        };
+        let bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .px(Theme::space(4))
+            .py(Theme::space(2))
+            .border_b_1()
+            .border_color(c.line)
+            .text_size(px(t.size.small))
+            .child(icon(Icon::LeaveVoice, 16.0, c.warning))
+            .child(div().flex_1().min_w_0().text_color(c.text).child(line));
+        Some(match over {
+            true => bar.invisible().into_any_element(),
+            false => bar
+                .id("alone-bar")
+                .debug_selector(|| "alone-bar".into())
+                .role(Role::Status)
+                .aria_label(said)
+                .child(action.flex_none())
+                .into_any_element(),
+        })
     }
 
     /// Where the call was in your bar, that you left it by yourself and why.
@@ -95,13 +154,7 @@ impl Shell {
         let left = self.client.left_alone()?;
         let t = self.theme;
         let line = left_line(left.because, &self.room_name(left.channel));
-        let seen = form::link("left-alone-seen", "OK", t.colors.accent_text, &t).on_click(
-            cx.listener(|this, _, window, cx| {
-                this.client.seen_left_alone();
-                this.focus_where_you_were(window, cx);
-                cx.notify();
-            }),
-        );
+        let seen = seen_link("left-alone-seen", &t, cx);
         let said = SharedString::from(&line);
         Some(
             div()
