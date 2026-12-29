@@ -3,7 +3,7 @@
 //! from the page in both themes. Use it on every control that shows only an icon.
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement,
+    AnyView, App, AppContext as _, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 
@@ -11,7 +11,7 @@ use crate::theme::Theme;
 use crate::ui::shortcut;
 
 /// Longer words than this go on to another line.
-const WIDEST: f32 = 340.0;
+pub(crate) const WIDEST: f32 = 340.0;
 
 pub struct Tooltip {
     text: SharedString,
@@ -61,23 +61,28 @@ pub fn keys_hint(keys: SharedString, t: &Theme) -> impl IntoElement {
         .child(keys)
 }
 
+/// The chip a hint is written on.
+pub(crate) fn chip(t: &Theme) -> Div {
+    let c = t.colors;
+    div()
+        .debug_selector(|| "tooltip".into())
+        .flex()
+        .px(Theme::space(2))
+        .py(px(4.0))
+        .rounded(px(t.radius.sm))
+        .bg(c.toast)
+        .text_size(px(t.size.small))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c.toast_text)
+        .shadow_md()
+}
+
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let c = t.colors;
-        div()
-            .debug_selector(|| "tooltip".into())
-            .flex()
+        chip(&t)
             .items_center()
             .gap(Theme::space(2))
-            .px(Theme::space(2))
-            .py(px(4.0))
-            .rounded(px(t.radius.sm))
-            .bg(c.toast)
-            .text_size(px(t.size.small))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(c.toast_text)
-            .shadow_md()
             .child(
                 div()
                     .debug_selector(|| format!("tooltip: {}", self.text))

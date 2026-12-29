@@ -70,6 +70,17 @@ const DELETE_NOTES: [&str; 4] = [
     "If you own a workspace or made apps, hand them over or delete them first.",
 ];
 
+/// What "Also delete my messages" leaves as it is, on a server with or without Docs.
+fn what_stays(has_docs: bool) -> &'static str {
+    match has_docs {
+        true => {
+            "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. Pages and comments \
+             in Docs stay either way."
+        }
+        false => "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}.",
+    }
+}
+
 impl SettingsPanel {
     fn set_delete_messages(&mut self, on: bool, cx: &mut Context<Self>) {
         self.delete_account.delete_messages = on;
@@ -154,7 +165,7 @@ impl SettingsPanel {
             Check {
                 id: "delete-my-messages",
                 label: "Also delete my messages",
-                detail: "Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}.",
+                detail: what_stays(self.client.server_has_docs()),
                 checked: state.delete_messages,
                 enabled: !state.busy,
             },

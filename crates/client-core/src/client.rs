@@ -1027,6 +1027,7 @@ impl ClientHandle {
             looks: Default::default(),
             waves: Default::default(),
             link_cards: Default::default(),
+            repositories: Default::default(),
             kept_out: Default::default(),
             access: Default::default(),
             sections: Default::default(),
@@ -2044,18 +2045,6 @@ impl ClientHandle {
     /// Your direct-message conversations, newest first.
     pub fn directs(&self) -> Result<Vec<DirectView>> {
         self.shared.cache.directs(self.shared.user.id)
-    }
-
-    /// Your conversations, who talked last first, as far as this device holds their messages:
-    /// [`directs`](Self::directs) has them by when they were begun.
-    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
-        self.shared.cache.directs_lately()
-    }
-
-    /// Whether this device holds the newest message of each of your conversations: not yet
-    /// while it catches up, as just after signing in.
-    pub fn holds_directs(&self) -> Result<bool> {
-        self.shared.cache.holds_directs()
     }
 
     /// The conversation with exactly these people, created if needed; it is in

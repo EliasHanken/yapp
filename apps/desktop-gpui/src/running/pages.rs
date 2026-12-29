@@ -7,6 +7,7 @@ use yapp_domain::{Power, Standing};
 use crate::icons::Icon;
 use crate::paged::find::Setting;
 use crate::paged::{Tab, TabGroup};
+use crate::running::github::GitHubPage;
 
 /// What's on the pages, by the names drawn there.
 pub(super) const PEACE: &str = "Keep the peace";
@@ -93,7 +94,9 @@ impl RunPage {
             RunPage::Apps => me.may(Power::ManageApps),
             RunPage::Webhooks => me.may(Power::ManageWebhooks) && client.server_has_webhooks(),
             RunPage::AiTools => settings && client.server_has_ai_tools(),
-            RunPage::GitHub => settings && client.server_has_link_cards(),
+            RunPage::GitHub => {
+                GitHubPage::has_cards(me, client) || GitHubPage::has_repositories(me, client)
+            }
             RunPage::Look => (settings || me.may(Power::ChangeLook)) && client.server_has_looks(),
             RunPage::Welcome => {
                 settings && (client.server_has_welcome() || client.server_has_tones())
@@ -213,7 +216,7 @@ impl Tab for RunPage {
             RunPage::Apps => "The apps in this workspace, and adding new ones.",
             RunPage::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             RunPage::AiTools => "Whether members' AI tools may read this workspace.",
-            RunPage::GitHub => "Cards for links to pull requests, issues and runs.",
+            RunPage::GitHub => "Cards for links, and what numbers like #123 lead to.",
             RunPage::Look => "How this workspace looks to everyone in it.",
             RunPage::Welcome => "What newcomers read first, and how lively it is here.",
             RunPage::Emoji => "This workspace's own emoji.",
@@ -280,7 +283,9 @@ impl Tab for RunPage {
             RunPage::Apps => "bots integrations",
             RunPage::Webhooks => "integration github url post",
             RunPage::AiTools => "mcp tokens claude members agent workspace",
-            RunPage::GitHub => "link cards preview pull request issue pr run",
+            RunPage::GitHub => {
+                "link cards preview pull request issue pr run commit release repository number"
+            }
             RunPage::Look => "appearance customise customize design brand",
             RunPage::Welcome => "newcomers onboarding first",
             RunPage::Emoji => "custom picture upload add image",
