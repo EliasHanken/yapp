@@ -203,6 +203,9 @@ mod tests {
             assignees: Vec::new(),
             workflow: None,
             branch: None,
+            name: None,
+            author: None,
+            lines: None,
         };
         o.shell(|s, _, _| {
             s.client.pretend_number(general, 12, Some(card));

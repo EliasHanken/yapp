@@ -1,6 +1,6 @@
 //! Link cards (`link_cards.v1`, docs/plans/2026-12-22-github-cards.md, slices 1 and 2): a
-//! link to a public pull request, issue or workflow run on GitHub, in someone's message
-//! in a workspace's channel, gets a card with its title and state.
+//! link to a public pull request, issue, workflow run, commit, release or to lines of a file
+//! on GitHub, in someone's message in a workspace's channel, gets a card with what it is.
 //!
 //! A message is never held up by its cards. Once it's posted or changed,
 //! [`noticed`] hands it to a task that reads its links ([`links`]) and holds them

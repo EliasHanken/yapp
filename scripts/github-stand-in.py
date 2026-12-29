@@ -13,6 +13,9 @@ request's number as an issue too, as GitHub does: set acme/app for a channel to 
     https://github.com/acme/app/pull/413           a draft, with markup in its title
     https://github.com/acme/app/issues/7           open, assigned to two people
     https://github.com/acme/app/actions/runs/9001  running
+    https://github.com/acme/app/commit/1a2b3c4
+    https://github.com/acme/app/releases/tag/v1.2.0
+    https://github.com/acme/app/blob/main/src/login.rs#L3-L8
 
 Change one, or use up the hour's requests (0 brings them back after a minute):
 
@@ -25,6 +28,7 @@ not_planned; a run in_progress or how it ended (success, failure, cancelled, ...
 Any of them can be gone (made private, or deleted).
 """
 
+import base64
 import json
 import sys
 import time
@@ -39,6 +43,39 @@ state = {
     "runs/9001": "in_progress",
 }
 used_up = False
+
+COMMIT = "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d"
+LOGIN = '''use crate::session::Session;
+
+/// Sign in, or say why not.
+pub fn log_in(name: &str, password: &str) -> Result<Session, Refused> {
+    let account = find(name).ok_or(Refused)?;
+    account.check(password)?;
+    Ok(Session::of(account))
+}
+'''
+# What goes by a name and never changes here.
+NAMED = {
+    "commits/1a2b3c4?per_page=1": {
+        "sha": COMMIT,
+        "html_url": f"{PAGE}/commit/{COMMIT}",
+        "commit": {"message": "Make the login faster\n\nIt was slow.", "author": {"name": "Ana"}},
+        "author": {"login": "ana"},
+    },
+    "releases/tags/v1.2.0": {
+        "tag_name": "v1.2.0",
+        "name": "Faster login",
+        "draft": False,
+        "prerelease": False,
+        "html_url": f"{PAGE}/releases/tag/v1.2.0",
+        "author": {"login": "ana"},
+    },
+    "contents/src/login.rs?ref=main": {
+        "html_url": f"{PAGE}/blob/main/src/login.rs",
+        "encoding": "base64",
+        "content": base64.encodebytes(LOGIN.encode()).decode(),
+    },
+}
 
 
 def item(key):
@@ -92,7 +129,7 @@ class StandIn(BaseHTTPRequestHandler):
             headers = {"x-ratelimit-remaining": 0, "x-ratelimit-reset": int(time.time()) + 60}
             return self.answer(403, {"message": "API rate limit exceeded"}, headers)
         key = self.path.removeprefix("/repos/acme/app/").replace("actions/runs/", "runs/")
-        found = item(key)
+        found = NAMED.get(key) or item(key)
         return self.answer(200 if found else 404, found or {"message": "Not Found"})
 
     def do_POST(self):

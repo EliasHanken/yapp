@@ -83,9 +83,9 @@ async fn hold(
 ) -> Result<Uuid, sqlx::Error> {
     // An update that changes nothing, so the row is locked and answers its id.
     sqlx::query_scalar(
-        "INSERT INTO github_items (id, workspace_id, kind, owner, repo, number) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
-         ON CONFLICT (workspace_id, kind, owner, repo, number) \
+        "INSERT INTO github_items (id, workspace_id, kind, owner, repo, number, name) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         ON CONFLICT (workspace_id, kind, owner, repo, number, name) \
              DO UPDATE SET number = excluded.number \
          RETURNING id",
     )
@@ -95,6 +95,7 @@ async fn hold(
     .bind(&item.owner)
     .bind(&item.repo)
     .bind(item.number)
+    .bind(&item.name)
     .fetch_one(conn)
     .await
 }
@@ -171,10 +172,11 @@ pub(super) async fn cards(
         Option<String>,
         Option<String>,
         Option<i64>,
+        Option<String>,
     );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT m.id, CASE WHEN i.card IS NOT NULL THEN m.body END, \
-         i.card, i.kind, i.owner, i.repo, i.number FROM messages m \
+         i.card, i.kind, i.owner, i.repo, i.number, i.name FROM messages m \
          JOIN channels c ON c.id = m.channel_id \
          JOIN workspaces w ON w.id = c.workspace_id \
          LEFT JOIN message_links l ON l.message_id = m.id AND NOT l.hidden \
@@ -186,9 +188,9 @@ pub(super) async fn cards(
     .fetch_all(conn)
     .await?;
     let mut shown: HashMap<Uuid, Vec<LinkCardDto>> = HashMap::new();
-    for (message, body, card, kind, owner, repo, number) in rows {
+    for (message, body, card, kind, owner, repo, number, name) in rows {
         let cards = shown.entry(message).or_default();
-        let item = held_item(kind, owner, repo, number);
+        let item = held_item(kind, owner, repo, number, name);
         if let (Some(body), Some(Json(card)), Some(item)) = (body, card, item)
             && links(&body).contains(&item)
         {
@@ -204,12 +206,14 @@ fn held_item(
     owner: Option<String>,
     repo: Option<String>,
     number: Option<i64>,
+    name: Option<String>,
 ) -> Option<Item> {
     Some(Item {
         kind: ItemKind::parse(&kind?)?,
         owner: owner?,
         repo: repo?,
         number: number?,
+        name: name?,
     })
 }
 
@@ -402,10 +406,21 @@ impl Wanted {
 /// any more (its messages deleted or hidden, no channel with that repository, or the switch
 /// turned off) isn't asked about.
 pub(super) async fn next_wanted(pool: &PgPool) -> Result<Option<Wanted>, sqlx::Error> {
-    type Row = (Uuid, String, String, String, i64, bool, Uuid, Uuid, String);
+    type Row = (
+        Uuid,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        bool,
+        Uuid,
+        Uuid,
+        String,
+    );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT i.id, i.kind, i.owner, i.repo, i.number, i.looked_at IS NULL, i.wanted_by, \
-         i.workspace_id, i.wanted_for FROM github_items i \
+        "SELECT i.id, i.kind, i.owner, i.repo, i.number, i.name, i.looked_at IS NULL, \
+         i.wanted_by, i.workspace_id, i.wanted_for FROM github_items i \
          WHERE i.wanted_at <= now() AND (EXISTS (SELECT 1 FROM message_links l \
              JOIN messages m ON m.id = l.message_id AND m.deleted_at IS NULL \
              JOIN channels c ON c.id = l.channel_id \
@@ -421,8 +436,8 @@ pub(super) async fn next_wanted(pool: &PgPool) -> Result<Option<Wanted>, sqlx::E
     )
     .fetch_optional(pool)
     .await?;
-    Ok(
-        row.and_then(|(id, kind, owner, repo, number, new, by, place, cause)| {
+    Ok(row.and_then(
+        |(id, kind, owner, repo, number, name, new, by, place, cause)| {
             Some(Wanted {
                 id,
                 item: Item {
@@ -430,14 +445,15 @@ pub(super) async fn next_wanted(pool: &PgPool) -> Result<Option<Wanted>, sqlx::E
                     owner,
                     repo,
                     number,
+                    name,
                 },
                 never_looked_at: new,
                 cause: Cause::parse(&cause)?,
                 person: UserId::from_uuid(by),
                 workspace: WorkspaceId::from_uuid(place),
             })
-        }),
-    )
+        },
+    ))
 }
 
 /// GitHub answered about `item`: hold what it shows (`None`: nothing). Whether that's
@@ -667,6 +683,7 @@ mod tests {
             owner: "acme".into(),
             repo: "app".into(),
             number,
+            name: String::new(),
         });
         let stays = insert_message(&pool, s.a_general, s.alice).await;
         let goes = insert_message(&pool, s.a_general, s.alice).await;

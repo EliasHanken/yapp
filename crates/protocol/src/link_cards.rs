@@ -1,7 +1,7 @@
 //! Link cards (`link_cards.v1`, docs/plans/2026-12-22-github-cards.md): a link to a public
-//! pull request, issue or workflow run on GitHub, in a message in a workspace's channel,
-//! shows a small card with its title and state. The server asks GitHub; a reader's app
-//! never does.
+//! pull request, issue, workflow run, commit, release or to lines of a file on GitHub, in a
+//! message in a workspace's channel, shows a small card with what it is and its state. The
+//! server asks GitHub; a reader's app never does.
 //!
 //! - The cards are [`MessageDto::link_cards`](crate::http::MessageDto::link_cards) in
 //!   history, a thread's pages and what's replayed on reconnecting. Each change goes live
@@ -33,6 +33,8 @@ use yapp_domain::{ChannelId, MessageId};
 
 /// The most links in one message that get a card.
 pub const MAX_LINK_CARDS: usize = 3;
+/// The most lines of a file on a card.
+pub const MAX_FILE_LINES: usize = 10;
 
 /// What a link leads to, as GitHub said at `as_of`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,8 +45,9 @@ pub struct LinkCardDto {
     /// `owner/name`.
     pub repo: String,
     /// The pull request's or issue's number, or the run's (as GitHub counts a workflow's
-    /// runs, not the long id in its address).
+    /// runs, not the long id in its address). `0` for what goes by a `name`.
     pub number: u64,
+    /// Its title: a commit's first line, a file's path.
     pub title: String,
     pub state: LinkCardState,
     /// Who has the issue or pull request: their GitHub names, at most ten.
@@ -56,6 +59,16 @@ pub struct LinkCardDto {
     /// The branch a run ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// What it goes by where that's no number: a commit's short id, a release's tag, and for
+    /// a file the branch, tag or commit it's from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Who wrote the commit or made the release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// The lines of the file that were linked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<FileLinesDto>,
     /// When GitHub last said so. It stays as it was while GitHub can't be asked.
     #[serde(with = "time::serde::rfc3339")]
     pub as_of: OffsetDateTime,
@@ -73,6 +86,15 @@ impl LinkCardDto {
     }
 }
 
+/// Lines `first` to `last` of a file, counted from one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLinesDto {
+    pub first: u32,
+    pub last: u32,
+    /// The first [`MAX_FILE_LINES`] of them, each cut to a length, with nothing hidden.
+    pub text: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkCardKind {
@@ -80,6 +102,10 @@ pub enum LinkCardKind {
     Issue,
     /// A workflow run.
     Run,
+    Commit,
+    Release,
+    /// Lines of a file.
+    File,
     /// Something a newer server has cards for: not shown.
     #[serde(other)]
     Unknown,
@@ -105,6 +131,11 @@ pub enum LinkCardState {
     Skipped,
     /// A run that ended in a way without a word of its own here: never taken for passed.
     Finished,
+    Released,
+    /// A release its makers don't call ready.
+    PreRelease,
+    /// A commit or a file: it has no state to show.
+    Plain,
     /// One a newer server knows: the card shows without it.
     #[serde(other)]
     Unknown,

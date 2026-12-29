@@ -2,8 +2,8 @@
 
 A pasted link to a pull request, issue or workflow run becomes a card that stays current.
 Builds on [incoming webhooks](2026-12-19-webhooks.md). **Status: slices 1 and 2 built
-(see [as built](#as-built-slices-1-and-2)), and [numbers](#numbers) like `#123`; the rest a
-plan.** Claims about our code were read in it. Claims about GitHub are linked, or marked **tried** (requests without
+(see [as built](#as-built-slices-1-and-2)), [numbers](#numbers) like `#123` and
+[more kinds of links](#more-kinds); the rest a plan.** Claims about our code were read in it. Claims about GitHub are linked, or marked **tried** (requests without
 a token to a public repository, 2026-12-22) or **to verify**.
 
 ## Bot, app or built in?
@@ -237,6 +237,35 @@ Known gaps: a colour such as `#333333` reads as a number in these channels; a me
 custom emoji has no links at all yet, so none of these either; links in messages can't be
 reached by keyboard yet; and choosing another repository changes what the numbers in older
 messages lead to.
+
+## More kinds
+
+Commits, releases and lines of a file have cards too (#916), by the rules of the others:
+public ones, one request each, one of the three links in a message, the same shares.
+
+| Link | The card |
+|---|---|
+| `commit/{id}` | The first line of its message, its short id, who wrote it |
+| `releases/tag/{tag}` | Its name and tag, who made it, "Released" or "Pre-release" |
+| `blob/{branch}/{path}#L3-L9` | The file's path and those lines, ten at most |
+
+- **They go by a name, not a number:** `github_items.name`, of letters, digits and `._-+@/#`
+  alone, at most 200 characters. A link with others in its name (a space, `[id].tsx`) stays a
+  link.
+- **A file has a card only with lines.** Its first part is taken for the branch, tag or
+  commit: nothing in the address says where a name with a slash (`feature/x`) ends, and
+  asking for each guess would cost a request each. Those links stay links.
+- **Lines are plain text in a monospace font,** each cut at 160 characters, with nothing
+  hidden in them. A link to a branch shows what's on it now, not what was there when it was
+  posted: the card says as of when, and a link to a commit (`y` on GitHub) never changes.
+  Files over 1 MB and those that aren't text have none.
+- **They count as settled,** so they're looked at again a day later at the earliest.
+- **An older app** reads the new kinds as one it doesn't know and shows only the link.
+
+**Not yet:** a link to a comment (`#issuecomment-…`) shows its issue's or pull request's
+card, and showing the comment instead would take a second request to say what it's on. A
+comparison of branches (`compare/a...b`) answers with every commit and file in it, and has
+the same trouble with slashes.
 
 ## Questions only the founder can answer
 

@@ -24,9 +24,10 @@ mod tests;
 pub(crate) use repositories::ChannelRepositories;
 
 /// What the switch does, said once on the page.
-pub const WHAT_IT_DOES: &str = "A link to a public pull request, issue or workflow run on \
-    GitHub shows a small card with its title and state. This server asks GitHub for it: \
-    your members' devices don't, and GitHub isn't told who asks or where the link was.";
+pub const WHAT_IT_DOES: &str = "A link to a public pull request, issue, workflow run, \
+    commit, release or to lines of a file on GitHub shows a small card with what it is. This \
+    server asks GitHub for it: your members' devices don't, and GitHub isn't told who asks \
+    or where the link was.";
 
 /// What happens past GitHub's limit.
 pub const THE_LIMIT: &str = "GitHub answers this server about 60 times an hour. After that, \

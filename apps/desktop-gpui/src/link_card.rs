@@ -1,6 +1,6 @@
-//! Link cards under a message: a public pull request, issue or workflow run on GitHub that
-//! it links to, with its title, its state as a word and a sign, and when GitHub last said
-//! so. Everything in one is a stranger's text and drawn as plain text. Pressing it opens
+//! Link cards under a message: a public pull request, issue, workflow run, commit, release
+//! or lines of a file on GitHub that it links to, with its title, its state as a word and a
+//! sign, and when GitHub last said so. Everything in one is a stranger's text and drawn as plain text. Pressing it opens
 //! the item's page. Whose cards show where is client-core's (`link_cards`); the server
 //! asks GitHub, this app never does.
 
@@ -12,10 +12,11 @@ use gpui::{
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelId;
-use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+use yapp_protocol::link_cards::{FileLinesDto, LinkCardDto, LinkCardKind, LinkCardState};
 
 use crate::icons::{Icon, icon};
 use crate::message_list::{day_label, moment_label, time_label};
+use crate::rich_text::MONO;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -31,6 +32,9 @@ fn kind(card: &LinkCardDto) -> Option<(Icon, &'static str)> {
         LinkCardKind::PullRequest => Some((Icon::PullRequest, "Pull request")),
         LinkCardKind::Issue => Some((Icon::Issue, "Issue")),
         LinkCardKind::Run => Some((Icon::Run, "Workflow run")),
+        LinkCardKind::Commit => Some((Icon::Code, "Commit")),
+        LinkCardKind::Release => Some((Icon::Package, "Release")),
+        LinkCardKind::File => Some((Icon::File, "File")),
         LinkCardKind::Unknown => None,
     }
 }
@@ -65,14 +69,27 @@ fn state(state: LinkCardState) -> Option<(&'static str, Icon, Tone)> {
         LinkCardState::Cancelled => ("Cancelled", Icon::Ban, Tone::Quiet),
         LinkCardState::Skipped => ("Skipped", Icon::Ban, Tone::Quiet),
         LinkCardState::Finished => ("Finished", Icon::Info, Tone::Quiet),
-        LinkCardState::Unknown => return None,
+        LinkCardState::Released => ("Released", Icon::Check, Tone::Good),
+        LinkCardState::PreRelease => ("Pre-release", Icon::Pending, Tone::Waiting),
+        LinkCardState::Plain | LinkCardState::Unknown => return None,
     })
 }
 
-/// The line over the title: "acme/app #412", and for a run its workflow and branch.
+/// The line over the title: "acme/app #412", and for a run its workflow and branch; what has
+/// no number goes by its name, a file's lines by theirs.
 fn place(card: &LinkCardDto) -> String {
-    let mut line = format!("{} #{}", card.repo, card.number);
-    for more in [&card.workflow, &card.branch].into_iter().flatten() {
+    let mut line = match card.number {
+        0 => card.repo.clone(),
+        number => format!("{} #{number}", card.repo),
+    };
+    let lines = card.lines.as_ref().map(|l| match l.first == l.last {
+        true => format!("line {}", l.first),
+        false => format!("lines {}–{}", l.first, l.last),
+    });
+    for more in [&card.name, &card.workflow, &card.branch, &lines]
+        .into_iter()
+        .flatten()
+    {
         line.push_str(" · ");
         line.push_str(more);
     }
@@ -88,13 +105,40 @@ fn as_of(card: &LinkCardDto, now_ms: i64, tz: &TimeZone) -> String {
     }
 }
 
-/// The line under the title: who has it, and when GitHub said so.
+/// The line under the title: who has it or made it, and when GitHub said so.
 fn footer(card: &LinkCardDto, now_ms: i64, tz: &TimeZone) -> String {
     let as_of = as_of(card, now_ms, tz);
-    match card.assignees.is_empty() {
-        true => as_of,
-        false => format!("Assigned to {} · {as_of}", card.assignees.join(", ")),
+    match (&card.author, card.assignees.is_empty()) {
+        (Some(author), _) => format!("By {author} · {as_of}"),
+        (None, false) => format!("Assigned to {} · {as_of}", card.assignees.join(", ")),
+        (None, true) => as_of,
     }
+}
+
+/// A file's lines, each on one line of the card however long it is.
+fn code(lines: &FileLinesDto, t: &Theme) -> impl IntoElement {
+    let left = (lines.last - lines.first.min(lines.last)) as usize + 1;
+    let more = left > lines.text.len();
+    div()
+        .w_full()
+        .px(Theme::space(2))
+        .py(Theme::space(1))
+        .rounded(px(t.radius.sm))
+        .border_1()
+        .border_color(t.colors.line)
+        .bg(t.colors.hover)
+        .font_family(MONO)
+        .text_size(px(t.size.caption))
+        .children((lines.text.iter().cloned()).map(|line| {
+            // One without anything in it still takes its place.
+            let line = if line.is_empty() {
+                " ".to_owned()
+            } else {
+                line
+            };
+            div().truncate().child(line)
+        }))
+        .children(more.then(|| div().text_color(t.colors.muted).child("…")))
 }
 
 /// The card as a screen reader says it.
@@ -177,6 +221,7 @@ fn draw(
                     .line_clamp(2)
                     .child(card.title.clone()),
             )
+            .children(card.lines.as_ref().map(|lines| code(lines, t)))
             .child(quiet(footer))
             .into_any_element(),
     )
@@ -285,6 +330,9 @@ mod tests {
             assignees: vec!["ana".into(), "ben".into()],
             workflow: None,
             branch: None,
+            name: None,
+            author: None,
+            lines: None,
             as_of: datetime!(2026-12-22 14:05 UTC),
         }
     }
@@ -335,11 +383,39 @@ mod tests {
     }
 
     #[test]
+    fn what_has_no_number_goes_by_its_name() {
+        let commit = LinkCardDto {
+            kind: LinkCardKind::Commit,
+            number: 0,
+            state: LinkCardState::Plain,
+            name: Some("1a2b3c4".into()),
+            author: Some("ada".into()),
+            assignees: Vec::new(),
+            ..pull()
+        };
+        assert_eq!(place(&commit), "acme/app · 1a2b3c4");
+        let at = commit.as_of.unix_timestamp() * 1000;
+        assert_eq!(footer(&commit, at, &TimeZone::UTC), "By ada · As of 14:05");
+        let lines = |first, last| LinkCardDto {
+            kind: LinkCardKind::File,
+            name: Some("main".into()),
+            lines: Some(FileLinesDto {
+                first,
+                last,
+                text: vec!["go();".into()],
+            }),
+            ..commit.clone()
+        };
+        assert_eq!(place(&lines(3, 9)), "acme/app · main · lines 3–9");
+        assert_eq!(place(&lines(3, 3)), "acme/app · main · line 3");
+    }
+
+    #[test]
     fn every_known_state_has_a_word_of_its_own() {
         use LinkCardState::*;
         let states = [
             Open, Draft, Merged, Closed, NotPlanned, Waiting, Running, Passed, Failed, TimedOut,
-            Cancelled, Skipped, Finished,
+            Cancelled, Skipped, Finished, Released, PreRelease,
         ];
         let words: std::collections::BTreeSet<_> =
             states.iter().map(|&s| state(s).unwrap().0).collect();

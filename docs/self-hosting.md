@@ -160,8 +160,8 @@ The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
 
 ### What the server asks GitHub
 
-A link to a public pull request, issue or workflow run on GitHub, in a workspace's channel,
-shows a card with its title and state. The server asks `https://api.github.com` for it,
+A link to a public pull request, issue, workflow run, commit, release or to lines of a file
+on GitHub, in a workspace's channel, shows a card with what it is. The server asks `https://api.github.com` for it,
 without an account; people's apps don't. GitHub sees your server's address and which items
 are linked, never who linked them or where. It answers 60 such requests an hour for your
 address: past that, new links stay plain links until the next hour, and cards keep the time

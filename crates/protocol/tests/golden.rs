@@ -4604,6 +4604,9 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of: datetime!(2026-12-22 14:05:00 UTC),
     }
 }
@@ -4611,7 +4614,8 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
 #[test]
 fn golden_link_cards() {
     use yapp_protocol::link_cards::{
-        LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange, SetLinkCardsRequest,
+        FileLinesDto, LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange,
+        SetLinkCardsRequest,
     };
     check("link_card_pull_request", &link_card());
     check(
@@ -4635,6 +4639,48 @@ fn golden_link_cards() {
             state: LinkCardState::TimedOut,
             workflow: Some("CI".into()),
             branch: Some("faster-login".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_commit",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/commit/1a2b3c4d".into(),
+            kind: LinkCardKind::Commit,
+            number: 0,
+            state: LinkCardState::Plain,
+            name: Some("1a2b3c4".into()),
+            author: Some("ada".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_release",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/releases/tag/v1.2.0".into(),
+            kind: LinkCardKind::Release,
+            number: 0,
+            title: "Faster login".into(),
+            state: LinkCardState::PreRelease,
+            name: Some("v1.2.0".into()),
+            author: Some("ada".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_file",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/blob/main/src/login.rs#L3-L4".into(),
+            kind: LinkCardKind::File,
+            number: 0,
+            title: "src/login.rs".into(),
+            state: LinkCardState::Plain,
+            name: Some("main".into()),
+            lines: Some(FileLinesDto {
+                first: 3,
+                last: 4,
+                text: vec!["fn login() {".into(), "    go();".into()],
+            }),
             ..link_card()
         },
     );

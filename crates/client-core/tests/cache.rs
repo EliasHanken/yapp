@@ -1836,6 +1836,9 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of,
     };
     let (at, later) = (

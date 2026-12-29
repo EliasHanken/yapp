@@ -283,7 +283,9 @@ impl Tab for RunPage {
             RunPage::Apps => "bots integrations",
             RunPage::Webhooks => "integration github url post",
             RunPage::AiTools => "mcp tokens claude members agent workspace",
-            RunPage::GitHub => "link cards preview pull request issue pr run repository number",
+            RunPage::GitHub => {
+                "link cards preview pull request issue pr run commit release repository number"
+            }
             RunPage::Look => "appearance customise customize design brand",
             RunPage::Welcome => "newcomers onboarding first",
             RunPage::Emoji => "custom picture upload add image",
