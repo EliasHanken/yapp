@@ -189,10 +189,14 @@ mod tests {
             assert_eq!(screens.support().picking, SharePicking::List);
             for source in screens.sources().unwrap() {
                 assert!(source.title.starts_with("Test "), "{}", source.title);
-                let opened = screens.open(source.target, &|| true).err();
+                let opened = screens.open(source.target, true, &|| true).err();
                 assert_eq!(opened, mode.error(), "{mode:?}");
             }
-            assert!(screens.open(ShareTarget::SystemPicker, &|| true).is_err());
+            assert!(
+                screens
+                    .open(ShareTarget::SystemPicker, true, &|| true)
+                    .is_err()
+            );
         }
     }
 }

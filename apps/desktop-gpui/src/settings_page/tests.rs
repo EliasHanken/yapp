@@ -214,6 +214,19 @@ fn search_goes_over_them_and_back_or_leads_out(cx: &mut TestAppContext) {
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Settings)));
 }
 
+/// The Voice page may have the microphone open.
+#[gpui::test]
+fn they_go_from_under_a_dialog_as_you_sign_out(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    o.press(SETTINGS);
+    o.press("cmd-k");
+    o.shell(|s, _, cx| {
+        assert!(s.settings_page().is_some(), "under it");
+        s.end_session(None, cx);
+        assert!(s.settings_page().is_none(), "before the server answers");
+    });
+}
+
 #[gpui::test]
 fn a_secret_you_havent_copied_is_asked_about_wherever_you_go(cx: &mut TestAppContext) {
     let mut o = home(cx);

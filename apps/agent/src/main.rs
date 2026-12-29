@@ -86,6 +86,9 @@ async fn run(todo: Todo) -> Result<ExitCode> {
                 path: path.as_deref(),
             };
             start::prepare(&own, &Around::here(own.all())?, &programs)?;
+            if let Some(word) = mcp::word_at_the_start(&own).await {
+                eprintln!("{}", terminal_safe(&word));
+            }
         }
         Todo::Mcp { agent } => return mcp::run(agent).await,
     }

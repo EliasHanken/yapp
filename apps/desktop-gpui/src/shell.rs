@@ -536,6 +536,8 @@ pub struct Shell {
     pub(crate) your_second_share: crate::share::YourShare,
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
+    /// How many joins and leaves of a call are on their way.
+    pub(crate) voice_jobs: usize,
     /// The newest picture of each share you watch (see `share_video.rs`).
     pub(crate) share_videos: crate::share_video::Videos<ShareId>,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
@@ -927,6 +929,7 @@ impl Shell {
             your_share: Default::default(),
             your_second_share: crate::share::YourShare::second(),
             your_sound: Default::default(),
+            voice_jobs: 0,
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
@@ -954,6 +957,8 @@ impl Shell {
             _subs: {
                 // The notice over your bar and the dot on Settings follow the updater.
                 if let Some(updates) = crate::updates::updates(cx) {
+                    // The restart another session asked for went with it.
+                    updates.update(cx, |u, _| u.take_back_restart());
                     subs.push(cx.observe(&updates, |_, _, cx| cx.notify()));
                 }
                 subs
@@ -1024,37 +1029,6 @@ impl Shell {
         }
     }
 
-    /// A call or a share may have started or ended: "Restart to update" waits for that.
-    fn restart_may_wait(&self, cx: &mut Context<Self>) {
-        if let Some(updates) = crate::updates::updates(cx) {
-            let why = self.restart_blocked();
-            updates.update(cx, |u, _| u.waits_for(why));
-        }
-        self.redraw_modal(cx);
-    }
-
-    /// "Restart to update": never during a call or a share; the drafts are saved first,
-    /// then the new app starts as this one quits.
-    pub(crate) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        if self.restart_blocked().is_some() {
-            return;
-        }
-        let Some(updates) = crate::updates::updates(cx) else {
-            return;
-        };
-        // One restart, however often it's clicked.
-        if !updates.update(cx, |u, _| u.begin_restart()) {
-            return;
-        }
-        self.keep_drafts_now(cx);
-        let saved = self.drafts.flush();
-        cx.spawn(async move |_, cx| {
-            let _ = saved.await;
-            updates.update(cx, |u, cx| u.restart(cx));
-        })
-        .detach();
-    }
-
     /// Sign out here: revoke the session, delete local data, back to sign-in.
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.end_session(None, cx);
@@ -1069,6 +1043,8 @@ impl Shell {
             return;
         }
         self.signing_out = true;
+        // It would quit while what's kept here is being deleted.
+        self.no_restart(cx);
         self.going_on.keep_only(|_| false);
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
@@ -1081,8 +1057,8 @@ impl Shell {
         let username = client.user().username.clone();
         // Settings' Voice page may have the microphone open, and the camera's dialog shows
         // you: neither stays while the server takes its time.
-        self.modal
-            .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
+        self.modal.take_if(|modal| modal.kind == ModalKind::Camera);
+        self.drop_settings();
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             let left = job.await.unwrap_or(Err(ClientError::Closed));
@@ -1134,6 +1110,7 @@ impl Shell {
         self.follow_connecting(cx);
         if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
             self.follow_aside_call(cx);
+            self.restart_may_wait(cx);
         }
         match &ev {
             None => self.mind_edit_of_deleted(None, cx),
@@ -1418,6 +1395,8 @@ impl Shell {
                 self.your_sound_changed();
                 self.hearing_changed(cx);
                 self.restart_may_wait(cx);
+                // Settings' Sharing page says whether YAPP is in it.
+                self.redraw_modal(cx);
             }
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
@@ -2285,7 +2264,7 @@ impl Shell {
                 SettingsEvent::Dismiss => this.leave_modal(window, cx),
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
+                SettingsEvent::Restart(press) => this.restart_pressed(*press, window, cx),
                 SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
                 SettingsEvent::TryAGame => this.try_a_game(window, cx),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
@@ -2784,12 +2763,26 @@ impl Shell {
             .collect()
     }
 
+    /// The same for a list from all of them: once you're in more than one community, a channel's
+    /// label says which it's in, too ("#general, Acme").
+    pub(crate) fn entries_across(&self) -> Vec<ChannelEntry> {
+        let mut entries = self.channel_entries();
+        if self.workspaces.len() > 1 {
+            for entry in &mut entries {
+                if matches!(entry.kind, EntryKind::Channel(_)) {
+                    entry.label = format!("{}, {}", entry.label, entry.context);
+                }
+            }
+        }
+        entries
+    }
+
     /// The list of messages that mention you, read off the UI thread.
     pub(crate) fn open_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Mentions) {
             return self.close_modal(window, cx);
         }
-        let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
+        let (client, entries, tz) = (self.client.clone(), self.entries_across(), self.tz.clone());
         let job = self.rt.spawn_blocking(move || {
             client.mentions(message_panel::MENTIONS_LIMIT).map(|found| {
                 found
@@ -2913,7 +2906,7 @@ impl Shell {
             Command::Theme(choice) => self.set_theme_to(choice, cx),
             Command::WhatsNew => self.open_whats_new(window, cx),
             Command::CheckForUpdates => self.check_for_updates(window, cx),
-            Command::RestartToUpdate => self.ask_to_restart(window, cx),
+            Command::RestartToUpdate => self.restart_from_search(window, cx),
             Command::SignOut => self.ask_to_sign_out(window, cx),
             Command::InComposer(builtin) => {
                 self.bring_writing_back(window, cx);

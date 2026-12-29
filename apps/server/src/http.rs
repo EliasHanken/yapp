@@ -1339,6 +1339,7 @@ pub async fn edit_message(
         gif,
         components: None,
         poll: None,
+        notifies: true,
     };
     let edited = crate::chat::edit(&state, session.user.id, channel, message, revision).await?;
     if let Some((gifs, id, query)) = shared {

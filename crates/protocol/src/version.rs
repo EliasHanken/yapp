@@ -212,6 +212,11 @@ pub const EVENTS: &str = "events.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
+/// `PUT /v1/channels/{id}/repository` to choose it, and `GET …/repository/{number}` for what
+/// a `#123` there leads to. Older apps show the number as text.
+pub const CHANNEL_REPOSITORY: &str = "channel.repository.v1";
+
 /// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
 /// [`crate::voice_messages`]): `voice` when uploading a message's file, and
 /// [`crate::http::AttachmentDto::voice`]. A server without it would keep the recording as
@@ -421,6 +426,10 @@ pub const DOCS_FEATURES: &[&str] = &[
 /// operator started with both `--docs` and `--mcp`; one without it has none of their routes.
 pub const AGENTS: &str = "agents.v1";
 
+/// Agents that change pages ([`crate::agents::ChangeDocRequest`]), where their owner lets them in to
+/// write. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`.
+pub const AGENTS_WRITE: &str = "agents.write.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -463,6 +472,7 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
     VIDEOS,
@@ -502,6 +512,7 @@ pub const FEATURES: &[&str] = &[
     DOCS_LIVE,
     DOCS_COMMENTS,
     AGENTS,
+    AGENTS_WRITE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

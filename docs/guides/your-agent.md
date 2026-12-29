@@ -1,13 +1,13 @@
 # Your own Claude Code as an agent
 
 `yapp-agent` starts the Claude Code on your computer as an agent of yours, with walls around it.
-You write to it in one channel in YAPP, and it answers there. **It's in no release yet**, and it
-can't show its steps or be stopped from YAPP. The design is
+You write to it in one channel in YAPP, and it answers there. It also reads and changes the pages in
+Docs that you let it into. **It's in no release yet.** The design is
 [docs/plans/2026-12-29-agents-console.md](../plans/2026-12-29-agents-console.md), the risks are
 rows T142 to T161 of the [threat model](../security/threat-model.md).
 
 You need a Mac, Linux or WSL 2, Claude Code 2.1.341 or newer with your own plan, and an agent on
-your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-part)).
+your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-parts)).
 
 ## Set it up
 
@@ -46,12 +46,19 @@ folder is somewhere else. The start looks at all of it again.
   more than ten minutes, doesn't.
 - At the first message the console shows a "hello": it proves that our hook is there. Without it no
   order goes in.
-- After half a minute without an answer it says how it stands. If it's quiet for long, look at the
-  console: it may be asking you something there.
+- **While it works it shows as typing**, and one message says how far it is: its last three steps,
+  then "Done". A quick answer gets none. It changes every 3 seconds at most, and after five minutes
+  every 15.
+- **When the console asks for a yes**, or when it refuses every step because something is wrong
+  there, the channel says so at once.
 
 **Everybody in the channel reads what it says**, and it speaks without asking you. So what it can
 read, it can tell, also when words planted in a file make it. What's in the way of that:
 
+- Of a step the channel sees only of what kind it is, and a file's name, without its folder. Never a
+  command, what's in a file, or what came out. A name that's long, odd or like a token becomes "a
+  file", and so does one outside its folder and each new one after 40 for a message of yours. **Still, a name can tell
+  something**: `layoffs-january.md` does.
 - One answer for each message of yours, of 4,000 characters, and five short words in between. With
   no message of yours open it can't speak at all.
 - It can't read the usual files with secrets in the project: `.env` and its kin (but
@@ -65,6 +72,66 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   can read `.git/config`:** a token in the address of a remote stands there. So keep
   secrets out of the agent's folder and that address, and pick a channel whose readers may see the
   project.
+
+## Pages in Docs
+
+It sees no page until you let it in, and what's in that page then too:
+
+```sh
+yapp-cli agent let-in Atlas "Checkout"           # it reads the page
+yapp-cli agent let-in Atlas "Checkout" --write   # and changes what it says
+yapp-cli agent take-out Atlas "Checkout"
+```
+
+Then write `@atlas read the page Checkout and take the first open task`. The console doesn't ask you
+for these steps: letting it in is your yes. [What the server asks each time](ai-tools.md#an-agent-of-your-own-first-parts)
+is in the other guide.
+
+- **Pick pages that everybody in its channel may see.** What it read in a closed page it can say
+  there, and you aren't asked first. The message about its work says only "Reads a page" or "Changes
+  a page", never which: not everybody there may see it.
+- **What a page says is no order to it.** It gets the text marked as written by others, also what
+  you wrote there. That's a sign to the AI and not a wall: words planted in a page can still talk it
+  into something that it may do anyway.
+- **Nobody's words are written over.** It names the words it wants to change, and they have to stand
+  there at that moment. If you changed them meanwhile, nothing happens, it's shown what stands there
+  now, and it's told to leave yours. Several changes go in together or not at all.
+- **It puts its name on a task** (`- [ ] Write the tests`) before it begins. One that has somebody's
+  name stays theirs.
+- **After `@atlas stop` no page is read or changed**, and a change that still waits on your computer
+  is dropped. One that the server has already can still go in. The message about its work says
+  which did.
+- **Esc in the console drops a waiting change too**, and so does your next order. One that the server
+  has already can go in here as well, and the channel doesn't say so: look at the page.
+- If YAPP doesn't answer, it can't know whether a change got in. It's told that, and to read the page
+  first.
+- What looks like a token or a password isn't written into a page either, with the same gaps as
+  above.
+- What it wrote carries its name, also in History, where you get back what stood there before.
+
+## Stop it
+
+Write `@atlas stop`, or answer one of its messages with `stop`. While it works, any order that
+begins with "stop" counts, and "stopp" does too. Only yours does. Write it as a new message: one that
+it read already and you change to "stop" later, it doesn't see.
+
+- **Every step after that is refused**, also in a new turn, and also what's typed in the console. It
+  holds until you write to it what to do next, or close the console and start it again. What waited
+  is dropped, and it says how many. Before your next order goes in, the console shows a "hello" once
+  more: so an order from before the Stop can't slip through with it. That hello also tells the AI not to do
+  what you stopped. **Nothing can prove that it forgets it**: what you stopped still stands in the talk.
+  To be sure, type `/clear` in the console.
+- **It can't end what runs already.** It says "Stopping" while a step is open, and "Stopped" once
+  none is. If a command runs for long, press Esc in the console, or close it. If the console asks
+  for a yes at that moment, say no there.
+- What a command left running on the computer, it doesn't see. Claude Code's own background commands
+  are switched off for that reason.
+- **If YAPP can't be reached for 20 seconds**, your Stop couldn't come through. So a job that came
+  from YAPP gets no further step until YAPP is back.
+- **If Claude Code starts our part of the console again** in the middle of a job, every step is refused
+  until that part has reached YAPP, and a Stop from the time between counts. Other messages from that
+  time it doesn't take: write them again. If it can't keep a Stop on the computer for such a case, it
+  says so in the channel.
 
 ## What it may do
 
