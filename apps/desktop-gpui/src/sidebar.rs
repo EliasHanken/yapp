@@ -267,9 +267,8 @@ impl Shell {
                 true => window.focus_next(cx),
                 false => window.focus_prev(cx),
             }
-            let there = self.sidebar.around.contains_focused(window, cx)
-                || self.rail.has_keys(window)
-                || self.faces.has_keys(window);
+            let there =
+                self.sidebar.around.contains_focused(window, cx) || self.rail.has_keys(window);
             if there || window.focused(cx) == first {
                 return;
             }
@@ -336,14 +335,13 @@ impl Shell {
     /// Whether something waits that only the sidebar says: a conversation, Activity, a request,
     /// replies in a thread you follow, a reminder, a friend who waves or a new version.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
-        (self.directs.iter()).any(|d| d.unread > 0 && !d.muted && !self.faces.shows(d.id))
+        self.directs.iter().any(|d| d.unread > 0 && !d.muted)
             || self.activity.number > 0
             || self.requests_waiting() + self.friend_requests_waiting() > 0
             || (self.offers_follows() && self.followed.threads_with_unread() > 0)
             || (self.offers_reminders() && self.reminders_due() > 0)
             || (self.friends_in_sidebar().iter())
-                .filter(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
-                .any(|friend| !self.has_a_face(friend.id))
+                .any(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
             || crate::updates::dot(cx)
     }
 

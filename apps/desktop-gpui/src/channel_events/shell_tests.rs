@@ -401,6 +401,45 @@ fn from_the_page_you_pick_its_channel_the_last_open_one_first(cx: &mut TestAppCo
     assert_eq!(picked(&mut o, "Voice channel"), None, "Club has none");
 }
 
+/// In Acme, which comes second and where you may make none; you may in Club, the first.
+#[gpui::test]
+fn a_new_event_never_begins_in_another_community(cx: &mut TestAppContext) {
+    let club = workspace("Club", Role::Member, &["games"]);
+    let acme = workspace("Acme", Role::Member, &["general", "ideas"]);
+    let (club_id, acme_id, general) = (club.id, acme.id, acme.channels[0].id);
+    let mut o = open(cx, vec![club, acme], vec![]);
+    o.shell(|s, window, cx| {
+        s.client.pretend_events(Some(Vec::new()), &[club_id]);
+        s.switch_workspace(1, cx);
+        s.open_events(window, cx);
+    });
+    o.cx.run_until_parked();
+    let presses_new = |o: &mut Opened<'_>| {
+        let new = o.cx.debug_bounds("events-new").unwrap();
+        o.cx.simulate_click(new.center(), Modifiers::none());
+        o.cx.run_until_parked();
+    };
+    presses_new(&mut o);
+    let tree = a11y_tree::tree(o.cx);
+    assert!(!tree.has("Dialog", "New event"));
+    assert!(tree.has("Status", "You can’t make events in Acme."));
+
+    // Where you may, it begins here, though not in the channel you had open.
+    o.shell(|s, _, cx| {
+        let both = [club_id, acme_id];
+        s.client.pretend_events(Some(Vec::new()), &both);
+        let access = not_for_you(ChannelUse::Post);
+        s.client.pretend_access(acme_id, general, access);
+        s.events_changed(cx);
+    });
+    o.cx.run_until_parked();
+    presses_new(&mut o);
+    let tree = a11y_tree::tree(o.cx);
+    let mut boxes = tree.with_role("ComboBox").into_iter();
+    let channel = boxes.find(|n| n.label.as_deref() == Some("Channel"));
+    assert_eq!(channel.unwrap().value.as_deref(), Some("#ideas, Acme"));
+}
+
 #[gpui::test]
 fn new_event_is_on_the_page_though_not_for_the_open_channel(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);
