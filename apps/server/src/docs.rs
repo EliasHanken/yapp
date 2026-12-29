@@ -143,6 +143,23 @@ async fn summaries(
     Ok(docs)
 }
 
+/// What there is to know of each of `docs` but its text, in no order. Those that are gone are
+/// left out.
+async fn without_text(
+    db: &mut PgConnection,
+    docs: &[Uuid],
+) -> Result<Vec<DocSummaryDto>, AppError> {
+    let rows: Vec<DocRow> = sqlx::query_as(concat!(
+        doc_columns!(),
+        from_docs!("true"),
+        "WHERE d.id = ANY($1) AND v.version = d.version",
+    ))
+    .bind(docs)
+    .fetch_all(&mut *db)
+    .await?;
+    summaries(db, rows).await
+}
+
 #[derive(sqlx::FromRow)]
 struct WholeDocRow {
     #[sqlx(flatten)]
