@@ -63,10 +63,6 @@ fn the_bin_says_what_was_deleted_by_whom_and_how_long_its_kept(cx: &mut TestAppC
     f.sees("ListItem", RULES_ROW);
     assert_eq!(f.binned(), [RULES_ROW, RAIDS_ROW]);
     assert!(f.has("Button", "Restore Raids"));
-    assert!(
-        f.has("Group", "Gamers") && !f.has("Group", "Work"),
-        "nothing was deleted there"
-    );
     f.keys("escape");
     assert!(f.has("Heading", "Docs"), "{:#?}", f.named());
 }
@@ -249,20 +245,16 @@ fn a_bin_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
     let mut f = two_deleted(cx, true);
     f.kept.lock().unwrap().bin_broken = true;
     f.at_bin();
-    let failed = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
-        cx.debug_bounds("bin-retry-all").is_some()
-    });
+    let failed = run_jobs_until(&f.o.rt, f.o.cx, |cx| cx.debug_bounds("bin-retry").is_some());
     assert!(failed, "{:#?}", f.named());
     f.kept.lock().unwrap().bin_broken = false;
-    f.click("bin-retry-all");
+    f.click("bin-retry");
     f.sees("ListItem", RAIDS_ROW);
     // By itself, too, once the connection is back.
     f.keys("escape");
     f.kept.lock().unwrap().bin_broken = true;
     f.click("docs-bin");
-    let failed = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
-        cx.debug_bounds("bin-retry-all").is_some()
-    });
+    let failed = run_jobs_until(&f.o.rt, f.o.cx, |cx| cx.debug_bounds("bin-retry").is_some());
     assert!(failed, "{:#?}", f.named());
     f.kept.lock().unwrap().bin_broken = false;
     f.shell(|s, _, cx| s.docs_changed(cx));
@@ -270,16 +262,12 @@ fn a_bin_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
     // What's there stays when it can't be asked for again, and it says that it may be old.
     f.kept.lock().unwrap().bin_broken = true;
     f.hears_of_a_change();
-    let old = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
-        cx.debug_bounds("bin-retry-1").is_some()
-    });
+    let old = run_jobs_until(&f.o.rt, f.o.cx, |cx| cx.debug_bounds("bin-retry").is_some());
     assert!(old, "{:#?}", f.named());
     assert_eq!(f.binned().len(), 2);
     f.kept.lock().unwrap().bin_broken = false;
-    f.click("bin-retry-1");
-    let new = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
-        cx.debug_bounds("bin-retry-1").is_none()
-    });
+    f.click("bin-retry");
+    let new = run_jobs_until(&f.o.rt, f.o.cx, |cx| cx.debug_bounds("bin-retry").is_none());
     assert!(new, "{:#?}", f.named());
 }
 

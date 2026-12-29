@@ -1,12 +1,10 @@
-//! The bin's page: the docs that were deleted and that you may restore, of each workspace under
-//! its name, with who deleted them, where they go back to and when they're gone for good. ↑ ↓
-//! Home End move, Enter restores, Escape and the back key lead back to the list.
+//! The bin's page: the docs of the community that were deleted and that you may restore, with
+//! who deleted them, where they go back to and when they're gone for good. ↑ ↓ Home End move,
+//! Enter restores, Escape and the back key lead back to the list.
 //!
-//! Who manages the workspace finds all of it there, others what they deleted. Nothing can be
+//! Who manages the community finds all of it there, others what they deleted. Nothing can be
 //! deleted from it: the server keeps each its time, whoever asks. The way in is shown only to
 //! those who may change something, as only they may have anything in it.
-
-use std::collections::HashMap;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -16,7 +14,7 @@ use gpui::{
 };
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientError;
-use yapp_domain::{DOC_BIN_DAYS, DocId, WorkspaceId};
+use yapp_domain::{DOC_BIN_DAYS, DocId};
 use yapp_protocol::docs::{DocInBinDto, DocsResponse};
 
 use super::super::{is_folder, tree};
@@ -43,9 +41,11 @@ const BESIDE_FROM: f32 = 760.0;
 const KEYS: &str = "Up and Down move through the list. Enter restores.";
 
 /// The bin, while it's what's shown.
-#[derive(Default)]
 pub(super) struct Bin {
-    places: HashMap<WorkspaceId, Shelf>,
+    docs: Remote<Vec<DocInBinDto>>,
+    /// Why it couldn't be loaded again: what's there may be old.
+    old: Option<String>,
+    _load: Option<Task<()>>,
     /// What the keys are on.
     at: Option<DocId>,
     /// What was asked for last, for as long as [`DocsPage::asking`] says that it's on its way.
@@ -53,15 +53,18 @@ pub(super) struct Bin {
     scroll: ScrollHandle,
 }
 
-/// What's in the bin of one workspace.
-struct Shelf {
-    docs: Remote<Vec<DocInBinDto>>,
-    /// Why it couldn't be loaded again: what's there may be old.
-    old: Option<String>,
-    _load: Option<Task<()>>,
-}
+impl Bin {
+    fn new() -> Self {
+        Self {
+            docs: Remote::Loading,
+            old: None,
+            _load: None,
+            at: None,
+            restoring: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
 
-impl Shelf {
     fn docs(&self) -> &[DocInBinDto] {
         self.docs.loaded().map_or(&[], Vec::as_slice)
     }
@@ -91,7 +94,7 @@ fn who_deleted(gone: &DocInBinDto, when: &str) -> String {
     format!("Deleted by {who}, {when}{with}")
 }
 
-/// What's said once `was`, of the workspace `place`, is back, by the list as it is `now`.
+/// What's said once `was`, of the community `place`, is back, by the list as it is `now`.
 fn back_in_words(was: &DocInBinDto, place: &str, now: Option<&DocsResponse>) -> String {
     let title = &was.doc.title;
     let Some(now) = now else {
@@ -118,10 +121,12 @@ fn back_in_words(was: &DocInBinDto, place: &str, now: Option<&DocsResponse>) -> 
 }
 
 impl DocsPage {
-    /// Whether you may have something in the bin of `place`: whoever may change nothing there
+    /// Whether you may have something in the bin: whoever may change nothing there
     /// may delete nothing either.
-    fn may_restore_in(place: &Place) -> bool {
-        place.may_write() || place.docs().iter().any(|d| d.may_change == Some(true))
+    fn may_restore(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| {
+            place.may_write() || place.docs().iter().any(|d| d.may_change == Some(true))
+        })
     }
 
     /// The way in, over the list.
@@ -131,8 +136,7 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let t = self.theme;
-        let offered = self.places.iter().any(Self::may_restore_in);
-        offered.then(|| {
+        self.may_restore().then(|| {
             let way = match room {
                 Room::Wide => button::ghost_button("docs-bin", "Bin", &t),
                 Room::Middle | Room::Narrow => icon_button("docs-bin", Icon::Delete, "Bin", &t),
@@ -148,33 +152,26 @@ impl DocsPage {
     fn open_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_list_menus(window, cx);
         self.stop_finding(cx);
-        self.bin = Some(Bin::default());
-        for ix in 0..self.places.len() {
-            self.load_bin(ix, cx);
-        }
+        self.bin = Some(Bin::new());
+        self.load_bin(cx);
         self.turned(cx);
     }
 
-    /// Ask what's in the bin of the `ix`th workspace, if the bin is what's shown.
-    pub(super) fn load_bin(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let (Some(bin), Some(place)) = (&mut self.bin, self.places.get(ix)) else {
+    /// Ask what's in the bin, if it's what's shown.
+    pub(super) fn load_bin(&mut self, cx: &mut Context<Self>) {
+        let (Some(bin), Some(place)) = (&mut self.bin, &self.place) else {
             return;
         };
         let (client, id) = (self.client.clone(), place.id);
         let job = (self.rt).spawn(async move { client.docs_in_bin(id).await });
-        let shelf = bin.places.entry(id).or_insert(Shelf {
-            docs: Remote::Loading,
-            old: None,
-            _load: None,
-        });
-        shelf.docs.retry();
-        shelf._load = Some(cx.spawn(async move |this, cx| {
+        bin.docs.retry();
+        bin._load = Some(cx.spawn(async move |this, cx| {
             let docs = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
-                this.change_shelf(id, |shelf| match docs {
+                this.change_bin(|bin| match docs {
                     // What was there stays.
-                    Remote::Failed(why) if shelf.docs.loaded().is_some() => shelf.old = Some(why),
-                    docs => (shelf.docs, shelf.old) = (docs, None),
+                    Remote::Failed(why) if bin.docs.loaded().is_some() => bin.old = Some(why),
+                    docs => (bin.docs, bin.old) = (docs, None),
                 });
                 cx.notify();
             });
@@ -182,40 +179,33 @@ impl DocsPage {
     }
 
     /// Everything in the bin that's shown, as it stands there.
-    fn all_in_bin(&self) -> impl Iterator<Item = &DocInBinDto> {
-        let shelves = self.bin.iter().flat_map(|bin| {
-            let places = self.places.iter();
-            places.filter_map(|place| bin.places.get(&place.id))
-        });
-        shelves.flat_map(Shelf::docs)
+    fn all_in_bin(&self) -> &[DocInBinDto] {
+        self.bin.as_ref().map_or(&[], Bin::docs)
     }
 
-    /// Change what's known of one workspace's bin. The keys stay on what they were on, or go to
-    /// what's in its place now.
-    fn change_shelf(&mut self, workspace: WorkspaceId, change: impl FnOnce(&mut Shelf)) {
-        let was_at = self.bin.as_ref().and_then(|bin| bin.at);
-        let before = self.all_in_bin().position(|b| Some(b.doc.id) == was_at);
-        let shelf = self.bin.as_mut();
-        let Some(shelf) = shelf.and_then(|bin| bin.places.get_mut(&workspace)) else {
+    /// Change what's known of the bin. The keys stay on what they were on, or go to what's in
+    /// its place now.
+    fn change_bin(&mut self, change: impl FnOnce(&mut Bin)) {
+        let Some(bin) = &mut self.bin else {
             return;
         };
-        change(shelf);
-        let now: Vec<DocId> = self.all_in_bin().map(|b| b.doc.id).collect();
-        let at = was_at.filter(|at| now.contains(at)).or_else(|| {
+        let before = bin.docs().iter().position(|b| Some(b.doc.id) == bin.at);
+        change(bin);
+        let now = bin.docs();
+        let is_there = bin.at.filter(|at| now.iter().any(|b| b.doc.id == *at));
+        bin.at = is_there.or_else(|| {
             let last = now.len().checked_sub(1)?;
-            now.get(before.unwrap_or(0).min(last)).copied()
+            Some(now[before.unwrap_or(0).min(last)].doc.id)
         });
-        if let Some(bin) = &mut self.bin {
-            bin.at = at;
-        }
     }
 
     /// Move the keys in the bin, as in the list. Whether it's what's shown.
     pub(super) fn step_in_bin(&mut self, to: impl FnOnce(usize, usize) -> usize) {
-        let all: Vec<DocId> = self.all_in_bin().map(|b| b.doc.id).collect();
-        if let (Some(bin), Some(last)) = (&mut self.bin, all.len().checked_sub(1)) {
-            let at = all.iter().position(|id| Some(*id) == bin.at);
-            bin.at = Some(all[to(at.unwrap_or(0), last).min(last)]);
+        if let Some(bin) = &mut self.bin
+            && let Some(last) = bin.docs().len().checked_sub(1)
+        {
+            let at = bin.docs().iter().position(|b| Some(b.doc.id) == bin.at);
+            bin.at = Some(bin.docs()[to(at.unwrap_or(0), last).min(last)].doc.id);
         }
     }
 
@@ -227,10 +217,14 @@ impl DocsPage {
 
     /// Restore `doc`, with what was deleted with it.
     fn take_from_bin(&mut self, doc: DocId, cx: &mut Context<Self>) {
-        let Some(was) = self.all_in_bin().find(|b| b.doc.id == doc).cloned() else {
+        let Some(was) = self.all_in_bin().iter().find(|b| b.doc.id == doc).cloned() else {
             return;
         };
-        if self.is_asking(&format!("{} isn’t restored", was.doc.title), cx) {
+        let Some(place) = self.place.as_ref().map(|place| place.name.clone()) else {
+            return;
+        };
+        let not = format!("{} isn’t restored", was.doc.title);
+        if self.is_asking(&not, cx) {
             return;
         }
         if let Some(bin) = &mut self.bin {
@@ -246,29 +240,29 @@ impl DocsPage {
             // Where it stands is the server's to say: its place may have gone meanwhile.
             Ok((is_back, client.docs(workspace).await.ok()))
         });
-        self.carry_out(job, cx, move |this, (is_back, now), cx| {
-            this.taken_from_bin(&was, is_back, now, cx);
+        self.carry_out(not, job, cx, move |this, (is_back, now), cx| {
+            this.taken_from_bin(&was, &place, is_back, now, cx);
         });
     }
 
-    /// `was` left the bin, by you if `is_back`, and the list is `now` as this says.
+    /// `was` left the bin of the community `place`, by you if `is_back`, and the list is `now`
+    /// as this says. Another community may be shown by now.
     fn taken_from_bin(
         &mut self,
         was: &DocInBinDto,
+        place: &str,
         is_back: bool,
         now: Option<DocsResponse>,
         cx: &mut Context<Self>,
     ) {
         let (id, workspace, title) = (was.doc.id, was.doc.workspace_id, &was.doc.title);
-        self.change_shelf(workspace, |shelf| {
-            if let Remote::Loaded(docs) = &mut shelf.docs {
+        self.change_bin(|bin| {
+            if let Remote::Loaded(docs) = &mut bin.docs {
                 docs.retain(|b| b.doc.id != id);
             }
         });
         let stands = now.iter().flat_map(|now| &now.docs).any(|d| d.id == id);
         if is_back {
-            let place = self.places.iter().find(|p| p.id == workspace);
-            let place = place.map_or("the workspace", |p| &p.name);
             let says = back_in_words(was, place, now.as_ref());
             cx.emit(DocsAsk::Say(says.into()));
         } else if stands {
@@ -276,10 +270,10 @@ impl DocsPage {
             cx.emit(DocsAsk::Say(says.into()));
         } else {
             let why = "isn’t in the bin any more, so it can’t be restored.";
-            self.went_wrong = Some(format!("{title} {why}"));
+            self.say_wrong(format!("{title} {why}"), cx);
         }
         // Back in the list, the keys are on it.
-        if let Some(now) = now.filter(|_| stands) {
+        if let Some(now) = now.filter(|_| stands && self.place(workspace).is_some()) {
             let over = tree::way_to(&now.docs, id);
             self.opened.extend(over.iter().map(|d| d.id));
             self.reveal(id);
@@ -289,12 +283,9 @@ impl DocsPage {
 
     /// Try again what couldn't be loaded of the bin, if that's what's shown.
     pub(super) fn retry_bin(&mut self, cx: &mut Context<Self>) {
-        for ix in 0..self.places.len() {
-            let shelf = self.bin.as_ref().zip(self.places.get(ix));
-            let shelf = shelf.and_then(|(bin, place)| bin.places.get(&place.id));
-            if shelf.is_some_and(|s| s.old.is_some() || matches!(s.docs, Remote::Failed(_))) {
-                self.load_bin(ix, cx);
-            }
+        let failed = |bin: &Bin| bin.old.is_some() || matches!(bin.docs, Remote::Failed(_));
+        if self.bin.as_ref().is_some_and(failed) {
+            self.load_bin(cx);
         }
         cx.notify();
     }
@@ -338,36 +329,29 @@ impl DocsPage {
             .child(way_back::inside(&self.theme))
             .child(self.heading("Bin".into()))
             .into_any_element();
-        let body = self.render_shelves(bin, window, cx);
+        let body = self.render_in_bin(bin, window, cx);
         let label = format!("Deleted docs. {KEYS}");
         [header, self.walked(Role::List, label, body, window, cx)]
     }
 
-    fn render_shelves(&self, bin: &Bin, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let shelves = self.places.iter().enumerate();
-        let shelves = shelves.filter_map(|(ix, p)| Some((ix, p, bin.places.get(&p.id)?)));
-        let shown: Vec<(usize, &Place, &Shelf)> = shelves
-            .filter(|(_, place, shelf)| match &shelf.docs {
-                Remote::Loaded(docs) => !docs.is_empty(),
-                // Where nothing could be in it there's nothing to wait for.
-                Remote::Loading | Remote::Failed(_) => Self::may_restore_in(place),
-            })
-            .collect();
-        let whys: Option<Vec<&String>> = (shown.iter())
-            .map(|(_, _, shelf)| match &shelf.docs {
-                Remote::Failed(why) => Some(why),
-                _ => None,
-            })
-            .collect();
-        if let Some(why) = whys.and_then(|all| all.first().map(|why| (*why).clone())) {
-            let again = retry_button("bin-retry-all", &t)
-                .debug_selector(|| "bin-retry-all".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.retry_bin(cx)));
-            return load_failed(why, again, &t).into_any_element();
+    fn render_in_bin(&self, bin: &Bin, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (self.theme, self.theme.colors);
+        let retry = |cx: &mut Context<Self>| {
+            retry_button("bin-retry", &t)
+                .debug_selector(|| "bin-retry".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.retry_bin(cx)))
+        };
+        // Where nothing could be in it there's nothing to wait for.
+        let may_restore = self.may_restore();
+        if let Remote::Failed(why) = &bin.docs
+            && may_restore
+        {
+            return load_failed(why.clone(), retry(cx), &t).into_any_element();
         }
-        if shown.is_empty() {
-            let (title, hint) = match self.places.iter().any(Self::may_restore_in) {
+        let is_loading = may_restore && matches!(bin.docs, Remote::Loading);
+        let place = self.place.as_ref();
+        let Some(place) = place.filter(|_| is_loading || !bin.docs().is_empty()) else {
+            let (title, hint) = match may_restore {
                 true => ("The bin is empty", self.kept_for()),
                 false => (
                     "There’s nothing here you can restore",
@@ -383,15 +367,26 @@ impl DocsPage {
                 .flex()
                 .child(empty_state(Icon::Delete, title, Some(hint.into()), &t))
                 .into_any_element();
-        }
+        };
+        let trouble = bin.old.as_ref().map(|why| {
+            div()
+                .px(Theme::space(3))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(Theme::space(3))
+                .child(problem(format!("This may be old. {why}"), &t).id("bin-problem"))
+                .child(retry(cx))
+        });
+        let loading = is_loading.then(|| {
+            div()
+                .px(Theme::space(3))
+                .text_color(c.muted)
+                .child("Loading…")
+        });
         let now = OffsetDateTime::now_utc();
-        let mut nth = 0;
-        let shelves: Vec<AnyElement> = (shown.into_iter())
-            .map(|(ix, place, shelf)| {
-                let first = nth;
-                nth += shelf.docs().len();
-                self.render_shelf((ix, first), place, shelf, now, window, cx)
-            })
+        let rows: Vec<AnyElement> = (bin.docs().iter().enumerate())
+            .map(|(nth, gone)| self.render_gone(nth, place, gone, now, window, cx))
             .collect();
         let kept_for = SharedString::from(self.kept_for());
         div()
@@ -401,7 +396,7 @@ impl DocsPage {
             .flex()
             .flex_col()
             .p(Theme::space(2))
-            .gap(Theme::space(4))
+            .gap(Theme::space(3))
             .child(
                 div()
                     .id("bin-kept-for")
@@ -410,91 +405,24 @@ impl DocsPage {
                     .px(Theme::space(3))
                     .pt(Theme::space(2))
                     .text_size(px(t.size.small))
-                    .text_color(t.colors.muted)
+                    .text_color(c.muted)
                     .child(kept_for),
             )
-            .children(shelves)
+            .children(trouble)
+            .children(loading)
+            .child(div().flex().flex_col().children(rows))
             .scrolls_with(&bin.scroll, &t)
             .into_any_element()
     }
 
     fn kept_for(&self) -> String {
         // Others find only what they deleted themselves.
-        let mut places = self.places.iter();
-        let what = match places.any(|p| p.may_write() && p.manages() != Some(false)) {
+        let finds_all = |p: &Place| p.may_write() && p.manages() != Some(false);
+        let what = match self.place.as_ref().is_some_and(finds_all) {
             true => "What’s deleted",
             false => "What you delete",
         };
         format!("{what} stays here for {DOC_BIN_DAYS} days. Then it’s gone for good.")
-    }
-
-    /// The bin of the `ix`th workspace under its name. Before it there are `first` rows.
-    fn render_shelf(
-        &self,
-        (ix, first): (usize, usize),
-        place: &Place,
-        shelf: &Shelf,
-        now: OffsetDateTime,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
-        let trouble = match &shelf.docs {
-            Remote::Failed(why) => Some(why.clone()),
-            _ => (shelf.old.as_ref()).map(|why| format!("This may be old. {why}")),
-        };
-        let trouble = trouble.map(|why| {
-            div()
-                .px(Theme::space(3))
-                .py(Theme::space(2))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(Theme::space(3))
-                .child(problem(why, &t).id(("bin-problem", ix)))
-                .child(
-                    retry_button(("bin-retry", ix), &t)
-                        .debug_selector(move || format!("bin-retry-{ix}"))
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_bin(cx))),
-                )
-        });
-        let loading = matches!(shelf.docs, Remote::Loading).then(|| {
-            div()
-                .px(Theme::space(3))
-                .py(Theme::space(2))
-                .text_color(c.muted)
-                .child("Loading…")
-        });
-        let rows: Vec<AnyElement> = (shelf.docs().iter().enumerate())
-            .map(|(at, gone)| self.render_gone(first + at, place, gone, now, window, cx))
-            .collect();
-        let name = SharedString::from(place.name.clone());
-        div()
-            .id(("bin-place", ix))
-            .role(Role::Group)
-            .aria_label(name.clone())
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(Theme::space(3))
-                    .h(px(t.layout.icon_button))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c.muted)
-                            .child(name),
-                    ),
-            )
-            .children(trouble)
-            .children(loading)
-            .children(rows)
-            .into_any_element()
     }
 
     /// A row of the bin, chosen by the keys or not. `says` is all of it for a screen reader.
@@ -649,7 +577,7 @@ impl DocsPage {
         self.turned(cx);
         self.bring_into_sight();
         // Not said over the bin, which says it of itself.
-        self.went_wrong = self.places.iter().find_map(|place| place.old.clone());
+        self.went_wrong = self.place.as_ref().and_then(|place| place.old.clone());
         window.focus(&self.rows, cx);
         true
     }
