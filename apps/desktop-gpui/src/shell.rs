@@ -2665,12 +2665,26 @@ impl Shell {
             .collect()
     }
 
+    /// The same for a list from all of them: once you're in more than one community, a channel's
+    /// label says which it's in, too ("#general, Acme").
+    pub(crate) fn entries_across(&self) -> Vec<ChannelEntry> {
+        let mut entries = self.channel_entries();
+        if self.workspaces.len() > 1 {
+            for entry in &mut entries {
+                if matches!(entry.kind, EntryKind::Channel(_)) {
+                    entry.label = format!("{}, {}", entry.label, entry.context);
+                }
+            }
+        }
+        entries
+    }
+
     /// The list of messages that mention you, read off the UI thread.
     pub(crate) fn open_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Mentions) {
             return self.close_modal(window, cx);
         }
-        let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
+        let (client, entries, tz) = (self.client.clone(), self.entries_across(), self.tz.clone());
         let job = self.rt.spawn_blocking(move || {
             client.mentions(message_panel::MENTIONS_LIMIT).map(|found| {
                 found
