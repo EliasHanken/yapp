@@ -56,6 +56,8 @@ pub enum PersonAction {
     Mention,
     /// Put their username on the clipboard.
     CopyUsername,
+    /// Their name stands in a text that has a menu too (`docs/person.rs`): open that.
+    TheText,
     /// Add them as a friend, or answer, take back or end a request or friendship.
     Friend(FriendAction),
     Block,
@@ -213,6 +215,14 @@ pub fn everyday_actions(
         true => PersonAction::Unblock,
         false => PersonAction::Block,
     });
+    actions
+}
+
+/// `actions` over their name in a text, whose own menu is a step from there.
+pub fn with_text(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+    let copy = |a: &PersonAction| *a == PersonAction::CopyUsername;
+    let at = actions.iter().position(copy).map_or(0, |at| at + 1);
+    actions.insert(at, PersonAction::TheText);
     actions
 }
 
@@ -384,6 +394,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         }
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
+        PersonAction::TheText => (Icon::File, "Text…"),
         PersonAction::Friend(friend) => (friend.icon(), friend.label()),
         PersonAction::Block => (Icon::Block, "Block"),
         PersonAction::Unblock => (Icon::Unblock, "Unblock"),
