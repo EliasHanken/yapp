@@ -183,6 +183,11 @@ height and one way to use them. Docs is the first; the others follow a few at a 
   two actions show with either, at the right end, and all of them are in the row's right-click menu.
 - Where the chosen one is shown beside the list, its row stays `selected` as the keys go elsewhere,
   as in the history of a page.
+- Something is dragged *into* a row, never between two, where the order isn't yours. As a person over
+  the voice rooms: the row under the pointer is `selected` with a frame and says "Move here", what
+  can't take it is dimmed and says why in a few words. Held over a closed one it opens, held at the
+  top or bottom the list scrolls, `Esc` or another button lets go. It lands in what had the frame, or
+  nowhere. The menu has the same move, for the keys.
 - The list is one Tab stop: ↑ ↓ Home End move, Enter opens, → and ← show and hide what's inside.
   A row says all of itself to a screen reader, as it has no columns to walk.
 - A dot is `accent_text`, which reads on `hover` and `selected` in both themes; `accent` doesn't.

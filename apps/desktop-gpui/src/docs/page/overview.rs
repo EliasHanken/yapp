@@ -2,9 +2,10 @@
 //! or by the day pages were changed ("Latest"), and gets shorter as you type a name. Over it are
 //! the field for that, the choice between the two, and New.
 //!
-//! What's in it is in [`sections`], one row of it in [`row`], New in [`new`], and the names of
-//! whom a page is only for in [`only_for`].
+//! What's in it is in [`sections`], one row of it in [`row`], New in [`new`], the names of
+//! whom a page is only for in [`only_for`], and dragging one in [`carrying`].
 
+mod carrying;
 mod new;
 mod only_for;
 mod row;
@@ -15,9 +16,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, container_query, div,
-    point, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    container_query, div, point, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_client_core::{ClientHandle, DocReads};
@@ -25,6 +26,7 @@ use yapp_domain::{DocId, WorkspaceId};
 
 pub(super) use self::sections::Shows;
 
+use self::carrying::{Cargo, Carrying, Over};
 use self::only_for::OnlyFor;
 use self::row::{HERE, ONLY_FOR, WHEN, WHO};
 use self::sections::{Entry, Section};
@@ -79,6 +81,9 @@ pub(super) struct Overview {
     new_in: Option<Spot>,
     only_for: OnlyFor,
     reads: DocReads,
+    carrying: Option<Carrying>,
+    /// Where a row was pressed last: a drag begins there.
+    pressed: Point<Pixels>,
     /// The page that was open at the last draw.
     was_in: Option<(WorkspaceId, DocId)>,
     /// Those you left: the next list says how they were by then.
@@ -130,6 +135,8 @@ impl Overview {
             new_in: None,
             only_for: OnlyFor::default(),
             reads: client.doc_reads(),
+            carrying: None,
+            pressed: Point::default(),
             was_in: None,
             left: HashSet::new(),
             missed: false,
@@ -519,6 +526,7 @@ impl DocsPage {
     ) -> AnyElement {
         let (t, now) = (self.theme, OffsetDateTime::now_utc());
         self.bring_cursor(f32::from(high), now);
+        self.frame_under_carried(cx);
         self.menu.to_be_drawn();
         cx.defer_in(window, |this, window, cx| {
             // Its row went out of sight, and it with it.
@@ -530,6 +538,7 @@ impl DocsPage {
         let heights = heights(&sections);
         let down = -f32::from(self.list_scroll.offset().y);
         let seen = heights.in_sight(down, f32::from(high));
+        let cargo = self.cargo();
         let mut at = 0;
         let mut drawn = Vec::with_capacity(sections.len());
         for (nth, section) in sections.iter().enumerate() {
@@ -541,14 +550,28 @@ impl DocsPage {
             let entries = &section.entries[from - rows.start..to - rows.start];
             let entries: Vec<AnyElement> = entries
                 .iter()
-                .map(|entry| self.render_entry(entry, room, now, window, cx))
+                .map(|entry| self.render_entry(entry, (room, cargo.as_ref()), now, window, cx))
                 .collect();
             let space = |rows: std::ops::Range<usize>| div().flex_none().h(px(heights.of(rows)));
             let icon = section.place.and_then(|ix| self.places.get(ix));
             let icon = icon.map(|place| self.icon_of(place).render(ICON).into_any_element());
+            let name = group_name(icon, section.name.clone(), section.count, &t);
+            let place = section.place.and_then(|ix| self.places.get(ix));
+            let name = match (&cargo, place) {
+                (Some(cargo), Some(place)) => {
+                    self.as_landing(name.into_any_element(), cargo, Over::Top(place.id))
+                }
+                _ => name.into_any_element(),
+            };
+            let selector = format!("docs-top-{}", section.name);
             drawn.push(
                 group(("docs-section", nth), section.name.clone())
-                    .child(group_name(icon, section.name.clone(), section.count, &t))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || selector)
+                            .child(name),
+                    )
                     .child(space(rows.start..from))
                     .children(entries)
                     .child(space(to..rows.end)),
@@ -564,10 +587,11 @@ impl DocsPage {
                 .text_color(t.colors.muted)
                 .child("↑ ↓ to choose, ↵ to open, Esc to get the whole list back")
         });
-        self.scrolling("docs-scroll")
+        self.takes_carried(self.scrolling("docs-scroll"), cx)
             .px(Theme::space(2))
             .children(drawn)
             .children(hint)
+            .children(self.called_off_by_a_press(cx))
             .child(div().flex_none().h(px(UNDER_ALL)))
             .scrolls_with(&self.list_scroll, &t)
             .into_any_element()
@@ -612,7 +636,7 @@ impl DocsPage {
     fn render_entry(
         &self,
         entry: &Entry,
-        room: Room,
+        (room, cargo): (Room, Option<&Cargo>),
         now: OffsetDateTime,
         window: &Window,
         cx: &mut Context<Self>,
@@ -647,7 +671,12 @@ impl DocsPage {
                     Some(id) if *id == listed.doc.id => Held::Keys { frame: false },
                     _ => Held::of(is_at, has_keys, window),
                 };
-                self.render_listed(listed, (room, held), now, cx)
+                let row = self.render_listed(listed, (room, held), now, cx);
+                let row = self.picks_up(row, listed.doc, cx).into_any_element();
+                match cargo {
+                    Some(cargo) => self.as_landing(row, cargo, Over::Doc(listed.doc.id)),
+                    None => row,
+                }
             }
         }
     }

@@ -274,6 +274,7 @@ key escape
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |
+| `hold x y`, `let-go` | The left button goes down there (or `hold @selector`) and stays down, so that each `move x y` drags; then it comes up |
 | `scroll x y 300` | The wheel over that point, down; up for `-300` |
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
