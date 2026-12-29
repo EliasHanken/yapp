@@ -1,6 +1,6 @@
 //! Link cards (`link_cards.v1`, docs/plans/2026-12-22-github-cards.md, slices 1 and 2): a
-//! link to a public pull request, issue or workflow run on GitHub, in someone's message
-//! in a workspace's channel, gets a card with its title and state.
+//! link to a public pull request, issue, workflow run, commit, release or to lines of a file
+//! on GitHub, in someone's message in a workspace's channel, gets a card with what it is.
 //!
 //! A message is never held up by its cards. Once it's posted or changed,
 //! [`noticed`] hands it to a task that reads its links ([`links`]) and holds them
@@ -9,6 +9,9 @@
 //! channel's readers with the message's next revision, as a poll's counts do. A card isn't
 //! part of its message: it's read by whoever may read the message, each time, and bots,
 //! AI tools, search and notifications don't get it.
+//!
+//! In a channel with a repository ([`repository`]), `#123` is a link too. The app makes it;
+//! this server is asked for its title only when someone wants to see it.
 //!
 //! Without credentials GitHub answers 60 requests an hour for the whole server, so a
 //! workspace's items are asked about once however many messages there link to them, again
@@ -21,6 +24,7 @@ mod budget;
 mod github;
 mod http;
 mod links;
+mod repository;
 mod store;
 
 use std::sync::Mutex;
@@ -36,6 +40,7 @@ use yapp_protocol::link_cards::LinkCardsChange;
 
 pub use github::API_URL;
 pub use http::{hide, refresh, set_enabled};
+pub use repository::{choose as choose_repository, number};
 
 use self::budget::Budget;
 use self::github::{GitHub, Said};
@@ -67,6 +72,10 @@ pub struct LinkCardsConfig {
     pub visits_per_person: (usize, Duration),
     /// And those of everyone in a workspace together.
     pub visits_per_workspace: (usize, Duration),
+    /// Requests the numbers one person looks at may cause. Apart from the others, too.
+    pub numbers_per_person: (usize, Duration),
+    /// And those of everyone in a workspace together.
+    pub numbers_per_workspace: (usize, Duration),
     /// How often what waits is looked at, besides when something new does.
     pub every: Duration,
 }
@@ -82,6 +91,8 @@ impl Default for LinkCardsConfig {
             looks_per_workspace: (30, hour),
             visits_per_person: (5, hour),
             visits_per_workspace: (10, hour),
+            numbers_per_person: (10, hour),
+            numbers_per_workspace: (20, hour),
             every: Duration::from_secs(30),
         }
     }
@@ -93,11 +104,14 @@ pub struct LinkCards {
     github: GitHub,
     for_links: Shares,
     for_visits: Shares,
+    for_numbers: Shares,
     noticed: mpsc::Sender<Noticed>,
     /// Taken by the task that reads links when the server starts.
     to_read: Mutex<Option<mpsc::Receiver<Noticed>>>,
     /// Rung when an item starts waiting to be looked at.
     wanted: Notify,
+    /// Rung after each item that was looked at, or given up.
+    looked: Notify,
 }
 
 impl std::fmt::Debug for LinkCards {
@@ -113,6 +127,8 @@ impl std::fmt::Debug for LinkCards {
 enum Cause {
     /// Someone linked to it.
     Link,
+    /// Someone wants to know what its number means, and waits for it.
+    Number,
     /// Someone opened a channel that shows it.
     Visit,
 }
@@ -122,12 +138,13 @@ impl Cause {
     fn as_str(self) -> &'static str {
         match self {
             Cause::Link => "link",
+            Cause::Number => "number",
             Cause::Visit => "visit",
         }
     }
 
     fn parse(stored: &str) -> Option<Cause> {
-        [Cause::Link, Cause::Visit]
+        [Cause::Link, Cause::Number, Cause::Visit]
             .into_iter()
             .find(|c| c.as_str() == stored)
     }
@@ -176,9 +193,11 @@ impl LinkCards {
             github: GitHub::new(&config.api_url)?,
             for_links: Shares::new(config.looks_per_person, config.looks_per_workspace),
             for_visits: Shares::new(config.visits_per_person, config.visits_per_workspace),
+            for_numbers: Shares::new(config.numbers_per_person, config.numbers_per_workspace),
             noticed,
             to_read: Mutex::new(Some(to_read)),
             wanted: Notify::new(),
+            looked: Notify::new(),
             config,
         })
     }
@@ -187,6 +206,7 @@ impl LinkCards {
     fn may_ask(&self, wanted: &store::Wanted) -> bool {
         let shares = match wanted.cause {
             Cause::Link => &self.for_links,
+            Cause::Number => &self.for_numbers,
             Cause::Visit => &self.for_visits,
         };
         shares.take(wanted.person, wanted.workspace)
@@ -346,7 +366,7 @@ async fn read_links(state: &AppState, noticed: Noticed) -> Result<(), AppError> 
     Ok(())
 }
 
-/// Queue `items` to be looked at, for `person`'s link or visit.
+/// Queue `items` to be looked at, for what `person` did.
 async fn ask(
     state: &AppState,
     person: UserId,
@@ -372,10 +392,14 @@ async fn look_at_wanted(
     cards: &LinkCards,
     budget: &mut Budget,
 ) -> Result<(), AppError> {
-    // New ones come first, so once one may not be asked about, none may.
-    while let Some(wanted) = store::next_wanted(&state.pool).await?
-        && budget.allows(wanted.need(), OffsetDateTime::now_utc())
-    {
+    while let Some(wanted) = store::next_wanted(&state.pool).await? {
+        // However this one ends, whoever waits for it hears of it.
+        let _ring = Ring(&cards.looked);
+        // New ones come first, so once one may not be asked about, none may.
+        if !budget.allows(wanted.need(), OffsetDateTime::now_utc()) {
+            store::give_up_numbers(&state.pool).await?;
+            break;
+        }
         if !cards.may_ask(&wanted) {
             tracing::debug!(person = %wanted.person, "a link isn't looked at: too many lately");
             store::give_up(&state.pool, &wanted).await?;
@@ -398,13 +422,13 @@ async fn look_at_wanted(
             Said::Shows(card) => Some(card),
             Said::Nothing => None,
             Said::NoAnswer => {
-                store::unanswered(&state.pool, wanted.id).await?;
+                try_later(state, &wanted).await?;
                 continue;
             }
             Said::TooMuch(until) => {
                 tracing::info!("GitHub has had enough requests for now: cards wait");
                 budget.pause(until, now);
-                store::unanswered(&state.pool, wanted.id).await?;
+                try_later(state, &wanted).await?;
                 return Ok(());
             }
         };
@@ -417,6 +441,24 @@ async fn look_at_wanted(
         }
     }
     Ok(())
+}
+
+/// Rings when it's dropped.
+struct Ring<'a>(&'a Notify);
+
+impl Drop for Ring<'_> {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
+}
+
+/// GitHub didn't answer about `wanted`: try again by and by, but not for someone who wanted to
+/// know a number, who won't wait for that.
+async fn try_later(state: &AppState, wanted: &store::Wanted) -> Result<(), sqlx::Error> {
+    match wanted.cause {
+        Cause::Number => store::give_up(&state.pool, wanted).await,
+        Cause::Link | Cause::Visit => store::unanswered(&state.pool, wanted.id).await,
+    }
 }
 
 /// Tell `channel`'s readers which cards `message` shows now.

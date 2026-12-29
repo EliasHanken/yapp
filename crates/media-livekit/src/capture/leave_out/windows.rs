@@ -75,12 +75,23 @@ fn set(id: isize, affinity: WINDOW_DISPLAY_AFFINITY) -> windows::core::Result<()
     unsafe { SetWindowDisplayAffinity(HWND(id as *mut c_void), affinity) }
 }
 
+/// Whether the window `id`, as the capturer numbers it, is this process's; `None` if
+/// Windows doesn't say, as for one that closed.
+pub(in crate::capture) fn is_ours(id: u64) -> Option<bool> {
+    process_of(HWND(id as usize as *mut c_void)).map(|process| process == std::process::id())
+}
+
+/// The program `window` belongs to.
+fn process_of(window: HWND) -> Option<u32> {
+    let mut process = 0;
+    // SAFETY: Windows checks the handle; a number of ours to write to.
+    let thread = unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    (thread != 0 && process != 0).then_some(process)
+}
+
 /// Adds `window` to the list behind `ours`, if it is this process's.
 extern "system" fn note(window: HWND, ours: LPARAM) -> BOOL {
-    let mut process = 0;
-    // SAFETY: a window Windows just listed, and a number of ours to write to.
-    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-    if process == std::process::id() {
+    if process_of(window) == Some(std::process::id()) {
         // SAFETY: the list `all` passed, which nothing else touches during its call.
         let ours = unsafe { &mut *(ours.0 as *mut Vec<OurWindow>) };
         ours.push(OurWindow {
@@ -110,8 +121,8 @@ fn on_screen(window: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetDesktopWindow, MSG, PM_REMOVE,
+        PeekMessageW, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -177,6 +188,19 @@ mod tests {
             // SAFETY: the windows made above, on their own thread.
             unsafe { DestroyWindow(window) }.expect("it closes");
         }
+    }
+
+    #[test]
+    fn a_window_is_known_as_ours_or_another_programs_until_it_closes() {
+        let window = shown(64);
+        let id = window.0 as usize as u64;
+        assert_eq!(is_ours(id), Some(true));
+        // SAFETY: a plain getter. The desktop is Windows' own.
+        let desktop = unsafe { GetDesktopWindow() };
+        assert_eq!(is_ours(desktop.0 as usize as u64), Some(false));
+        // SAFETY: the window made above, on its own thread.
+        unsafe { DestroyWindow(window) }.expect("it closes");
+        assert_eq!(is_ours(id), None);
     }
 
     #[test]

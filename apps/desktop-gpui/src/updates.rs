@@ -2,7 +2,8 @@
 //! whole app (not per account), Settings › About and updates shows its state with the
 //! channel and "Check now", and a version that waits for you says so over your bar
 //! (`update_notice.rs`) and as a quiet dot on the settings button.
-//! "Restart to update" never interrupts a call or a share, and keeps your drafts.
+//! "Restart to update" never interrupts a call or a share, and keeps your drafts
+//! (`restarting.rs`).
 
 use std::path::Path;
 use std::process::Command;
@@ -30,6 +31,12 @@ pub(crate) const DOWNLOAD_PAGE: &str = "https://github.com/EliasHanken/yapp/rele
 
 /// The first check, a little after start so it doesn't compete with signing in.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
+
+/// How long saving your drafts may take before the restart says so, and can go without.
+pub(crate) const SLOW_AFTER: Duration = Duration::from_secs(3);
+
+/// How long a call has been over before the restart that waited for it comes.
+pub(crate) const AFTER_A_CALL: Duration = Duration::from_secs(2);
 
 /// What the page offers next to the state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,18 +194,101 @@ pub(crate) fn signing_note(
     (platform == Some(Platform::MacosAarch64) && !required.is_ours()).then_some("unsigned build")
 }
 
-/// Why "Restart to update" waits, if it does: never in the middle of a call or a share.
-pub(crate) fn restart_blocked(call: CallState, shares: &[ScreenShare]) -> Option<&'static str> {
-    if shares.iter().any(|share| share.target().is_some()) {
-        return Some("Restart once you stop sharing your screen.");
-    }
-    (call != CallState::Idle).then_some("Restart once you leave the call.")
+/// Whether "Restart to update" waits: never in the middle of a call or a share. One that's
+/// being stopped may still be captured.
+fn cuts_something(call: CallState, shares: &[ScreenShare]) -> bool {
+    let shared = |share: &ScreenShare| share.target().is_some() || *share == ScreenShare::Stopping;
+    call != CallState::Idle || shares.iter().any(shared)
 }
 
-/// [`restart_blocked`], as things are for `client`.
-pub(crate) fn restart_waits_for(client: &ClientHandle) -> Option<&'static str> {
+/// Whether a restart has to wait, as things are for `client`.
+pub(crate) fn restart_has_to_wait(client: &ClientHandle) -> bool {
     let shares = ShareSlot::BOTH.map(|slot| client.your_share(slot));
-    restart_blocked(client.call_state(), &shares)
+    client.voice_here().is_some() || cuts_something(client.call_state(), &shares)
+}
+
+/// How far the restart is that you asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Restart {
+    #[default]
+    NotAsked,
+    /// It comes once the call is over.
+    WhenCallEnds,
+    /// It comes once your drafts are saved.
+    Saving,
+    /// That takes longer than it should.
+    SavingLong,
+    /// YAPP is quitting.
+    Going,
+}
+
+/// What a press on the restart's button asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartPress {
+    Now,
+    WhenCallEnds,
+    /// Without waiting for the drafts any longer.
+    Anyway,
+    /// It isn't to come after all.
+    TakeBack,
+}
+
+/// What the notice and Settings say of the restart, and the button they have for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RestartOffer {
+    /// In a few words, what's going on.
+    pub says: Option<&'static str>,
+    /// The same where there's room for a sentence.
+    pub detail: Option<&'static str>,
+    pub button: &'static str,
+    /// What the button does: nothing while YAPP restarts.
+    pub press: Option<RestartPress>,
+    /// "Cancel" stands beside it.
+    pub may_take_back: bool,
+}
+
+/// What takes a restart back.
+pub(crate) const TAKE_BACK: &str = "Cancel";
+
+impl Restart {
+    fn offer(self, in_a_call: bool) -> RestartOffer {
+        let offer = |button, press| RestartOffer {
+            says: None,
+            detail: None,
+            button,
+            press,
+            may_take_back: false,
+        };
+        let planned = |says, detail| RestartOffer {
+            says: Some(says),
+            detail: Some(detail),
+            ..offer(TAKE_BACK, Some(RestartPress::TakeBack))
+        };
+        match (self, in_a_call) {
+            (Restart::NotAsked, false) => offer("Restart to update", Some(RestartPress::Now)),
+            (Restart::NotAsked, true) => offer(
+                "Restart when the call ends",
+                Some(RestartPress::WhenCallEnds),
+            ),
+            (Restart::WhenCallEnds, true) => planned(
+                "Restarts when the call ends",
+                "YAPP restarts when the call ends.",
+            ),
+            (Restart::WhenCallEnds, false) => {
+                planned("Restarts in a moment", "YAPP restarts in a moment.")
+            }
+            (Restart::Saving | Restart::Going, _) => offer("Restarting…", None),
+            (Restart::SavingLong, _) => RestartOffer {
+                says: Some("Still saving your drafts"),
+                detail: Some(
+                    "YAPP is still saving your drafts. If you restart now, what you wrote last \
+                     may be lost.",
+                ),
+                may_take_back: true,
+                ..offer("Restart anyway", Some(RestartPress::Anyway))
+            },
+        }
+    }
 }
 
 /// A new version that waits for you, by what gets it.
@@ -261,12 +351,14 @@ pub(crate) struct Updates {
     put_away: Option<Waiting>,
     /// When the update server last answered, since YAPP started.
     checked_at: Option<OffsetDateTime>,
-    /// A restart is under way: further clicks do nothing.
-    restarting: bool,
+    /// The restart you asked for.
+    restart: Restart,
+    /// What brings it. Without them it doesn't come.
+    on_its_way: Vec<Task<()>>,
     /// Why the last "Restart to update" didn't restart. Said until what's offered changes.
     restart_error: Option<String>,
-    /// What a restart waits for ([`restart_blocked`]), as last heard.
-    waits_for: Option<&'static str>,
+    /// Whether a call or a share goes on, as last heard.
+    in_a_call: bool,
     /// How often a test asked for a check.
     #[cfg(test)]
     pub asked: usize,
@@ -296,9 +388,10 @@ impl Updates {
             status,
             put_away: None,
             checked_at: None,
-            restarting: false,
+            restart: Restart::NotAsked,
+            on_its_way: Vec::new(),
             restart_error: None,
-            waits_for: None,
+            in_a_call: false,
             #[cfg(test)]
             asked: 0,
             _watch: None,
@@ -322,6 +415,11 @@ impl Updates {
             let waiting = waiting(&status);
             if waiting != self.waiting {
                 self.restart_error = None;
+            }
+            if self.restart == Restart::WhenCallEnds
+                && !matches!(waiting, Some(Waiting::Restart(_)))
+            {
+                self.take_back_restart();
             }
             self.waiting = waiting;
         }
@@ -388,30 +486,94 @@ impl Updates {
         self.restart_error.as_deref()
     }
 
-    /// A call or a share started or ended: a restart waits for `why` now, or for nothing.
-    pub fn waits_for(&mut self, why: Option<&'static str>) {
-        if std::mem::replace(&mut self.waits_for, why) != why {
+    /// What to say and offer of the restart now.
+    pub fn restart_offer(&self, in_a_call: bool) -> RestartOffer {
+        self.restart.offer(in_a_call)
+    }
+
+    /// Whether you asked for a restart that hasn't come yet.
+    pub fn restart_asked(&self) -> bool {
+        self.restart != Restart::NotAsked
+    }
+
+    /// A call or a share goes on, or none does (any more). Whether that's new. A restart that
+    /// was saving the drafts waits for the call too.
+    pub fn call_goes_on(&mut self, goes_on: bool) -> bool {
+        let (was, before) = (self.in_a_call, self.restart);
+        self.in_a_call = goes_on;
+        if was != goes_on {
             self.restart_error = None;
+        }
+        if goes_on && self.restart_asked() {
+            self.restart_when_call_ends();
+        }
+        (was, before) != (self.in_a_call, self.restart)
+    }
+
+    /// Whether a restart waits for a call that's over, and nothing brings it yet.
+    pub fn restart_is_due(&self) -> bool {
+        self.restart == Restart::WhenCallEnds && !self.in_a_call && self.on_its_way.is_empty()
+    }
+
+    /// Restart once the call is over.
+    pub fn restart_when_call_ends(&mut self) {
+        if self.restart != Restart::Going {
+            self.asked_for(Restart::WhenCallEnds);
+        }
+    }
+
+    /// No restart after all, unless YAPP is quitting already.
+    pub fn take_back_restart(&mut self) {
+        if self.restart != Restart::Going {
+            self.restart = Restart::NotAsked;
+            self.on_its_way.clear();
         }
     }
 
     /// Claim the restart: false if one is already under way.
     pub fn begin_restart(&mut self) -> bool {
-        if std::mem::replace(&mut self.restarting, true) {
-            return false;
+        let first = matches!(self.restart, Restart::NotAsked | Restart::WhenCallEnds);
+        if first {
+            self.asked_for(Restart::Saving);
         }
+        first
+    }
+
+    fn asked_for(&mut self, restart: Restart) {
+        self.restart = restart;
+        self.on_its_way.clear();
         self.restart_error = None;
-        true
+        // How it goes is said in the notice, also if you'd put that away.
+        self.put_away = None;
+    }
+
+    /// `tasks` bring the restart. Taken back, they end.
+    pub fn restart_is_on_its_way(&mut self, tasks: impl IntoIterator<Item = Task<()>>) {
+        self.on_its_way = tasks.into_iter().collect();
+    }
+
+    /// The drafts should have been saved by now.
+    pub fn saving_takes_long(&mut self) {
+        if self.restart == Restart::Saving {
+            self.restart = Restart::SavingLong;
+        }
     }
 
     /// The restart didn't happen, for `why`: say so, and let it be tried again.
     pub fn restart_failed(&mut self, why: String) {
-        self.restarting = false;
+        self.restart = Restart::NotAsked;
+        self.on_its_way.clear();
         self.restart_error = Some(why);
     }
 
-    /// Start the new app after this one quits, then quit. A failure is kept, to say.
+    /// Start the new app after this one quits, then quit. A failure is kept, to say. Only once
+    /// it's been [begun](Self::begin_restart).
     pub fn restart(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.restart, Restart::Saving | Restart::SavingLong) {
+            return;
+        }
+        self.restart = Restart::Going;
+        cx.notify();
         let Some(install) = &self.install else {
             self.restart_failed(
                 "YAPP doesn't know where it's installed. Quit and open it again.".into(),
@@ -540,9 +702,12 @@ pub(crate) fn dot(cx: &App) -> bool {
     updates(cx).is_some_and(|u| u.read(cx).waiting().is_some())
 }
 
-/// Whether a version is in place and only a restart is missing.
+/// Whether a version is in place and you haven't asked for the restart yet.
 pub(crate) fn restart_waits(cx: &App) -> bool {
-    updates(cx).is_some_and(|u| matches!(u.read(cx).waiting(), Some(Waiting::Restart(_))))
+    updates(cx).is_some_and(|u| {
+        let u = u.read(cx);
+        matches!(u.waiting(), Some(Waiting::Restart(_))) && !u.restart_asked()
+    })
 }
 
 /// An updater that says what a test has it say. It checks, downloads and restarts nothing.
@@ -745,23 +910,19 @@ mod tests {
             CallState::Reconnecting,
             CallState::Unavailable,
         ] {
-            assert_eq!(
-                restart_blocked(call, std::slice::from_ref(&off)),
-                Some("Restart once you leave the call."),
-                "{call:?}"
-            );
+            assert!(cuts_something(call, std::slice::from_ref(&off)), "{call:?}");
         }
-        assert_eq!(
-            restart_blocked(
-                CallState::Connected,
-                &[ScreenShare::Off, ScreenShare::On(ShareTarget::Screen(1))]
-            ),
-            Some("Restart once you stop sharing your screen.")
-        );
-        assert_eq!(restart_blocked(CallState::Idle, &[off]), None);
-        assert_eq!(
-            restart_blocked(CallState::Idle, &[ScreenShare::Stopped(ShareStop::You)]),
-            None,
+        for share in [
+            ScreenShare::Starting(ShareTarget::Screen(1)),
+            ScreenShare::On(ShareTarget::Screen(1)),
+            ScreenShare::Stopping,
+        ] {
+            let second = [ScreenShare::Off, share];
+            assert!(cuts_something(CallState::Idle, &second), "{second:?}");
+        }
+        assert!(!cuts_something(CallState::Idle, &[off]));
+        assert!(
+            !cuts_something(CallState::Idle, &[ScreenShare::Stopped(ShareStop::You)]),
             "a share that stopped doesn't hold the restart"
         );
     }
@@ -904,10 +1065,14 @@ mod tests {
             change(&mut updates);
             updates.restart_error().is_some()
         };
-        let now_in_a_call = |u: &mut Updates| u.waits_for(Some("Restart once you leave."));
+        let now_in_a_call = |u: &mut Updates| {
+            u.call_goes_on(true);
+        };
         assert!(!after(now_in_a_call));
         assert!(after(now_in_a_call), "the same call");
-        assert!(!after(|u| u.waits_for(None)));
+        assert!(!after(|u| {
+            u.call_goes_on(false);
+        }));
         assert!(!after(|u| {
             u.begin_restart();
         }));
