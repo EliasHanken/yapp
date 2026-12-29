@@ -370,6 +370,7 @@ async fn what_cant_be_joined_is_your_copy(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_page_you_may_only_read_by_now_keeps_what_you_wrote_as_a_copy(pool: PgPool) {
     let mut t = Two::new(pool, "text").await;
+    t.env.for_managers(t.doc).await;
     let proxy = FaultProxy::start(t.env.addr).await;
     let bob = t.env.client_via(&proxy, "bob").await;
     back_online(&[&bob]).await;
@@ -428,6 +429,7 @@ async fn is_changed_by(t: &Two, changers: DocChangers) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_open_page_follows_who_may_change_it_both_ways(pool: PgPool) {
     let t = Two::new(pool, "text").await;
+    t.env.for_managers(t.doc).await;
     sqlx::query("UPDATE memberships SET role = 'member' WHERE workspace_id = $1 AND user_id = $2")
         .bind(t.env.s.ws_a.as_uuid())
         .bind(t.env.s.bob.as_uuid())
@@ -943,7 +945,9 @@ async fn a_comment_stays_on_its_words_on_everyones_screen(pool: PgPool) {
     assert_eq!(on(&bobs), jam(), "before the server says a word");
     // She hears of her own as he does.
     assert!(eventually(T, || async { on(&alices) == jam() }).await);
-    alices.write(12, 3, "with");
+    // Bob's "Please " may be there by now, and may not.
+    let and = alices.shows.borrow().find("and").unwrap();
+    alices.write(and, 3, "with");
     assert_eq!(on(&alices), jam());
     bobs.all_sent().await;
     alices.all_sent().await;

@@ -13,8 +13,10 @@
 mod access;
 mod adding;
 mod cells;
+mod changes;
 mod comments;
 mod editor;
+mod find;
 mod here;
 mod in_place;
 mod markdown;
@@ -24,8 +26,10 @@ mod nameable;
 mod names;
 mod naming;
 mod page;
+mod person;
 mod pictures;
 mod reader;
+mod said;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -33,6 +37,7 @@ pub(crate) mod text_editor;
 mod together;
 mod tree;
 mod under;
+mod when;
 
 use std::rc::Rc;
 
@@ -44,6 +49,7 @@ use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
+use yapp_protocol::http::UserDto;
 
 #[cfg(test)]
 pub(crate) use self::access::pretend_access;
@@ -58,8 +64,9 @@ pub(crate) use self::naming::pretend_naming;
 use self::page::DocsAsk;
 pub(crate) use self::page::DocsPage;
 pub(crate) use self::page::{
-    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FirstDoc, LIST_CONTEXT, LastDoc, NextDoc,
-    OpenBranch, OpenDoc, PAGE_CONTEXT, PreviousDoc,
+    BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FIND_CONTEXT, FindDoc, FirstDoc,
+    LIST_CONTEXT, LastDoc, NewDoc, NewDocFolder, NextDoc, OVERVIEW_CONTEXT, OpenBranch, OpenDoc,
+    PAGE_CONTEXT, PreviousDoc, RenameDoc,
 };
 use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
@@ -102,12 +109,26 @@ fn kind_in_words(kind: DocKind) -> &'static str {
     }
 }
 
+/// Who wrote this version, as far as they're named.
+fn authors(version: &DocSummaryDto) -> &[UserDto] {
+    match version.authors.is_empty() {
+        true => version.changed_by.as_slice(),
+        false => &version.authors,
+    }
+}
+
 /// Who wrote this version, in words: "Ada, Tom, Mo +2".
 fn who_changed(version: &DocSummaryDto) -> String {
-    let names: Vec<&str> = match version.authors.is_empty() {
-        true => version.changed_by.iter().map(shown_name).collect(),
-        false => version.authors.iter().map(shown_name).collect(),
+    who_changed_to(version, None)
+}
+
+/// The same in a sentence said to `you`: "Ada, you".
+fn who_changed_to(version: &DocSummaryDto, you: Option<UserId>) -> String {
+    let named = |author: &UserDto| match Some(author.id) == you {
+        true => "you".to_owned(),
+        false => shown_name(author).to_owned(),
     };
+    let names: Vec<String> = authors(version).iter().map(named).collect();
     match (names.join(", "), version.more_authors) {
         (names, _) if names.is_empty() => "Someone".to_owned(),
         (names, 0) => names,
@@ -218,7 +239,7 @@ impl Shell {
     /// Which docs there are in `workspace`, or who sees them, changed.
     pub(crate) fn doc_list_changed(&self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if let Some(page) = self.docs_page() {
-            page.update(cx, |p, cx| p.reload(workspace, cx));
+            page.update(cx, |p, cx| p.list_changed(workspace, cx));
         }
     }
 
@@ -240,6 +261,13 @@ impl Shell {
             return cx.notify();
         }
         self.tell_docs_where(cx);
+    }
+
+    /// The connection is back: what the list missed is fetched.
+    pub(crate) fn docs_connected(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.docs_page() {
+            page.update(cx, |p, cx| p.connected_again(cx));
+        }
     }
 
     fn tell_docs_where(&self, cx: &mut Context<Self>) {
@@ -315,6 +343,7 @@ impl Shell {
         match ask {
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
             DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
+            DocsAsk::Someone(someone) => self.show_someone(someone, window, cx),
             DocsAsk::PersonInText(name, text) => self.open_card_by_text(name, text, window, cx),
             DocsAsk::Picture(does, doc, id, shows) => {
                 self.with_doc_picture((*doc, *id, shows.clone()), *does, window, cx)

@@ -24,6 +24,7 @@ async fn docs_are_made_in_each_other_renamed_and_deleted_together(pool: PgPool) 
     let ws = env.s.ws_a;
     let raids = alice.new_doc_folder(ws, None, "Raids").await.unwrap();
     let raids = raids.summary.id;
+    env.for_managers(raids).await;
     let page = alice
         .new_doc(ws, Some(raids), "Bosses", "The *first*")
         .await;

@@ -359,15 +359,16 @@ async fn one_person_fills_only_their_share_of_the_bin_and_pushes_out_nothing(poo
         .set(&f.alice, wiki, json!({ "changers": "everyone" }))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
-    let page = async |title: &str, place| f.c.page(&f.alice, f.ws, title, Some(place)).await;
-    let (rules, plans, maps) = (
-        page("Rules", wiki).await,
-        page("Plans", wiki).await,
-        page("Maps", wiki).await,
+    let page = async |by: &str, title: &str| f.c.page(by, f.ws, title, Some(wiki)).await;
+    let (rules, plans, notes) = (
+        page(&f.bob, "Rules").await,
+        page(&f.bob, "Plans").await,
+        page(&f.bob, "Notes").await,
     );
-    let raids = f.c.folder(&f.alice, f.ws, "Raids", Some(wiki)).await;
-    page("Bosses", raids).await;
-    // Bob deletes what Alice wrote, and then a lot more: there's room for one.
+    let (maps, routes) = (page(&f.cy.1, "Maps").await, page(&f.cy.1, "Routes").await);
+    let raids = f.c.folder(&f.bob, f.ws, "Raids", Some(wiki)).await;
+    f.c.page(&f.bob, f.ws, "Bosses", Some(raids)).await;
+    // Bob deletes one, and then a lot more: there's room for one.
     assert_eq!(f.c.deleted(&f.bob, rules, 0).await, StatusCode::NO_CONTENT);
     let fill = async |by: UserId, docs: usize| {
         let fill = "INSERT INTO workspace_docs \
@@ -395,7 +396,7 @@ async fn one_person_fills_only_their_share_of_the_bin_and_pushes_out_nothing(poo
     let share = "you've deleted a lot here";
     refused(&f.bob, raids, 1, share).await;
     assert_eq!(f.c.deleted(&f.bob, plans, 0).await, StatusCode::NO_CONTENT);
-    refused(&f.bob, maps, 0, share).await;
+    refused(&f.bob, notes, 0, share).await;
 
     // The others go on deleting, and what was theirs is all there and comes back.
     assert_eq!(f.c.deleted(&f.cy.1, maps, 0).await, StatusCode::NO_CONTENT);
@@ -410,7 +411,7 @@ async fn one_person_fills_only_their_share_of_the_bin_and_pushes_out_nothing(poo
     // Once all of it is full the others are told when there's room, and those can still tidy up.
     let there = 2 * MAX_DOCS_IN_BIN_EACH - 1;
     fill(f.c.s.alice, MAX_DOCS_IN_BIN - there).await;
-    refused(&f.cy.1, plans, 0, "a lot was deleted here").await;
+    refused(&f.cy.1, routes, 0, "a lot was deleted here").await;
     assert_eq!(f.c.deleted(&f.mo.1, plans, 0).await, StatusCode::NO_CONTENT);
     // Not without end.
     fill(f.c.s.alice, MAX_DOCS_IN_BIN - 1).await;
@@ -420,7 +421,9 @@ async fn one_person_fills_only_their_share_of_the_bin_and_pushes_out_nothing(poo
 #[sqlx::test(migrations = "./migrations")]
 async fn whats_hidden_in_a_moved_folder_is_changed_by_nobody_else(pool: PgPool) {
     let f = Fx::new(pool).await;
-    let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
+    let old = f.c.folder(&f.alice, f.ws, "Old", None).await;
+    f.c.for_managers(old).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", Some(old)).await;
     let pay = f.c.page(&f.alice, f.ws, "Pay", Some(raids)).await;
     let open = f.c.folder(&f.alice, f.ws, "Open", None).await;
     let bobs = f.c.folder(&f.alice, f.ws, "Bobs", None).await;
@@ -442,7 +445,7 @@ async fn whats_hidden_in_a_moved_folder_is_changed_by_nobody_else(pool: PgPool) 
     // Raids can be changed by everyone there. Mo doesn't know of Pay, and it can't.
     to(Some(open)).await;
     assert_eq!(may_change(&f.cy.1).await, Some(false));
-    assert_eq!(f.tree(&f.bob).await.len(), 4);
+    assert_eq!(f.tree(&f.bob).await.len(), 5);
     // Whoever changed it by the place it was in goes on doing so.
     let as_above = json!({ "everyone": false, "people": [f.cy.0, f.c.s.bob] });
     assert_eq!(
@@ -520,7 +523,9 @@ async fn whats_in_a_closed_doc_is_closed_whatever_it_says_itself(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn who_changes_a_doc_goes_by_the_nearest_setting(pool: PgPool) {
     let f = Fx::new(pool).await;
-    let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
+    let old = f.c.folder(&f.alice, f.ws, "Old", None).await;
+    f.c.for_managers(old).await;
+    let raids = f.c.folder(&f.alice, f.ws, "Raids", Some(old)).await;
     let plans = f.c.page(&f.alice, f.ws, "Plans", Some(raids)).await;
     let open = f.c.page(&f.alice, f.ws, "Open", None).await;
     f.c.give(f.ws, f.raiders, f.cy.0).await;
@@ -549,7 +554,7 @@ async fn who_changes_a_doc_goes_by_the_nearest_setting(pool: PgPool) {
     );
     assert_eq!(saved(&f.bob, open, 1).await, StatusCode::OK);
     let told = f.c.docs_in_a_tree(&f.cy.1, f.ws).await;
-    assert!(!told.may_write);
+    assert_eq!((told.may_write, told.may_set_access), (true, Some(false)));
     let mut may: Vec<_> = told
         .docs
         .iter()
@@ -559,19 +564,23 @@ async fn who_changes_a_doc_goes_by_the_nearest_setting(pool: PgPool) {
     assert_eq!(
         may,
         [
+            ("Old", Some(false)),
             ("Plans", Some(true)),
             ("Plans", Some(true)),
             ("Raids", Some(true))
         ]
     );
 
-    // Making, moving and deleting change the place, too: the top isn't theirs.
+    // Making, moving and deleting change the place, too: what Raids is in isn't theirs.
     let new = f.c.page(&f.cy.1, f.ws, "Mine", Some(raids)).await;
     assert_eq!(
         f.c.moved(&f.cy.1, new, Some(plans)).await,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(f.c.moved(&f.cy.1, new, None).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        f.c.moved(&f.cy.1, new, Some(old)).await,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         f.c.moved(&f.cy.1, raids, Some(open)).await,
         StatusCode::FORBIDDEN
@@ -704,7 +713,7 @@ async fn the_log_names_a_doc_only_to_those_who_see_it(pool: PgPool) {
     assert_eq!(f.log(&f.mo.1).await, ["Rules", "Secret"]);
     f.close(&f.alice, secret, &[], &[f.cy.0]).await;
     assert_eq!(f.log(&f.mo.1).await, ["Rules"]);
-    let closed = "Secret: seen by 1 person added; changed by the same as what it's in";
+    let closed = "Secret: seen by 1 person added; changed by everyone who sees it";
     assert_eq!(f.log(&f.alice).await, ["Rules", "Secret", closed]);
     // Nor of a comment there that somebody else deleted.
     let said = DocCommentId::new();
@@ -768,6 +777,7 @@ async fn someone_who_may_not_and_another_workspace_wait_for_nobody(pool: PgPool)
     let f = Fx::new(pool).await;
     let doc = f.c.page(&f.alice, f.ws, "Rules", None).await;
     let raids = f.c.folder(&f.alice, f.ws, "Raids", None).await;
+    f.c.for_managers(doc).await;
     let carol = f.c.login("carol").await;
     let hers = f.c.page(&carol, f.c.s.ws_b, "Hers", None).await;
     let folder = f.c.folder(&carol, f.c.s.ws_b, "Folder", None).await;

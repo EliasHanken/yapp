@@ -1,7 +1,7 @@
 //! The Docs page: the docs of every workspace you're in, under its name, as a tree. ↑ ↓ Home
 //! End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
-//! House rules"), and from there its history and the versions in it. Escape and the back key
-//! lead back a step at a time.
+//! House rules"), and from there its history ([`history`]). Escape and the back key lead back a
+//! step at a time. How the list is drawn, and its other two ways, are in [`overview`].
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
@@ -12,24 +12,33 @@
 
 mod branches;
 mod copies;
-mod rows;
+mod history;
+mod overview;
 mod text_menu;
 mod view;
+mod who;
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    actions,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::live_docs::{DocCopy, DocsOpenNow};
 use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
-use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse, DocsResponse};
+use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use self::copies::Seeing;
+use self::history::History;
+pub(crate) use self::overview::FIND_CONTEXT;
+use self::overview::{Overview, Shows};
 use self::text_menu::TextSpot;
 use super::access::AccessTarget;
 use super::comments::Comments;
@@ -38,6 +47,7 @@ use super::here::{Known, Readers, Watching};
 use super::moving::Target;
 use super::nameable::{self, Everyone};
 use super::naming::Naming;
+use super::person::Someone;
 use super::pictures::DocPictures;
 use super::reader::Reader;
 use super::text_editor::{PressedName, TextEditor};
@@ -51,6 +61,8 @@ use crate::ui::menu::ContextMenu;
 
 pub(crate) const LIST_CONTEXT: &str = "Docs";
 pub(crate) const PAGE_CONTEXT: &str = "DocsPage";
+/// The list of pages with what's over it, and nothing that's opened from it.
+pub(crate) const OVERVIEW_CONTEXT: &str = "DocsOverview";
 
 actions!(
     yapp_docs,
@@ -64,7 +76,11 @@ actions!(
         CloseBranch,
         CopyFromDoc,
         CommentOnDoc,
-        BackInDocs
+        BackInDocs,
+        FindDoc,
+        NewDoc,
+        NewDocFolder,
+        RenameDoc
     ]
 );
 
@@ -75,6 +91,8 @@ pub(crate) enum DocsAsk {
     Person(SharedString, Point<Pixels>),
     /// The same for a name clicked in the text that's written, which keeps the keys.
     PersonInText(PressedName, Entity<TextEditor>),
+    /// Somebody's picture or name was pressed: their card, or the menu they have everywhere.
+    Someone(Someone),
     /// Do this with a picture of a page, which is said to show that.
     Picture(FileAction, DocId, DocPictureId, SharedString),
     /// Ask first, saying how many are inside it, then [`DocsPage::delete`].
@@ -131,6 +149,17 @@ impl Place {
         self.open.clear();
     }
 
+    /// You may say who sees and changes its docs. A server that doesn't say so has those who may
+    /// write at the top do it.
+    fn may_set_access(&self) -> bool {
+        self.manages().unwrap_or_else(|| self.may_write())
+    }
+
+    /// You manage it. `None` on a server from before every member wrote there.
+    fn manages(&self) -> Option<bool> {
+        self.docs.loaded()?.may_set_access
+    }
+
     fn may_write(&self) -> bool {
         self.docs.loaded().is_some_and(|all| all.may_write)
     }
@@ -146,10 +175,8 @@ struct Text {
 enum Part {
     /// Its newest version.
     Newest,
-    /// The kept versions, and the one the keys are on.
-    History,
-    /// An older one, from its history.
-    Old(Box<DocSummaryDto>),
+    /// Its versions, and the one of them that's chosen.
+    History(Box<History>),
 }
 
 /// The doc open inside the page.
@@ -157,11 +184,8 @@ struct Inside {
     /// As the list, or the last answer, had it.
     about: DocSummaryDto,
     part: Part,
-    /// Of the newest version, or the older one.
+    /// Of the newest version.
     text: Remote<Text>,
-    versions: Remote<DocVersionsResponse>,
-    /// Where the keys are in the history.
-    at: usize,
     /// Its newest text, on a server where people type together.
     live: Option<Entity<Together>>,
     _load: Option<Task<()>>,
@@ -176,6 +200,7 @@ fn not_listed(workspace: WorkspaceId, doc: DocId) -> DocSummaryDto {
         parent: None,
         closed: false,
         may_change: Some(false),
+        may_delete: None,
         title: "Page".into(),
         version: NOT_LISTED,
         changed_by: None,
@@ -199,7 +224,8 @@ impl Inside {
             _ => None,
         };
         for doc in std::iter::once(&mut self.about).chain(text) {
-            (doc.closed, doc.may_change, doc.parent) = (now.closed, now.may_change, now.parent);
+            (doc.closed, doc.parent) = (now.closed, now.parent);
+            (doc.may_change, doc.may_delete) = (now.may_change, now.may_delete);
         }
     }
 
@@ -226,6 +252,8 @@ pub(crate) struct DocsPage {
     menu: ContextMenu<DocId>,
     /// Of the text that's shown.
     text_menu: ContextMenu<TextSpot>,
+    /// Where the name in it was pressed whose menu is open, and the pointer then.
+    behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
     /// The page people type in that was open when something else took the main area.
     was_in: Option<DocSummaryDto>,
@@ -241,6 +269,8 @@ pub(crate) struct DocsPage {
     scope: FocusHandle,
     /// The list, also of versions.
     rows: FocusHandle,
+    /// Where the version the keys are on is drawn: its menu opens there.
+    version_at: Rc<Cell<Bounds<Pixels>>>,
     /// The text, which scrolls with the keys.
     reading: FocusHandle,
     back: FocusHandle,
@@ -253,6 +283,7 @@ pub(crate) struct DocsPage {
     /// Of who has a page open.
     images: ProfileImages,
     known: Known,
+    overview: Overview,
 }
 
 impl Focusable for DocsPage {
@@ -263,8 +294,10 @@ impl Focusable for DocsPage {
             (None, Some(inside)) if inside.live().is_some() => inside
                 .live()
                 .map_or(self.reading.clone(), |live| live.focus_handle(cx)),
-            (None, Some(inside)) if !matches!(inside.part, Part::History) => match inside.text {
-                Remote::Loaded(_) => self.reading.clone(),
+            (None, Some(inside)) => match (&inside.part, &inside.text) {
+                (Part::History(history), _) if history.has_keys_in_page() => self.reading.clone(),
+                (Part::History(history), _) if history.is_listed() => self.rows.clone(),
+                (Part::Newest, Remote::Loaded(_)) => self.reading.clone(),
                 // Nothing in it takes the keys yet, and Back has to work.
                 _ => self.scope.clone(),
             },
@@ -283,6 +316,7 @@ impl DocsPage {
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
+        let overview = Overview::new(&client, &theme, cx);
         DocsPage {
             theme,
             rt,
@@ -294,6 +328,7 @@ impl DocsPage {
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
+            behind_name: None,
             inside: None,
             was_in: None,
             writing: None,
@@ -303,6 +338,7 @@ impl DocsPage {
             went_wrong: None,
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
+            version_at: Rc::default(),
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             refocus: false,
@@ -311,11 +347,13 @@ impl DocsPage {
             shows_comments: false,
             images: ProfileImages::default(),
             known: Known::default(),
+            overview,
         }
     }
 
     pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        self.overview.set_theme(&theme, cx);
         if let Some((editor, _)) = &self.writing {
             editor.update(cx, |e, cx| e.set_theme(theme, cx));
         }
@@ -335,6 +373,11 @@ impl DocsPage {
             self.was_in = Some(inside.about);
             cx.notify();
         }
+        if let Some(left) = self.follow_reading() {
+            self.reload(left, cx);
+        }
+        self.keep_time(false, cx);
+        self.stop_finding(cx);
         // Coming back starts at the list, unless something is being written.
         if self.writing.is_none() {
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
@@ -353,9 +396,7 @@ impl DocsPage {
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
         }
-        for ix in 0..self.places.len() {
-            self.load_place(ix, cx);
-        }
+        self.load_places(cx);
         cx.notify();
     }
 
@@ -383,9 +424,7 @@ impl DocsPage {
         if let (Some(live), Some(thread)) = (live, thread) {
             live.update(cx, |live, cx| live.show_thread(thread, cx));
         }
-        for ix in 0..self.places.len() {
-            self.load_place(ix, cx);
-        }
+        self.load_places(cx);
     }
 
     /// Whether `doc` is what's open, also while it's on its way.
@@ -474,7 +513,14 @@ impl DocsPage {
         if let Some(live) = live
             && doc.is_none_or(|doc| doc == live.read(cx).id())
         {
-            live.clone().update(cx, |live, cx| live.follow(cx));
+            let live = live.clone();
+            live.update(cx, |live, cx| live.follow(cx));
+            if self.history().is_some() && live.read(cx).is_closed_to_you() {
+                return self.leave_history(cx);
+            }
+            if let Some(text) = self.history().and_then(|_| live.read(cx).text(cx)) {
+                self.history_goes_on(&text, cx);
+            }
         }
     }
 
@@ -486,12 +532,40 @@ impl DocsPage {
         live.is_some_and(|live| live.update(cx, |live, cx| live.comment(window, cx)))
     }
 
-    /// Hear who has which docs open while the list is what's shown, and only then.
-    fn mind_the_list(&mut self) {
-        let shows_list = self.writing.is_none() && self.inside.is_none();
-        let watches = shows_list && self.client.server_has_live_docs();
+    fn shows_list(&self) -> bool {
+        self.writing.is_none() && self.inside.is_none()
+    }
+
+    /// Where the page is whose history is open.
+    fn in_history(&self) -> Option<WorkspaceId> {
+        self.history()?;
+        Some(self.inside.as_ref()?.about.workspace_id)
+    }
+
+    /// The connection is back, or another one: what was to be heard in between wasn't.
+    pub(crate) fn connected_again(&mut self, cx: &mut Context<Self>) {
+        if self.shows_list() {
+            self.load_places(cx);
+        } else if let Some(workspace) = self.in_history() {
+            self.reload(workspace, cx);
+        }
+    }
+
+    /// Hear who has which docs open, and what changes in the list, while the list is what's shown.
+    /// In a page's history that's how it's known that there's a new version, or that you may no
+    /// longer read the old ones.
+    fn mind_the_list(&mut self, cx: &mut Context<Self>) {
+        let (shows_list, in_history) = (self.shows_list(), self.in_history());
+        self.keep_time(shows_list, cx);
+        if !shows_list {
+            self.overview.missed = true;
+        } else if self.overview.missed {
+            // Nobody said what changed in them while something else was shown.
+            self.load_places(cx);
+        }
+        let has = self.client.server_has_live_docs();
         for place in &mut self.places {
-            if !watches {
+            if !has || !(shows_list || in_history == Some(place.id)) {
                 place.stop_watching();
             } else if place.watching.is_none() {
                 let watching = Watching::begin(&self.rt, &self.client, place.id);
@@ -555,6 +629,11 @@ impl DocsPage {
     }
 
     #[cfg(test)]
+    pub(crate) fn focus_back_for_tests(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.back, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn editor_for_tests(&self, cx: &App) -> Option<Entity<TextEditor>> {
         self.inside.as_ref()?.live()?.read(cx).editor_for_tests()
     }
@@ -606,6 +685,7 @@ impl DocsPage {
             // It says so itself.
             TogetherEvent::NotAdded(_) | TogetherEvent::NotSaid(_) => {}
             TogetherEvent::Name(who, at) => cx.emit(DocsAsk::Person(who.clone(), *at)),
+            TogetherEvent::Someone(someone) => cx.emit(DocsAsk::Someone(someone.clone())),
             TogetherEvent::NameInText(name, text) => {
                 cx.emit(DocsAsk::PersonInText(name.clone(), text.clone()))
             }
@@ -642,6 +722,13 @@ impl DocsPage {
         cx.notify();
     }
 
+    fn load_places(&mut self, cx: &mut Context<Self>) {
+        self.overview.missed = false;
+        for ix in 0..self.places.len() {
+            self.load_place(ix, cx);
+        }
+    }
+
     fn load_place(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(place) = self.places.get_mut(ix) else {
             return;
@@ -661,6 +748,9 @@ impl DocsPage {
                     let asked = std::mem::replace(&mut place.asked, Asked::Answered);
                     if asked == Asked::Overtaken && matches!(docs, Remote::Failed(_)) {
                         return this.load_place(ix, cx);
+                    }
+                    if matches!(docs, Remote::Failed(_)) {
+                        this.overview.forget_left(id);
                     }
                     let said = place.old.take();
                     match docs {
@@ -689,11 +779,28 @@ impl DocsPage {
                         // It may have been opened before it was known where it is.
                         this.reveal(doc);
                     }
+                    if this
+                        .inside
+                        .as_ref()
+                        .is_some_and(|i| i.about.workspace_id == id)
+                    {
+                        let open = this.inside.as_ref().map(|i| i.about.id);
+                        let mut listed = this.places[ix].docs().iter();
+                        let listed = listed.find(|d| Some(d.id) == open).cloned();
+                        this.history_is_listed(listed, cx);
+                    }
                     this.keep_cursor();
+                    this.heard_list(ix);
+                    this.ask_who_its_for(id, cx);
                     cx.notify();
                 }
             });
         }));
+    }
+
+    /// Which docs there are in `workspace`, or who sees them, changed for someone.
+    pub(crate) fn list_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        self.reload(workspace, cx);
     }
 
     pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
@@ -721,13 +828,10 @@ impl DocsPage {
     }
 
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
-        if let Some(inside) = &mut self.inside {
-            let count = inside.versions.loaded().map_or(0, |all| all.versions.len());
-            if let Some(last) = count.checked_sub(1) {
-                inside.at = to(inside.at, last).min(last);
-            }
+        if self.inside.is_some() {
+            self.step_in_history(to);
         } else {
-            let all: Vec<DocId> = self.lines().map(|line| line.doc.id).collect();
+            let all = self.walked_docs();
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
                 self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
@@ -738,13 +842,9 @@ impl DocsPage {
 
     fn open_at_keys(&mut self, cx: &mut Context<Self>) {
         match &self.inside {
-            Some(inside) => {
-                let version = inside
-                    .versions
-                    .loaded()
-                    .and_then(|all| all.versions.get(inside.at));
-                if let Some(version) = version.cloned() {
-                    self.open_version(version, cx);
+            Some(_) => {
+                if let Some(at) = self.history().map(History::at) {
+                    self.open_version(at, true, cx);
                 }
             }
             None => {
@@ -756,6 +856,7 @@ impl DocsPage {
     }
 
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        self.stop_finding(cx);
         self.reveal(doc.id);
         self.seeing = None;
         // First: it goes on with the text it had if it's the same page.
@@ -764,8 +865,6 @@ impl DocsPage {
             about: doc,
             part: Part::Newest,
             text: Remote::Loading,
-            versions: Remote::Loading,
-            at: 0,
             live,
             _load: None,
         });
@@ -797,20 +896,12 @@ impl DocsPage {
         let Some(inside) = &mut self.inside else {
             return;
         };
-        let old = match &inside.part {
-            Part::Newest if inside.live.is_some() => return,
-            Part::Newest => None,
-            Part::Old(version) => Some(version.version),
-            Part::History => return,
-        };
+        if inside.live.is_some() || !matches!(inside.part, Part::Newest) {
+            return;
+        }
         nameable::ask(inside.about.workspace_id, &self.client, &self.rt, cx);
         let (client, doc) = (self.client.clone(), inside.about.id);
-        let job = self.rt.spawn(async move {
-            match old {
-                Some(version) => client.doc_version(doc, version).await,
-                None => client.doc(doc).await,
-            }
-        });
+        let job = self.rt.spawn(async move { client.doc(doc).await });
         inside.text = Remote::Loading;
         inside._load = Some(cx.spawn(async move |this, cx| {
             let doc = Remote::from_result(job.await);
@@ -837,56 +928,10 @@ impl DocsPage {
         }));
     }
 
-    fn open_history(&mut self, cx: &mut Context<Self>) {
-        self.cover_live(cx);
-        let Some(inside) = &mut self.inside else {
-            return;
-        };
-        (inside.part, inside.at) = (Part::History, 0);
-        self.load_versions(cx);
-        self.turned(cx);
-    }
-
-    fn load_versions(&mut self, cx: &mut Context<Self>) {
-        let Some(inside) = &mut self.inside else {
-            return;
-        };
-        let (client, doc) = (self.client.clone(), inside.about.id);
-        let job = (self.rt).spawn(async move { client.doc_versions(doc).await });
-        inside.versions = Remote::Loading;
-        inside._load = Some(cx.spawn(async move |this, cx| {
-            let versions = Remote::from_result(job.await);
-            let _ = this.update(cx, |this, cx| {
-                if let Some(inside) = &mut this.inside {
-                    inside.versions = versions;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    /// Open `version` of the open doc. The newest is the doc itself, unless more was written since.
-    fn open_version(&mut self, version: DocSummaryDto, cx: &mut Context<Self>) {
-        let Some(inside) = &mut self.inside else {
-            return;
-        };
-        let versions = inside.versions.loaded();
-        let newest = versions.filter(|all| !all.changed_since);
-        let newest = newest
-            .and_then(|all| all.versions.first())
-            .map(|v| v.version);
-        inside.part = match newest == Some(version.version) {
-            true => Part::Newest,
-            false => Part::Old(Box::new(version)),
-        };
-        self.load_text(cx);
-        self.turned(cx);
-    }
-
     /// Try again what couldn't be loaded.
     fn retry(&mut self, cx: &mut Context<Self>) {
         match self.inside.as_ref().map(|i| &i.part) {
-            Some(Part::History) => self.load_versions(cx),
+            Some(Part::History(_)) => self.load_versions(cx),
             Some(_) => self.load_text(cx),
             None => {
                 for ix in 0..self.places.len() {
@@ -953,8 +998,6 @@ impl DocsPage {
                 doc: doc.clone(),
                 reader,
             }),
-            versions: Remote::Loading,
-            at: 0,
             live,
             _load: None,
         });
@@ -997,16 +1040,15 @@ impl DocsPage {
             window.focus(&self.focus_handle(cx), cx);
             return true;
         }
-        let Some(inside) = &mut self.inside else {
-            return false;
-        };
-        match inside.part {
-            Part::Old(_) => inside.part = Part::History,
-            Part::History => {
-                inside.part = Part::Newest;
-                self.load_text(cx);
-            }
-            Part::Newest => self.inside = None,
+        if self.inside.is_none() {
+            return self.stop_finding(cx);
+        }
+        if self.back_to_versions() {
+            // The list is under it.
+        } else if self.history().is_some() {
+            self.close_history(cx);
+        } else {
+            self.inside = None;
         }
         self.turned(cx);
         window.focus(&self.focus_handle(cx), cx);
@@ -1026,21 +1068,24 @@ impl DocsPage {
     }
 
     /// What's selected of what's read.
-    fn selected_words<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+    fn selected_words<'a>(&'a self, cx: &'a App) -> Option<Cow<'a, str>> {
         match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.read(cx).selection(),
             _ if self.seeing.is_some() => self.seeing.as_ref().and_then(|s| s.reader.selection()),
             (None, Some(inside)) if inside.live().is_some() => {
                 inside.live().and_then(|live| live.read(cx).selection())
             }
-            (None, Some(inside)) => (inside.text.loaded()).and_then(|text| text.reader.selection()),
+            (None, Some(inside)) => match &inside.part {
+                Part::History(history) => history.reader()?.selection(),
+                Part::Newest => inside.text.loaded()?.reader.selection(),
+            },
             (None, None) => None,
         }
     }
 
     /// Copy what's selected of the text. Says whether something was.
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
-        let Some(selected) = self.selected_words(cx).map(str::to_owned) else {
+        let Some(selected) = self.selected_words(cx).map(Cow::into_owned) else {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(selected));
@@ -1088,10 +1133,9 @@ impl DocsPage {
 
     /// That older version of `doc` is what's shown, with nothing being written over it.
     fn shows_old(&self, doc: DocId, version: u32) -> bool {
-        let inside = self.inside.as_ref().filter(|_| self.writing.is_none());
-        inside.is_some_and(|i| {
-            i.about.id == doc && matches!(&i.part, Part::Old(old) if old.version == version)
-        })
+        let old = self.history().filter(|_| self.writing.is_none());
+        let old = old.and_then(History::to_restore).map(|old| &old.summary);
+        old.is_some_and(|old| old.id == doc && old.version == version)
     }
 
     /// Make the older version that's shown the newest: it's saved again, so what was newest
@@ -1100,14 +1144,12 @@ impl DocsPage {
         let Some(inside) = self.inside.as_ref().filter(|_| self.asking.is_none()) else {
             return;
         };
-        let newest = inside
-            .versions
-            .loaded()
-            .and_then(|all| all.versions.first());
-        let (Some(text), Some(newest)) = (inside.text.loaded(), newest) else {
+        let history = self.history();
+        let old = history.and_then(History::to_restore).cloned();
+        let (Some(old), Some(newest)) = (old, history.and_then(History::newest)) else {
             return;
         };
-        let (client, old, newest) = (self.client.clone(), text.doc.clone(), newest.version);
+        let client = self.client.clone();
         let (about, workspace) = (inside.about.clone(), inside.about.workspace_id);
         let (id, version) = (old.summary.id, old.summary.version);
         let job = self
