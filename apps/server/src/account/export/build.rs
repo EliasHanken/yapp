@@ -221,25 +221,30 @@ async fn write_pages(pool: &PgPool, zip: &mut ExportZip, user: UserId) -> Result
             continue;
         };
         let dir = format!("docs/{}", part(&place.name));
+        let mut pictures = Vec::new();
         while let Some(page) = wrote.next_page().await? {
             if page.unreadable || !page.doc.summary.kind.is_page() {
                 continue;
             }
             for picture in wrote.pictures(&page).await? {
-                let file = StoredFile {
+                pictures.push(StoredFile {
                     id: picture.id,
                     kind: "doc_picture",
                     name: format!("picture{}", extension(&picture.content_type)),
                     size: picture.size.try_into().unwrap_or(0),
                     content_type: picture.content_type,
                     message_id: None,
-                };
-                zip.add_file(file).await.map_err(internal)?;
+                });
             }
             let name = names.claim(&dir, &page.doc.summary.title, ".md");
             zip.start(name).await.map_err(internal)?;
             let text = page.doc.text.into_bytes();
             zip.write(text).await.map_err(internal)?;
+        }
+        // They may be large: the database isn't kept waiting for them.
+        drop(wrote);
+        for picture in pictures {
+            zip.add_file(picture).await.map_err(internal)?;
         }
     }
     Ok(())
