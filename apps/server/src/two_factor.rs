@@ -250,8 +250,10 @@ pub async fn turn_off_by_operator(
     };
     let was_on = turn_off(&mut tx, id).await?;
     // A way into the account, used when its owner lost their factors: AI tokens made
-    // before it end, as after a recovery code.
+    // before it end, and agents lose their computers, as after a recovery code. Another process
+    // than the server's does this, so an agent's open connection ends at its next poll.
     crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
+    crate::apps::agents::unlink_all_of(&mut tx, id).await?;
     tx.commit().await?;
     tracing::info!(user = %id, was_on, "two-step sign-in turned off by the operator");
     Ok(Some((id, was_on)))
