@@ -65,7 +65,8 @@ impl<I: BufRead, O: Write> Talk<I, O> {
     fn list(&mut self) -> Result<Vec<String>> {
         self.say(
             "Which commands may it run without asking you? One on each line, such as\n\
-             cargo test *\nand an empty line at the end. Everything else asks you.",
+             cargo test *\nand an empty line at the end. Claude Code itself runs those that only look, such as\n\
+             ls, grep, uname or git log, without asking. Everything else asks you.",
         )?;
         let mut runs = Vec::new();
         loop {
@@ -261,6 +262,8 @@ impl Agent {
              {hears}\
              Listens and speaks in: channel {channel}, where everybody reads what it says\n\
              Runs without asking: {runs}\n\
+             Also without asking: writes in that folder, and what Claude Code takes for only \
+             looking, such as ls, grep, uname or git log\n\
              Claude Code {}: {}",
             self.name,
             self.username,

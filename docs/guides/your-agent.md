@@ -68,8 +68,14 @@ read, it can tell, also when words planted in a file make it. What's in the way 
 
 ## What it may do
 
-- Read and write in its folder, new files too, and run what's on the list. For the rest it asks
-  you, in the console. **Press the plain Yes.** The second answer says yes to more: "and don't ask
+- Read and write in its folder, new files too, and run what's on your list. **What only looks runs
+  without asking as well**, by a list of Claude Code's own that isn't ours to change: `ls`, `cat`,
+  `echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, forms of
+  `git` that only read, and more that [its docs](https://code.claude.com/docs/en/permissions#read-only-commands)
+  don't name, such as `uname`. The files with secrets stay closed to them, and so do the names it
+  never writes. But what they say about your computer, such as its name and yours, can end up in the
+  channel.
+- For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to more: "and don't ask
   again" may write a settings file into the project, and then the agent refuses every step until you
   take that file away. "Accept edits" switches to another mode, and there every step is refused:
   Shift+Tab until the bar says the mode it had at the start brings it back.

@@ -1061,7 +1061,8 @@ async fn an_agent_nobody_owns_is_refused(pool: PgPool) {
 
 /// The bot API's routes as `app.rs` has them, with something in place of each `{…}`.
 fn bot_routes() -> Vec<(Method, String)> {
-    let source = include_str!("../src/app.rs");
+    // Windows checks the file out with its own line ends.
+    let source = include_str!("../src/app.rs").replace("\r\n", "\n");
     let from = source.find("fn bot_api(").expect("the bot API's routes");
     let source = &source[from..];
     let source = &source[..source.find("\n}\n").expect("its end")];
