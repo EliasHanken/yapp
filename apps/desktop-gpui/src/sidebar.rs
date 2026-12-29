@@ -115,6 +115,13 @@ impl Sidebar {
 impl Shell {
     /// Where the sidebar is in a window as big as at the last draw.
     pub(crate) fn sidebar_is(&self) -> Sits {
+        // The settings' list is there instead, also with the sidebar hidden.
+        if self.settings_page().is_some() {
+            return match self.sidebar_fits() {
+                true => Sits::Beside,
+                false => Sits::Away,
+            };
+        }
         match (&self.sidebar.over, self.sidebar_fits()) {
             (_, true) if !self.left_at.sidebar_hidden => Sits::Beside,
             (Some(_), _) => Sits::Over,
@@ -194,7 +201,8 @@ impl Shell {
     /// place again, and nothing of it is left open or has the keys once it's away.
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
-        if chose || self.sidebar_is() == Sits::Beside || self.picture_alone() {
+        let own_place = self.sidebar_is() == Sits::Beside || self.settings_page().is_some();
+        if chose || own_place || self.picture_alone() {
             self.sidebar.went |= chose;
             self.sidebar.over = None;
         }
@@ -224,7 +232,11 @@ impl Shell {
         }
     }
 
-    fn close_what_hangs_in_the_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_what_hangs_in_the_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_menus();
         self.channel_list.dismiss_menu();
         let of_the_name = |menu: &crate::workspace_menu::MenuFor| menu.from == Hangs::Name;
@@ -497,9 +509,11 @@ impl Shell {
                 move |this, press: &ClickEvent, window, cx| match to_the_box {
                     true => {
                         let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
-                        this.lay_sidebar_over(keys, window, cx)
+                        this.leave_settings_then(window, cx, move |this, window, cx| {
+                            this.lay_sidebar_over(keys, window, cx)
+                        })
                     }
-                    false => this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    false => this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                         this.select_channel(channel, cx)
                     }),
                 },

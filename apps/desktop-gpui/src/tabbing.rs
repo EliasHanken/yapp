@@ -20,7 +20,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_modal() || self.confirming.is_some() {
+        if self.has_dialog() || self.confirming.is_some() {
             return;
         }
         if self.step_in_image_viewer(forward, window, cx) || self.tab_brings_bar(window, cx) {
@@ -49,13 +49,15 @@ impl Shell {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(&mut Self, &mut Context<Self>),
+        open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         let put_away = self.chat_put_away();
-        open(self, cx);
-        if put_away && !self.chat_put_away() && !self.sidebar.stays_over() {
-            self.focus_composer(window, cx);
-        }
+        self.leave_settings_then(window, cx, move |this, window, cx| {
+            open(this, cx);
+            if put_away && !this.chat_put_away() && !this.sidebar.stays_over() {
+                this.focus_composer(window, cx);
+            }
+        });
     }
 
     /// Go somewhere from a row that was pressed. A click puts the caret in the message box
@@ -68,10 +70,10 @@ impl Shell {
         pressed: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(&mut Self, &mut Context<Self>),
+        open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         match pressed.is_keyboard() {
-            true => open(self, cx),
+            true => self.leave_settings_then(window, cx, |this, _, cx| open(this, cx)),
             false => self.go_by_click(window, cx, open),
         }
     }
@@ -81,13 +83,15 @@ impl Shell {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(&mut Self, &mut Context<Self>),
+        open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        open(self, cx);
-        let covered = self.channel_covered() || self.sidebar.stays_over();
-        if !covered && !self.writing_beside(window, cx) {
-            self.focus_composer(window, cx);
-        }
+        self.leave_settings_then(window, cx, |this, window, cx| {
+            open(this, cx);
+            let covered = this.channel_covered() || this.sidebar.stays_over();
+            if !covered && !this.writing_beside(window, cx) {
+                this.focus_composer(window, cx);
+            }
+        });
     }
 
     /// Whether the caret is in an edit or a thread's reply box.
@@ -107,6 +111,10 @@ impl Shell {
             return window.focus(&self.focus, cx);
         }
         let had_them = window.focused(cx);
+        if self.back_from_settings.take().is_some() {
+            // It went while the settings were open, or as they opened.
+            return self.focus_where_you_were(window, cx);
+        }
         let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
         let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
         let chat = |keys| self.chat_unseen() && self.is_in_chat(keys, cx);
@@ -379,7 +387,8 @@ mod tests {
         );
         o.shell(|s, window, cx| s.focus_composer(window, cx));
         let behind = walk(&mut o, "tab", 60);
-        for (name, cover) in COVERS {
+        // The settings are a page: Tab goes on to the rail from there (`settings_page.rs`).
+        for (name, cover) in COVERS.into_iter().filter(|(name, _)| *name != "Settings") {
             o.shell(cover);
             for key in ["tab", "shift-tab"] {
                 let stops = walk(&mut o, key, 60);

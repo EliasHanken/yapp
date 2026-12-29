@@ -640,7 +640,7 @@ fn rows_walked(tree: &A11yTree, walked: &[String]) -> Vec<String> {
 /// What can be pressed in the dialog of `tree` and isn't among `reached`, by id, or has no
 /// name.
 fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
-    let dialogs = tree.with_role("Dialog").into_iter();
+    let dialogs = covering(tree).into_iter();
     let mut found: Vec<String> = dialogs
         .flat_map(|d| pressable(tree, d))
         .filter(|n| n.role != "Dialog")
@@ -652,6 +652,16 @@ fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
     found.sort();
     found.dedup();
     found
+}
+
+/// The dialogs, and the settings: a page, which says its name and theirs.
+fn covering(tree: &A11yTree) -> Vec<&A11yNode> {
+    let settings = |n: &&A11yNode| {
+        let name = n.label.as_deref();
+        name.is_some_and(|name| name.starts_with("Settings, "))
+    };
+    let pages = tree.with_role("Region").into_iter().filter(settings);
+    tree.with_role("Dialog").into_iter().chain(pages).collect()
 }
 
 /// `key` for its name too. It can be pressed, unless it holds something.
@@ -728,7 +738,7 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
         tree = a11y_tree::tree(cx);
         reached.extend(rows_walked(&tree, &walked));
     }
-    if tree.with_role("Dialog").is_empty() {
+    if covering(&tree).is_empty() {
         wrong.push("it isn't called a dialog".into());
     }
     wrong.extend(dead_ends(&tree, &reached));

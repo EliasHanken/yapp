@@ -9,8 +9,8 @@
 //! thing that changes on its own.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, Length, ParentElement as _, Render,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div, relative,
 };
 
 use crate::composer::ComposeTarget;
@@ -28,6 +28,8 @@ pub(crate) enum Part {
     Sidebar,
     Messages,
     Side,
+    /// Your call in the settings.
+    Call,
 }
 
 impl Part {
@@ -48,6 +50,8 @@ pub(crate) struct Sections {
     pub messages: Entity<Section>,
     /// The thread, or the details, beside the messages.
     pub side: Entity<Section>,
+    /// Your call, at the foot of the settings' list (`settings_page.rs`).
+    pub call: Entity<Section>,
 }
 
 impl Sections {
@@ -74,6 +78,11 @@ impl Sections {
                     Some(thread) => thread,
                     None => shell.render_details(cx),
                 },
+                cx,
+            ),
+            call: Section::new(
+                Part::Call,
+                |shell, window, cx| shell.render_call_in_settings(window, cx),
                 cx,
             ),
         }
@@ -120,7 +129,17 @@ impl Render for Section {
                 .for_each(|pane| shell.look_for_edit(pane));
             draw(shell, window, cx)
         });
-        div().size_full().flex().flex_col().children(drawn.ok())
+        let height = match part {
+            // As high as it is: it's under a list that has the rest.
+            Part::Call => Length::Auto,
+            _ => relative(1.0).into(),
+        };
+        div()
+            .w_full()
+            .h(height)
+            .flex()
+            .flex_col()
+            .children(drawn.ok())
     }
 }
 

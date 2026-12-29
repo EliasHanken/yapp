@@ -306,6 +306,7 @@ fn header_above(hits: &[Hit], ix: usize, group: impl Fn(&Hit) -> Group) -> Optio
 }
 
 /// What ⌘K asks its owner to do.
+#[derive(Clone)]
 pub enum SearchEvent {
     Open {
         channel: ChannelId,

@@ -44,11 +44,24 @@ impl Inner {
 /// `window`, going back on its keys and on a mouse's back button.
 pub(super) fn goes_back<V: Paged>(window: Stateful<Div>, cx: &mut Context<V>) -> Stateful<Div> {
     window
-        .on_action(cx.listener(|this: &mut V, _: &GoBack, _, cx| this.go_back(cx)))
+        .on_action(cx.listener(|this: &mut V, _: &GoBack, _, cx| back(this, cx)))
         .on_mouse_down(
             MouseButton::Navigate(NavigationDirection::Back),
-            cx.listener(|this: &mut V, _, _, cx| this.go_back(cx)),
+            cx.listener(|this: &mut V, _, _, cx| {
+                // Not one more from what's around it.
+                cx.stop_propagation();
+                back(this, cx)
+            }),
         )
+}
+
+/// One page back. From one that isn't inside another, back to where you were before the
+/// window, if it has the page's place.
+fn back<V: Paged>(view: &mut V, cx: &mut Context<V>) {
+    match view.inner_page(cx).is_none() && view.fills().is_some() {
+        true => V::dismiss(cx),
+        false => view.go_back(cx),
+    }
 }
 
 /// The way back goes with the page it led out of: if it had the keys, the page has them now,
@@ -100,6 +113,7 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         )
-        .child(close.flex_none().mr(px(-form::ICON_INSET)))
+        // One that fills the window has its way out over the list.
+        .children((view.fills().is_none()).then(|| close.flex_none().mr(px(-form::ICON_INSET))))
         .into_any_element()
 }

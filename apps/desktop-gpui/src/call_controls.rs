@@ -163,7 +163,7 @@ impl Shell {
     /// Whether another dialog than `wanted` is open, which a key meant for the call must
     /// not take away with what you wrote in it; says so.
     pub(crate) fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
-        let busy = self.has_modal() && !self.modal_is(wanted);
+        let busy = self.has_dialog() && !self.modal_is(wanted);
         if busy {
             self.show_toast("Close what's open first, then try again.", None, cx);
         }
