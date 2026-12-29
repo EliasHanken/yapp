@@ -1051,7 +1051,7 @@ fn a_locked_aside_is_in_the_rail_while_the_sidebar_is_away(cx: &mut TestAppConte
     let mut said = status.filter_map(|n| n.label.clone());
     let says = said.find(|l| l.starts_with("Aside: Bo. "));
     assert!(says.is_some(), "read out");
-    let room = now.labelled("You're talking aside. Show the call in the sidebar");
+    let room = now.labelled("Your aside is held. Show the call in the sidebar");
     let hint = room.description.clone().expect("the whole of it");
     assert!(
         hint.starts_with("In voice: lounge") && hint.contains("Aside: Bo"),
@@ -1085,4 +1085,36 @@ fn who_talks_aside_to_you_is_in_the_rail_too(cx: &mut TestAppContext) {
         now.has("Button", "Back to the call in lounge"),
         "nothing of yours"
     );
+}
+
+/// Who hears you is seen even with only a picture in the window.
+#[gpui::test]
+fn a_locked_aside_shows_on_a_picture_alone(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let (room, bo) = (c.rooms[0], c.id("Bo"));
+    c.picks("Bo", "Talk aside to Bo");
+    c.locks();
+    let shares = VoiceStateDto {
+        sharing: Some(ShareDto {
+            kind: Some(ShareKind::Screen),
+            since: time::OffsetDateTime::UNIX_EPOCH,
+        }),
+        ..seat(bo, room)
+    };
+    c.sits(room, vec![shares]);
+    c.o.shell(|s, _, cx| {
+        s.client.watch_share(bo);
+        s.select_channel(room, cx);
+        s.enlarged_share = Some(bo.into());
+        cx.notify();
+    });
+    let shows = |c: &mut Call<'_>| c.o.cx.debug_bounds("picture-your-aside").is_some();
+    assert!(!shows(&mut c), "your bar has it");
+    c.o.press("cmd-shift-f");
+    assert!(c.o.shell(|s, _, _| s.picture_alone()));
+    assert!(c.is_held() && shows(&mut c));
+    let now = tree(c.o.cx);
+    let said = now.with_role("Status").into_iter();
+    let mut said = said.filter_map(|n| n.label.clone());
+    assert!(said.any(|says| says.starts_with("Aside: Bo. ")));
 }
