@@ -1,6 +1,7 @@
 //! The rail: your workspaces' icons down the window's left edge, and a button for a new
 //! one. The open one has a ring around it, and what's unread or mentions you sits on an
-//! icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
+//! icon's corner. The people you talk with are under them (`faces.rs`), and your call while
+//! the sidebar is away (`sidebar.rs`).
 
 use gpui::{
     App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
@@ -135,6 +136,15 @@ impl Shell {
             .scrolls_with(&self.rail.scroll, &t)
             .slim();
         div()
+            .id("the-rail")
+            // A move says that the pointer is here: that it's hovered isn't enough, as each
+            // draw after it left the window looks for it where it was last.
+            .on_mouse_move(cx.listener(|this, _, _, cx| this.points_at_rail(true, cx)))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                if !on {
+                    this.points_at_rail(false, cx)
+                }
+            }))
             .flex_none()
             .w(px(t.layout.rail_width))
             .h_full()
@@ -145,6 +155,7 @@ impl Shell {
             .flex_col()
             .items_center()
             .child(icons)
+            .children(self.render_people_in_rail(cx))
             .children(self.render_call_in_rail(cx))
     }
 

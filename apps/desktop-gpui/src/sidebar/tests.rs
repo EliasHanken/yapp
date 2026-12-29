@@ -329,10 +329,9 @@ fn whats_unread_stays_in_the_rail_and_the_button_tells_of_the_rest(cx: &mut Test
         s.reload_workspaces();
         cx.notify();
     });
-    assert!(o.cx.debug_bounds("new-in-the-sidebar").is_some());
-    let tree = a11y_tree::tree(o.cx);
-    let says = tree.labelled("Sidebar, hidden").description.clone();
-    assert!(says.is_some_and(|says| says.ends_with("Something new is there")));
+    // Mira's face in the rail says that.
+    assert!(o.cx.debug_bounds("face-news").is_some());
+    assert!(o.cx.debug_bounds("new-in-the-sidebar").is_none());
 }
 
 /// What a button says of itself: how it's pressed, and why.
@@ -541,6 +540,9 @@ fn the_button_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(dot(&mut o), "a wave");
+    let tree = a11y_tree::tree(o.cx);
+    let says = tree.labelled("Sidebar, hidden").description.clone();
+    assert!(says.is_some_and(|says| says.ends_with("Something new is there")));
     o.shell(|s, _, cx| {
         s.show_friends(true, crate::friends::no_lists(), cx);
         cx.notify();

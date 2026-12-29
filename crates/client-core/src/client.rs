@@ -2045,6 +2045,12 @@ impl ClientHandle {
         self.shared.cache.directs(self.shared.user.id)
     }
 
+    /// Your conversations, who talked last first, as far as this device holds their messages:
+    /// [`directs`](Self::directs) has them by when they were begun.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.shared.cache.directs_lately()
+    }
+
     /// The conversation with exactly these people, created if needed; it is in
     /// [`directs`](Self::directs) when this returns.
     pub async fn open_direct(&self, users: &[UserId]) -> Result<ChannelId> {
