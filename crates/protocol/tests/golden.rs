@@ -175,6 +175,7 @@ fn golden_workspaces() {
                     slow_mode_s: 0,
                     room: None,
                     access: Default::default(),
+                    repository: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
@@ -833,6 +834,7 @@ fn workspace_management_types() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     check(
         "create_workspace_request",
@@ -964,6 +966,7 @@ fn timed_mute_types() {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         },
     );
     check(
@@ -1567,6 +1570,7 @@ fn voice_types() {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         },
     );
     check(
@@ -3123,6 +3127,7 @@ fn keep_the_peace_types() {
                 slow_mode_s: 30,
                 room: None,
                 access: Default::default(),
+                repository: None,
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
@@ -4600,6 +4605,7 @@ fn room_types() {
                     made_by: Some(UserId::from_uuid(uid(1))),
                 }),
                 access: Default::default(),
+                repository: None,
             },
         },
     );
@@ -4828,6 +4834,9 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of: datetime!(2026-12-22 14:05:00 UTC),
     }
 }
@@ -4835,7 +4844,8 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
 #[test]
 fn golden_link_cards() {
     use yapp_protocol::link_cards::{
-        LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange, SetLinkCardsRequest,
+        FileLinesDto, LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange,
+        SetLinkCardsRequest,
     };
     check("link_card_pull_request", &link_card());
     check(
@@ -4863,6 +4873,48 @@ fn golden_link_cards() {
         },
     );
     check(
+        "link_card_commit",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/commit/1a2b3c4d".into(),
+            kind: LinkCardKind::Commit,
+            number: 0,
+            state: LinkCardState::Plain,
+            name: Some("1a2b3c4".into()),
+            author: Some("ada".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_release",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/releases/tag/v1.2.0".into(),
+            kind: LinkCardKind::Release,
+            number: 0,
+            title: "Faster login".into(),
+            state: LinkCardState::PreRelease,
+            name: Some("v1.2.0".into()),
+            author: Some("ada".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_file",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/blob/main/src/login.rs#L3-L4".into(),
+            kind: LinkCardKind::File,
+            number: 0,
+            title: "src/login.rs".into(),
+            state: LinkCardState::Plain,
+            name: Some("main".into()),
+            lines: Some(FileLinesDto {
+                first: 3,
+                last: 4,
+                text: vec!["fn login() {".into(), "    go();".into()],
+            }),
+            ..link_card()
+        },
+    );
+    check(
         "frame_link_card_changed",
         &ServerFrame::LinkCardChanged(LinkCardsChange {
             channel_id: ChannelId::from_uuid(uid(3)),
@@ -4885,6 +4937,46 @@ fn golden_link_cards() {
     assert!(
         serde_json::from_str::<SetLinkCardsRequest>(r#"{"enabled":true,"x":1}"#).is_err(),
         "requests are strict"
+    );
+}
+
+#[test]
+fn golden_channel_repository() {
+    use yapp_protocol::link_cards::{NumberResponse, SetChannelRepositoryRequest};
+    assert_eq!(
+        yapp_protocol::version::CHANNEL_REPOSITORY,
+        "channel.repository.v1"
+    );
+    let chosen = SetChannelRepositoryRequest {
+        repository: Some("acme/app".into()),
+    };
+    check("set_channel_repository_request", &chosen);
+    check("number", &NumberResponse { card: None });
+    for refused in [r#"{}"#, r#"{"repository":null,"x":1}"#] {
+        let read = serde_json::from_str::<SetChannelRepositoryRequest>(refused);
+        assert!(read.is_err(), "{refused}");
+    }
+    assert_eq!(
+        serde_json::to_value(AuditAction::ChannelRepositoryChanged).unwrap(),
+        "channel_repository_changed"
+    );
+    // A channel says which it has, and an older server's says nothing.
+    let channel = serde_json::json!({
+        "id": uid(3), "workspace_id": uid(2), "name": "dev", "kind": "public", "latest_seq": 0,
+    });
+    let read: ChannelDto = serde_json::from_value(channel.clone()).unwrap();
+    assert_eq!(read.repository, None);
+    let has = ChannelDto {
+        repository: Some("acme/app".into()),
+        ..read.clone()
+    };
+    let written = serde_json::to_value(&has).unwrap();
+    assert_eq!(written["repository"], "acme/app");
+    assert!(
+        serde_json::to_value(&read)
+            .unwrap()
+            .get("repository")
+            .is_none()
     );
 }
 
@@ -5189,6 +5281,7 @@ fn golden_channel_access() {
                     },
                 ],
             },
+            repository: None,
         },
     );
     let limits = vec![LimitedTo {

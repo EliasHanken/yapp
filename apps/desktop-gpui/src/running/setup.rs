@@ -121,8 +121,11 @@ impl RunPanel {
             page.update(cx, |p, cx| p.reload(cx));
         }
         keep(&mut self.setup.github, is_yours(RunPage::GitHub), || {
-            cx.new(|_| GitHubPage::new(rt.clone(), client.clone(), theme, ws.clone()))
+            cx.new(|cx| GitHubPage::new(rt.clone(), client.clone(), theme, ws.clone(), me, cx))
         });
+        if let Some(page) = &self.setup.github {
+            page.update(cx, |page, cx| page.set_standing(me, cx));
+        }
         keep(&mut self.setup.sounds, is_yours(RunPage::Sounds), || {
             let page = cx.new(|cx| SoundsPage::new(rt, client.clone(), theme, ws, me, cx));
             // The header follows the page open inside it.
@@ -218,6 +221,9 @@ impl RunPanel {
             }
             RunPage::AiTools => {
                 (setup.ai_tools.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
+            }
+            RunPage::GitHub => {
+                (setup.github.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
             }
             _ => {}
         }
