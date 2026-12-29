@@ -537,7 +537,7 @@ pub async fn bot_post(
 /// `PATCH /v1/bot/channels/{id}/messages/{message}`.
 pub async fn bot_edit(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path((channel, message)): Path<(String, String)>,
     body: Result<Json<BotEditRequest>, JsonRejection>,
 ) -> Result<Json<BotMessageDto>, AppError> {

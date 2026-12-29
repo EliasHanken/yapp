@@ -179,6 +179,9 @@ pub async fn edit(
         .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let revision = Revision {
         components: new_components,
+        // An agent changes a message every few seconds while it works. People hear of one when
+        // it's posted.
+        notifies: bot.owner.is_none(),
         ..Revision::text(text)
     };
     let edited = chat::edit(state, bot.user.id, channel, message, revision).await?;

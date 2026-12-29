@@ -21,13 +21,16 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use uuid::Uuid;
-use yapp_domain::{DocId, UserId, Username, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ClientMessageId, DocId, MAX_BODY_CHARS, MessageId, UserId, Username, WorkspaceId,
+};
 use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, MadeAgentResponse,
 };
+use yapp_protocol::bot::BotMessageDto;
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
-use yapp_protocol::http::{AuditAction, AuditLogResponse, LoginResponse};
+use yapp_protocol::http::{AuditAction, AuditLogResponse, CreateChannelResponse, LoginResponse};
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
@@ -156,6 +159,30 @@ impl Agents {
             dto: made.agent,
             token: traded.token,
         }
+    }
+
+    /// `agent` writes `text` in `channel`.
+    async fn posted(&self, agent: &Linked, channel: ChannelId, text: &str) -> MessageId {
+        let path = format!("/v1/bot/channels/{channel}/messages");
+        let body = json!({ "client_message_id": ClientMessageId::new(), "body": text });
+        let r = self
+            .ask(Method::POST, &agent.token, &path, Some(body))
+            .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json::<BotMessageDto>().await.unwrap().id
+    }
+
+    /// `agent` changes `message` in `channel` to `text`.
+    async fn change(
+        &self,
+        agent: &Linked,
+        channel: ChannelId,
+        message: MessageId,
+        text: &str,
+    ) -> Response {
+        let path = format!("/v1/bot/channels/{channel}/messages/{message}");
+        let body = Some(json!({ "body": text }));
+        self.ask(Method::PATCH, &agent.token, &path, body).await
     }
 
     async fn list(&self, token: &str) -> Vec<AgentDto> {
@@ -1082,11 +1109,16 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             .ask(method.clone(), &agent.token, &path, Some(json!({})))
             .await;
         if r.status() != StatusCode::FORBIDDEN || error_code(r).await != "forbidden" {
-            let last = path.rsplit('/').next().unwrap().to_owned();
-            let_through.push(format!("{method} {last}"));
+            let mut parts = path.rsplit('/');
+            let last = parts.find(|part| part.parse::<Uuid>().is_err());
+            let_through.push(format!("{method} {}", last.unwrap()));
         }
     }
-    assert_eq!(let_through, ["GET me", "GET messages", "POST messages"]);
+    // The last one is a message of its own that it changes.
+    assert_eq!(
+        let_through,
+        ["GET me", "GET messages", "POST messages", "PATCH messages"]
+    );
     let games = a.c.url("/v1/bot/games").replace("http", "ws");
     let mut games =
         tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(games)
@@ -1097,6 +1129,96 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403),
         other => panic!("{other:?}"),
     }
+}
+
+/// How the message about its work stays one: it changes its own, where it is, and nothing else.
+#[sqlx::test]
+async fn an_agent_changes_only_its_own_messages(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let other = a.linked(&a.bob, "Codex").await;
+    let (here, private) = (a.c.s.a_general, a.c.s.a_private);
+    let working = a.posted(&agent, here, "Working").await;
+    let alices = a.c.said(&a.alice, here, "mine").await;
+
+    let changed: BotMessageDto = ok(a.change(&agent, here, working, "Done").await).await;
+    assert_eq!((changed.id, &*changed.body), (working, "Done"));
+    assert!(changed.edited_at.is_some(), "people see that it changed");
+
+    let forbidden = StatusCode::FORBIDDEN;
+    let r = a.change(&agent, here, alices, "hijacked").await;
+    refused(r, forbidden, "forbidden").await;
+    let r = a.change(&other, here, working, "hijacked").await;
+    refused(r, forbidden, "forbidden").await;
+    // Nor through another channel, or one that it isn't in.
+    let new = json!({ "name": "elsewhere", "kind": "public" });
+    let path = format!("/v1/workspaces/{}/channels", a.ws());
+    let new: CreateChannelResponse = ok(a.c.post_json(&a.alice, &path, &new).await).await;
+    let elsewhere = new.channel.id;
+    let r = a.change(&agent, elsewhere, working, "x").await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    let r = a.change(&agent, private, working, "x").await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    // It's no way around how long a message may be.
+    let long = "a".repeat(MAX_BODY_CHARS + 1);
+    let r = a.change(&agent, here, working, &long).await;
+    refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
+    // And what it said can't be taken away.
+    let path = format!("/v1/bot/channels/{here}/messages/{working}");
+    let r = a.ask(Method::DELETE, &agent.token, &path, None).await;
+    refused(r, forbidden, "forbidden").await;
+    let texts: Vec<String> = sqlx::query_scalar("SELECT body FROM messages ORDER BY id")
+        .fetch_all(&a.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(texts, ["Done", "mine"]);
+}
+
+/// A change takes what a message takes, so it's no way around the limits, nor the right to write.
+#[sqlx::test]
+async fn an_agents_change_takes_what_its_message_takes(pool: PgPool) {
+    let mut few = config();
+    few.bot_limits.writes_per_minute = 4;
+    let a = Agents::with(pool, few).await;
+    let here = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let id = a.posted(&agent, here, "Working").await;
+    for text in ["Reads", "Runs"] {
+        let _: BotMessageDto = ok(a.change(&agent, here, id, text).await).await;
+    }
+    let scopes = "UPDATE app_versions SET scopes = $1";
+    let only = |scopes: &[&str]| scopes.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let without = sqlx::query(scopes).bind(only(&["messages:read"]));
+    assert!(without.execute(&a.c.pool).await.unwrap().rows_affected() > 0);
+    let r = a.change(&agent, here, id, "Done").await;
+    refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
+    let with = sqlx::query(scopes).bind(only(&["messages:read", "messages:write"]));
+    with.execute(&a.c.pool).await.unwrap();
+    let r = a.change(&agent, here, id, "Done").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// It changes a message every few seconds, so a name that turns up in it calls nobody. When it's
+/// posted a name does, as in anybody's.
+#[sqlx::test]
+async fn what_an_agent_changes_notifies_nobody(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let here = a.c.s.a_general;
+    let called = async || -> Vec<String> {
+        let sql = "SELECT u.username::text FROM inbox_items i JOIN users u ON u.id = i.user_id";
+        sqlx::query_scalar(sql).fetch_all(&a.c.pool).await.unwrap()
+    };
+    let quiet = a.posted(&agent, here, "Working").await;
+    for text in ["Working for @alice", "Working", "For @alice and @bob"] {
+        let _: BotMessageDto = ok(a.change(&agent, here, quiet, text).await).await;
+        assert!(called().await.is_empty(), "{text}");
+    }
+    let loud = a.posted(&agent, here, "@alice look").await;
+    assert_eq!(called().await, ["alice"]);
+    let r = a.change(&agent, here, loud, "@alice look, it's done").await;
+    let _: BotMessageDto = ok(r).await;
+    assert_eq!(called().await, ["alice"]);
 }
 
 /// A person's routes don't know its token, so it can't make, change, move, close or delete a page
