@@ -487,10 +487,8 @@ async fn remove(
     .bind(comment.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM doc_comments WHERE id = $1")
-        .bind(comment.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    // Before anything goes: emptying an account that wrote or is mentioned here takes the account
+    // first and its comments after. The other way round, the two could wait for each other.
     if !authors.iter().all(own) {
         let title = read(&mut tx, doc, None).await?.summary.title;
         for (_, author) in authors.iter().filter(|comment| !own(comment)) {
@@ -498,6 +496,10 @@ async fn remove(
             record_doc_comment_deleted(&mut tx, view.workspace, actor, author, &title, doc).await?;
         }
     }
+    sqlx::query("DELETE FROM doc_comments WHERE id = $1")
+        .bind(comment.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     state.hub.doc_comments(doc);
     let told: Vec<UserId> = told.into_iter().map(UserId::from_uuid).collect();
