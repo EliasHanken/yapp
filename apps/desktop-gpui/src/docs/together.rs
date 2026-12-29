@@ -8,19 +8,21 @@
 //! `yapp_client_core::live_docs`: closing the page loses nothing.
 
 mod mentions;
+mod saved;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::live_docs::{CantWrite, LiveDoc, LiveDocNow, LiveState};
@@ -32,15 +34,19 @@ use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
 
 use self::mentions::Mentions;
+use self::saved::Version;
 use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
 use super::here::{Known, Paints, Person, name_of};
 use super::marks::Rewrite;
 use super::nameable::{self, Everyone, Nameable};
+use super::person::Someone;
 use super::pictures::DocPictures;
 use super::reader::{Heard, OnHeard, Reader};
-use super::text_editor::{Edited, NotTaken, Other, PressedName, PressedOn, TextEditor};
+use super::text_editor::{
+    Edited, NotTaken, Other, PressedName, PressedOn, PressedOther, TextEditor,
+};
 use crate::icons::Icon;
 use crate::job::Jobs;
 use crate::text_input::{Cancel, Navigate, PastedFiles};
@@ -51,8 +57,18 @@ use crate::ui::empty_state::empty_state;
 /// Everything has to be sent for so long before it says "Saved": while someone types, one word
 /// stays there and doesn't flicker.
 const SAVED_AFTER: Duration = Duration::from_millis(800);
+const MINUTE: Duration = Duration::from_secs(60);
 /// Under the last line is still the page: a click there goes to its end.
 const UNDER_THE_TEXT: f32 = 240.0;
+
+/// How it goes with what's written in a page.
+pub(super) enum Status {
+    Saved,
+    /// Something is, in words: in a narrow window, and in full.
+    OnItsWay(&'static str, &'static str),
+    /// And what that means.
+    NotConnected(&'static str),
+}
 
 pub(crate) enum TogetherEvent {
     /// Its name, who's here or how it goes with it.
@@ -62,7 +78,9 @@ pub(crate) enum TogetherEvent {
     Link(SharedString, SharedString),
     /// Somebody's name was pressed, for their card under there.
     Name(SharedString, Point<Pixels>),
-    /// The same in the text that's written, which keeps the keys.
+    /// Somebody at their cursor, or who wrote a comment.
+    Someone(Someone),
+    /// A name in the text that's written, which keeps the keys.
     NameInText(PressedName, Entity<TextEditor>),
     /// Why a picture couldn't be sent.
     NotAdded(String),
@@ -111,6 +129,11 @@ pub(crate) struct Together {
     /// It says "Saving…".
     is_sending: bool,
     saved_soon: Option<Task<()>>,
+    /// Which version it is by now, asked for as you point at the checkmark.
+    version: Option<Version>,
+    _asking: Option<Task<()>>,
+    /// "2 min ago" goes on.
+    _minutes: Task<()>,
     /// What reads: it scrolls with the keys.
     reading: FocusHandle,
     scroll: ScrollHandle,
@@ -165,6 +188,17 @@ impl Together {
             went_wrong: None,
             is_sending: false,
             saved_soon: None,
+            version: None,
+            _asking: None,
+            _minutes: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(MINUTE).await;
+                    let said = this.update(cx, |this, cx| this.a_minute_passed(cx));
+                    if said.is_err() {
+                        break;
+                    }
+                }
+            }),
             reading: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _subs: Vec::new(),
@@ -244,8 +278,14 @@ impl Together {
     }
 
     /// What's selected of what reads.
-    pub(crate) fn selection(&self) -> Option<&str> {
+    pub(crate) fn selection(&self) -> Option<Cow<'_, str>> {
         self.reader.as_ref()?.selection()
+    }
+
+    /// Whether the server said that you may not change it, or not even read it, any more.
+    pub(super) fn is_closed_to_you(&self) -> bool {
+        let is_there = self.now.state != LiveState::Gone;
+        !is_there || (self.about()).is_some_and(|doc| doc.may_change != Some(true))
     }
 
     pub(crate) fn may_write(&self) -> bool {
@@ -260,11 +300,6 @@ impl Together {
     /// Something you wrote isn't on the server yet.
     pub(crate) fn has_unsent(&self) -> bool {
         self.now.unsent
-    }
-
-    /// There's no connection: what's written waits here.
-    pub(super) fn is_offline(&self) -> bool {
-        self.now.state == LiveState::Offline
     }
 
     pub(crate) fn went_wrong(&self) -> Option<&String> {
@@ -323,6 +358,9 @@ impl Together {
             // Those that couldn't be had without a connection are asked for again.
             self.named.clear();
             self.get_pictures(cx);
+            if !self.reads() {
+                self.ask_version(cx);
+            }
             if let Some(workspace) = self.about().map(|about| about.workspace_id) {
                 nameable::ask(workspace, &self.client, &self.rt, cx);
             }
@@ -378,6 +416,7 @@ impl Together {
                 cx.emit(TogetherEvent::Link(text.clone(), address.clone()))
             }
             CommentsEvent::Name(who, at) => cx.emit(TogetherEvent::Name(who.clone(), *at)),
+            CommentsEvent::Someone(someone) => cx.emit(TogetherEvent::Someone(someone.clone())),
             CommentsEvent::Delete(id, answers) => {
                 cx.emit(TogetherEvent::DeleteComment(*id, *answers))
             }
@@ -390,7 +429,7 @@ impl Together {
 
     /// A new comment is about what's selected, as it's written or as it reads.
     fn begin_comment(&self, comments: &Entity<Comments>, cx: &mut Context<Self>) {
-        let read = self.selection().map(str::to_owned);
+        let read = self.selection().map(Cow::into_owned);
         let reads = self.reads();
         comments.update(cx, |c, cx| match read {
             Some(words) if reads => c.about_read(&words, cx),
@@ -499,6 +538,14 @@ impl Together {
                     comments.update(cx, |c, cx| c.pressed_on(pressed.0, cx));
                 }
             }),
+            cx.subscribe(&editor, |this, _, pressed: &PressedOther, cx| {
+                let mut cursors = this.now.cursors.iter();
+                let who = cursors.find(|c| c.device == pressed.0).map(|c| c.user_id);
+                if let Some(user) = who.and_then(|who| this.who_is(who, cx)) {
+                    let wants = pressed.1;
+                    cx.emit(TogetherEvent::Someone(Someone { user, wants }));
+                }
+            }),
             cx.subscribe(&editor, |_, editor, pressed: &PressedName, cx| {
                 cx.emit(TogetherEvent::NameInText(pressed.clone(), editor))
             }),
@@ -593,6 +640,9 @@ impl Together {
             writes: self.now.cursors.iter().any(|c| c.user_id == id),
         });
         self.people = people.collect();
+        if let Some(by) = self.now.wrote.and_then(|wrote| wrote.by) {
+            self.who_is(by, cx);
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -639,31 +689,24 @@ impl Together {
         }
     }
 
-    /// How it goes with what you write, and more about it if it's not as it should be.
-    pub(crate) fn status(&self) -> Option<(&'static str, Option<&'static str>)> {
+    /// How it goes with what you write; none for who only reads, while there's nothing to know.
+    pub(super) fn status(&self) -> Option<Status> {
         self.about()?;
         let writes = self.may_write();
         match self.now.state {
             LiveState::Gone => None,
             LiveState::Offline if writes => {
-                Some(("Not connected.", Some("What you write is kept here.")))
+                Some(Status::NotConnected("What you write is kept here."))
             }
-            LiveState::Offline => Some(("Not connected.", Some("This may not be the newest."))),
+            LiveState::Offline => Some(Status::NotConnected("This may not be the newest.")),
             // Asked anew now and then, which is no news.
             LiveState::Live | LiveState::Opening if !writes => None,
-            LiveState::Live | LiveState::Opening if self.adding.is_some() => {
-                Some(("Adding a picture…", None))
-            }
-            LiveState::Live | LiveState::Opening => match self.is_sending {
-                true => Some(("Saving…", None)),
-                false => Some(("Saved", None)),
-            },
+            LiveState::Live | LiveState::Opening => Some(match self.adding {
+                Some(_) => Status::OnItsWay("Adding…", "Adding a picture…"),
+                None if self.is_sending => Status::OnItsWay("Saving…", "Saving…"),
+                None => Status::Saved,
+            }),
         }
-    }
-
-    /// Something is on its way to the server.
-    pub(crate) fn is_busy(&self) -> bool {
-        self.is_sending || self.adding.is_some()
     }
 
     /// Why there's no text to show, if there's none.
@@ -735,12 +778,15 @@ impl Together {
         let offered = self.render_offered(editor, window, cx);
         let t = self.theme;
         let under = {
-            let editor = editor.clone();
+            let (editor, takes) = (editor.clone(), editor.clone());
             div()
                 .id("doc-under-text")
                 .debug_selector(|| "doc-under-text".to_owned())
                 .h(px(UNDER_THE_TEXT))
                 .cursor_text()
+                .on_drop(move |files: &ExternalPaths, window, cx| {
+                    takes.update(cx, |e, cx| e.dropped(files, None, window, cx))
+                })
                 .on_click(cx.listener(move |_, _, window, cx| {
                     window.focus(&editor.focus_handle(cx), cx);
                     editor.update(cx, |e, cx| e.go_to_the_end(cx));

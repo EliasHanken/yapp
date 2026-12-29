@@ -29,6 +29,7 @@ use yapp_protocol::http::UserDto;
 
 use super::nameable::Everyone;
 use super::names::{Names, not_told};
+use super::person::Someone;
 use super::text_editor::{Noted, TextEditor};
 use super::together::Together;
 use crate::avatar::ProfileImages;
@@ -57,6 +58,8 @@ pub(super) enum CommentsEvent {
     Link(SharedString, SharedString),
     /// Somebody's name was pressed, for their card under there.
     Name(SharedString, Point<Pixels>),
+    /// Who wrote one was pressed.
+    Someone(Someone),
     /// Ask first, then [`Comments::delete`]. So many answers go with it.
     Delete(DocCommentId, usize),
     /// What came of it, for who left the page meanwhile.

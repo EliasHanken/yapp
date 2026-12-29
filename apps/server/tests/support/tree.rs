@@ -40,6 +40,13 @@ impl Ctx {
         self.made_in(token, ws, body).await
     }
 
+    /// Only those who manage the workspace change `doc`.
+    pub async fn for_managers(&self, doc: DocId) {
+        let set = "UPDATE workspace_docs SET changers = 'managers' WHERE id = $1";
+        let set = sqlx::query(set).bind(doc.as_uuid()).execute(&self.pool);
+        set.await.unwrap();
+    }
+
     /// Put `doc` into `to`: how that's answered.
     pub async fn moved(&self, token: &str, doc: DocId, to: Option<DocId>) -> StatusCode {
         let path = format!("/v1/docs/{doc}/place");

@@ -2,7 +2,8 @@
 //! Its words can be selected, a block or a cell at a time, and its links pressed; whoever shows it
 //! hears both ([`Heard`]).
 
-use std::ops::Range;
+use std::borrow::Cow;
+use std::ops::{Deref, Range};
 use std::rc::Rc;
 
 use gpui::{
@@ -11,20 +12,21 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::format::{Rendered, Segment, Style, page_rendered};
 use yapp_domain::DocPictureId;
 
 use super::cells;
+use super::changes;
 use super::in_place::Places;
-use super::markdown::{self, Kind, Mark};
+use super::markdown::{Kind, Mark};
 use super::nameable::Nameable;
 use super::pictures::DocPictures;
+use super::said::{self, Change, Said, Words};
 use super::table::Side;
 use super::under::{Under, name_at};
 use crate::message_body::code_box;
 use crate::panels::soft_ends;
-use crate::rich_text::RichColors;
-use crate::selectable_text::{Link, SelectEvent, SelectableText, links_in};
+use crate::rich_text::{Edit, RichColors};
+use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::shell::input_colors;
 use crate::theme::Theme;
 use crate::ui::check_box::check_box;
@@ -39,6 +41,11 @@ const CELL_WIDTH: f32 = 280.0;
 const MOST_AHEAD: usize = 40;
 /// How far an arrow key moves a table that's wider than the page.
 const TABLE_STEP: f32 = 80.0;
+/// The bar beside what changed, and beside the change that was gone to.
+const BAR: f32 = 3.0;
+const BAR_HERE: f32 = 5.0;
+/// How far out from the words it begins. Whoever shows changes leaves room for it.
+const BAR_OUT: f32 = 20.0;
 
 /// A text of a doc that's selected by itself: its block, and its cell in that. What's not a
 /// table has one.
@@ -79,50 +86,19 @@ pub(crate) struct ReadSpot {
 
 pub(crate) type OnHeard = Rc<dyn Fn(Heard, &mut Window, &mut App)>;
 
+/// A block as it's drawn.
 #[derive(Clone)]
 struct Shown {
-    kind: Kind,
-    language: Option<String>,
-    /// A table's cells, or the one text that anything else has.
-    texts: Vec<Words>,
-    /// A table's, one for each.
-    columns: Vec<Side>,
+    said: Said,
     /// How far a table is moved sideways.
     scroll: ScrollHandle,
-    /// Where it is in the Markdown.
-    source: Range<usize>,
 }
 
-#[derive(Clone, PartialEq)]
-struct Words {
-    text: SharedString,
-    segments: Vec<Segment>,
-}
+impl Deref for Shown {
+    type Target = Said;
 
-impl Words {
-    /// The link that the byte `at` is in: all its words, and its address.
-    fn link_at(&self, at: usize) -> Option<(SharedString, SharedString)> {
-        let is_here = |link: &Link| link.range.contains(&at);
-        let Link { range, address, .. } = links_in(&self.segments).into_iter().find(is_here)?;
-        Some((self.text[range].to_owned().into(), address))
-    }
-}
-
-impl From<Rendered> for Words {
-    fn from(rendered: Rendered) -> Words {
-        Words {
-            text: rendered.text.into(),
-            segments: rendered.segments,
-        }
-    }
-}
-
-impl Shown {
-    fn says_the_same(&self, other: &Shown) -> bool {
-        self.kind == other.kind
-            && self.language == other.language
-            && self.columns == other.columns
-            && self.texts == other.texts
+    fn deref(&self) -> &Said {
+        &self.said
     }
 }
 
@@ -145,40 +121,29 @@ pub(crate) struct Reader {
     blocks: Vec<Shown>,
     selected: Option<Selected>,
     places: Places,
+    /// The first block of each change, where two versions are compared.
+    changes: Vec<usize>,
+    /// Which of them was gone to.
+    at_change: Option<usize>,
     /// Where the right button went down, until the menu for it is asked for.
     pressed: Option<Pressed>,
 }
 
 impl Reader {
     pub(crate) fn new(markdown: &str) -> Reader {
-        let read = markdown::blocks(markdown);
-        let starts: Vec<usize> = read.iter().map(|b| b.at).collect();
-        let blocks = read.into_iter().enumerate().map(|(ix, b)| {
-            let end = starts.get(ix + 1).copied().unwrap_or(markdown.len());
-            let source = b.at..b.at + markdown[b.at..end].trim_end().len();
-            let (texts, columns) = match (b.kind, b.table) {
-                (_, Some(table)) => {
-                    let cells = table.cells.iter().map(|cell| page_rendered(cell).into());
-                    (cells.collect(), table.columns)
-                }
-                (Kind::Code, None) => (vec![as_code(b.text).into()], Vec::new()),
-                (Kind::AsWritten, None) => (
-                    vec![as_written(b.text, Style::default()).into()],
-                    Vec::new(),
-                ),
-                (_, None) => (vec![page_rendered(&b.text).into()], Vec::new()),
-            };
-            Shown {
-                kind: b.kind,
-                language: b.language,
-                texts,
-                columns,
-                scroll: ScrollHandle::new(),
-                source,
-            }
-        });
+        Reader::of(said::read(markdown))
+    }
+
+    /// Of blocks that were read before, elsewhere.
+    pub(super) fn of(blocks: Vec<Said>) -> Reader {
+        let shown = |said| Shown {
+            said,
+            scroll: ScrollHandle::new(),
+        };
         Reader {
-            blocks: blocks.collect(),
+            changes: changes::starts(&blocks),
+            blocks: blocks.into_iter().map(shown).collect(),
+            at_change: None,
             selected: None,
             places: Places::default(),
             pressed: None,
@@ -201,8 +166,7 @@ impl Reader {
         self.places.change(now);
         for (ix, block) in self.blocks.drain(..).enumerate() {
             if let Some(ix) = now(ix) {
-                let source = new[ix].source.clone();
-                new[ix] = Shown { source, ..block };
+                new[ix].scroll = block.scroll;
             }
         }
         (self.blocks, self.pressed) = (new, None);
@@ -211,6 +175,38 @@ impl Reader {
             let at = Place { block, ..s.at };
             Some(Selected { at, ..s })
         });
+    }
+
+    /// How many changes it shows, and which of them was gone to.
+    pub(super) fn changes(&self) -> (usize, Option<usize>) {
+        (self.changes.len(), self.at_change)
+    }
+
+    /// Go to change `nth`, and have it drawn in view.
+    pub(super) fn go_to_change(&mut self, nth: usize) {
+        if let Some(block) = self.changes.get(nth) {
+            self.at_change = Some(nth);
+            self.places.show(*block);
+        }
+    }
+
+    /// The change that was gone to, as it's read out.
+    pub(super) fn change_in_words(&self) -> Option<SharedString> {
+        let block = self.blocks.get(*self.changes.get(self.at_change?)?)?;
+        let words = block.texts.iter().map(Words::spoken);
+        let words = words.filter(|words| !words.is_empty()).map(String::from);
+        let note = block.change.as_ref().and_then(|c| c.note.clone());
+        let all: Vec<String> = words.chain(note.map(String::from)).collect();
+        Some(all.join(". ").into())
+    }
+
+    /// Whether the block at `ix` is of the change that was gone to.
+    fn is_at_change(&self, ix: usize) -> bool {
+        let Some(at) = self.at_change else {
+            return false;
+        };
+        let next = self.changes.get(at + 1).copied().unwrap_or(usize::MAX);
+        (self.changes[at]..next).contains(&ix)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -291,12 +287,13 @@ impl Reader {
         Some(spot)
     }
 
-    /// The selected words, if any are.
-    pub(crate) fn selection(&self) -> Option<&str> {
+    /// The selected words, if any are. Without those that went, unless it's only them.
+    pub(crate) fn selection(&self) -> Option<Cow<'_, str>> {
         let s = self.selected.as_ref()?;
         let texts = &self.blocks.get(s.at.block)?.texts;
-        let words = texts.get(s.at.cell)?.text.get(s.range())?;
-        (!words.is_empty()).then_some(words)
+        let (words, range) = (texts.get(s.at.cell)?, s.range());
+        let is_there = !words.text.get(range.clone())?.is_empty();
+        is_there.then(|| words.as_it_is(range))
     }
 
     /// With the names of `people` as mentions.
@@ -321,7 +318,11 @@ impl Reader {
                 on(Heard::Right(pressed), window, cx)
             };
             let around = div().on_mouse_down(MouseButton::Right, pressed);
-            around.child(own).into_any_element()
+            let around = match &block.change {
+                Some(change) => self.beside_change(ix, block, change, around.child(own), t),
+                None => around.child(own),
+            };
+            around.into_any_element()
         });
         div()
             .w_full()
@@ -331,6 +332,51 @@ impl Reader {
             // A little more air than a message has: this is read, not skimmed.
             .line_height(gpui::relative(1.6))
             .child(self.places.hold(blocks.collect()))
+    }
+
+    /// A block that changed: a bar stands beside it, and under it what its words can't show.
+    fn beside_change(
+        &self,
+        ix: usize,
+        block: &Shown,
+        change: &Change,
+        around: Div,
+        t: &Theme,
+    ) -> Div {
+        let c = t.colors;
+        let (wide, out) = match self.is_at_change(ix) {
+            true => (BAR_HERE, BAR_OUT + 1.0),
+            false => (BAR, BAR_OUT),
+        };
+        let in_list = match block.kind {
+            Kind::Item { depth, .. } => MARK_WIDTH * (depth + 1) as f32,
+            _ => 0.0,
+        };
+        let note = change.note.clone().map(|note| {
+            div()
+                .id(("doc-change-note", ix))
+                .role(Role::Note)
+                .aria_label(note.clone())
+                .pl(px(in_list))
+                .pb(px(2.0))
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child(note)
+        });
+        let over = match block.kind {
+            Kind::Heading(level) if ix > 0 => Theme::space(heading_look(level, t).1),
+            _ => px(0.0),
+        };
+        let bar = div()
+            .debug_selector(move || format!("doc-change-{ix}"))
+            .absolute()
+            .left(px(-out))
+            .top(over + px(3.0))
+            .bottom(px(3.0))
+            .w(px(wide))
+            .rounded(px(2.0))
+            .bg(c.accent);
+        around.relative().child(bar).children(note)
     }
 
     /// Whether the item at `ix` comes after one of another list: points after numbers, say.
@@ -368,12 +414,17 @@ impl Reader {
             _ => people.pills_in(&words.text, &words.segments),
         };
         let here = self.selected.as_ref().filter(|s| s.at == place);
+        let texts = &self.blocks[place.block].texts;
+        let first_edited = || texts.iter().position(|words| !words.edits.is_empty());
+        let shows_edit = self.places.is_to_show(place.block) && first_edited() == Some(place.cell);
         SelectableText::new(words.text.clone(), ink, move |event, window, cx| {
             select(Heard::Select(place, event), window, cx)
         })
         .highlight(here.map(Selected::range), input_colors(t).selection)
         .drag_active(here.is_some_and(|s| s.dragging))
         .formatted(words.segments.clone(), RichColors::of(t, ink))
+        .edited(words.edits.clone(), t)
+        .showing_edit(shows_edit)
         .mentions(named, t)
         .on_mention(move |who, at, window, cx| name(Heard::Name(who, at), window, cx))
         .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx))
@@ -402,8 +453,8 @@ impl Reader {
         let cells = block.texts.iter().enumerate().map(|(cell, words)| {
             let (row, column) = (cell / width, cell % width);
             let names = row == 0;
-            let name = match (&block.texts[column].text, &words.text) {
-                (named, text) if names || named.is_empty() => text.clone(),
+            let name = match (&block.texts[column].text, words.spoken()) {
+                (named, text) if names || named.is_empty() => text,
                 (named, text) => format!("{named}: {text}").into(),
             };
             let role = match names {
@@ -525,7 +576,12 @@ impl Reader {
             return div().into_any_element();
         };
         if let Kind::Picture(id) = block.kind {
-            return pictures.render(ix, id, &own.text, t);
+            let is_gone = matches!(&block.change, Some(c) if c.all == Some(Edit::Removed));
+            let drawn = pictures.render(ix, id, &own.text, t);
+            return match is_gone {
+                true => div().opacity(0.5).child(drawn).into_any_element(),
+                false => drawn,
+            };
         }
         let text = self.render_words(Place { block: ix, cell: 0 }, own, ink, people, t, on);
         let named = |role: Role, name: SharedString| {
@@ -536,14 +592,10 @@ impl Reader {
                 .role(role)
                 .aria_label(name)
         };
-        let words = own.text.clone();
+        let words = own.spoken();
         match block.kind {
             Kind::Heading(level) => {
-                let (size, over) = match level {
-                    1 => (t.size.title + 5.0, 5),
-                    2 => (t.size.title + 1.0, 5),
-                    _ => (t.size.body + 0.5, 4),
-                };
+                let (size, over) = heading_look(level, t);
                 named(Role::Heading, words)
                     .when(ix > 0, |d| d.mt(Theme::space(over)))
                     .mb(Theme::space(1))
@@ -595,8 +647,16 @@ impl Reader {
                 .child(text)
                 .into_any_element(),
             Kind::Code => {
-                let (code, language) = (own.text.to_string(), block.language.clone());
-                div()
+                let (code, language) = (
+                    own.as_it_is(0..own.text.len()).into_owned(),
+                    block.language.clone(),
+                );
+                let around = match &block.change {
+                    // Nothing else says what of it is new.
+                    Some(_) => named(Role::Group, format!("Code. {words}").into()),
+                    None => div().id(("doc-block", ix)),
+                };
+                around
                     .my(Theme::space(1))
                     .child(code_box(text, code, language, (usize::MAX, ix), t))
                     .into_any_element()
@@ -640,29 +700,14 @@ fn is_wide(scroll: &ScrollHandle) -> bool {
     scroll.max_offset().x > px(1.0)
 }
 
-/// `code`, all of it as it's written.
-fn as_code(code: String) -> Rendered {
-    let style = Style {
-        code: true,
-        block: true,
-        ..Style::default()
-    };
-    as_written(code, style)
-}
-
-/// `text` without looking for markup in it, all in one style.
-fn as_written(text: String, style: Style) -> Rendered {
-    let segments = match text.len() {
-        0 => vec![],
-        end => vec![Segment {
-            range: 0..end,
-            style,
-        }],
-    };
-    Rendered {
-        text,
-        segments,
-        blocks: Vec::new(),
+/// How large a heading is, and the step of space over it.
+fn heading_look(level: u8, t: &Theme) -> (f32, u8) {
+    match level {
+        // The page's name.
+        0 => (t.size.title + 9.0, 5),
+        1 => (t.size.title + 5.0, 5),
+        2 => (t.size.title + 1.0, 5),
+        _ => (t.size.body + 0.5, 4),
     }
 }
 
@@ -677,15 +722,33 @@ mod tests {
     #[test]
     fn whats_selected_is_what_shows_without_its_markup() {
         let mut reader = Reader::new("# Join\n\nThe address is `mc.example:25565`");
-        assert_eq!(reader.selection(), None);
+        assert_eq!(reader.selection().as_deref(), None);
         reader.select(text(1), SelectEvent::Start(15));
-        assert_eq!(reader.selection(), None, "a click selects nothing");
+        assert_eq!(
+            reader.selection().as_deref(),
+            None,
+            "a click selects nothing"
+        );
         reader.select(text(1), SelectEvent::Extend(30));
         reader.select(text(0), SelectEvent::Extend(2));
         reader.select(text(1), SelectEvent::Finish);
-        assert_eq!(reader.selection(), Some("mc.example:2556"));
+        assert_eq!(reader.selection().as_deref(), Some("mc.example:2556"));
         reader.select(text(0), SelectEvent::Select(0..4));
-        assert_eq!(reader.selection(), Some("Join"));
+        assert_eq!(reader.selection().as_deref(), Some("Join"));
+    }
+
+    #[test]
+    fn whats_copied_of_changes_leaves_out_what_went() {
+        let (old, new) = ("Bring 2 friends.\n\nOld.", "Bring 4 friends.");
+        let mut reader = Reader::of(changes::compare(("A", old), ("A", new)).blocks);
+        reader.select(text(1), SelectEvent::Select(0..18));
+        assert_eq!(reader.selection().as_deref(), Some("Bring 4 friends."));
+        reader.select(text(2), SelectEvent::Select(0..4));
+        assert_eq!(
+            reader.selection().as_deref(),
+            Some("Old."),
+            "all of it went"
+        );
     }
 
     #[test]
@@ -693,9 +756,13 @@ mod tests {
         let mut reader = Reader::new("|Boss|Tries|\n|--|--|\n|**Zul**|12|");
         reader.select(Place { block: 0, cell: 2 }, SelectEvent::Start(0));
         reader.select(Place { block: 0, cell: 3 }, SelectEvent::Extend(2));
-        assert_eq!(reader.selection(), None, "not from one to another");
+        assert_eq!(
+            reader.selection().as_deref(),
+            None,
+            "not from one to another"
+        );
         reader.select(Place { block: 0, cell: 2 }, SelectEvent::Extend(3));
-        assert_eq!(reader.selection(), Some("Zul"));
+        assert_eq!(reader.selection().as_deref(), Some("Zul"));
     }
 
     #[test]
@@ -703,11 +770,15 @@ mod tests {
         let mut reader = Reader::new("# One\n\ntwo\n\nthree");
         reader.select(text(1), SelectEvent::Select(0..3));
         reader.rewrite("new\n\n# One\n\ntwo\n\nthree\n\nfour");
-        assert_eq!(reader.selection(), Some("two"), "new on both ends");
+        assert_eq!(
+            reader.selection().as_deref(),
+            Some("two"),
+            "new on both ends"
+        );
         reader.rewrite("new\n\nand more\n\n# One\n\ntwo\n\nthree!");
-        assert_eq!(reader.selection(), Some("two"));
+        assert_eq!(reader.selection().as_deref(), Some("two"));
         reader.rewrite("new\n\nand more\n\n# One\n\ntoo\n\nthree!");
-        assert_eq!(reader.selection(), None);
+        assert_eq!(reader.selection().as_deref(), None);
         reader.rewrite("");
         assert!(reader.is_empty());
     }

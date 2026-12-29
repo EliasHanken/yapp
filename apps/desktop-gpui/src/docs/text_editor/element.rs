@@ -108,8 +108,14 @@ impl Element for Text {
         window: &mut Window,
         cx: &mut App,
     ) -> Frame {
-        let (frame, caret, reveal) =
+        let (mut frame, caret, reveal) =
             (self.0).update(cx, |editor, _| editor.lay_out_view(bounds, window));
+        #[cfg(test)]
+        self.0.update(cx, |editor, _| {
+            let names = frame.flags.iter().filter_map(Flag::name);
+            editor.flags_at = names.map(|(_, at)| at).collect();
+        });
+        flags::can_be_pressed(&mut frame.flags, window);
         if let Some(caret) = caret {
             has_keys_at(caret, window, cx);
             if reveal {

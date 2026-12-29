@@ -15,14 +15,16 @@ use gpui::{
     ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
     IntoElement as _, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, SharedString, Size, StatefulInteractiveElement as _, Style, Styled as _, Window, div,
-    point, px, relative,
+    point, px, relative, size,
 };
 
 use yapp_client_core::format::Segment;
 
 use crate::mention_pills::{self, Named, Pill, PillColors};
-use crate::rich_text::{RichColors, recolor, styled_runs};
-use crate::text_layout::{Layout, MeasureKey, TextMetrics, colored_runs, lay_out, selection_quads};
+use crate::rich_text::{Edit, RichColors, edited, recolor, styled_runs};
+use crate::text_layout::{
+    Layout, MeasureKey, TextMetrics, colored_runs, lay_out, rows_of_words, selection_quads,
+};
 use crate::text_model::word_range;
 use crate::theme::Theme;
 
@@ -89,6 +91,9 @@ pub(crate) fn links_in(segments: &[Segment]) -> Vec<Link> {
     links
 }
 
+/// Where words came or went: byte ranges, in order.
+pub type Edits = Vec<(Range<usize>, Edit)>;
+
 pub struct SelectableText {
     text: SharedString,
     color: Hsla,
@@ -105,11 +110,15 @@ pub struct SelectableText {
     on_mention: Option<MentionHandler>,
     /// How each run looks, when the text is formatted.
     styles: Option<(Vec<Segment>, RichColors)>,
+    /// What came and what went, when two versions are shown as one, and in whose colours.
+    edits: Option<(Edits, Theme)>,
     links: Vec<Link>,
     /// Where a press on a link goes; none and links are only drawn.
     on_link: Option<LinkHandler>,
     /// What tells this text's numbers from others', and their hints.
     number_hints: Option<(SharedString, NumberHint)>,
+    /// Whatever it's in is to scroll to the first thing that came or went.
+    shows_edit: bool,
     /// Only as wide as its words, instead of all the width there is.
     hugs: bool,
 }
@@ -130,6 +139,8 @@ impl SelectableText {
             on_right: None,
             on_mention: None,
             styles: None,
+            edits: None,
+            shows_edit: false,
             links: Vec::new(),
             on_link: None,
             number_hints: None,
@@ -195,6 +206,19 @@ impl SelectableText {
         self
     }
 
+    /// Ask whatever it's in to have the first of its edits in view.
+    pub fn showing_edit(mut self, shows: bool) -> Self {
+        self.shows_edit = shows;
+        self
+    }
+
+    /// Show what came and what went among the words: `edits` are byte ranges, in order. An empty
+    /// one is an empty line.
+    pub fn edited(mut self, edits: Edits, t: &Theme) -> Self {
+        self.edits = (!edits.is_empty()).then_some((edits, *t));
+        self
+    }
+
     /// Pressing a link calls `on` with its text and address, instead of starting a
     /// selection. For a number that's its address twice: whoever wrote it had no say in
     /// where it goes.
@@ -247,16 +271,36 @@ impl SelectableText {
 
     /// The text's runs: its color or formatting, and each mention's color.
     fn runs(&self, window: &Window) -> Vec<gpui::TextRun> {
-        let spans: Vec<_> = self
-            .pills
-            .iter()
-            .map(|(range, colors, _)| (range.clone(), colors.text))
-            .collect();
+        let spans = self.pills.iter().filter_map(|(range, colors, _)| {
+            let ink = match self.edit_at(range) {
+                None => colors.text,
+                Some((Edit::Added, t)) => t.colors.accent_text,
+                // As the words around it.
+                Some((Edit::Removed, _)) => return None,
+            };
+            Some((range.clone(), ink))
+        });
+        let spans: Vec<_> = spans.collect();
         let font = window.text_style().font();
         match &self.styles {
-            Some((segments, colors)) => recolor(styled_runs(segments, &font, colors), &spans),
+            Some((segments, colors)) => {
+                let runs = styled_runs(segments, &font, colors);
+                let runs = match &self.edits {
+                    Some((edits, t)) => edited(runs, edits, t),
+                    None => runs,
+                };
+                recolor(runs, &spans)
+            }
             None => colored_runs(self.text.len(), font, self.color, &spans),
         }
+    }
+
+    /// Whether what's at `range` came or went. Then it has that behind it, and no pill.
+    fn edit_at(&self, range: &Range<usize>) -> Option<(Edit, &Theme)> {
+        let (edits, t) = self.edits.as_ref()?;
+        let next = edits.partition_point(|(edit, _)| edit.end <= range.start);
+        let (_, edit) = edits.get(next).filter(|(e, _)| e.start < range.end)?;
+        Some((*edit, t))
     }
 
     /// A press on one of `targets` (rows of the ranges `rows` index) calls `on` with
@@ -381,6 +425,11 @@ impl Element for SelectableText {
             line_height: window.line_height(),
             height,
         };
+        if let Some((edits, _)) = self.edits.as_ref().filter(|_| self.shows_edit)
+            && let Some((_, first)) = rows_of_words(&layout, &edits[..1]).first()
+        {
+            window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut pill_rows = Vec::new();
         for (ix, (range, _, _)) in self.pills.iter().enumerate() {
@@ -445,7 +494,29 @@ impl Element for SelectableText {
         cx: &mut App,
     ) {
         let layout = &prepaint.layout;
+        if let Some((edits, t)) = &self.edits {
+            let c = t.colors;
+            for (ix, row) in rows_of_words(layout, edits) {
+                let row = Bounds::new(row.origin + bounds.origin, row.size);
+                let (range, edit) = &edits[ix];
+                let (fill, line, down) = match edit {
+                    Edit::Added => (c.added_pill, c.success, 1.0),
+                    Edit::Removed => (c.removed_pill, c.danger, 0.5),
+                };
+                window.paint_quad(gpui::fill(row, fill).corner_radii(px(3.0)));
+                if range.is_empty() {
+                    // It has no letters to be underlined or struck through.
+                    let thick = px(1.0);
+                    let at = point(row.left(), row.top() + (row.size.height - thick) * down);
+                    let line_at = Bounds::new(at, size(row.size.width, thick));
+                    window.paint_quad(gpui::fill(line_at, line));
+                }
+            }
+        }
         for (ix, row) in &prepaint.pill_rows {
+            if self.edit_at(&self.pills[*ix].0).is_some() {
+                continue;
+            }
             let fill = self.pills[*ix].1.fill;
             window.paint_quad(gpui::fill(*row, fill).corner_radii(px(mention_pills::RADIUS)));
         }

@@ -22,7 +22,7 @@ pub use yapp_domain::{CodeBlock, code_blocks};
 use yapp_domain::{Repository, number_spans};
 
 /// How a run of text looks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
@@ -49,7 +49,7 @@ impl Style {
 }
 
 /// A run of text and its look.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Segment {
     pub range: Range<usize>,
     pub style: Style,

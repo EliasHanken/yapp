@@ -3,7 +3,10 @@
 
 mod comments;
 mod mentions;
+mod people;
+mod pictures;
 mod right_click;
+mod saved;
 
 use gpui::TestAppContext;
 use yapp_client_core::ClientHandle;
@@ -101,7 +104,8 @@ impl Fx<'_> {
     }
 
     pub(super) fn rules(&self) -> DocSummaryDto {
-        self.kept.lock().unwrap().docs[0][0].summary.clone()
+        let kept = self.kept.lock().unwrap();
+        kept.docs[0].last().unwrap().summary.clone()
     }
 
     /// The server has typing together, and hasn't answered about House rules yet.
@@ -120,14 +124,14 @@ impl Fx<'_> {
         self.o.cx.run_until_parked();
     }
 
-    fn said(&mut self, frame: ServerFrame) {
+    pub(super) fn said(&mut self, frame: ServerFrame) {
         let client = self.client();
         self.o.rt.block_on(client.pretend_server_says(frame));
         self.o.cx.run_until_parked();
     }
 
     /// Someone else's edit, the `number`th.
-    fn elsewhere(&mut self, number: u64, edit: DocEdit) {
+    pub(super) fn elsewhere(&mut self, number: u64, edit: DocEdit) {
         let doc_id = self.rules().id;
         self.said(ServerFrame::DocEdited(DocEdited {
             doc_id,
@@ -156,6 +160,8 @@ impl Fx<'_> {
     }
 }
 
+const SAVED: &str = "Saved just now by Ada. Version 1.";
+
 /// House rules, open for typing together.
 fn at_rules_live(cx: &mut TestAppContext, may_change: bool) -> Fx<'_> {
     let mut f = gamers(cx, may_change);
@@ -174,7 +180,7 @@ fn you_type_straight_into_a_page_without_edit_or_save(cx: &mut TestAppContext) {
         "{:#?}",
         f.named()
     );
-    assert!(f.has("Label", "Saved"), "{:#?}", f.named());
+    assert!(f.has("Button", SAVED), "{:#?}", f.named());
     f.types("First. ");
     let now = format!("First. {RULES}");
     assert_eq!(f.written().as_deref(), Some(now.as_str()));
@@ -191,7 +197,7 @@ fn someone_who_may_only_read_sees_the_page_change(cx: &mut TestAppContext) {
     f.types("x");
     f.elsewhere(1, DocEdit::replacing(2, 7, "Be nice"));
     assert!(f.has("Heading", "Be nice"), "{:#?}", f.named());
-    assert!(!f.has("Label", "Saved") && !f.has("Button", "Preview"));
+    assert!(!f.has("Button", SAVED) && !f.has("Button", "Preview"));
     assert_eq!(f.page(), RULES.replace("Be kind", "Be nice"));
 }
 
@@ -262,7 +268,7 @@ fn its_history_is_a_step_away_and_the_page_goes_on(cx: &mut TestAppContext) {
     let mut f = at_rules_live(cx, true);
     f.types("New ");
     f.at_the_history();
-    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.sees_version(1, "Ada, ");
     f.elsewhere(1, DocEdit::replacing(0, 0, "Theirs "));
     f.keys("escape");
     assert_eq!(f.written(), Some(format!("New Theirs {RULES}")));
@@ -331,7 +337,7 @@ fn a_picture_added_in_a_live_page_is_there_for_who_reads(cx: &mut TestAppContext
     let dir = tempfile::tempdir().unwrap();
     let chosen = dir.path().join("cave_map.png");
     std::fs::write(&chosen, plain(Kind::Png)).unwrap();
-    f.click("docs-add-picture");
+    f.inserts_a_picture();
     f.o.cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
     let to = picture_address(PICTURE);
     f.comes_to(&format!("![cave map]({to})\n{RULES}"));
@@ -394,8 +400,8 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
     assert!(f.has("Status", says), "{:#?}", f.named());
     f.types("On ");
     assert_eq!(f.page(), format!("On {RULES}"));
-    f.click("docs-add-picture");
-    assert!(!f.o.cx.did_prompt_for_paths());
+    copied_picture(&mut f, None);
+    f.keys("cmd-v");
     let says = "A picture needs the connection. Add it when you’re connected again.";
     let named = f.named();
     assert!(named.iter().any(|n| n.contains(says)), "{named:#?}");
@@ -403,7 +409,7 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
 
 impl Fx<'_> {
     /// From the page people type in, by its menu.
-    fn at_the_history(&mut self) {
+    pub(super) fn at_the_history(&mut self) {
         self.click("docs-more");
         self.keys("end enter");
         self.sees("Heading", "History of House rules");
@@ -416,7 +422,6 @@ fn a_live_pages_buttons_are_icons_in_a_wide_window_too(cx: &mut TestAppContext) 
     f.o.cx
         .simulate_resize(gpui::size(gpui::px(1600.), gpui::px(800.)));
     for (button, name) in [
-        ("docs-add-picture", "Add a picture"),
         ("docs-preview", "Preview"),
         ("docs-more", "Menu for House rules"),
     ] {
@@ -436,7 +441,7 @@ fn in_the_narrowest_window_a_live_pages_buttons_are_inside_it(cx: &mut TestAppCo
     let mut f = at_rules_live(cx, true);
     let wide = gpui::px(crate::NARROWEST_WINDOW);
     f.o.cx.simulate_resize(gpui::size(wide, gpui::px(400.0)));
-    for button in ["docs-add-picture", "docs-preview", "docs-more"] {
+    for button in ["docs-preview", "docs-more"] {
         let at = f.o.cx.debug_bounds(button).expect(button);
         assert!(at.right() <= wide, "{button} ends at {:?}", at.right());
     }
@@ -519,7 +524,7 @@ fn the_header_shows_who_else_has_the_page_open(cx: &mut TestAppContext) {
         "{:#?}",
         f.named()
     );
-    assert!(f.has("Button", "Mira, writing") && f.has("Image", "Jonas, reading"));
+    assert!(f.has("Button", "Mira, writing") && f.has("Button", "Jonas, reading"));
     // The server is asked anew for a moment: they're still there.
     let doc_id = f.rules().id;
     f.said(ServerFrame::DocOver { doc_id });
@@ -534,7 +539,7 @@ fn more_than_five_are_counted_and_still_named(cx: &mut TestAppContext) {
     let people: Vec<UserDto> = (0..8).map(|n| person(&format!("P{n}"))).collect();
     f.knows(&people.iter().collect::<Vec<_>>());
     f.are_there(people.iter().map(|p| is_there(p, false)).collect());
-    assert!(f.has("Image", "P4, reading") && !f.has("Image", "P5, reading"));
+    assert!(f.has("Button", "P4, reading") && !f.has("Button", "P5, reading"));
     let rest = "P5, reading. P6, reading. P7, reading.";
     assert!(f.has("Label", rest), "{:#?}", f.named());
     // The server names only so many.
@@ -564,6 +569,9 @@ fn pressing_someone_goes_to_where_they_write_and_your_caret_stays(cx: &mut TestA
         "{:?}",
         scroll.offset()
     );
+    // Their card is there too. Once it's closed you write on.
+    f.sees("Dialog", "Profile of Mira");
+    f.keys("escape");
     f.types("x");
     assert!(f.page().starts_with("xParagraph 0"));
 }
@@ -701,23 +709,6 @@ fn a_page_that_opens_to_you_while_you_read_can_be_typed_in_where_you_are(cx: &mu
     assert_eq!(scroll.offset(), place);
 }
 
-#[gpui::test]
-fn no_picture_is_added_without_a_connection(cx: &mut TestAppContext) {
-    let mut f = at_rules_live(cx, true);
-    let is_off = |f: &mut Fx<'_>| {
-        let tree = crate::a11y_tree::tree(f.o.cx);
-        let mut nodes = tree.nodes.iter();
-        let button = nodes.find(|n| n.label.as_deref() == Some("Add a picture"));
-        button.unwrap().description.as_deref() == Some("Needs a connection")
-    };
-    assert!(!is_off(&mut f));
-    f.client().pretend_docs_disconnected();
-    f.o.cx.run_until_parked();
-    assert!(is_off(&mut f));
-    f.opened(true, 1, RULES);
-    assert!(!is_off(&mut f));
-}
-
 impl Fx<'_> {
     /// What was written in `title`, another page than House rules, couldn't be joined with it.
     fn copied_beside_another(&mut self, title: &str) {
@@ -849,7 +840,7 @@ fn a_live_pages_header_fits_in_every_window(cx: &mut TestAppContext) {
             f.o.cx.simulate_resize(gpui::size(wide, gpui::px(600.)));
             f.o.cx.run_until_parked();
             let mut high = Vec::new();
-            for button in ["docs-add-picture", "docs-preview", "docs-more"] {
+            for button in ["docs-preview", "docs-more"] {
                 let at = f.o.cx.debug_bounds(button).expect(button);
                 assert!(
                     at.right() <= wide,

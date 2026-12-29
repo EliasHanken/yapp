@@ -29,6 +29,7 @@ mod developer;
 mod directory;
 mod dm_requests;
 mod doc_pictures;
+mod doc_reads;
 mod docs;
 mod downloaded;
 pub mod emoji;
@@ -126,6 +127,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use doc_pictures::DocPictureFile;
+pub use doc_reads::DocReads;
 pub use docs::DocSaved;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::known::ProgramThere;
