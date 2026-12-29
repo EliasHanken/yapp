@@ -44,6 +44,25 @@ impl Layout {
         point(p.x, laid.y + p.y)
     }
 
+    /// The same for the letter that begins at `offset`: where the text wraps before it that's the
+    /// start of its row, and not the end of the one above.
+    fn position_of_letter(&self, offset: usize) -> Point<Pixels> {
+        let at = self.position_for(offset);
+        let after = self.lines.partition_point(|l| l.start <= offset);
+        let Some(laid) = after.checked_sub(1).map(|ix| &self.lines[ix]) else {
+            return at;
+        };
+        let wraps = laid.line.wrap_boundaries().iter().any(|wrap| {
+            let run = laid.line.runs().get(wrap.run_ix);
+            let glyph = run.and_then(|run| run.glyphs.get(wrap.glyph_ix));
+            glyph.is_some_and(|glyph| laid.start + glyph.index == offset)
+        });
+        match wraps {
+            true => point(px(0.), at.y + self.line_height),
+            false => at,
+        }
+    }
+
     /// The line at content-coordinate height `y`, and how far down in it that is.
     fn line_at(&self, y: Pixels) -> Option<(&LaidLine, Pixels)> {
         let above = self.lines.iter().rev().find(|l| l.y <= y);
@@ -224,7 +243,10 @@ pub fn selection_quads(
     width: Pixels,
     color: Hsla,
 ) -> Vec<PaintQuad> {
-    let start = layout.position_for(range.start);
+    let start = match range.is_empty() {
+        true => layout.position_for(range.start),
+        false => layout.position_of_letter(range.start),
+    };
     let end = layout.position_for(range.end);
     let line_height = layout.line_height;
     let mut quads = Vec::new();
@@ -256,8 +278,23 @@ pub fn rows_of_words<T>(
     layout: &Layout,
     ranges: &[(Range<usize>, T)],
 ) -> Vec<(usize, Bounds<Pixels>)> {
+    rows_within(layout, ranges, layout.line_height * 0.1)
+}
+
+/// The same boxes as high as the row: what a mention or a link has.
+pub fn rows_of_letters<T>(
+    layout: &Layout,
+    ranges: &[(Range<usize>, T)],
+) -> Vec<(usize, Bounds<Pixels>)> {
+    rows_within(layout, ranges, px(0.))
+}
+
+fn rows_within<T>(
+    layout: &Layout,
+    ranges: &[(Range<usize>, T)],
+    inset: Pixels,
+) -> Vec<(usize, Bounds<Pixels>)> {
     let height = layout.line_height;
-    let inset = height * 0.1;
     let mut boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
     for laid in &layout.lines {
         let (from, to) = (laid.start, laid.start + laid.line.len());
@@ -412,6 +449,43 @@ mod tests {
         let got: Vec<_> = runs.iter().map(|r| (r.len, r.color)).collect();
         assert_eq!(got, [(6, ink), (2, accent), (2, ink)]);
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 10);
+    }
+
+    /// A word that begins a row has nothing of it on the row above, whatever draws it.
+    #[gpui::test]
+    fn a_word_that_wraps_leaves_nothing_on_the_row_above(cx: &mut gpui::TestAppContext) {
+        let text = "Thermos is washed, list is done. @mira how many apples";
+        let word = 33..38;
+        assert_eq!(&text[word.clone()], "@mira");
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let metrics = TextMetrics {
+                font_size: px(14.),
+                line_height: px(20.),
+            };
+            let ink = hsla(0., 0., 0., 1.);
+            let runs = colored_runs(text.len(), font("Inter"), ink, &[]);
+            let mut began_a_row = 0;
+            for width in 60..420 {
+                let width = px(width as f32);
+                let (lines, height) = lay_out(text.into(), &runs, Some(width), metrics, window);
+                let layout = Layout {
+                    lines,
+                    line_height: metrics.line_height,
+                    height,
+                };
+                let origin = point(px(0.), px(0.));
+                let drawn = selection_quads(&layout, word.clone(), origin, width, ink);
+                let drawn: Vec<_> = drawn.iter().map(|quad| quad.bounds).collect();
+                let letters = rows_of_letters(&layout, &[(word.clone(), ())]);
+                let letters: Vec<_> = letters.into_iter().map(|(_, at)| at).collect();
+                assert_eq!(drawn.len(), 1, "{width:?}: {drawn:?}");
+                assert_eq!(drawn[0].origin, letters[0].origin, "{width:?}");
+                assert_eq!((letters.len(), drawn[0].size), (1, letters[0].size));
+                began_a_row += usize::from(drawn[0].top() > px(0.) && drawn[0].left() == px(0.));
+            }
+            assert!(began_a_row > 10, "{began_a_row}");
+        });
     }
 
     #[gpui::test]
