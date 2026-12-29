@@ -156,6 +156,7 @@ fn doc(text: &str) -> DocDto {
             parent: None,
             closed: false,
             may_change: Some(true),
+            may_delete: None,
             title: "Raids".into(),
             version: 1,
             changed_by: None,
