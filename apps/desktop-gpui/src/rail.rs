@@ -135,16 +135,17 @@ impl Shell {
             })
             .scrolls_with(&self.rail.scroll, &t)
             .slim();
+        let on_nothing = self.focus.clone();
         div()
             .id("the-rail")
-            // A move says that the pointer is here: that it's hovered isn't enough, as each
-            // draw after it left the window looks for it where it was last.
-            .on_mouse_move(cx.listener(|this, _, _, cx| this.points_at_rail(true, cx)))
-            .on_hover(cx.listener(|this, on: &bool, _, cx| {
-                if !on {
-                    this.points_at_rail(false, cx)
+            .track_focus(&self.faces.around)
+            // A press on nothing in it gives the window the keys, as everywhere.
+            .on_any_mouse_down(move |_, window, cx| {
+                if !window.default_prevented() {
+                    window.focus(&on_nothing, cx);
+                    window.prevent_default();
                 }
-            }))
+            })
             .flex_none()
             .w(px(t.layout.rail_width))
             .h_full()
@@ -155,8 +156,7 @@ impl Shell {
             .flex_col()
             .items_center()
             .child(icons)
-            .children(self.render_people_in_rail(cx))
-            .children(self.render_call_in_rail(cx))
+            .children(self.render_foot_of_rail(cx))
     }
 
     /// Start fetching the pictures on icons, so they show.

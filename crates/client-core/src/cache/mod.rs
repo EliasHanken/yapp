@@ -1852,6 +1852,17 @@ impl Cache {
         })
     }
 
+    /// Whether every direct-message conversation is held up to its newest message.
+    pub fn holds_directs(&self) -> Result<bool> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT NOT EXISTS (SELECT 1 FROM channels
+                 WHERE kind = 'direct' AND contiguous_seq < latest_seq)",
+            )?;
+            Ok(stmt.query_row([], |r| r.get(0))?)
+        })
+    }
+
     /// Direct-message conversations, newest first, each with its other members.
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
         self.inner.reads.with(|conn| {

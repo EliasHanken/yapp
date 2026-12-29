@@ -91,8 +91,13 @@ impl Shell {
                 muted_until: group.muted_until.map(shown_end),
                 timed_mute: self.client.server_has_timed_mute(),
             };
+            let menu = group_menu(&facts, crate::local_time::now());
+            let menu = match place {
+                Place::Rail => menu.headed(self.theme.colors.muted),
+                _ => menu,
+            };
             self.channel_menu.render(
-                group_menu(&facts, crate::local_time::now()),
+                menu,
                 |this: &mut Self| &mut this.channel_menu,
                 |this, event, window, cx| this.channel_menu_chose(event, window, cx),
                 &self.theme,

@@ -326,6 +326,7 @@ fn whats_unread_stays_in_the_rail_and_the_button_tells_of_the_rest(cx: &mut Test
     })
     .expect("kept");
     o.shell(|s, _, cx| {
+        s.client.pretend_online();
         s.reload_workspaces();
         cx.notify();
     });

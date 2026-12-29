@@ -4,12 +4,15 @@
 //! right-click has the menu of that person or group, with Keep here.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::ConnectionState;
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::waves::Wave;
@@ -17,7 +20,8 @@ use yapp_domain::{ChannelId, Status, UserId};
 
 use crate::ahead;
 use crate::channel_menu::opening::Place;
-use crate::people::conversation_name;
+use crate::double_click::On;
+use crate::people::{conversation_name, is_deleted};
 use crate::person_menu::MenuPlace;
 use crate::shell::Shell;
 use crate::sidebar::Sits;
@@ -45,6 +49,9 @@ const WORKSPACES: f32 = 140.0;
 /// The call at the bottom, and what a camera adds to it (`Shell::render_call_in_rail`).
 const CALL: f32 = 116.0;
 const CAMERA: f32 = 32.0;
+/// How long they wait for the messages this device missed, before they come in the order
+/// known by then.
+const WAITS: Duration = Duration::from_secs(10);
 
 /// How high a face is, with what's around it.
 fn height() -> f32 {
@@ -57,20 +64,77 @@ fn room(high: f32, call: f32) -> usize {
     (left.max(0.0) / height()) as usize
 }
 
-#[derive(Default)]
+/// How high your call's place is, in the rail.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct CallsPlace {
+    call: f32,
+    /// Under the faces, where the call is unless that would push them away under a hand.
+    under: f32,
+    /// Over them. Only while a hand is on the rail.
+    over: f32,
+}
+
+impl CallsPlace {
+    /// The call is this high now. With a hand on the rail (`held`) nothing goes to where
+    /// something else was: a place only gets larger, and empty.
+    fn settle(&mut self, call: f32, held: bool) {
+        self.call = call;
+        if !held {
+            (self.under, self.over) = (call, 0.0);
+        } else if call > self.under {
+            self.over = self.over.max(call);
+        }
+    }
+
+    /// Whether the call is over the faces.
+    fn is_over(&self) -> bool {
+        self.call > self.under
+    }
+}
+
 pub(crate) struct Faces {
-    /// Your conversations, who talked last first.
-    lately: Vec<ChannelId>,
+    /// The place of each conversation by who talked last, from the last one on.
+    lately: HashMap<ChannelId, usize>,
+    /// Those who may have a face, who talked last first, as of this draw.
+    may: Vec<ChannelId>,
+    /// This device has the messages it missed, so it knows who talked last. Until then
+    /// nobody comes or goes.
+    caught_up: bool,
+    /// It won't wait for them much longer.
+    waits: bool,
     /// Those in sight, from the bottom up.
     shown: Vec<ChannelId>,
-    /// How many there was room for.
-    room: usize,
+    /// How high the window was then.
+    high: f32,
+    call: CallsPlace,
     keys: HashMap<ChannelId, FocusHandle>,
-    /// The pointer is on the rail.
+    /// Holds everything in the rail.
+    pub(crate) around: FocusHandle,
+    /// The pointer is on the rail, or on what lies over it.
     pointed_at: bool,
 }
 
 impl Faces {
+    pub(crate) fn new(cx: &App) -> Self {
+        Faces {
+            lately: HashMap::new(),
+            may: Vec::new(),
+            caught_up: false,
+            waits: false,
+            shown: Vec::new(),
+            high: 0.0,
+            call: CallsPlace::default(),
+            keys: HashMap::new(),
+            around: cx.focus_handle(),
+            pointed_at: false,
+        }
+    }
+
+    /// `lately`: your conversations, who talked last first.
+    fn talked(&mut self, lately: Vec<ChannelId>) {
+        self.lately = lately.into_iter().zip(0..).collect();
+    }
+
     /// Whether one of them has the keys.
     pub(crate) fn has_keys(&self, window: &Window) -> bool {
         self.keys.values().any(|keys| keys.is_focused(window))
@@ -95,8 +159,16 @@ impl Shell {
     /// Who talked with you last may be another now.
     pub(crate) fn read_who_talked_lately(&mut self) {
         match self.client.directs_lately() {
-            Ok(lately) => self.faces.lately = lately,
+            Ok(lately) => self.faces.talked(lately),
             Err(e) => log::warn!("reading who you talked with last: {e}"),
+        }
+        // Only once it's online does it know what there is to catch up on.
+        let online = self.client.connection() == ConnectionState::Online;
+        if !self.faces.caught_up && online && !self.directs.is_empty() {
+            self.faces.caught_up = self.client.holds_directs().unwrap_or_else(|e| {
+                log::warn!("reading whether your conversations are here: {e}");
+                true
+            });
         }
     }
 
@@ -105,27 +177,61 @@ impl Shell {
         let mut may: Vec<_> = (self.directs.iter())
             .filter(|direct| match direct.others.as_slice() {
                 [] => false,
-                [one] => !self.client.is_blocked(one.id),
+                [one] => !self.client.is_blocked(one.id) && !is_deleted(one),
                 _ => true,
             })
             .map(|direct| direct.id)
             .collect();
-        let lately = |c: &ChannelId| self.faces.lately.iter().position(|one| one == c);
-        may.sort_by_key(|c| lately(c).unwrap_or(usize::MAX));
+        let lately = &self.faces.lately;
+        may.sort_by_key(|c| lately.get(c).copied().unwrap_or(usize::MAX));
         may
     }
 
     /// A hand is on the rail: nothing on it moves or changes places.
-    fn rail_in_use(&self, window: &Window) -> bool {
+    fn rail_in_use(&self, window: &Window, cx: &App) -> bool {
         let menu = self.workspace_menu.target().map(|menu| menu.from) == Some(Hangs::Rail);
         let person = self.person_menu.target().map(|target| target.place);
         let group = self.channel_menu.target().map(|target| target.place);
         self.faces.pointed_at
-            || self.rail.has_keys(window)
-            || self.faces.has_keys(window)
+            || self.faces.around.contains_focused(window, cx)
             || menu
             || matches!(person, Some(MenuPlace::Face(_)))
             || group == Some(Place::Rail)
+    }
+
+    /// Hears the pointer in all the window: on the rail it counts also when a menu or
+    /// Settings lies over that, as it's still there once they've gone.
+    pub(crate) fn watch_pointer_on_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shell = cx.weak_entity();
+        let wide = px(self.theme.layout.rail_width);
+        let tell = move |at: Option<Point<Pixels>>, cx: &mut App| {
+            let on = at.is_some_and(|at| at.x >= px(0.0) && at.x < wide);
+            let _ = shell.update(cx, |shell, cx| shell.points_at_rail(on, cx));
+        };
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let (moves, presses, leaves) = (tell.clone(), tell.clone(), tell);
+                window.on_mouse_event(move |to: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        moves(Some(to.position), cx)
+                    }
+                });
+                window.on_mouse_event(move |press: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() {
+                        presses(Some(press.position), cx)
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase.capture() {
+                        leaves(None, cx)
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
     }
 
     /// The pointer is on the rail, or has left it.
@@ -136,26 +242,49 @@ impl Shell {
         }
     }
 
-    /// Before each draw: who has a face, and which of them there's room for.
+    /// Whether this device knows who talked last. It gives up waiting for that in a while.
+    fn knows_who_talked(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.faces.caught_up && !std::mem::replace(&mut self.faces.waits, true) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WAITS).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.faces.caught_up = true;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.faces.caught_up
+    }
+
+    /// Before each draw: who has a face, which of them there's room for, and where your call
+    /// is.
     pub(crate) fn settle_faces(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let may = self.may_have_a_face();
+        self.faces.may = self.may_have_a_face();
         let call = match self.sidebar_is() == Sits::Away && self.client.my_voice_channel().is_some()
         {
             true if self.client.camera() == YourCamera::Off => CALL,
             true => CALL + CAMERA,
             false => 0.0,
         };
-        let room = room(self.window_is.height, call);
-        let first = self.left_at.faces.is_empty();
-        let in_use = self.rail_in_use(window) && !first;
+        let high = self.window_is.height;
+        let in_use = self.rail_in_use(window, cx);
+        // With the window's height all of them move anyway.
+        let held = in_use && high == self.faces.high;
+        self.faces.high = high;
+        self.faces.call.settle(call, held);
         // Without any conversation they aren't known yet, and what's kept isn't to be lost.
-        if !in_use && !may.is_empty() && spots::settle(&mut self.left_at.faces, &may) {
-            self.keep_left_at();
+        let known = !self.faces.may.is_empty() && self.knows_who_talked(cx);
+        if known && (!in_use || self.left_at.faces.is_empty()) {
+            let may = &self.faces.may;
+            if spots::settle(&mut self.left_at.faces, may) {
+                self.keep_left_at();
+            }
         }
-        if !in_use || room != self.faces.room {
+        if !held || self.faces.shown.is_empty() {
             let new = |c| self.has_news(c);
-            self.faces.shown = spots::fit(&self.left_at.faces, &may, room, new);
-            self.faces.room = room;
+            let room = room(high, call);
+            self.faces.shown = spots::fit(&self.left_at.faces, &self.faces.may, room, new);
         }
         let shown = &self.faces.shown;
         self.faces.keys.retain(|c, _| shown.contains(c));
@@ -194,18 +323,39 @@ impl Shell {
         }
     }
 
+    /// What's under the workspaces: the faces, and your call under them. The other way round,
+    /// or with nothing in one of the places, while a hand is there.
+    pub(crate) fn render_foot_of_rail(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let faces = self.render_people_in_rail(cx);
+        let mut call = self.render_call_in_rail(cx);
+        let CallsPlace { under, over, .. } = self.faces.call;
+        let place = |high: f32, call: Option<AnyElement>| {
+            (high > 0.0).then(|| {
+                let place = div()
+                    .flex_none()
+                    .h(px(high))
+                    .flex()
+                    .flex_col()
+                    .justify_end();
+                place.children(call).into_any_element()
+            })
+        };
+        let above = place(over, call.take_if(|_| self.faces.call.is_over()));
+        let below = place(under, call);
+        [above, faces, below].into_iter().flatten().collect()
+    }
+
     /// The faces, under the workspaces.
     pub(crate) fn render_people_in_rail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let may = self.may_have_a_face();
         // From the top down.
         let shown: Vec<_> = self.faces.shown.iter().rev().copied().collect();
-        if !shown.iter().any(|channel| may.contains(channel)) {
+        if !shown.iter().any(|channel| self.faces.may.contains(channel)) {
             return None;
         }
         let faces = shown.into_iter().map(|channel| {
             let direct = self.directs.iter().find(|d| d.id == channel).cloned();
-            match direct.filter(|_| may.contains(&channel)) {
+            match direct.filter(|_| self.faces.may.contains(&channel)) {
                 Some(direct) => self.render_face(&direct, cx),
                 // It went under the hand: its place stays until that has left.
                 None => div().flex_none().size(px(height())).into_any_element(),
@@ -241,6 +391,23 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// A click on a face opens the conversation and no more: it doesn't say whether there's a
+    /// call to join. A second press is for what the first was on, which may have gone.
+    fn face_clicked(
+        &mut self,
+        channel: ChannelId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first = self.first_click.doubled_by(click, On::Face(channel), None);
+        if click.is_keyboard() || click.click_count() < 2 || first.is_some() {
+            self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
+                this.select_channel(channel, cx)
+            });
+        }
     }
 
     fn render_face(&mut self, direct: &DirectView, cx: &mut Context<Self>) -> AnyElement {
@@ -318,7 +485,7 @@ impl Shell {
             .cursor_pointer()
             .tooltip(Tooltip::builder(hint, t))
             .on_click(cx.listener(move |this, press, window, cx| {
-                this.row_clicked(channel, press, window, cx)
+                this.face_clicked(channel, press, window, cx)
             }))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.points_at(ahead::Place::Channel(channel), *over, cx)

@@ -2100,4 +2100,17 @@ async fn conversations_are_known_by_who_talked_last() {
     early.created_at = late.created_at - time::Duration::hours(1);
     cache.apply_messages(vec![late, early]).await.unwrap();
     assert_eq!(cache.directs_lately().unwrap(), [loud, quiet, silent]);
+    assert!(cache.holds_directs().unwrap());
+
+    // The server has two more there than came so far.
+    cache
+        .apply_messages(vec![msg(quiet, 3, &ann, "and?")])
+        .await
+        .unwrap();
+    assert!(!cache.holds_directs().unwrap());
+    cache
+        .apply_messages(vec![msg(quiet, 2, &ann, "you?")])
+        .await
+        .unwrap();
+    assert!(cache.holds_directs().unwrap());
 }

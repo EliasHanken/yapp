@@ -2051,6 +2051,12 @@ impl ClientHandle {
         self.shared.cache.directs_lately()
     }
 
+    /// Whether this device holds the newest message of each of your conversations: not yet
+    /// while it catches up, as just after signing in.
+    pub fn holds_directs(&self) -> Result<bool> {
+        self.shared.cache.holds_directs()
+    }
+
     /// The conversation with exactly these people, created if needed; it is in
     /// [`directs`](Self::directs) when this returns.
     pub async fn open_direct(&self, users: &[UserId]) -> Result<ChannelId> {

@@ -1,13 +1,19 @@
 //! The faces in the rail, in the window: what they say, open and offer, and who has them
 //! while a hand is on the rail.
 
-use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, point, px, size};
+use std::time::Duration;
+
+use gpui::{
+    Bounds, Modifiers, MouseButton, MouseExitEvent, Pixels, Point, TestAppContext, point, px, size,
+};
+use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::{DirectDto, UserDto};
 
 use crate::a11y_tree::tree;
+use crate::room_row::tests::asked;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
-use crate::watch_and_talk::tests::seat;
+use crate::watch_and_talk::tests::{press, seat};
 
 const LIST: &str = "People you talk with";
 
@@ -20,6 +26,24 @@ struct Talks<'a> {
 
 /// You talked with each of `names` once and read it, the last one last: "Ada Bo" is a group.
 fn talks<'a>(cx: &'a mut TestAppContext, names: &[&str]) -> Talks<'a> {
+    let mut talks = nothing_held(cx, names, 0);
+    for name in names {
+        talks.keep_a_message(name);
+        talks.read(name);
+    }
+    talks.are_known();
+    talks
+}
+
+/// The same just after signing in: the server has `there` messages in each conversation, and
+/// this device none.
+fn signed_in<'a>(cx: &'a mut TestAppContext, names: &[&str], there: i64) -> Talks<'a> {
+    let mut talks = nothing_held(cx, names, there);
+    talks.are_known();
+    talks
+}
+
+fn nothing_held<'a>(cx: &'a mut TestAppContext, names: &[&str], there: i64) -> Talks<'a> {
     let home = workspace("Home", Role::Member, &["general"]);
     let mut o = open(cx, vec![home.clone()], Vec::new());
     o.cx.simulate_resize(size(px(1200.0), px(800.0)));
@@ -32,26 +56,26 @@ fn talks<'a>(cx: &'a mut TestAppContext, names: &[&str]) -> Talks<'a> {
     let directs = all.iter().map(|(id, people, _): &(_, Vec<_>, _)| {
         let members: Vec<_> = people.iter().chain([&me]).collect();
         serde_json::from_value(serde_json::json!({
-            "id": id, "members": members, "latest_seq": 0,
+            "id": id, "members": members, "latest_seq": there,
         }))
         .expect("a conversation")
     });
     let directs: Vec<DirectDto> = directs.collect();
     let kept = o.cache.upsert_directory(vec![home], directs);
     o.rt.block_on(kept).expect("kept");
-    let mut talks = Talks { o, all, said: 0 };
-    for name in names {
-        talks.keep_a_message(name);
-        talks.read(name);
-    }
-    talks.o.shell(|s, _, cx| {
-        s.reload_workspaces();
-        cx.notify();
-    });
-    talks
+    Talks { o, all, said: 0 }
 }
 
 impl Talks<'_> {
+    /// The window hears of the conversations.
+    fn are_known(&mut self) {
+        self.o.shell(|s, _, cx| {
+            s.client.pretend_online();
+            s.reload_workspaces();
+            cx.notify();
+        });
+    }
+
     fn id(&self, name: &str) -> ChannelId {
         let names = |people: &[UserDto]| {
             let names: Vec<_> = people.iter().map(|p| p.display_name.clone()).collect();
@@ -116,6 +140,38 @@ impl Talks<'_> {
         let at = point(px(x), px(300.0));
         self.o.cx.simulate_mouse_move(at, None, Modifiers::none());
         self.o.cx.run_until_parked();
+    }
+
+    /// The pointer goes there and rests.
+    fn point_at(&mut self, at: Point<Pixels>) {
+        self.o.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.o.cx.run_until_parked();
+    }
+
+    /// You're in a call, with your camera on or not.
+    fn in_a_call(&mut self, camera: YourCamera) {
+        self.o.shell(|s, _, cx| {
+            let (room, me) = (s.workspaces[0].channels[0].id, s.client.user_id());
+            s.client
+                .pretend_in_call(room, vec![seat(room, me, false)], camera);
+            cx.notify();
+        });
+    }
+
+    fn left_the_call(&mut self) {
+        self.o.shell(|s, _, cx| {
+            s.client.pretend_left_call();
+            cx.notify();
+        });
+    }
+
+    fn small_window(&mut self, high: f32) {
+        self.o.cx.simulate_resize(size(px(700.0), px(high)));
+        self.o.cx.run_until_parked();
+    }
+
+    fn open_one(&mut self) -> Option<ChannelId> {
+        self.o.shell(|s, _, _| s.channel)
     }
 
     fn right_click(&mut self, what: &'static str) {
@@ -197,6 +253,9 @@ fn keep_here_keeps_the_spot_after_a_restart_too(cx: &mut TestAppContext) {
     t.right_click("face-Bo");
     let rows = t.rows();
     assert_eq!(rows[..2], ["Keep here", "Message"]);
+    // It lies over the faces, so it says whose it is.
+    let (whose, menu) = (t.at("person-menu-0-note"), t.at("person-menu"));
+    assert!(whose.top() - menu.top() < px(12.0), "{whose:?} {menu:?}");
     t.o.press("home");
     t.o.press("enter");
     t.move_to(700.0);
@@ -219,6 +278,7 @@ fn a_group_has_one_too_with_its_own_menu(cx: &mut TestAppContext) {
     let rows = t.rows();
     assert_eq!(rows[0], "Keep here");
     assert!(rows[1].starts_with("Mute"), "{rows:?}");
+    t.at("group-menu-0-note");
     let menus = tree(t.o.cx).with_role("Menu").len();
     assert_eq!(menus, 1, "not at its row in the sidebar as well");
 }
@@ -262,16 +322,9 @@ fn who_waves_does_so_on_their_face(cx: &mut TestAppContext) {
 #[gpui::test]
 fn in_a_low_window_there_are_fewer(cx: &mut TestAppContext) {
     let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan"]);
-    t.o.cx.simulate_resize(size(px(700.0), px(400.0)));
-    t.o.cx.run_until_parked();
+    t.small_window(400.0);
     assert_eq!(t.names().len(), 4, "no call");
-    t.o.shell(|s, _, cx| {
-        let (room, me) = (s.workspaces[0].channels[0].id, s.client.user_id());
-        let camera = yapp_client_core::call::YourCamera::Off;
-        s.client
-            .pretend_in_call(room, vec![seat(room, me, false)], camera);
-        cx.notify();
-    });
+    t.in_a_call(YourCamera::Off);
     assert_eq!(t.names(), ["Bo", "Cem", "Dan"], "Ada was quietest");
     let (faces, call) = (t.at("faces"), t.at("rail-call"));
     assert!(faces.bottom() <= call.top(), "{faces:?} {call:?}");
@@ -281,4 +334,226 @@ fn in_a_low_window_there_are_fewer(cx: &mut TestAppContext) {
     t.writes("Bo");
     t.writes("Ada");
     assert_eq!(t.names(), ["Ada", "Bo", "Dan"], "Cem has nothing new");
+}
+
+/// Its place stays empty under them until the hand has left.
+#[gpui::test]
+fn a_call_that_ends_moves_no_face_under_a_hand(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan"]);
+    t.small_window(400.0);
+    t.in_a_call(YourCamera::Off);
+    let before = t.at("face-Dan");
+    t.point_at(before.center());
+    t.left_the_call();
+    assert_eq!(t.at("face-Dan"), before);
+    assert_eq!(t.names(), ["Bo", "Cem", "Dan"], "nor how many there are");
+    t.move_to(400.0);
+    assert!(t.at("face-Dan").top() > before.bottom());
+    assert_eq!(t.names().len(), 4);
+
+    // The camera is a part of it.
+    t.small_window(800.0);
+    t.in_a_call(YourCamera::On);
+    let before = t.at("face-Dan");
+    t.point_at(before.center());
+    t.in_a_call(YourCamera::Off);
+    assert_eq!(t.at("face-Dan"), before);
+    assert!(t.at("rail-call").top() > before.bottom());
+}
+
+/// It's there at once, over the faces.
+#[gpui::test]
+fn a_call_that_starts_moves_no_face_under_a_hand(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan"]);
+    for high in [400.0, 800.0] {
+        t.small_window(high);
+        let before = t.at("face-Dan");
+        t.point_at(before.center());
+        t.in_a_call(YourCamera::Off);
+        assert_eq!(t.at("face-Dan"), before);
+        assert_eq!(t.names().len(), 4);
+        let call = t.at("rail-call");
+        assert!(call.top() >= px(0.0) && call.bottom() <= t.at("faces").top());
+        // It ends there: what's over it doesn't come under the hand either.
+        t.point_at(call.center());
+        let new = t.at("new-workspace");
+        t.left_the_call();
+        assert_eq!(t.at("new-workspace"), new);
+        assert_eq!(t.at("face-Dan"), before);
+        t.in_a_call(YourCamera::Off);
+        t.move_to(400.0);
+        assert!(t.at("faces").bottom() <= t.at("rail-call").top());
+        t.left_the_call();
+    }
+}
+
+#[gpui::test]
+fn a_second_press_on_what_went_opens_nobody(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan"]);
+    t.small_window(800.0);
+    t.in_a_call(YourCamera::Off);
+    let there = t.open_one();
+    let (leave, room) = (t.at("rail-call-leave"), t.at("rail-call-room"));
+    t.point_at(leave.center());
+    t.left_the_call();
+    for at in [leave, room] {
+        press(&mut t.o, at.center(), 2);
+        press(&mut t.o, at.center(), 1);
+        assert_eq!(t.open_one(), there);
+    }
+    t.move_to(400.0);
+
+    // The sidebar over the page has the call instead.
+    t.in_a_call(YourCamera::Off);
+    let before = t.at("face-Dan");
+    t.point_at(room.center());
+    t.o.lay_sidebar_over();
+    assert_eq!(t.at("face-Dan"), before);
+    press(&mut t.o, room.center(), 2);
+    assert_eq!(t.open_one(), there);
+}
+
+#[gpui::test]
+fn a_face_takes_no_second_press_of_another_thing(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo"]);
+    let there = t.open_one();
+    let (ada, bo) = (t.at("face-Ada").center(), t.at("face-Bo").center());
+    press(&mut t.o, ada, 2);
+    press(&mut t.o, ada, 3);
+    assert_eq!(t.open_one(), there);
+    press(&mut t.o, ada, 1);
+    press(&mut t.o, bo, 2);
+    assert_eq!(t.open_one(), Some(t.id("Ada")));
+    press(&mut t.o, bo, 1);
+    press(&mut t.o, bo, 2);
+    assert_eq!(t.open_one(), Some(t.id("Bo")));
+}
+
+/// A double-click would open your microphone, and the face doesn't say that there's a call.
+#[gpui::test]
+fn a_double_click_on_a_face_only_opens(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo"]);
+    let ada = t.id("Ada");
+    t.o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        let with = s.directs.iter().find(|d| d.id == ada).expect("there");
+        s.client
+            .pretend_voice(vec![seat(ada, with.others[0].id, false)]);
+        cx.notify();
+    });
+    let at = t.at("face-Ada").center();
+    press(&mut t.o, at, 1);
+    press(&mut t.o, at, 2);
+    assert_eq!(t.open_one(), Some(ada));
+    assert_eq!(asked(&mut t.o), []);
+}
+
+#[gpui::test]
+fn a_pointer_that_rests_counts_after_something_lay_over_it(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan", "Eve"]);
+    let as_before = ["Bo", "Cem", "Dan", "Eve"];
+    let at = t.at("face-Bo").center();
+    t.point_at(at);
+    t.right_click("face-Bo");
+    t.o.press("escape");
+    t.o.shell(|s, window, cx| s.focus_composer(window, cx));
+    t.writes("Ada");
+    assert_eq!(t.names(), as_before, "its menu");
+    for _ in 0..2 {
+        t.o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    }
+    t.o.shell(|s, window, cx| s.focus_composer(window, cx));
+    t.o.shell(|_, _, cx| cx.notify());
+    assert_eq!(t.names(), as_before, "Settings");
+    t.o.cx.simulate_event(MouseExitEvent {
+        position: at,
+        ..Default::default()
+    });
+    t.o.cx.run_until_parked();
+    assert_eq!(t.names(), ["Ada", "Cem", "Dan", "Eve"], "it left");
+}
+
+/// The buttons of the call are on the rail too.
+#[gpui::test]
+fn nobody_comes_while_the_keys_are_on_your_call(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan", "Eve"]);
+    t.small_window(800.0);
+    t.in_a_call(YourCamera::Off);
+    t.o.tab_to("Leave voice");
+    t.writes("Ada");
+    assert_eq!(t.names(), ["Bo", "Cem", "Dan", "Eve"]);
+}
+
+#[gpui::test]
+fn a_deleted_account_has_none(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo"]);
+    let bo = t.id("Bo");
+    t.o.shell(|s, _, cx| {
+        let with = s.directs.iter_mut().find(|d| d.id == bo).expect("there");
+        with.others[0].username = "deleted-0123456789abcdef01234567".into();
+        with.others[0].display_name = "Deleted account".into();
+        cx.notify();
+    });
+    assert_eq!(t.names(), ["Ada"]);
+}
+
+/// Their messages come one conversation after the other.
+#[gpui::test]
+fn just_signed_in_they_come_once_and_in_order(cx: &mut TestAppContext) {
+    let names = ["Ada", "Bo", "Cem", "Dan", "Eve"];
+    let mut t = signed_in(cx, &names, 1);
+    assert_eq!(t.faces(), [""; 0]);
+    for name in &names[..4] {
+        t.writes(name);
+        assert_eq!(t.faces(), [""; 0]);
+    }
+    t.writes("Eve");
+    assert_eq!(t.names(), ["Bo", "Cem", "Dan", "Eve"]);
+}
+
+/// What was written while the app was closed doesn't have them change places one by one.
+#[gpui::test]
+fn after_a_start_those_from_before_stay_until_it_caught_up(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan", "Eve"]);
+    t.o.restart();
+    let as_before = ["Bo", "Cem", "Dan", "Eve"];
+    t.writes("Ada");
+    assert_eq!(t.names(), as_before, "not online yet");
+    t.o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        s.connection_is(yapp_client_core::ConnectionState::Online, cx);
+        cx.notify();
+    });
+    assert_eq!(t.names(), ["Ada", "Cem", "Dan", "Eve"]);
+}
+
+#[gpui::test]
+fn they_dont_wait_for_ever(cx: &mut TestAppContext) {
+    let mut t = signed_in(cx, &["Ada", "Bo"], 1);
+    t.writes("Ada");
+    assert_eq!(t.faces(), [""; 0]);
+    t.o.cx.executor().advance_clock(Duration::from_secs(20));
+    t.o.cx.run_until_parked();
+    assert_eq!(t.names(), ["Bo", "Ada"]);
+}
+
+/// They're put in order with each draw.
+#[gpui::test]
+fn thousands_of_conversations_are_in_order_quickly(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada"]);
+    t.o.shell(|s, _, _| {
+        let one = s.directs[0].clone();
+        let with = |id| yapp_client_core::cache::DirectView { id, ..one.clone() };
+        const MANY: usize = 16_000;
+        s.directs = (0..MANY).map(|_| with(ChannelId::new())).collect();
+        // In no order: 7919 is prime.
+        let lately = (0..MANY).map(|at| s.directs[at * 7919 % MANY].id);
+        let lately: Vec<_> = lately.collect();
+        s.faces.talked(lately.clone());
+        let began = std::time::Instant::now();
+        assert_eq!(s.may_have_a_face(), lately);
+        // Looking each one up in a list took seconds.
+        let took = began.elapsed();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+    });
 }

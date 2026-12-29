@@ -618,6 +618,9 @@ impl Shell {
             rooms: rooms.unwrap_or_default(),
         };
         let mut menu = person_menu(user, &actions, &places);
+        if let MenuPlace::Face(_) = target.place {
+            menu = menu.headed(self.theme.colors.muted);
+        }
         if let Some(line) = self.heard_by(user.id).map(|by| by.words(None)) {
             menu = menu.separator().note(line, self.theme.colors.muted);
         }

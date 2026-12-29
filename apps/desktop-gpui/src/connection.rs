@@ -87,6 +87,7 @@ impl Shell {
         }
         if state == ConnectionState::Online {
             self.came_online(cx);
+            self.read_who_talked_lately();
         }
         self.notifications_connection(&state);
         // Whether this server has requests and friends is known once connected.

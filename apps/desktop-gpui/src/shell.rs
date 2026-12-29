@@ -761,7 +761,7 @@ impl Shell {
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: Default::default(),
-            faces: Default::default(),
+            faces: crate::faces::Faces::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
@@ -4238,6 +4238,7 @@ impl Render for Shell {
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
         .children(self.render_lost_call(cx))
+        .child(self.watch_pointer_on_rail(cx))
         .child(self.watch_first_clicks(cx))
     }
 }
