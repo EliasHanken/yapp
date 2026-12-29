@@ -1,5 +1,5 @@
 -- Somebody else's comment on a doc is deleted (docs/plans/2026-12-27-docs.md, slice 15).
--- The list from 0106_agents.sql, plus one.
+-- The list from 0107_channel_repositories.sql, plus one.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'member_removed', 'member_banned', 'member_unbanned', 'role_changed', 'message_deleted',
@@ -29,4 +29,5 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
     'doc_added', 'doc_changed', 'doc_deleted', 'doc_moved',
     'doc_access_changed', 'doc_restored',
     'agent_added', 'agent_let_in', 'agent_taken_out',
+    'channel_repository_changed',
     'doc_comment_deleted'));
