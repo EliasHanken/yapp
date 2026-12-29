@@ -185,11 +185,19 @@ Before you turn it on:
   that's newer than it is. On the setup in `deployment/hetzner` that's `rollback.sh --restore`,
   which brings back the backup from just before the update: what was written since is only in the
   copy it keeps aside. Elsewhere, back up the database and the data folder before you update.
+- **Every member may make pages and folders, and write in those at the top**, unless someone who manages
+  the workspace says otherwise on a page or folder ("Who can see and change it"). Pages that were there
+  before the update stay with those who manage the workspace. Each member makes at most 50, and deletes
+  only their own; those who manage the workspace delete any, and restore them for 30 days. Only they move
+  a page out of a folder that's for some people only, or somebody else's page into one. There's no
+  switch yet for a whole workspace. A page's history keeps who wrote what.
 - **A workspace's owner and admins see and change every page**, also one that's only for some
   people. The app says so where that's set. Tell people who come from private channels, which work
   differently.
 - **Pages have no word filter, and nobody can report a page or a comment yet.** The word filter does
-  read comments. Until then, whoever may change a page takes bad words out by hand.
+  read comments. Until then, whoever may change a page takes bad words out by
+  hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
+  as everywhere.
 - **Someone's own data:** the export of an account has no pages or comments in it, and "delete my
   messages" with an account leaves both. They stay under "Deleted account", as messages do that
   somebody leaves behind.

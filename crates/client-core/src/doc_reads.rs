@@ -134,6 +134,7 @@ mod tests {
             parent: None,
             closed: false,
             may_change: None,
+            may_delete: None,
             title: "Rules".into(),
             version: 1,
             changed_by: Some(by.clone()),

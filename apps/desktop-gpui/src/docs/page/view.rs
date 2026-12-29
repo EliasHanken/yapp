@@ -170,7 +170,7 @@ impl DocsPage {
                 )
             })
             .children(more)
-            .when(live.is_none() && self.may_take_out(&inside.about), |d| {
+            .when(live.is_none() && self.may_delete(&inside.about), |d| {
                 let about = inside.about.clone();
                 d.child(
                     danger_icon_button("docs-delete", Icon::Delete, "Delete the page", &t)

@@ -160,6 +160,14 @@ impl DocsPage {
         over && self.may_change(doc) && (self.inside_of(doc).iter()).all(|d| self.may_change(d))
     }
 
+    /// You may delete `doc`, with what's in it: also taking it out isn't enough, where everyone
+    /// writes. Whoever made it does, or manages the workspace.
+    pub(super) fn may_delete(&self, doc: &DocSummaryDto) -> bool {
+        // An older server doesn't tell it apart.
+        let may = |doc: &DocSummaryDto| doc.may_delete.unwrap_or(true);
+        self.may_take_out(doc) && may(doc) && self.inside_of(doc).into_iter().all(may)
+    }
+
     /// What you can do with `doc`, over its page; `None` if that's nothing.
     pub(super) fn menu_for(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
         self.menu_of(doc, false)
@@ -184,7 +192,7 @@ impl DocsPage {
             });
             menu = menu.item(open.shortcut(keys::OPEN_DOC.shown()));
         }
-        if self.client.server_has_doc_trees() {
+        if self.takes_more(doc) {
             menu = menu
                 .item(MenuItem::new(NewPage, "New page inside").icon(Icon::File))
                 .item(MenuItem::new(NewFolder, "New folder inside").icon(Icon::Folder))
@@ -206,7 +214,7 @@ impl DocsPage {
                 MenuItem::new(Access, "Who can see and change it…").icon(Icon::PrivateChannel);
             menu = menu.item(access);
         }
-        if take_out {
+        if self.may_delete(doc) {
             let delete = MenuItem::new(Delete, "Delete").icon(Icon::Delete).danger();
             menu = menu.separator().item(delete);
         }
@@ -252,9 +260,11 @@ impl DocsPage {
     }
 
     /// You may say who sees and changes `doc`: whoever may change the workspace's settings,
-    /// which goes for the top of its docs, and the doc.
+    /// and the doc.
     pub(super) fn may_set_access(&self, doc: &DocSummaryDto) -> bool {
-        let runs = self.may_write_in(doc.workspace_id);
+        let runs = self
+            .place(doc.workspace_id)
+            .is_some_and(Place::may_set_access);
         self.client.server_has_doc_access() && runs && self.may_change(doc)
     }
 
@@ -276,11 +286,19 @@ impl DocsPage {
         let Some(place) = self.place(doc.workspace_id) else {
             return;
         };
-        let may_change = |to: Option<&DocSummaryDto>| match to {
-            Some(to) => self.may_change(to),
-            None => place.may_write(),
+        let docs = place.docs();
+        // Where the server lets only those who manage the workspace open or hide anything.
+        let is_free = place.manages() != Some(false);
+        let may_put = |to: Option<&DocSummaryDto>| {
+            let may_change = match to {
+                Some(to) => self.may_change(to),
+                None => place.may_write(),
+            };
+            may_change && (is_free || moving::opens_and_hides_nothing(docs, &doc, to))
         };
-        let targets = moving::targets(place.docs(), &doc, &place.name, may_change);
+        // The same servers let everyone write at the top.
+        let workspace = (&place.name[..], place.manages().is_some());
+        let targets = moving::targets(docs, &doc, workspace, may_put);
         cx.emit(DocsAsk::Move(Box::new(doc), targets));
     }
 

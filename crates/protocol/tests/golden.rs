@@ -4210,6 +4210,7 @@ fn golden_docs() {
         parent: None,
         closed: false,
         may_change: None,
+        may_delete: None,
         title: "House rules".into(),
         version: 2,
         changed_by: Some(user()),
@@ -4237,6 +4238,7 @@ fn golden_docs() {
         &DocsResponse {
             docs: vec![summary.clone()],
             may_write: true,
+            may_set_access: None,
         },
     );
     // A tree (`docs.tree.v1`): a folder, and a page in it.
@@ -4245,6 +4247,7 @@ fn golden_docs() {
         kind: DocKind::Folder,
         closed: true,
         may_change: Some(true),
+        may_delete: Some(false),
         title: "For members".into(),
         ..first.clone()
     };
@@ -4257,6 +4260,7 @@ fn golden_docs() {
         &DocsResponse {
             docs: vec![folder.clone(), inside],
             may_write: false,
+            may_set_access: Some(false),
         },
     );
     check(

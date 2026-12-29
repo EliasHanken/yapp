@@ -117,6 +117,7 @@ async fn only_those_who_may_change_a_page_add_pictures(pool: PgPool) {
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let folder = c.folder(&alice, ws, "Raids", None).await;
     let map = c.page(&alice, ws, "Map", None).await;
+    c.for_managers(map).await;
     let png = plain(Kind::Png);
     let answered = async |token: &str, doc, bytes: &[u8]| {
         let r = c.send_picture(token, doc, bytes).await;
@@ -160,6 +161,7 @@ async fn a_picture_goes_with_the_last_version_that_names_it(pool: PgPool) {
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let map = c.page(&alice, ws, "Map", None).await;
+    c.for_managers(map).await;
     let (named, unsaved) = (
         c.picture_in(&alice, map).await,
         c.picture_in(&alice, map).await,
@@ -222,6 +224,7 @@ async fn a_picture_shows_as_soon_as_its_typed_in(pool: PgPool) {
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let map = c.page(&alice, ws, "Map", None).await;
+    c.for_managers(map).await;
     let id = c.picture_in(&alice, map).await;
     let _here = c.gateway_with(&alice, &["docs.v1", "docs.live.v1"]).await;
     let open = format!("/v1/docs/{map}/open");

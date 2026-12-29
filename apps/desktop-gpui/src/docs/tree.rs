@@ -158,6 +158,7 @@ pub(super) mod tests {
             parent: parent.map(id),
             closed: false,
             may_change: None,
+            may_delete: None,
             title: n.to_string(),
             version: 1,
             changed_by: None,

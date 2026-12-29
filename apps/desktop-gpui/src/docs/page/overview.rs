@@ -656,15 +656,20 @@ impl DocsPage {
     fn render_nothing_yet(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let Some(spot) = self.new_goes() else {
-            let hint =
-                "When someone who runs a workspace writes one, everyone in it finds it here.";
+            let hint = "When someone writes one, you find it here.";
             return empty_state(Icon::Book, "No docs yet", Some(hint.into()), &t)
                 .into_any_element();
         };
         let title = "Nothing written yet";
+        let place = self.places.iter().find(|p| p.id == spot.workspace);
+        // Where every member writes, only some may say otherwise.
+        let can = match place.and_then(Place::manages) {
+            None => "can read them, unless you say otherwise",
+            Some(true) => "can read and change them, unless you say otherwise",
+            Some(false) => "can read and change them",
+        };
         let about = SharedString::from(format!(
-            "Pages stay when the chat has moved on. Everyone in {} can read them, unless you say \
-             otherwise.",
+            "Pages stay when the chat has moved on. Everyone in {} {can}.",
             spot.name
         ));
         let blank = button_row("docs-blank", &t)
@@ -705,6 +710,9 @@ impl DocsPage {
                     )
                     .child(
                         div()
+                            .id("docs-nothing-yet-about")
+                            .role(Role::Note)
+                            .aria_label(about.clone())
                             .mt(Theme::space(1))
                             .mb(Theme::space(4))
                             .text_color(c.muted)

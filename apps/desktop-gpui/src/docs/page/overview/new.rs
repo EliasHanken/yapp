@@ -29,7 +29,7 @@ pub(super) enum New {
 
 impl DocsPage {
     /// Whether something can be put in `doc`.
-    fn takes_more(&self, doc: &DocSummaryDto) -> bool {
+    pub(in super::super) fn takes_more(&self, doc: &DocSummaryDto) -> bool {
         self.client.server_has_doc_trees()
             && self.may_change(doc)
             && self.way_to(doc).len() + 1 < MAX_DOC_DEPTH
