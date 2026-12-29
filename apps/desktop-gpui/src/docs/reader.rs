@@ -2,6 +2,7 @@
 //! Its words can be selected, a block or a cell at a time, and its links pressed; whoever shows it
 //! hears both ([`Heard`]).
 
+use std::borrow::Cow;
 use std::ops::{Deref, Range};
 use std::rc::Rc;
 
@@ -286,12 +287,13 @@ impl Reader {
         Some(spot)
     }
 
-    /// The selected words, if any are.
-    pub(crate) fn selection(&self) -> Option<&str> {
+    /// The selected words, if any are. Without those that went, unless it's only them.
+    pub(crate) fn selection(&self) -> Option<Cow<'_, str>> {
         let s = self.selected.as_ref()?;
         let texts = &self.blocks.get(s.at.block)?.texts;
-        let words = texts.get(s.at.cell)?.text.get(s.range())?;
-        (!words.is_empty()).then_some(words)
+        let (words, range) = (texts.get(s.at.cell)?, s.range());
+        let is_there = !words.text.get(range.clone())?.is_empty();
+        is_there.then(|| words.as_it_is(range))
     }
 
     /// With the names of `people` as mentions.
@@ -412,6 +414,9 @@ impl Reader {
             _ => people.pills_in(&words.text, &words.segments),
         };
         let here = self.selected.as_ref().filter(|s| s.at == place);
+        let texts = &self.blocks[place.block].texts;
+        let first_edited = || texts.iter().position(|words| !words.edits.is_empty());
+        let shows_edit = self.places.is_to_show(place.block) && first_edited() == Some(place.cell);
         SelectableText::new(words.text.clone(), ink, move |event, window, cx| {
             select(Heard::Select(place, event), window, cx)
         })
@@ -419,6 +424,7 @@ impl Reader {
         .drag_active(here.is_some_and(|s| s.dragging))
         .formatted(words.segments.clone(), RichColors::of(t, ink))
         .edited(words.edits.clone(), t)
+        .showing_edit(shows_edit)
         .mentions(named, t)
         .on_mention(move |who, at, window, cx| name(Heard::Name(who, at), window, cx))
         .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx))
@@ -641,7 +647,10 @@ impl Reader {
                 .child(text)
                 .into_any_element(),
             Kind::Code => {
-                let (code, language) = (own.as_they_are(), block.language.clone());
+                let (code, language) = (
+                    own.as_it_is(0..own.text.len()).into_owned(),
+                    block.language.clone(),
+                );
                 let around = match &block.change {
                     // Nothing else says what of it is new.
                     Some(_) => named(Role::Group, format!("Code. {words}").into()),
@@ -713,15 +722,33 @@ mod tests {
     #[test]
     fn whats_selected_is_what_shows_without_its_markup() {
         let mut reader = Reader::new("# Join\n\nThe address is `mc.example:25565`");
-        assert_eq!(reader.selection(), None);
+        assert_eq!(reader.selection().as_deref(), None);
         reader.select(text(1), SelectEvent::Start(15));
-        assert_eq!(reader.selection(), None, "a click selects nothing");
+        assert_eq!(
+            reader.selection().as_deref(),
+            None,
+            "a click selects nothing"
+        );
         reader.select(text(1), SelectEvent::Extend(30));
         reader.select(text(0), SelectEvent::Extend(2));
         reader.select(text(1), SelectEvent::Finish);
-        assert_eq!(reader.selection(), Some("mc.example:2556"));
+        assert_eq!(reader.selection().as_deref(), Some("mc.example:2556"));
         reader.select(text(0), SelectEvent::Select(0..4));
-        assert_eq!(reader.selection(), Some("Join"));
+        assert_eq!(reader.selection().as_deref(), Some("Join"));
+    }
+
+    #[test]
+    fn whats_copied_of_changes_leaves_out_what_went() {
+        let (old, new) = ("Bring 2 friends.\n\nOld.", "Bring 4 friends.");
+        let mut reader = Reader::of(changes::compare(("A", old), ("A", new)).blocks);
+        reader.select(text(1), SelectEvent::Select(0..18));
+        assert_eq!(reader.selection().as_deref(), Some("Bring 4 friends."));
+        reader.select(text(2), SelectEvent::Select(0..4));
+        assert_eq!(
+            reader.selection().as_deref(),
+            Some("Old."),
+            "all of it went"
+        );
     }
 
     #[test]
@@ -729,9 +756,13 @@ mod tests {
         let mut reader = Reader::new("|Boss|Tries|\n|--|--|\n|**Zul**|12|");
         reader.select(Place { block: 0, cell: 2 }, SelectEvent::Start(0));
         reader.select(Place { block: 0, cell: 3 }, SelectEvent::Extend(2));
-        assert_eq!(reader.selection(), None, "not from one to another");
+        assert_eq!(
+            reader.selection().as_deref(),
+            None,
+            "not from one to another"
+        );
         reader.select(Place { block: 0, cell: 2 }, SelectEvent::Extend(3));
-        assert_eq!(reader.selection(), Some("Zul"));
+        assert_eq!(reader.selection().as_deref(), Some("Zul"));
     }
 
     #[test]
@@ -739,11 +770,15 @@ mod tests {
         let mut reader = Reader::new("# One\n\ntwo\n\nthree");
         reader.select(text(1), SelectEvent::Select(0..3));
         reader.rewrite("new\n\n# One\n\ntwo\n\nthree\n\nfour");
-        assert_eq!(reader.selection(), Some("two"), "new on both ends");
+        assert_eq!(
+            reader.selection().as_deref(),
+            Some("two"),
+            "new on both ends"
+        );
         reader.rewrite("new\n\nand more\n\n# One\n\ntwo\n\nthree!");
-        assert_eq!(reader.selection(), Some("two"));
+        assert_eq!(reader.selection().as_deref(), Some("two"));
         reader.rewrite("new\n\nand more\n\n# One\n\ntoo\n\nthree!");
-        assert_eq!(reader.selection(), None);
+        assert_eq!(reader.selection().as_deref(), None);
         reader.rewrite("");
         assert!(reader.is_empty());
     }

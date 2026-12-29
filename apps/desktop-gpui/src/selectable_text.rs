@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::{
     App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId,
     Hitbox, HitboxBehavior, Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative,
+    MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative, size,
 };
 
 use yapp_client_core::format::Segment;
@@ -93,6 +93,8 @@ pub struct SelectableText {
     links: Vec<(Range<usize>, SharedString)>,
     /// Where a press on a link goes; none and links are only drawn.
     on_link: Option<LinkHandler>,
+    /// Whatever it's in is to scroll to the first thing that came or went.
+    shows_edit: bool,
     /// Only as wide as its words, instead of all the width there is.
     hugs: bool,
 }
@@ -114,6 +116,7 @@ impl SelectableText {
             on_mention: None,
             styles: None,
             edits: None,
+            shows_edit: false,
             links: Vec::new(),
             on_link: None,
             hugs: false,
@@ -178,7 +181,14 @@ impl SelectableText {
         self
     }
 
-    /// Show what came and what went among the words: `edits` are byte ranges, in order.
+    /// Ask whatever it's in to have the first of its edits in view.
+    pub fn showing_edit(mut self, shows: bool) -> Self {
+        self.shows_edit = shows;
+        self
+    }
+
+    /// Show what came and what went among the words: `edits` are byte ranges, in order. An empty
+    /// one is an empty line.
     pub fn edited(mut self, edits: Edits, t: &Theme) -> Self {
         self.edits = (!edits.is_empty()).then_some((edits, *t));
         self
@@ -348,6 +358,11 @@ impl Element for SelectableText {
             line_height: window.line_height(),
             height,
         };
+        if let Some((edits, _)) = self.edits.as_ref().filter(|_| self.shows_edit)
+            && let Some((_, first)) = rows_of_words(&layout, &edits[..1]).first()
+        {
+            window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut pill_rows = Vec::new();
         for (ix, (range, _, _)) in self.pills.iter().enumerate() {
@@ -409,16 +424,23 @@ impl Element for SelectableText {
         cx: &mut App,
     ) {
         let layout = &prepaint.layout;
-        for (range, edit) in self.edits.iter().flat_map(|(edits, _)| edits) {
-            let c = self.edits.as_ref().map(|(_, t)| t.colors);
-            let fill = c.map(|c| match edit {
-                Edit::Added => c.added_pill,
-                Edit::Removed => c.removed_pill,
-            });
-            let fill = fill.unwrap_or_else(gpui::transparent_black);
-            for row in rows_of_words(layout, range.clone()) {
+        if let Some((edits, t)) = &self.edits {
+            let c = t.colors;
+            for (ix, row) in rows_of_words(layout, edits) {
                 let row = Bounds::new(row.origin + bounds.origin, row.size);
+                let (range, edit) = &edits[ix];
+                let (fill, line, down) = match edit {
+                    Edit::Added => (c.added_pill, c.success, 1.0),
+                    Edit::Removed => (c.removed_pill, c.danger, 0.5),
+                };
                 window.paint_quad(gpui::fill(row, fill).corner_radii(px(3.0)));
+                if range.is_empty() {
+                    // It has no letters to be underlined or struck through.
+                    let thick = px(1.0);
+                    let at = point(row.left(), row.top() + (row.size.height - thick) * down);
+                    let line_at = Bounds::new(at, size(row.size.width, thick));
+                    window.paint_quad(gpui::fill(line_at, line));
+                }
             }
         }
         for (ix, row) in &prepaint.pill_rows {

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -43,10 +44,7 @@ fn side(blocks: &[Said], without: Edit) -> String {
     for words in blocks.iter().flat_map(|block| &block.texts) {
         let mut at = 0;
         for (range, edit) in &words.edits {
-            assert!(
-                range.start >= at && !range.is_empty(),
-                "in order, none empty"
-            );
+            assert!(range.start >= at, "in order");
             out.push_str(&words.text[at..range.start]);
             if *edit != without {
                 out.push_str(&words.text[range.clone()]);
@@ -85,7 +83,23 @@ fn holds_both(old: &str, new: &str) -> Compared {
         }
         assert_eq!(at, words.text.len());
     }
+    // What's copied of it is the newer version to the letter.
+    let whole_gone = |b: &&Said| b.change.as_ref().and_then(|c| c.all) != Some(Edit::Removed);
+    let is_text = |b: &&Said| b.kind != Kind::Table;
+    let shown = all.blocks.iter().filter(whole_gone).filter(is_text);
+    let newer = said::read(new);
+    let newer = newer.iter().filter(is_text).map(|b| &b.texts[0].text);
+    for (shown, right) in shown.skip(1).zip(newer) {
+        if !right.trim().is_empty() {
+            assert_eq!(now(&shown.texts[0]), right.as_ref(), "{old:?} > {new:?}");
+        }
+    }
     all
+}
+
+/// What's copied of all of it.
+fn now(words: &Words) -> Cow<'_, str> {
+    words.as_it_is(0..words.text.len())
 }
 
 #[test]
@@ -208,7 +222,7 @@ fn code_is_copied_as_it_is_now() {
         ("A", &code("cd app\nrun\nstop")),
         ("A", &code("cd app\ngo\nstop")),
     );
-    assert_eq!(all.blocks[1].texts[0].as_they_are(), "cd app\ngo\nstop");
+    assert_eq!(now(&all.blocks[1].texts[0]), "cd app\ngo\nstop");
 }
 
 #[test]
@@ -340,4 +354,188 @@ fn it_is_read_out_what_came_and_what_went() {
         says,
         ["A", "It needs (removed: 2) (added: 4) GB.", "Removed: Old."]
     );
+}
+
+#[test]
+fn what_comes_after_a_name_stays() {
+    assert_eq!(
+        changes("Ask @ada's brother.", "Ask @tom's brother."),
+        ["Ask [-@ada-] {+@tom+}'s brother."]
+    );
+    assert_eq!(
+        changes("It is @ada's turn", "It is @ada turn"),
+        ["It is @ada[-'s-] turn"]
+    );
+}
+
+#[test]
+fn a_sentence_that_stayed_is_shown_as_that() {
+    // Next to it all is written anew, on both sides.
+    let page = |before: &str, after: &str| {
+        format!(
+            "{before} The door is open. {after} Every new member gets the role Newcomer from a \
+             moderator and keeps it for one whole week before anything else happens to them."
+        )
+    };
+    let got = changes(
+        &page(
+            "Bring whatever snacks and drinks someone likes.",
+            "Please remember headphones, chargers plus cables.",
+        ),
+        &page(
+            "Nobody records voices without asking everybody beforehand.",
+            "Moderators decide about disputes between players.",
+        ),
+    );
+    assert_eq!(got.concat().matches("The door is open.").count(), 1);
+    // Nor a short one, or three words of one.
+    let got = changes(
+        "Whatever everybody wants. Go on. Remember headphones. All of us meet here on Friday evening.",
+        "Nobody records voices. Go on. Moderators decide disputes. All of us meet here on Friday evening.",
+    );
+    assert_eq!(got.concat().matches("Go on").count(), 1, "{got:?}");
+    let got = changes(
+        "Whatever everybody brings is good for us remembering headphones, and all of us meet here on Friday evening",
+        "Nobody records voices is good for us moderators decide disputes, and all of us meet here on Friday evening",
+    );
+    assert_eq!(got.concat().matches("is good for us").count(), 1, "{got:?}");
+}
+
+#[test]
+fn a_short_word_in_the_middle_of_whats_new_is_part_of_it() {
+    assert_eq!(
+        changes(
+            "We meet whatever happens on wednesdays at nineteen.",
+            "We meet every single week on thursday evenings at nineteen."
+        ),
+        [
+            "We meet [-whatever happens on wednesdays-] {+every single week on thursday evenings+} at nineteen."
+        ]
+    );
+}
+
+#[test]
+fn an_empty_line_that_went_from_code_is_marked_and_not_copied() {
+    let code = |lines: &str| format!("```sh\n{lines}\n```");
+    let got = |old: &str, new: &str| {
+        let all = compare(("A", &code(old)), ("A", &code(new)));
+        let words = &all.blocks[1].texts[0];
+        (in_signs(words), now(words).into_owned())
+    };
+    assert_eq!(
+        got("cd app\n\nrun\nstop", "cd app\nrun\nhalt"),
+        (
+            "cd app\n[--]\nrun\n[-stop-]\n{+halt+}".to_owned(),
+            "cd app\nrun\nhalt".to_owned()
+        )
+    );
+    assert_eq!(
+        got("cd app\nrun", "cd app\n\nrun"),
+        ("cd app\n{++}\nrun".to_owned(), "cd app\n\nrun".to_owned())
+    );
+    // The last line takes the end of the one before with it.
+    assert_eq!(got("a\nb\nc", "a\nb").1, "a\nb");
+    assert_eq!(got("a\nb\nc", "b\nc").1, "b\nc");
+    let all = compare(("A", &code("a\n\nb")), ("A", &code("a\nb")));
+    let words = &all.blocks[1].texts[0];
+    assert_eq!(words.spoken(), "a\n (removed: an empty line) \nb");
+}
+
+#[test]
+fn whats_copied_has_no_more_spaces_than_the_newer_one() {
+    holds_both(
+        "It makes the database and asks for a password.",
+        "It makes the database. It then shows a link.",
+    );
+    let all = compare(("A", "It needs 2 GB."), ("A", "It needs 4 GB."));
+    let words = &all.blocks[1].texts[0];
+    assert_eq!(words.text, "It needs 2 4 GB.");
+    assert_eq!(words.as_it_is(3..14), "needs 4 G");
+    assert_eq!(words.as_it_is(9..10), "2", "only what went is selected");
+}
+
+#[test]
+fn a_text_with_more_changes_than_anyone_can_read_is_shown_as_it_was_and_as_it_is() {
+    let page = |w: &str, n: usize| -> String {
+        let words = (0..n).map(|i| format!("{w}{i} staying{i} "));
+        words.collect()
+    };
+    let marks = |n: usize| {
+        let all = holds_both(&page("old", n), &page("new", n));
+        (all.blocks[1].texts[0].edits.len(), all.is_rough)
+    };
+    assert_eq!(marks(MOST_CHANGES), (2 * MOST_CHANGES, false));
+    assert_eq!(marks(MOST_CHANGES + 1), (2, true));
+}
+
+/// Pages put together by chance out of all that's special, and changed by chance.
+#[test]
+fn nothing_is_ever_lost_or_made_up() {
+    let mut seed = 12345u64;
+    let mut next = |most: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) as usize) % most
+    };
+    let bits = [
+        "one",
+        "two ",
+        " ",
+        "three",
+        ", ",
+        ". ",
+        "@ada ",
+        "@ada's ",
+        "@tom.b",
+        " (",
+        ") ",
+        "**bold**",
+        "**",
+        "`x y`",
+        "[a b](https://a.example/1)",
+        "[a b](https://a.example/2)",
+        "\n",
+        "\n\n",
+        "- ",
+        "  - ",
+        "1. ",
+        "- [ ] ",
+        "- [x] ",
+        "# ",
+        "> ",
+        "|",
+        "|a|b|\n|-|-|\n|c|d|\n",
+        "```\n",
+        "👩‍👩‍👧",
+        "✅",
+        "🇳🇴",
+        "é",
+        "e\u{301}",
+        "שלום ",
+        "مرحبا ",
+        "---\n",
+        "~~s~~",
+        "||sp||",
+        "\u{200d}",
+        "\r\n",
+        "日本語",
+        "ẞ",
+        "İ",
+    ];
+    for _ in 0..20_000 {
+        let old: Vec<&str> = (0..next(14)).map(|_| bits[next(bits.len())]).collect();
+        let mut new = old.clone();
+        for _ in 0..1 + next(4) {
+            let at = next(new.len() + 1);
+            match next(3) {
+                0 if at < new.len() => {
+                    new.remove(at);
+                }
+                1 if at < new.len() => new[at] = bits[next(bits.len())],
+                _ => new.insert(at, bits[next(bits.len())]),
+            }
+        }
+        holds_both(&old.concat(), &new.concat());
+    }
 }

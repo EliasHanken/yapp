@@ -5,7 +5,8 @@
 //! its lines, in a table its rows and what's in their cells. A change that no word shows (a task
 //! that was done, a heading that's a point now) is said in words under its block.
 //!
-//! How long it may take is limited ([`matching::Work`]). Beyond that more counts as changed than
+//! How long it may take is limited ([`matching::Work`]), and so is how many changes one text shows
+//! ([`MOST_CHANGES`]). Beyond that more counts as changed than
 //! did, and never less: what's marked as in both versions is in both.
 
 mod matching;
@@ -24,6 +25,14 @@ use super::said::{self, Change, Said, Words, code_style};
 use super::table::Side;
 use crate::rich_text::Edit;
 use crate::selectable_text::links_in;
+
+/// How many changes are shown one by one in a text. With more than that nobody can read it, and
+/// every one of them is drawn: then it's shown as it was and after that as it is. Code can't have
+/// more, as a page has at most 2,000 lines.
+const MOST_CHANGES: usize = 1_000;
+/// How long the words may be, together, that are in both versions and are still shown as part of
+/// what's written anew around them: two short ones.
+const CRUMB: usize = 8;
 
 /// Two versions in one.
 pub(super) struct Compared {
@@ -314,12 +323,15 @@ enum Sort {
 /// with its `@`.
 fn parts(text: &str) -> impl Iterator<Item = (Range<usize>, Sort)> {
     let mut names = mention_spans(text).map(|(range, _)| range).peekable();
-    let mut until = 0;
+    let mut until = 0usize;
     text.split_word_bound_indices()
         .filter_map(move |(at, part)| {
-            if at < until {
-                return None;
-            }
+            // A name may end in the middle of what's one word otherwise: "ada's".
+            let (at, part) = match until.checked_sub(at).filter(|n| *n > 0) {
+                Some(n) if n >= part.len() => return None,
+                Some(n) => (at + n, &part[n..]),
+                None => (at, part),
+            };
             if let Some(name) = names.next_if(|name| name.start == at) {
                 until = name.end;
                 return Some((name, Sort::Word));
@@ -335,12 +347,18 @@ fn parts(text: &str) -> impl Iterator<Item = (Range<usize>, Sort)> {
         })
 }
 
+/// What a sentence ends with, in the languages that write one.
+const ENDS: [char; 8] = ['.', '!', '?', '…', '。', '！', '？', '؟'];
+
 /// A word with how it looks, or something between words.
 struct Token {
     range: Range<usize>,
     sort: Sort,
     /// The same number means it says and looks the same.
     is: u32,
+    letters: usize,
+    /// A full stop, or what else a sentence ends with.
+    ends_sentence: bool,
 }
 
 /// The tokens of both, with the same numbers.
@@ -356,7 +374,14 @@ fn tokens(old: &Words, new: &Words) -> (Vec<Token>, Vec<Token>) {
             let look = here.map(|s| (from(s), &s.style)).collect();
             let next = numbers.len() as u32;
             let is = *(numbers.entry((&words.text[range.clone()], look))).or_insert(next);
-            all.push(Token { range, sort, is });
+            let part = &words.text[range.clone()];
+            all.push(Token {
+                letters: part.chars().count(),
+                ends_sentence: sort == Sort::Sign && part.contains(ENDS),
+                range,
+                sort,
+                is,
+            });
         }
         all
     });
@@ -405,7 +430,16 @@ fn words(old: &Words, new: &Words, work: &mut Work) -> Words {
     let is = |all: &[Token]| all.iter().map(|token| token.is).collect::<Vec<_>>();
     let stays = same(&is(&a), &is(&b), work);
     let mut out = Text::default();
-    for run in neat(readable(runs(a.len(), b.len(), &stays), &a, &b), &a, &b) {
+    let mut runs = neat(readable(runs(a.len(), b.len(), &stays), &a, &b), &a, &b);
+    if runs.iter().filter(|run| !run.is_same).count() > MOST_CHANGES {
+        work.is_too_much();
+        runs = vec![Run {
+            old: 0..a.len(),
+            new: 0..b.len(),
+            is_same: false,
+        }];
+    }
+    for run in runs {
         let bytes = |all: &[Token], run: Range<usize>| match all.get(run) {
             Some([first, .., last]) => first.range.start..last.range.end,
             Some([one]) => one.range.clone(),
@@ -422,7 +456,7 @@ fn words(old: &Words, new: &Words, work: &mut Work) -> Words {
         out.add_marked(old, gone, Edit::Removed);
         if !space(ends) && !space(begins) {
             // Or they'd read as one word.
-            out.add_plain(" ");
+            out.add_gone(" ", Style::default());
         }
         out.add_marked(new, came, Edit::Added);
     }
@@ -496,34 +530,40 @@ fn neat(runs: Vec<Run>, old: &[Token], new: &[Token]) -> Vec<Run> {
     out
 }
 
-/// `runs` without the crumbs: a few letters that happen to be in both, in the middle of what's
-/// written anew, are part of that.
+/// `runs` without the crumbs: a word or two that happen to be in both, in the middle of what's
+/// written anew, are part of that. Never more than [`CRUMB`], and never what ends a sentence.
 fn readable(runs: Vec<Run>, old: &[Token], new: &[Token]) -> Vec<Run> {
     let letters = |all: &[Token]| {
         let words = all.iter().filter(|token| token.sort == Sort::Word);
-        words.map(|token| token.range.len()).sum::<usize>()
+        words.map(|token| token.letters).sum::<usize>()
     };
     let size = |run: &Run| letters(&old[run.old.clone()]).max(letters(&new[run.new.clone()]));
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+    // How large the last change is by itself: what it was joined with doesn't count, or everything
+    // after a few crumbs would be one.
+    let mut last = 0;
     for mut run in runs {
-        while !run.is_same
-            && let [.., before, between] = &out[..]
-        {
-            let breaks = |token: &Token| token.sort == Sort::Break;
-            let is_crumb = match letters(&new[between.new.clone()]) {
-                0 => true,
-                few => few * 2 <= size(before).min(size(&run)),
-            };
-            if !is_crumb || new[between.new.clone()].iter().any(breaks) {
-                break;
-            }
-            run = Run {
-                old: before.old.start..run.old.end,
-                new: before.new.start..run.new.end,
-                is_same: false,
-            };
-            out.truncate(out.len() - 2);
+        if run.is_same {
+            out.push(run);
+            continue;
         }
+        let own = size(&run);
+        if let [.., before, between] = &out[..] {
+            let between = &new[between.new.clone()];
+            let is_crumb = match letters(between) {
+                0 => true,
+                few => {
+                    let ends = between.iter().any(|token| token.ends_sentence);
+                    few <= CRUMB && few * 2 <= last.min(own) && !ends
+                }
+            };
+            if is_crumb && !between.iter().any(|token| token.sort == Sort::Break) {
+                run.old.start = before.old.start;
+                run.new.start = before.new.start;
+                out.truncate(out.len() - 2);
+            }
+        }
+        last = own;
         out.push(run);
     }
     out
@@ -535,7 +575,9 @@ fn lines(old: &Words, new: &Words, work: &mut Work) -> Words {
     let [a, b] = [old, new].map(|words| {
         let mut at = 0;
         let mut all = Vec::new();
-        for line in words.text.split('\n') {
+        // Code with nothing in it has no line, not an empty one.
+        let lines = (!words.text.is_empty()).then(|| words.text.split('\n'));
+        for line in lines.into_iter().flatten() {
             let next = numbers.len() as u32;
             let is = *numbers.entry(line).or_insert(next);
             all.push((at..at + line.len(), is));
@@ -547,12 +589,22 @@ fn lines(old: &Words, new: &Words, work: &mut Work) -> Words {
     let stays = same(&is(&a), &is(&b), work);
     let mut out = Text::default();
     let mut is_first = true;
+    // Whether a line of the newer one is there already, which the next of them ends.
+    let mut has_new = false;
     let mut add = |words: &Words, lines: &[(Range<usize>, u32)], edit: Option<Edit>| {
         for (line, _) in lines {
+            let went = edit == Some(Edit::Removed);
             if !std::mem::take(&mut is_first) {
-                out.add_in("\n", code_style());
+                match went || !has_new {
+                    true => out.add_gone("\n", code_style()),
+                    false => out.add_in("\n", code_style()),
+                }
             }
+            has_new |= !went;
             out.add(words, line.clone(), edit);
+            if let Some(edit) = edit.filter(|_| line.is_empty()) {
+                out.mark_empty_line(edit);
+            }
         }
     };
     for run in runs(a.len(), b.len(), &stays) {
@@ -617,6 +669,7 @@ struct Text {
     text: String,
     segments: Vec<Segment>,
     edits: Vec<(Range<usize>, Edit)>,
+    gone: Vec<Range<usize>>,
 }
 
 impl Text {
@@ -633,8 +686,16 @@ impl Text {
         }
         let all = from..self.text.len();
         if let Some(edit) = edit.filter(|_| !all.is_empty()) {
+            if edit == Edit::Removed {
+                self.gone.push(all.clone());
+            }
             self.edits.push((all, edit));
         }
+    }
+
+    fn mark_empty_line(&mut self, edit: Edit) {
+        let at = self.text.len();
+        self.edits.push((at..at, edit));
     }
 
     /// The same, marked but for the spaces around its words.
@@ -646,13 +707,23 @@ impl Text {
         }
         let from = range.start + (text.len() - text.trim_start().len());
         let to = from + inner.len();
+        let before = self.gone.len();
+        let all = self.text.len();
         self.add(words, range.start..from, None);
         self.add(words, from..to, Some(edit));
         self.add(words, to..range.end, None);
+        if edit == Edit::Removed {
+            // The spaces went as well.
+            self.gone.truncate(before);
+            self.gone.push(all..self.text.len());
+        }
     }
 
-    fn add_plain(&mut self, text: &str) {
-        self.add_in(text, Style::default());
+    /// Something between the words that isn't in the newer version.
+    fn add_gone(&mut self, text: &str, style: Style) {
+        let from = self.text.len();
+        self.add_in(text, style);
+        self.gone.push(from..self.text.len());
     }
 
     fn add_in(&mut self, text: &str, style: Style) {
@@ -672,6 +743,7 @@ impl Text {
             text: self.text.into(),
             segments: self.segments,
             edits: self.edits,
+            gone: self.gone,
         }
     }
 }

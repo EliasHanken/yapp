@@ -17,6 +17,7 @@ mod rows;
 mod text_menu;
 mod view;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use gpui::{
@@ -475,6 +476,9 @@ impl DocsPage {
         {
             let live = live.clone();
             live.update(cx, |live, cx| live.follow(cx));
+            if self.history().is_some() && live.read(cx).is_closed_to_you() {
+                return self.leave_history(cx);
+            }
             if let Some(text) = self.history().and_then(|_| live.read(cx).text(cx)) {
                 self.history_goes_on(&text, cx);
             }
@@ -489,12 +493,17 @@ impl DocsPage {
         live.is_some_and(|live| live.update(cx, |live, cx| live.comment(window, cx)))
     }
 
-    /// Hear who has which docs open while the list is what's shown, and only then.
+    /// Hear who has which docs open, and what changes in the list, while the list is what's shown.
+    /// In a page's history that's how it's known that there's a new version, or that you may no
+    /// longer read the old ones.
     fn mind_the_list(&mut self) {
+        let has = self.client.server_has_live_docs();
         let shows_list = self.writing.is_none() && self.inside.is_none();
-        let watches = shows_list && self.client.server_has_live_docs();
+        let in_history = (self.inside.as_ref())
+            .filter(|_| self.history().is_some())
+            .map(|inside| inside.about.workspace_id);
         for place in &mut self.places {
-            if !watches {
+            if !has || !(shows_list || in_history == Some(place.id)) {
                 place.stop_watching();
             } else if place.watching.is_none() {
                 let watching = Watching::begin(&self.rt, &self.client, place.id);
@@ -973,7 +982,7 @@ impl DocsPage {
     }
 
     /// What's selected of what's read.
-    fn selected_words<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+    fn selected_words<'a>(&'a self, cx: &'a App) -> Option<Cow<'a, str>> {
         match (&self.writing, &self.inside) {
             (Some((editor, _)), _) => editor.read(cx).selection(),
             _ if self.seeing.is_some() => self.seeing.as_ref().and_then(|s| s.reader.selection()),
@@ -990,7 +999,7 @@ impl DocsPage {
 
     /// Copy what's selected of the text. Says whether something was.
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
-        let Some(selected) = self.selected_words(cx).map(str::to_owned) else {
+        let Some(selected) = self.selected_words(cx).map(Cow::into_owned) else {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(selected));

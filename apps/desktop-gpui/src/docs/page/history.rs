@@ -208,6 +208,16 @@ impl History {
         self.is_open && self.shown().is_some()
     }
 
+    /// The keys go to row `at`.
+    fn go_to(&mut self, at: usize) {
+        self.at = at;
+        if self.chosen() == Some(Which::BeingWritten) {
+            // More may be written since it was here.
+            self.texts.retain(|(of, _)| *of != Which::BeingWritten);
+            self.shown = None;
+        }
+    }
+
     fn kept(&self, which: Which) -> Option<Arc<DocDto>> {
         let mut texts = self.texts.iter();
         texts
@@ -329,7 +339,7 @@ impl DocsPage {
     }
 
     /// You may not read the old versions any more: the page as it is now is what's left.
-    fn leave_history(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn leave_history(&mut self, cx: &mut Context<Self>) {
         self.close_history(cx);
         self.turned(cx);
     }
@@ -374,7 +384,10 @@ impl DocsPage {
         if let Some(history) = self.history_mut()
             && let Some(last) = history.count().checked_sub(1)
         {
-            history.at = to(history.at, last).min(last);
+            let at = to(history.at, last).min(last);
+            if at != history.at {
+                history.go_to(at);
+            }
             // The keys are in the list, and stay there as the version comes.
             history.is_open = false;
         }
@@ -386,12 +399,7 @@ impl DocsPage {
         let Some(history) = self.history_mut() else {
             return;
         };
-        if history.at == at && history.chosen() == Some(Which::BeingWritten) {
-            // More may be written since.
-            history.texts.retain(|(of, _)| *of != Which::BeingWritten);
-            history.shown = None;
-        }
-        history.at = at;
+        history.go_to(at);
         history.failed = None;
         history.is_open = history.is_narrow || with_keys;
         self.refocus |= history.is_open;
@@ -563,6 +571,13 @@ impl DocsPage {
             reader.go_to_change(to);
             cx.notify();
         }
+    }
+
+    /// The workspaces whose lists the server tells of.
+    #[cfg(test)]
+    pub(in super::super) fn watched(&self) -> Vec<yapp_domain::WorkspaceId> {
+        let watched = self.places.iter().filter(|p| p.watching.is_some());
+        watched.map(|p| p.id).collect()
     }
 
     /// Whether the keys are in the list, and in the version.

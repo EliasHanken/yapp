@@ -2,6 +2,7 @@
 //! made on any thread, also of two versions at once ([`super::changes`]); [`super::reader`]
 //! draws it.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use gpui::SharedString;
@@ -43,7 +44,11 @@ pub(super) struct Words {
     pub(super) text: SharedString,
     pub(super) segments: Vec<Segment>,
     /// Those that came or went, in order. The others are in both versions.
+    /// An empty one is an empty line, in code.
     pub(super) edits: Vec<(Range<usize>, Edit)>,
+    /// All that isn't in the newer one, in order: what went, with the spaces and the ends of lines
+    /// around it that went too.
+    pub(super) gone: Vec<Range<usize>>,
 }
 
 impl Words {
@@ -54,31 +59,42 @@ impl Words {
         Some((self.text[range].to_owned().into(), address))
     }
 
-    /// The text without what went from it. What went as a whole is all there is to say of it.
-    pub(super) fn as_they_are(&self) -> String {
-        let is_whole = |(range, _): &(Range<usize>, Edit)| *range == (0..self.text.len());
-        if self.edits.iter().any(is_whole) {
-            return self.text.to_string();
+    /// What `range` of the text says in the newer version. If all of it went, that's all there is
+    /// to say of it.
+    pub(super) fn as_it_is(&self, range: Range<usize>) -> Cow<'_, str> {
+        let first = self.gone.partition_point(|gone| gone.end <= range.start);
+        let gone = self.gone[first..].iter();
+        let mut gone = gone.take_while(|gone| gone.start < range.end).peekable();
+        if gone.peek().is_none() {
+            return Cow::Borrowed(&self.text[range]);
         }
-        let mut text = String::with_capacity(self.text.len());
-        let mut at = 0;
-        for (range, _) in self.edits.iter().filter(|(_, e)| *e == Edit::Removed) {
-            text.push_str(&self.text[at..range.start]);
-            // With the end of its line, in code.
-            let is_line = self.text[range.end..].starts_with('\n');
-            at = range.end + usize::from(is_line);
+        let mut stays = String::with_capacity(range.len());
+        let mut at = range.start;
+        for gone in gone {
+            stays.push_str(&self.text[at..gone.start.max(at)]);
+            at = gone.end.min(range.end);
         }
-        text.push_str(&self.text[at..]);
-        text
+        stays.push_str(&self.text[at..range.end]);
+        match stays.trim().is_empty() {
+            true => Cow::Borrowed(&self.text[range]),
+            false => Cow::Owned(stays),
+        }
     }
 
     /// All of them came, or went.
     pub(super) fn all(self, edit: Edit) -> Words {
-        let edits = match self.text.is_empty() {
-            true => Vec::new(),
-            false => vec![(0..self.text.len(), edit)],
-        };
-        Words { edits, ..self }
+        if self.text.is_empty() {
+            return self;
+        }
+        let all = 0..self.text.len();
+        Words {
+            edits: vec![(all.clone(), edit)],
+            gone: match edit {
+                Edit::Added => Vec::new(),
+                Edit::Removed => vec![all],
+            },
+            ..self
+        }
     }
 
     /// The words for a screen reader, which can't tell from the colours what came and went.
@@ -96,7 +112,10 @@ impl Words {
         let mut at = 0;
         for (range, edit) in &self.edits {
             says.push_str(&self.text[at..range.start]);
-            let words = self.text[range.clone()].trim();
+            let words = match range.is_empty() {
+                true => "an empty line",
+                false => self.text[range.clone()].trim(),
+            };
             says.push_str(&format!(" ({}: {words}) ", named(*edit).to_lowercase()));
             at = range.end;
         }
@@ -123,6 +142,7 @@ impl From<Rendered> for Words {
             text: rendered.text.into(),
             segments: rendered.segments,
             edits: Vec::new(),
+            gone: Vec::new(),
         }
     }
 }

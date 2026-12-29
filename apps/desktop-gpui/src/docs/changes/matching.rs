@@ -23,16 +23,24 @@ const ALIKE: f32 = 0.3;
 /// What a comparison may still do.
 pub(super) struct Work {
     left: usize,
+    is_rough: bool,
 }
 
 impl Work {
     pub(super) fn new() -> Work {
-        Work { left: MOST_STEPS }
+        Work::of(MOST_STEPS)
     }
 
-    #[cfg(test)]
     pub(super) fn of(left: usize) -> Work {
-        Work { left }
+        Work {
+            left,
+            is_rough: false,
+        }
+    }
+
+    /// There was too much of something to show all of it.
+    pub(super) fn is_too_much(&mut self) {
+        self.is_rough = true;
     }
 
     /// Whether `steps` more may be taken. Once they may not, nothing may.
@@ -44,9 +52,9 @@ impl Work {
         self.left > 0
     }
 
-    /// Some things weren't looked at any more.
+    /// Some things weren't looked at any more, or not shown.
     pub(super) fn ran_out(&self) -> bool {
-        self.left == 0
+        self.left == 0 || self.is_rough
     }
 }
 

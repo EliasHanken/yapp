@@ -120,14 +120,14 @@ impl Fx<'_> {
         self.o.cx.run_until_parked();
     }
 
-    fn said(&mut self, frame: ServerFrame) {
+    pub(super) fn said(&mut self, frame: ServerFrame) {
         let client = self.client();
         self.o.rt.block_on(client.pretend_server_says(frame));
         self.o.cx.run_until_parked();
     }
 
     /// Someone else's edit, the `number`th.
-    fn elsewhere(&mut self, number: u64, edit: DocEdit) {
+    pub(super) fn elsewhere(&mut self, number: u64, edit: DocEdit) {
         let doc_id = self.rules().id;
         self.said(ServerFrame::DocEdited(DocEdited {
             doc_id,
@@ -403,7 +403,7 @@ fn without_a_connection_you_go_on_writing_and_a_picture_has_to_wait(cx: &mut Tes
 
 impl Fx<'_> {
     /// From the page people type in, by its menu.
-    fn at_the_history(&mut self) {
+    pub(super) fn at_the_history(&mut self) {
         self.click("docs-more");
         self.keys("end enter");
         self.sees("Heading", "History of House rules");

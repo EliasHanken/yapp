@@ -29,6 +29,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::follow;
+use crate::ui::load_failed::retry_button;
 use crate::ui::pill;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
@@ -630,6 +631,16 @@ impl DocsPage {
             }
             _ => None,
         };
+        // It's asked for again with the list, where it may not be any more.
+        let again = matches!(&shown.changes, Err(WithoutChanges::NotNow(_))).then(|| {
+            let button = retry_button("doc-changes-retry", &t)
+                .debug_selector(|| "doc-changes-retry".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refocus = true;
+                    this.retry(cx)
+                }));
+            div().flex().mb(Theme::space(3)).child(button)
+        });
         let is_empty =
             shown.doc.text.trim().is_empty() && (history.is_plain || reader.changes().0 == 0);
         let margin = match room {
@@ -655,6 +666,7 @@ impl DocsPage {
                     .max_w(px(COLUMN))
                     .mx_auto()
                     .children(note.map(quiet))
+                    .children(again)
                     .child(words)
                     .when(is_empty, |d| {
                         let says = "The page had nothing in it.";

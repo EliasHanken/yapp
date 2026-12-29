@@ -86,15 +86,13 @@ pub fn styled_runs(segments: &[Segment], font: &Font, colors: &RichColors) -> Ve
 
 /// `runs` with each of `spans` (byte ranges, in order) in its own colour: mentions.
 pub fn recolor(runs: Vec<TextRun>, spans: &[(Range<usize>, Hsla)]) -> Vec<TextRun> {
-    spans.iter().fold(runs, |runs, (range, color)| {
-        restyle(runs, range, |run| run.color = *color)
-    })
+    restyle(runs, spans, |run, color| run.color = *color)
 }
 
 /// `runs` with `range` underlined in its own colour: what an IME is composing.
 pub fn underlined(runs: Vec<TextRun>, range: Option<&Range<usize>>) -> Vec<TextRun> {
     match range {
-        Some(range) => restyle(runs, range, |run| {
+        Some(range) => restyle(runs, &[(range.clone(), ())], |run, ()| {
             run.underline = Some(underline(run.color))
         }),
         None => runs,
@@ -112,23 +110,21 @@ pub enum Edit {
 /// came, struck through if it went, so that it reads without its colour.
 pub fn edited(runs: Vec<TextRun>, edits: &[(Range<usize>, Edit)], t: &Theme) -> Vec<TextRun> {
     let c = t.colors;
-    edits.iter().fold(runs, |runs, (range, edit)| {
-        restyle(runs, range, |run| match edit {
-            Edit::Added => {
-                run.underline = Some(UnderlineStyle {
-                    thickness: px(1.5),
-                    ..underline(c.success)
-                })
-            }
-            Edit::Removed => {
-                run.color = c.danger;
-                run.underline = None;
-                run.strikethrough = Some(StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: None,
-                });
-            }
-        })
+    restyle(runs, edits, |run, edit| match edit {
+        Edit::Added => {
+            run.underline = Some(UnderlineStyle {
+                thickness: px(1.5),
+                ..underline(c.success)
+            })
+        }
+        Edit::Removed => {
+            run.color = c.danger;
+            run.underline = None;
+            run.strikethrough = Some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: None,
+            });
+        }
     })
 }
 
@@ -140,37 +136,63 @@ fn underline(color: Hsla) -> UnderlineStyle {
     }
 }
 
-/// `runs`, cut where `range` starts and ends, with `change` made to the runs inside.
-fn restyle(
+/// `runs`, cut where each of `spans` (byte ranges, in order) starts and ends, with `change` made to
+/// the runs inside. Both are gone through once, side by side: a long text may have thousands.
+fn restyle<T>(
     runs: Vec<TextRun>,
-    range: &Range<usize>,
-    change: impl Fn(&mut TextRun),
+    spans: &[(Range<usize>, T)],
+    change: impl Fn(&mut TextRun, &T),
 ) -> Vec<TextRun> {
-    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut out = Vec::with_capacity(runs.len() + 2 * spans.len());
+    let mut spans = spans.iter().peekable();
     let mut at = 0;
     for run in runs {
-        let (start, end) = (at, at + run.len);
-        at = end;
-        let cut_from = range.start.clamp(start, end);
-        let cut_to = range.end.clamp(start, end);
-        for (from, to, inside) in [
-            (start, cut_from, false),
-            (cut_from, cut_to, true),
-            (cut_to, end, false),
-        ] {
-            if from < to {
-                let mut piece = TextRun {
-                    len: to - from,
-                    ..run.clone()
-                };
-                if inside {
-                    change(&mut piece);
-                }
-                out.push(piece);
+        let end = at + run.len;
+        while at < end {
+            steps::take(1);
+            while spans.next_if(|(span, _)| span.end <= at).is_some() {}
+            let (to, inside) = match spans.peek() {
+                Some((span, how)) if span.start <= at => (span.end.min(end), Some(how)),
+                Some((span, _)) => (span.start.min(end), None),
+                None => (end, None),
+            };
+            let mut piece = TextRun {
+                len: to - at,
+                ..run.clone()
+            };
+            if let Some(how) = inside {
+                change(&mut piece, how);
             }
+            out.push(piece);
+            at = to;
         }
     }
     out
+}
+
+/// How much was gone through to draw a text, for tests: a clock says something else on every
+/// machine.
+pub(crate) mod steps {
+    #[cfg(test)]
+    thread_local! {
+        static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take(more: usize) {
+        TAKEN.set(TAKEN.get() + more);
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn take(_: usize) {}
+
+    /// Those that `work` takes.
+    #[cfg(test)]
+    pub(crate) fn of(work: impl FnOnce()) -> usize {
+        let before = TAKEN.get();
+        work();
+        TAKEN.get() - before
+    }
 }
 
 #[cfg(test)]
@@ -191,6 +213,52 @@ mod tests {
 
     fn lens(runs: &[TextRun]) -> Vec<usize> {
         runs.iter().map(|r| r.len).collect()
+    }
+
+    #[test]
+    fn what_came_and_went_is_marked_across_runs_and_the_rest_left_alone() {
+        let (c, t) = (colors(), Theme::load(false));
+        let runs = styled_runs(&segments("a **bold** end"), &font("X"), &c);
+        let before = runs.clone();
+        // "a **bo", nothing at 7, "ld** en".
+        let edits = [
+            (1..6, Edit::Removed),
+            (7..7, Edit::Added),
+            (7..13, Edit::Added),
+        ];
+        let after = edited(runs, &edits, &t);
+        assert_eq!(lens(&after).iter().sum::<usize>(), 14);
+        let at = |runs: &[TextRun], byte: usize| {
+            let mut end = 0;
+            let mut runs = runs.iter();
+            let run = runs.find(|run| {
+                end += run.len;
+                byte < end
+            });
+            run.cloned().unwrap()
+        };
+        for byte in 0..14 {
+            let (was, is) = (at(&before, byte), at(&after, byte));
+            assert_eq!(was.font, is.font);
+            let (gone, came) = ((1..6).contains(&byte), (7..13).contains(&byte));
+            assert_eq!(is.strikethrough.is_some(), gone, "{byte}");
+            assert_eq!(is.underline.is_some(), came, "{byte}");
+            assert_eq!(is.color == was.color, !gone, "{byte}");
+        }
+    }
+
+    #[test]
+    fn many_marks_in_a_long_text_take_no_more_than_a_few_steps_each() {
+        let t = Theme::load(false);
+        let runs: Vec<TextRun> = (0..5_000)
+            .map(|_| styled_runs(&segments("0123456789"), &font("X"), &colors()).remove(0))
+            .collect();
+        let edits: Vec<_> = (0..5_000)
+            .map(|n| (n * 10 + 2..n * 10 + 6, Edit::Added))
+            .collect();
+        let mut pieces = 0;
+        let steps = steps::of(|| pieces = edited(runs, &edits, &t).len());
+        assert_eq!((pieces, steps), (15_000, 15_000));
     }
 
     #[test]

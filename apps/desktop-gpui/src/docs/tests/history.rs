@@ -3,7 +3,11 @@
 use gpui::{TestAppContext, px, size};
 use time::Duration;
 
+use yapp_domain::{DocEdit, DocPictureId};
+use yapp_protocol::gateway::ServerFrame;
+
 use super::*;
+use crate::rich_text::steps;
 
 const THIRD: &str = "# Be kind\n\n- [x] Read this\n- [x] Say hi\n\nMore on [our site](https://a.example).\n\nBring snacks.";
 
@@ -41,17 +45,20 @@ impl Fx<'_> {
         assert!(came, "no {says:?}: {:#?}", self.named());
     }
 
-    /// The history of House rules with three versions: Ada's, Tom's from yesterday, and Mo's.
-    fn at_three(&mut self) {
-        {
-            let mut kept = self.kept.lock().unwrap();
-            let second = RULES.replace("Say hi", "Say hello");
-            kept.save(0, "Tom", "House rules".into(), second);
-            kept.save(0, "Mo", "House rules".into(), THIRD.into());
-            for (ix, days) in [(0, 20), (1, 1)] {
-                kept.docs[0][ix].summary.changed_at -= Duration::days(days);
-            }
+    /// House rules has three versions: Ada's, Tom's from yesterday, and Mo's.
+    fn has_three(&mut self) {
+        let mut kept = self.kept.lock().unwrap();
+        let second = RULES.replace("Say hi", "Say hello");
+        kept.save(0, "Tom", "House rules".into(), second);
+        kept.save(0, "Mo", "House rules".into(), THIRD.into());
+        for (ix, days) in [(0, 20), (1, 1)] {
+            kept.docs[0][ix].summary.changed_at -= Duration::days(days);
         }
+    }
+
+    /// The history of a page with [those](Self::has_three).
+    fn at_three(&mut self) {
+        self.has_three();
         self.click("open-docs");
         self.sees("TreeItem", "House rules. Mo, just now");
         self.click("doc-House rules");
@@ -59,6 +66,56 @@ impl Fx<'_> {
         self.click("docs-history");
         self.sees_version(3, "Mo, Today, ");
         self.sees_change("Change 1 of ");
+    }
+
+    /// The same on a server where people type together.
+    fn at_three_together(&mut self) {
+        self.has_three();
+        self.pretend_live();
+        self.click("open-docs");
+        self.sees("TreeItem", "House rules. Mo, just now");
+        self.click("doc-House rules");
+        self.opened(true, 0, THIRD);
+        self.at_the_history();
+        self.sees_version(3, "Mo, Today, ");
+        self.sees_change("Change 1 of ");
+    }
+
+    /// The history of a page that was `old` and is `new`, with what changed.
+    fn at_change(&mut self, old: String, new: String) {
+        {
+            let mut kept = self.kept.lock().unwrap();
+            kept.save(0, "Tom", "House rules".into(), old);
+            kept.save(0, "Mo", "House rules".into(), new);
+        }
+        self.click("open-docs");
+        self.sees("TreeItem", "House rules. Mo, just now");
+        self.click("doc-House rules");
+        self.sees("Button", "History");
+        self.click("docs-history");
+        self.sees_version(3, "Mo, ");
+        self.waits("doc-change-at");
+    }
+
+    fn waits(&mut self, what: &'static str) {
+        let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| cx.debug_bounds(what).is_some());
+        assert!(came, "no {what}: {:#?}", self.named());
+    }
+
+    /// The server says that the list of pages changed. It does so only to who asked for that.
+    fn list_changes(&mut self) {
+        let workspace_id = self.ws;
+        let watched = self.shell(|s, _, cx| s.docs_page().unwrap().read(cx).watched());
+        assert_eq!(watched, [workspace_id], "it isn't told of the list");
+        self.said(ServerFrame::DocsChanged { workspace_id });
+    }
+
+    /// How much is gone through to draw what's on screen once.
+    fn steps(&mut self) -> usize {
+        steps::of(|| {
+            self.o.cx.update(|window, _| window.refresh());
+            self.o.cx.run_until_parked();
+        })
     }
 
     fn is_narrow(&mut self) {
@@ -231,14 +288,37 @@ fn what_is_being_written_now_is_over_the_versions(cx: &mut TestAppContext) {
 #[gpui::test]
 fn who_may_no_longer_change_the_page_is_led_out_of_its_history(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
-    f.at_three();
-    let ws = f.ws;
+    f.at_three_together();
     f.sees("Paragraph", "Added: Bring snacks.");
     f.kept.lock().unwrap().may_write = false;
-    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.list_changes();
     f.gone("Paragraph", "Added: Bring snacks.");
+    f.gone("Heading", "History of House rules");
+    assert!(f.versions().is_empty(), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn who_the_open_page_says_may_only_read_is_led_out_as_well(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three_together();
+    f.keys("down down");
+    f.sees("ListItem", "Not done: Say hi");
+    // The page is over then, and opened anew it's only to read.
+    f.opened(false, 0, THIRD);
+    f.gone("ListItem", "Not done: Say hi");
     f.sees("Paragraph", "Bring snacks.");
     assert!(f.versions().is_empty(), "{:#?}", f.named());
+}
+
+#[gpui::test]
+fn the_list_is_heard_of_in_a_history_and_not_in_the_page(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three_together();
+    let watched = |f: &mut Fx| f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).watched());
+    assert_eq!(watched(&mut f), [f.ws]);
+    f.keys("escape");
+    f.gone("Heading", "History of House rules");
+    assert_eq!(watched(&mut f), []);
 }
 
 #[gpui::test]
@@ -251,7 +331,7 @@ fn a_version_that_is_gone_says_so_and_can_be_tried_again(cx: &mut TestAppContext
     f.sees("ListItem", "Not done: Say hello");
     assert!(f.has("Button", "Restore"));
     f.keys("down");
-    f.sees("Button", "Try again");
+    f.waits("docs-retry-inside");
     f.click("docs-retry-inside");
     let went = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
         cx.debug_bounds("doc-version-1").is_none()
@@ -263,12 +343,11 @@ fn a_version_that_is_gone_says_so_and_can_be_tried_again(cx: &mut TestAppContext
 #[gpui::test]
 fn a_new_version_joins_the_open_list_and_the_keys_stay(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
-    f.at_three();
-    let ws = f.ws;
+    f.at_three_together();
     f.keys("down");
     f.sees_change("Change 1 of 1. ");
     f.meanwhile("All new.");
-    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.list_changes();
     f.sees_version(4, "Tom, Today, ");
     f.sees_change("Change 1 of 1. Say (removed: hi) (added: hello)");
 }
@@ -306,4 +385,133 @@ fn holding_an_arrow_down_ends_at_the_version_the_keys_are_on(cx: &mut TestAppCon
     f.keys(&["down"; 20].join(" "));
     f.click("doc-show-page");
     f.sees("Paragraph", "Text 10.");
+}
+
+#[gpui::test]
+fn what_its_compared_with_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    let first = f.kept.lock().unwrap().docs[0].remove(0);
+    f.keys("down");
+    f.waits("doc-changes-retry");
+    assert!(f.has("ListItem", "Not done: Say hello"), "the page is here");
+    f.kept.lock().unwrap().docs[0].insert(0, first);
+    f.click("doc-changes-retry");
+    f.sees_change("Change 1 of 1. Say (removed: hi) (added: hello)");
+    assert!(f.o.cx.debug_bounds("doc-changes-retry").is_none());
+}
+
+#[gpui::test]
+fn what_is_being_written_is_asked_for_each_time_the_keys_come_to_it(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let write = |f: &Fx, text: &str| f.kept.lock().unwrap().docs[0][0].text = text.into();
+    f.kept.lock().unwrap().typing = true;
+    write(&f, "One.");
+    f.at_docs();
+    f.click("doc-House rules");
+    f.sees("Paragraph", "One.");
+    f.click("docs-history");
+    f.sees_version(1, "Being written now");
+    f.waits("doc-reading");
+    f.keys("down");
+    f.sees("Button", "Restore");
+    write(&f, "One. And two.");
+    f.keys("up");
+    f.gone("Button", "Restore");
+    f.click("doc-show-page");
+    f.sees("Paragraph", "One. And two.");
+}
+
+#[gpui::test]
+fn a_picture_in_place_of_another_is_said_of_both(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let page = |n: u128| {
+        let id = DocPictureId::from_uuid(uuid::Uuid::from_u128(n));
+        format!("Look:\n\n![The door](yapp:{id})\n\nEnd.")
+    };
+    f.at_change(page(7), page(8));
+    for says in ["This picture was taken out", "This picture is new"] {
+        assert!(f.has("Note", says), "{says}: {:#?}", f.named());
+    }
+}
+
+#[gpui::test]
+fn the_newest_version_can_be_put_back_once_more_is_typed(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three_together();
+    assert!(!f.has("Button", "Restore"), "it's the page as it is");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Typed "));
+    assert!(f.has("Button", "Restore"), "{:#?}", f.named());
+    assert!(f.versions()[0].starts_with("Being written now"));
+}
+
+#[gpui::test]
+fn a_change_far_down_in_long_code_is_what_comes_into_view(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let page = |last: &str| {
+        let lines: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        format!("```\n{lines}{last}\n```\n\nEnd.")
+    };
+    f.at_change(page("old"), page("new"));
+    let view = f.o.cx.debug_bounds("doc-reading").unwrap();
+    let code = f.o.cx.debug_bounds("doc-change-1").unwrap();
+    assert!(code.size.height > view.size.height * 2., "it's a long one");
+    assert!(
+        code.bottom() > view.top() && code.bottom() <= view.bottom(),
+        "its end is at {:?}, in {view:?}",
+        code.bottom()
+    );
+}
+
+/// Drawing a page with its changes takes a few steps for each of its letters, however many
+/// changes there are.
+fn draws_in_few_steps(cx: &mut TestAppContext, old: String, new: String) {
+    let letters = old.len() + new.len();
+    let mut f = gamers(cx, true);
+    f.at_change(old, new);
+    let steps = f.steps();
+    assert!(steps > 0, "it's counted");
+    assert!(steps <= letters * 5, "{steps} for {letters} letters");
+}
+
+#[gpui::test]
+fn code_with_every_other_line_changed_is_soon_drawn(cx: &mut TestAppContext) {
+    let code = |w: &str| {
+        let line = |i: usize| match i % 2 {
+            0 => format!("{w}line {i}\n"),
+            _ => format!("same {i}\n"),
+        };
+        format!("```\n{}```", (0..1900).map(line).collect::<String>())
+    };
+    draws_in_few_steps(cx, code("a"), code("b"));
+}
+
+#[gpui::test]
+fn code_that_was_moved_in_is_soon_drawn(cx: &mut TestAppContext) {
+    let code = |w: &str| {
+        let lines = (0..400).map(|i| format!("{w}line of code {i};\n"));
+        format!("```\n{}```", lines.collect::<String>())
+    };
+    draws_in_few_steps(cx, code(""), code("    "));
+}
+
+#[gpui::test]
+fn a_long_paragraph_with_every_other_word_changed_is_soon_drawn(cx: &mut TestAppContext) {
+    let page = |w: &str| {
+        let words = (0..950).map(|i| format!("{w}{} {}{i} ", i % 7, "stayhere".repeat(5)));
+        words.collect::<String>()
+    };
+    draws_in_few_steps(cx, page("aa"), page("bb"));
+}
+
+#[gpui::test]
+fn a_page_where_too_much_changed_says_so(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    let page = |w: &str| {
+        let words = (0..2800).map(|i| format!("{w}{} stayhere{i} ", i % 7));
+        words.collect::<String>()
+    };
+    f.at_change(page("aa"), page("bb"));
+    let says = "So much changed here that more may be marked as new than is.";
+    assert!(f.o.says(says), "{:#?}", f.versions());
 }
