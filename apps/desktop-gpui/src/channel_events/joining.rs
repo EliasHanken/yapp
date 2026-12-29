@@ -1,6 +1,6 @@
 //! Joining the voice channel an event is in from the event itself, once people gather:
 //! ten minutes before it starts, until it's over. Offered on its card, on the Events page,
-//! in Activity and on its notification, always as [`way_in`] says. Nobody is ever put in
+//! in For you and on its notification, always as [`way_in`] says. Nobody is ever put in
 //! voice by an event: it takes a press.
 
 use time::OffsetDateTime;

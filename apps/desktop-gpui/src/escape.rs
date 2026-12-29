@@ -36,7 +36,7 @@ pub(crate) enum Layer {
     Settings,
     /// The sidebar, lying over the page (`sidebar.rs`).
     Sidebar,
-    /// A request being read: back to the list, or to Activity.
+    /// A request being read: back to the list, or to For you.
     Request,
     /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,

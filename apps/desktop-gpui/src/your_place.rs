@@ -17,19 +17,24 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
+use yapp_client_core::ConnectionState;
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::waves::Wave;
 use yapp_domain::ChannelId;
 use yapp_protocol::friends::FriendDto;
+use yapp_protocol::http::UserDto;
 
+use crate::activity::FOR_YOU;
 use crate::icons::{Icon, icon};
 use crate::keys;
+use crate::person_menu::MenuPlace;
 use crate::rail::{AROUND, ringed};
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
 use crate::ui::avatar::Badge;
 use crate::ui::focus::reachable;
+use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -171,7 +176,10 @@ impl Shell {
         let of_a_community = |channel| !self.directs.iter().any(|d| d.id == channel);
         let left = self.docs_open()
             || self.events_open()
-            || (!self.page_open() && self.channel.is_some_and(of_a_community));
+            // Beside For you, or in its place in a small window, you're in your place still.
+            || (!self.page_open()
+                && !self.in_for_you()
+                && self.channel.is_some_and(of_a_community));
         if left {
             self.yours.leave();
         }
@@ -223,6 +231,31 @@ impl Shell {
     /// your place, as the community's sidebar has no order of yours.
     pub(crate) fn offers_pin(&self, channel: ChannelId) -> Option<bool> {
         (self.yours.open).then(|| !self.yours.pinned.contains(&channel))
+    }
+
+    /// ⋯ on the row of `channel`, a conversation: its menu, `person`'s if that's who it's with.
+    pub(crate) fn render_conversation_more(
+        &self,
+        channel: ChannelId,
+        person: Option<UserDto>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        IconButton::new("conversation-more", Icon::More, "More")
+            .build(&self.theme)
+            .debug_selector(|| "conversation-more".into())
+            // Not also a press on the row.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                match &person {
+                    Some(person) => {
+                        let place = MenuPlace::Conversation(channel);
+                        this.person_more(person.clone(), place, click, window, cx)
+                    }
+                    None => this.channel_more(channel, click, window, cx),
+                }
+            }))
+            .into_any_element()
     }
 
     pub(crate) fn pin_conversation(
@@ -592,15 +625,15 @@ impl Shell {
 
     fn render_for_you(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let (open, number) = (self.activity_open(), self.activity.number);
-        let mut row = (self.your_row("for-you", Icon::Bell, "For you", open)).strong(number > 0);
+        let (open, number) = (self.in_for_you(), self.activity.number);
+        let mut row = (self.your_row("for-you", Icon::Bell, FOR_YOU, open)).strong(number > 0);
         if let Some(number) = badge(number) {
             row = row.end(pill::count(number, pill::Count::Mentions, &t));
         }
         let new = (number > 0).then(|| format!("{number} new"));
         row.build(&t)
             .role(Role::Button)
-            .aria_label(said("For you", open, new))
+            .aria_label(said(FOR_YOU, open, new))
             .debug_selector(|| "for-you".into())
             .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
             .into_any_element()
@@ -629,21 +662,25 @@ impl Shell {
         if online > 0 {
             row = row.end(self.at_the_end(format!("{online} online")));
         }
+        let connected = self.client.connection() == ConnectionState::Online;
         let mut says = match online {
-            0 => "nobody online".to_owned(),
-            n => format!("{n} online"),
+            // Without a connection nobody shows as online: that's not to say they aren't.
+            0 if !connected => Vec::new(),
+            0 => vec!["nobody online".to_owned()],
+            n => vec![format!("{n} online")],
         };
         if let Some(friend) = waves {
-            says += &format!(", {} waves", friend.user.display_name);
+            says.push(format!("{} waves", friend.user.display_name));
         }
         match requests {
             0 => {}
-            1 => says += ", 1 request",
-            n => says += &format!(", {n} requests"),
+            1 => says.push("1 request".to_owned()),
+            n => says.push(format!("{n} requests")),
         }
+        let says = Some(says.join(", ")).filter(|says| !says.is_empty());
         row.build(&t)
             .role(Role::Button)
-            .aria_label(said("Friends", open, Some(says)))
+            .aria_label(said("Friends", open, says))
             .debug_selector(|| "your-friends".into())
             .on_click(cx.listener(|this, _, window, cx| this.open_friends(window, cx)))
             .into_any_element()

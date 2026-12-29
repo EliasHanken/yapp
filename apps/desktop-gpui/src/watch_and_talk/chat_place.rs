@@ -131,7 +131,7 @@ impl Shell {
         }
         self.call_is_shown().then(|| {
             chat(Around {
-                width: self.room_beside_the_sidebar(),
+                width: self.room_of_the_channel(),
                 large: self.watching_large(),
                 needed: self.chat_needed(),
                 chosen: self.chat_chosen(),

@@ -1,15 +1,17 @@
-//! Activity (`inbox.v1`, docs/plans/2026-12-22-activity-inbox.md, slice 4): everything
-//! that needs you, in one list you empty. A row at the top of the sidebar says how much
-//! is new and opens the page ([`page`]) in the main area; what's listed, and that it
+//! For you (`inbox.v1`, docs/plans/2026-12-22-activity-inbox.md, slice 4, and
+//! docs/plans/2026-12-29-for-you.md, slice 3; Activity in the code, as it was called first):
+//! everything that needs you, in one list you empty. It's in your place. A row at the top of
+//! the sidebar says how much is new and opens the page ([`page`]) in the main area; what's listed, and that it
 //! holds still while you look, is [`board`]'s; the words are [`words`]'.
 //!
 //! The shell does what the page asks: it opens rows, finishes them (client-core does the
-//! same on your other devices) and puts them back. Opening one puts the page aside
-//! rather than away: Back returns to the same place in the list. Choosing a channel
-//! yourself puts it away.
+//! same on your other devices) and puts them back. A conversation opens beside the list
+//! ([`beside`]), and a page in its place: Back returns to the same place in the list.
+//! Choosing a channel yourself puts it away.
 //!
-//! On a server without Activity none of it shows, and "Your mentions" stays where it was.
+//! On a server without it none of it shows, and "Your mentions" stays where it was.
 
+mod beside;
 mod board;
 mod page;
 #[cfg(test)]
@@ -47,7 +49,10 @@ use crate::ui::way_back::back_to;
 
 const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
 
-/// Where Activity stands in the shell.
+/// What the list is called, everywhere.
+pub(crate) const FOR_YOU: &str = "For you";
+
+/// Where For you stands in the shell.
 #[derive(Default)]
 pub(crate) struct Activity {
     open: Option<OpenActivity>,
@@ -58,30 +63,29 @@ pub(crate) struct Activity {
     listed: HashSet<(ChannelId, MessageId)>,
 }
 
-/// The Activity page, and the shell's ear on it.
+/// The For you page, and the shell's ear on it.
 struct OpenActivity {
     page: Entity<ActivityPage>,
-    /// Put aside while you look at what you opened from it.
-    aside: bool,
-    /// It was put aside from your place: Back leads there.
-    from_yours: bool,
+    stand: Stand,
     _sub: Subscription,
 }
 
-/// What the list is called: in your place (`yours`) by what it's for. The rest of the app
-/// follows once the list moves there for good.
-pub(crate) fn inbox_name(yours: bool) -> &'static str {
-    match yours {
-        true => "For you",
-        false => "Activity",
-    }
+/// Where the page is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    /// In the main area, alone.
+    Here,
+    /// Beside the channel this row opened, or behind it where only one fits.
+    Beside(InboxKey),
+    /// Put aside while you look at what you opened from it.
+    Aside,
 }
 
 /// What a screen reader says for the sidebar's row.
 fn row_label(number: u32) -> String {
     match number {
-        0 => "Activity".to_owned(),
-        n => format!("Activity, {n} new"),
+        0 => FOR_YOU.to_owned(),
+        n => format!("{FOR_YOU}, {n} new"),
     }
 }
 
@@ -113,24 +117,29 @@ fn listed_messages(inbox: &Inbox) -> HashSet<(ChannelId, MessageId)> {
 }
 
 impl Shell {
-    /// Whether the Activity page has the main area.
+    /// Whether the page has the main area, with nothing beside it.
     pub(crate) fn activity_open(&self) -> bool {
-        self.activity.open.as_ref().is_some_and(|open| !open.aside)
+        (self.activity.open.as_ref()).is_some_and(|open| open.stand == Stand::Here)
     }
 
-    /// Whether the Activity page waits for you to come back to it.
-    fn activity_aside(&self) -> bool {
-        self.activity.open.as_ref().is_some_and(|open| open.aside)
+    /// Whether you're in For you still: at the list, or at what you opened beside it.
+    pub(crate) fn in_for_you(&self) -> bool {
+        (self.activity.open.as_ref()).is_some_and(|open| open.stand != Stand::Aside)
+    }
+
+    /// Whether Back leads to the page.
+    fn activity_waits(&self) -> bool {
+        (self.activity.open.as_ref()).is_some_and(|open| open.stand != Stand::Here)
     }
 
     /// The page, while it has the main area.
     pub(crate) fn activity_page(&self) -> Option<&Entity<ActivityPage>> {
         (self.activity.open.as_ref())
-            .filter(|open| !open.aside)
+            .filter(|open| open.stand == Stand::Here)
             .map(|open| &open.page)
     }
 
-    /// Put the Activity page away.
+    /// Put the For you page away.
     pub(crate) fn close_activity(&mut self) {
         self.activity.open = None;
     }
@@ -156,7 +165,7 @@ impl Shell {
         }
         self.see_doc_mentions(cx);
         if let Some(open) = &self.activity.open {
-            let watched = self.window_active || open.aside;
+            let watched = self.window_active || open.stand != Stand::Here;
             open.page.update(cx, |p, cx| p.refresh(watched, cx));
         }
     }
@@ -171,10 +180,10 @@ impl Shell {
     ) {
         self.activity_changed(cx);
         let words = match (done, rows.len()) {
-            (true, 1) => "The server didn't take that as done, so it's back in Activity.",
-            (true, _) => "The server didn't take those as done, so they're back in Activity.",
-            (false, 1) => "The server didn't put that back in Activity.",
-            (false, _) => "The server didn't put those back in Activity.",
+            (true, 1) => "The server didn't take that as done, so it's back in For you.",
+            (true, _) => "The server didn't take those as done, so they're back in For you.",
+            (false, 1) => "The server didn't put that back in For you.",
+            (false, _) => "The server didn't put those back in For you.",
         };
         if done {
             self.put_back_in_activity(rows, cx);
@@ -182,11 +191,12 @@ impl Shell {
         self.show_toast(words, None, cx);
     }
 
-    /// Show the Activity page in the main area: the one put aside, or a new one.
+    /// Show the page in the main area: the one put aside, or a new one. It's in your place.
     pub(crate) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.client.server_has_inbox() {
             return;
         }
+        self.enter_your_place();
         // The other pages give way.
         self.close_menus();
         self.close_requests();
@@ -196,7 +206,7 @@ impl Shell {
         self.close_caught_up();
         let page = match &mut self.activity.open {
             Some(open) => {
-                open.aside = false;
+                open.stand = Stand::Here;
                 open.page.clone()
             }
             None => {
@@ -207,15 +217,13 @@ impl Shell {
                 });
                 self.activity.open = Some(OpenActivity {
                     page: page.clone(),
-                    aside: false,
-                    from_yours: false,
+                    stand: Stand::Here,
                     _sub: sub,
                 });
                 page
             }
         };
-        let called = inbox_name(self.in_your_place());
-        page.update(cx, |p, cx| p.opened(called, cx));
+        page.update(cx, |p, cx| p.opened(cx));
         window.focus(&page.focus_handle(cx), cx);
         self.look_for_doc_mentions();
         cx.notify();
@@ -231,7 +239,7 @@ impl Shell {
         });
     }
 
-    /// Back to where you opened this from: the list of requests, or Activity, where you
+    /// Back to where you opened this from: the list of requests, or For you, where you
     /// left it. First out of what's open over it.
     pub(crate) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Settings) && self.confirming.is_none() {
@@ -241,7 +249,7 @@ impl Shell {
         } else if let Some(over) = topmost(|l| self.is_open(l, cx)).filter(|l| l.is_over_the_page())
         {
             self.close(over, window, cx);
-        } else if self.opened_from_the_requests(cx) || !self.activity_aside() {
+        } else if self.opened_from_the_requests(cx) || !self.activity_waits() {
             self.back_to_requests(cx);
         } else {
             self.back_to_activity(window, cx);
@@ -250,14 +258,6 @@ impl Shell {
 
     /// The list you put aside, in the place it was in.
     fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .activity
-            .open
-            .as_ref()
-            .is_some_and(|open| open.from_yours)
-        {
-            self.enter_your_place();
-        }
         self.open_activity(window, cx);
     }
 
@@ -282,20 +282,20 @@ impl Shell {
             InboxAbout::Message(item) if item.event_at.is_some() => {
                 // News of an event: once you've looked, you know.
                 if !item.message.deleted {
-                    self.open_message(&item.message, window, cx);
+                    self.open_message(row.key(), &item.message, window, cx);
                 }
                 self.know_of(item.message.id);
             }
-            InboxAbout::Message(item) => self.open_message(&item.message, window, cx),
+            InboxAbout::Message(item) => self.open_message(row.key(), &item.message, window, cx),
             InboxAbout::Event { event, .. } => {
                 let message = event.message_id;
                 self.keeping_activity(cx, |this, cx| this.open_event(message, window, cx));
             }
             InboxAbout::Reminder { reminder, .. } => {
-                self.open_message(&reminder.message, window, cx)
+                self.open_message(row.key(), &reminder.message, window, cx)
             }
             InboxAbout::Conversation { channel, .. } => {
-                self.keeping_activity(cx, |this, cx| this.go_and_read(*channel, cx));
+                self.open_channel_beside(row.key(), *channel, cx);
                 self.focus_composer(window, cx);
             }
             InboxAbout::Thread { root, .. } => {
@@ -303,7 +303,8 @@ impl Shell {
                     return;
                 };
                 let reply = Reply::Server(*root);
-                self.open_at(channel, Target::InThread { root: *root, reply }, window, cx);
+                let target = Target::InThread { root: *root, reply };
+                self.open_at(row.key(), channel, target, window, cx);
             }
             InboxAbout::MessageRequest { channel, .. } => {
                 self.keeping_activity(cx, |this, cx| this.open_requests(window, cx));
@@ -344,21 +345,35 @@ impl Shell {
         });
     }
 
-    fn open_message(&mut self, m: &MessageDto, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_message(
+        &mut self,
+        row: InboxKey,
+        m: &MessageDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match Target::of_server(m) {
-            Some(target) => self.open_at(m.channel_id, target, window, cx),
-            None => self.keeping_activity(cx, |this, cx| this.go_and_read(m.channel_id, cx)),
+            Some(target) => self.open_at(row, m.channel_id, target, window, cx),
+            None => self.open_channel_beside(row, m.channel_id, cx),
         }
+    }
+
+    /// Open `channel` beside the list, to be read.
+    fn open_channel_beside(&mut self, row: InboxKey, channel: ChannelId, cx: &mut Context<Self>) {
+        self.open_beside(row, cx, |this, cx| this.select_channel(channel, cx));
+        // Only now is it known how much room it has: an open thread may be over the messages.
+        self.bring_chat_back(cx);
     }
 
     fn open_at(
         &mut self,
+        row: InboxKey,
         channel: ChannelId,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
+        self.open_beside(row, cx, |this, cx| this.select_channel(channel, cx));
         // The thread takes the keys itself.
         if !target.in_thread() {
             self.focus_composer(window, cx);
@@ -377,22 +392,34 @@ impl Shell {
         }
     }
 
-    /// `go` somewhere else in the main area, keeping the Activity page to come back to.
+    /// `go` somewhere else in the main area, keeping the page to come back to.
     pub(crate) fn keeping_activity(
         &mut self,
         cx: &mut Context<Self>,
         go: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
+        self.putting_activity(Stand::Aside, cx, go);
+    }
+
+    /// The same, with the page where `stand` says from then on.
+    fn putting_activity(
+        &mut self,
+        stand: Stand,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
         let kept = self.activity.open.take();
-        let from_yours = self.in_your_place();
         go(self, cx);
-        self.activity.open = kept.map(|open| OpenActivity {
-            aside: true,
-            from_yours,
-            ..open
-        });
+        self.activity.open = kept.map(|open| OpenActivity { stand, ..open });
         if let Some(open) = &self.activity.open {
-            open.page.update(cx, |p, _| p.put_aside());
+            let beside = match stand {
+                Stand::Beside(row) => Some(row),
+                Stand::Here | Stand::Aside => None,
+            };
+            open.page.update(cx, |p, cx| {
+                p.put_aside();
+                p.has_beside(beside, cx);
+            });
         }
     }
 
@@ -423,7 +450,7 @@ impl Shell {
                     Err(e) => e.to_string(),
                 };
                 this.put_back_in_activity(&keys, cx);
-                this.show_toast(format!("Still in Activity: {why}"), None, cx);
+                this.show_toast(format!("Still in For you: {why}"), None, cx);
             });
         })
         .detach();
@@ -475,7 +502,7 @@ impl Shell {
         let t = self.theme;
         let open = self.activity_open();
         let number = self.activity.number;
-        let mut row = Row::new("open-activity", "Activity")
+        let mut row = Row::new("open-activity", FOR_YOU)
             .lead(icon(
                 Icon::Bell,
                 t.layout.icon,
@@ -496,11 +523,12 @@ impl Shell {
 
     /// The way back to the list, while the page waits for you.
     pub(crate) fn render_back_to_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.activity_aside().then(|| {
+        // Beside the list, what you opened has a header of its own.
+        let waits = self.activity_waits() && !self.for_you_is_beside();
+        waits.then(|| {
             // The key goes to the list of requests first, if you opened one there.
             let key = (!self.opened_from_the_requests(cx)).then(|| keys::BACK.here(cx));
-            let yours = (self.activity.open.as_ref()).is_some_and(|open| open.from_yours);
-            back_to("back-to-activity", inbox_name(yours), key, &self.theme)
+            back_to("back-to-activity", FOR_YOU, key, &self.theme)
                 .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
                 .into_any_element()
         })
@@ -522,8 +550,8 @@ impl Shell {
 
     /// What its rows offer may have changed without the rows changing.
     pub(crate) fn redraw_activity(&self, cx: &mut Context<Self>) {
-        if let Some(page) = self.activity_page() {
-            page.update(cx, |_, cx| cx.notify());
+        if let Some(open) = &self.activity.open {
+            open.page.update(cx, |_, cx| cx.notify());
         }
     }
 

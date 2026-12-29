@@ -56,7 +56,7 @@ const MAX_TAB_STOPS: usize = 512;
 /// Make `dialog` a dialog whose root tracks `scope`: Tab and Shift+Tab walk through its
 /// controls and wrap round inside it (see [`step_focus_within`]). Focus `scope` when it
 /// opens so the keys reach it. For what covers the window: on a page among the rest of it
-/// (Activity, Friends), whoever goes by the keyboard would be caught.
+/// (For you, Friends), whoever goes by the keyboard would be caught.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
 /// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).

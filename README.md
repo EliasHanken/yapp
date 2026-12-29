@@ -46,7 +46,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 - **Chat:** channels, direct messages, threads and forums. Edit, reply, pin, save, forward,
   schedule and search. Polls, reminders, reactions, custom emoji, stickers and GIFs. Files and
   voice messages. It works offline and sends when you're back.
-- **Activity:** one list of what needs you, and Catch up to go through the rest.
+- **For you:** one list of what needs you, and Catch up to go through the rest.
 - **Voice:** rooms you drop into and calls in direct messages, with noise suppression,
   push-to-talk, a volume for each person and a soundboard.
   Talk aside to a few people in it while the rest don't hear you.

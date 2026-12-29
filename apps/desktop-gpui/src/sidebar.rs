@@ -336,7 +336,7 @@ impl Shell {
     }
 
     /// Whether something waits that only the sidebar says: a conversation, a request, replies
-    /// in a thread you follow, a reminder, a friend who waves or a new version. What Activity
+    /// in a thread you follow, a reminder, a friend who waves or a new version. What For you
     /// counts is on your picture in the rail.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
         self.directs.iter().any(|d| d.unread > 0 && !d.muted)

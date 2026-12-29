@@ -154,7 +154,7 @@ yc channels
 yc send "Dev Collective/general" "hello from the CLI"
 yc tail "Dev Collective/general"                   # live; Ctrl-C to stop
 yc history "Dev Collective/general" --json --all
-yc inbox                                           # Activity: all that needs you
+yc inbox                                           # For you: all that needs you
 yc inbox done <id> …                               # finish rows by the ids it prints
 yc inbox back <message id> …                       # put mentions and replies back
 yc logout                                          # revokes the session, deletes local data

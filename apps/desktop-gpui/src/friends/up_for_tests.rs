@@ -63,6 +63,7 @@ fn open_home<'a>(
     let mut o = shell_fixture::open(cx, vec![home.clone()], said);
     let friends = lists(&[&people[0], &people[1]]);
     o.shell(|s, window, cx| {
+        s.client.pretend_online();
         s.client.pretend_friends(friends.clone());
         s.show_friends(true, friends, cx);
         s.open_friends(window, cx);
@@ -300,6 +301,11 @@ fn a_wave_never_takes_an_undo_away(cx: &mut TestAppContext) {
 #[gpui::test]
 fn remove_friend_is_in_the_menu_and_the_keys_stay_on_the_page(cx: &mut TestAppContext) {
     let (mut o, _, [_, tom, _]) = open(cx);
+    o.shell(|s, _, cx| {
+        let state = yapp_client_core::ConnectionState::Connecting;
+        s.client.pretend_connection(state);
+        cx.notify();
+    });
     o.tab_to("More for Mira");
     o.press("enter");
     let menu = labels(&mut o, "MenuItem");

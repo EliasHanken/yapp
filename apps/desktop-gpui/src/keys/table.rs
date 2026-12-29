@@ -96,7 +96,7 @@ pub const SIDEBAR: Key = Key::new(&["mod-shift-b"], "Show or hide the sidebar", 
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
-/// Out of an open submenu or menu first, then out of a request or to Activity.
+/// Out of an open submenu or menu first, then out of a request or to For you.
 pub const BACK: Key = Key::new(GOES_BACK, "Back to where you came from", SHELL, || {
     Box::new(GoBack)
 });
@@ -502,10 +502,10 @@ const IN_A_CALL: &[Key] = &[
     ),
 ];
 
-// Reading: Activity, Events, Catch up, pictures, shared terminals and lines on a panel.
+// Reading: For you, Events, Catch up, pictures, shared terminals and lines on a panel.
 
-pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
-pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in Activity");
+pub const DONE: Key = Key::heard(&["e"], "Done with it, in For you");
+pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in For you");
 
 pub const CATCH_UP_DONE: Key = Key::heard(&["e"], "Done with it, catching up");
 pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");

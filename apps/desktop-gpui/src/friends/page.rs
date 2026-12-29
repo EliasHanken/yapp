@@ -266,11 +266,16 @@ impl FriendsPage {
         self.client.wave_with(user) == Wave::Theirs
     }
 
+    /// Whether it's known who's online: without a connection everyone shows as offline.
+    fn knows_whos_online(&self) -> bool {
+        self.client.connection() == ConnectionState::Online
+    }
+
     fn counts(&self) -> Counts {
         let friends = self.lists.friends.iter();
         let online = friends.filter(|f| super::is_online(self.status_of(f.user.id)));
         Counts {
-            online: online.count(),
+            online: self.knows_whos_online().then(|| online.count()),
             all: self.lists.friends.len(),
             requests: self.lists.incoming.len() + self.message_requests,
         }
@@ -295,7 +300,7 @@ impl FriendsPage {
             found.retain(|user| is_called(user, &self.typed));
             return ([found, Vec::new()], 0);
         }
-        if self.tab == Tab::All {
+        if self.tab == Tab::All || !self.knows_whos_online() {
             return ([by_names(&self.lists), Vec::new()], 0);
         }
         let (status, waves) = (|u| self.status_of(u), |u| self.waves(u));
@@ -315,14 +320,15 @@ impl FriendsPage {
     }
 
     /// Offline, the lists are the ones kept from the last connection: say so, calmly.
-    fn render_offline(&self) -> Option<impl IntoElement + use<>> {
-        if self.client.connection() == ConnectionState::Online {
+    fn render_offline(&self, fit: Fit) -> Option<impl IntoElement + use<>> {
+        if self.knows_whos_online() {
             return None;
         }
         let t = self.theme;
         let words = "You're offline. This is your list from when you were last connected.";
         Some(
-            div()
+            // From where the search field begins.
+            fit.edges(div())
                 .id("friends-offline")
                 .role(Role::Status)
                 .aria_label(words)
@@ -330,11 +336,13 @@ impl FriendsPage {
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
-                .px(Theme::space(4))
                 .pt(Theme::space(3))
                 .text_size(px(t.size.small))
                 .text_color(t.colors.muted)
-                .child(icon(Icon::Offline, 12.0, t.colors.muted))
+                .child(
+                    icon(Icon::Offline, 12.0, t.colors.muted)
+                        .debug_selector(|| "friends-offline-sign".to_owned()),
+                )
                 .child(words),
         )
     }
@@ -564,12 +572,38 @@ impl FriendsPage {
         let detail = match room_of(&self.rooms, id) {
             _ if self.waves(id) => "Waves at you".to_owned(),
             Some(there) => format!("In {}", there.name),
+            None if sentence.is_none() && !self.knows_whos_online() => {
+                format!("@{}", user.username)
+            }
             None => crate::status_sentence::shown(sentence.as_deref(), status),
         };
         let list = &self.people[n];
         let has = list
             .has_keys(window)
             .filter(|_| list.grid.lit() == Some(at));
+        let label = match detail.strip_prefix('@') {
+            Some(username) if username == user.username => format!("{name} (@{username})"),
+            _ => format!("{name} (@{}), {detail}", user.username),
+        };
+        let row = div()
+            .id(SharedString::from(format!("page-friend-{id}")))
+            .debug_selector(move || format!("page-friend-{ix}"))
+            .h(px(ROW))
+            .min_w_0();
+        let as_one = |row: Stateful<gpui::Div>| {
+            (list.grid.cell(at, row, window, &t))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(label))
+                .into_any_element()
+        };
+        // Out of view it keeps its place and its words, which is all anyone gets from it there.
+        if has.is_none() && !list.grid.near(at) {
+            let page = cx.entity().downgrade();
+            let draw_it = move |cx: &mut App| {
+                let _ = page.update(cx, |_, cx| cx.notify());
+            };
+            return as_one(row.relative().child(list.grid.wakes(draw_it)));
+        }
         let all = has.is_some() || self.pointed == Some(id);
         let buttons = self.render_buttons((n, ix), user, (all, has.is_some()), cx);
         let picture = crate::status::with_status(self.picture(user), PICTURE, status, c.bg, &t);
@@ -595,12 +629,7 @@ impl FriendsPage {
                     .text_color(c.muted)
                     .child(detail.clone()),
             );
-        let label = format!("{name} (@{}), {detail}", user.username);
-        let row = div()
-            .id(SharedString::from(format!("page-friend-{id}")))
-            .debug_selector(move || format!("page-friend-{ix}"))
-            .h(px(ROW))
-            .min_w_0()
+        let row = row
             .px(px(9.0))
             .rounded(px(t.radius.md))
             .flex()
@@ -633,10 +662,7 @@ impl FriendsPage {
             .child(div().flex_none().child(picture))
             .child(words)
             .children(buttons);
-        (list.grid.cell(at, row, window, &t))
-            .role(Role::ListItem)
-            .aria_label(SharedString::from(label))
-            .into_any_element()
+        as_one(row)
     }
 
     /// List `n`, called `title`; `before` friends are listed above it.
@@ -780,7 +806,8 @@ impl FriendsPage {
         if self.lists.friends.is_empty() {
             return self.render_nobody(cx);
         }
-        if self.is_finding() || self.tab == Tab::All {
+        let everyone = self.tab == Tab::All || !self.knows_whos_online();
+        if self.is_finding() || everyone {
             self.rooms_out_of_sight();
         }
         let n = self.people[HERE].shown.len();
@@ -793,7 +820,7 @@ impl FriendsPage {
                 }
                 n => self.render_here(format!("Found · {n}"), fit, window, cx),
             });
-        } else if self.tab == Tab::All {
+        } else if everyone {
             sections.push(self.render_here(format!("All · {n}"), fit, window, cx));
         } else {
             sections.extend(self.render_rooms(fit, cx));
@@ -841,14 +868,17 @@ impl Render for FriendsPage {
             }
         }
         let header = self.render_header(cx);
-        let offline = self.render_offline();
         let body = container_query(cx.processor(
             move |this, room: gpui::Size<Pixels>, window, cx| {
                 let fit = Fit::of(room.width);
                 let bar = this.render_bar(fit, window, cx);
                 let lists = this.render_lists(away, fit, window, cx);
                 let page = div().size_full().flex().flex_col();
-                page.child(bar).child(lists).into_any_element()
+                let offline = this.render_offline(fit);
+                page.children(offline)
+                    .child(bar)
+                    .child(lists)
+                    .into_any_element()
             },
         ));
         div()
@@ -860,7 +890,6 @@ impl Render for FriendsPage {
             .flex()
             .flex_col()
             .child(header)
-            .children(offline)
             .child(
                 div()
                     .relative()
@@ -896,6 +925,7 @@ mod tests {
     fn open(cx: &mut TestAppContext, shown: FriendsResponse) -> Opened<'_> {
         cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
+        client.pretend_online();
         let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(move |_, cx| {
             FriendsPage::new(handle, client, Theme::load(false), shown, cx)
@@ -1030,8 +1060,6 @@ mod tests {
         let tree = a11y_tree::tree(o.cx);
         assert_eq!(labels(&tree, "List"), ["Offline · 2"]);
         tree.labelled("None of your friends are online right now.");
-        let said = "You're offline. This is your list from when you were last connected.";
-        assert_eq!(tree.labelled(said).role, "Status");
         // By name, with the status in words.
         let people = ["Ida (@ida), Offline", "Tom (@tom), Offline"];
         assert_eq!(labels(&tree, "ListItem"), people);
@@ -1051,6 +1079,54 @@ mod tests {
         let people = ["Ida (@ida), Do not disturb", "Tom (@tom), Offline"];
         assert_eq!(labels(&tree, "ListItem"), people);
         assert_eq!(tabs(&mut o), ["Online, 1", "All, 2", "Requests, 1 waiting"]);
+    }
+
+    /// Without a connection everyone shows as offline, which isn't to say they are.
+    #[gpui::test]
+    fn offline_it_doesnt_say_who_is_online(cx: &mut TestAppContext) {
+        let mut o = open(cx, everyone());
+        let client = o.cx.update(|_, cx| o.view.read(cx).client.clone());
+        client.pretend_connection(ConnectionState::Connecting);
+        o.cx.update(|_, cx| o.view.update(cx, |_, cx| cx.notify()));
+        o.cx.run_until_parked();
+        let tree = a11y_tree::tree(o.cx);
+        let said = "You're offline. This is your list from when you were last connected.";
+        assert_eq!(tree.labelled(said).role, "Status");
+        assert!(!tree.has("Status", "None of your friends are online right now."));
+        assert_eq!(labels(&tree, "List"), ["All · 2"]);
+        assert_eq!(labels(&tree, "ListItem"), ["Ida (@ida)", "Tom (@tom)"]);
+        assert_eq!(tabs(&mut o), ["Online", "All, 2", "Requests, 1 waiting"]);
+        let mut left = |what| o.cx.debug_bounds(what).expect(what).left();
+        assert_eq!(left("friends-offline-sign"), left("friends-find"));
+    }
+
+    #[gpui::test]
+    fn of_many_friends_only_those_near_the_view_are_drawn_whole(cx: &mut TestAppContext) {
+        let mut o = many(cx, 500, 0);
+        click(&mut o, "friends-tab-all");
+        let drawn = |o: &mut Opened<'_>, ix: usize| {
+            o.cx.update(|_, cx| o.view.read(cx).people[HERE].grid.near(ix))
+        };
+        o.cx.update(|_, cx| o.view.update(cx, |_, cx| cx.notify()));
+        o.cx.run_until_parked();
+        assert!(drawn(&mut o, 0) && !drawn(&mut o, 499));
+        // A screen reader still has them all.
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(tree.with_role("ListItem").len(), 500);
+        // The keys get to the last, and what's done with a row works there.
+        go_to(&mut o, "A00");
+        assert_eq!(press(&mut o, "end"), "A99");
+        assert!(drawn(&mut o, 499) && !drawn(&mut o, 0));
+        let last = o.cx.debug_bounds("page-friend-499").expect("the last");
+        assert!(last.bottom() <= px(700.0), "{last:?}");
+        o.cx.simulate_mouse_move(last.center(), None, gpui::Modifiers::none());
+        o.cx.run_until_parked();
+        assert!(o.cx.debug_bounds("friend-message-499").is_some());
+        // The list gets short under it: who's there now is drawn at once.
+        go_to(&mut o, "Find a friend by name");
+        o.cx.simulate_input("a49");
+        o.cx.run_until_parked();
+        assert!(drawn(&mut o, 0));
     }
 
     #[gpui::test]

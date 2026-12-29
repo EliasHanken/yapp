@@ -5,13 +5,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::inbox::InboxItemDto;
+use yapp_protocol::reminders::ReminderDto;
 
-use super::merge::{Conversation, DocRow, READING_FINISHES, Sources, merge};
+use super::merge::{Conversation, DocRow, READING_FINISHES, Sources, merge, next_going};
 use super::rows::{InboxPlace, InboxPlaceKind};
 use crate::cache::{ChannelPlace, DirectView};
 use crate::channel_events::ends_at;
@@ -209,6 +212,7 @@ impl Board {
         }
         if look.events || look.directory {
             self.sources.events = sh.channel_events.reminded();
+            self.sources.coming = sh.channel_events.going();
         }
         if look.requests {
             self.sources.message_requests = sh.dm_requests.list();
@@ -381,13 +385,26 @@ impl Board {
     }
 
     /// When time alone next changes what's shown: the mute of a conversation with something
-    /// unread ends, or an event you were reminded of.
+    /// unread ends, an event you were reminded of ends or one you're coming to starts, or
+    /// the day is over.
     fn next_change(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
         let mutes = (self.sources.conversations.values())
             .filter(|c| c.news.unread > 0 && c.muted(now))
             .filter_map(|c| c.direct.muted_until);
         let events = self.sources.events.iter().filter_map(|e| ends_at(e));
-        mutes.chain(events.filter(|end| *end > now)).min()
+        let starts = (self.sources.coming.iter()).filter_map(|e| next_going(e, now));
+        let day_ends = std::iter::once(day_ends(now)).filter(|_| self.has_something_later());
+        mutes
+            .chain(events.filter(|end| *end > now))
+            .chain(starts)
+            .chain(day_ends)
+            .min()
+    }
+
+    /// Whether another day may bring something under what's later today.
+    fn has_something_later(&self) -> bool {
+        let waits = |r: &Arc<ReminderDto>| r.due_since.is_none();
+        !self.sources.coming.is_empty() || self.sources.reminders.iter().any(waits)
     }
 }
 
@@ -414,6 +431,17 @@ impl Conversation {
         self.news = news;
         Ok(())
     }
+}
+
+/// When the day `now` is in ends, on this device's clock.
+pub(super) fn day_ends(now: OffsetDateTime) -> OffsetDateTime {
+    let next = Timestamp::from_second(now.unix_timestamp())
+        .map(|now| now.to_zoned(TimeZone::system()))
+        .and_then(|now| now.tomorrow())
+        .and_then(|tomorrow| tomorrow.start_of_day());
+    next.ok()
+        .and_then(|next| OffsetDateTime::from_unix_timestamp(next.timestamp().as_second()).ok())
+        .unwrap_or(now + time::Duration::days(1))
 }
 
 fn shown_place(
@@ -446,7 +474,7 @@ impl Shared {
         // Shown before the board is let go, so an older merge never replaces a newer.
         let changed = self
             .inbox
-            .show(merge(&board.sources, READING_FINISHES, now));
+            .show(merge(&board.sources, READING_FINISHES, now, day_ends(now)));
         drop(board);
         if changed {
             let _ = self.events.send(ClientEvent::InboxChanged);

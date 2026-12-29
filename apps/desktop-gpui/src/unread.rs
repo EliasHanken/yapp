@@ -40,7 +40,7 @@ pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
     }
 }
 
-/// Whether a workspace's tile counts the mentions of you in it on a server with Activity,
+/// Whether a workspace's tile counts the mentions of you in it on a server with For you,
 /// whose row has the number already: without, the tile has its plain dot.
 const MENTIONS_ON_TILES: bool = false;
 
@@ -432,7 +432,7 @@ mod tests {
             Attention::Mentions("@3".into()),
             "mentions count everywhere"
         );
-        // Where Activity has the number, the tile has the dot, for a muted channel too.
+        // Where For you has the number, the tile has the dot, for a muted channel too.
         assert_eq!(
             workspace_attention(&[channel(9, 2, true)], false),
             Attention::Unread

@@ -51,7 +51,8 @@ pub(crate) enum Tab {
 /// How many are in each tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
-    pub online: usize,
+    /// `None` while there's no connection to know it from.
+    pub online: Option<usize>,
     pub all: usize,
     /// Friend and message requests waiting on you.
     pub requests: usize,
@@ -70,7 +71,10 @@ impl Tab {
 
     fn words(self, n: Counts) -> String {
         match self {
-            Tab::Online => format!("Online {}", n.online),
+            Tab::Online => match n.online {
+                Some(online) => format!("Online {online}"),
+                None => "Online".to_owned(),
+            },
             Tab::All => format!("All {}", n.all),
             Tab::Requests => "Requests".to_owned(),
         }
@@ -78,7 +82,10 @@ impl Tab {
 
     fn says(self, n: Counts) -> String {
         match self {
-            Tab::Online => format!("Online, {}", n.online),
+            Tab::Online => match n.online {
+                Some(online) => format!("Online, {online}"),
+                None => "Online".to_owned(),
+            },
             Tab::All => format!("All, {}", n.all),
             Tab::Requests if n.requests == 0 => "Requests".to_owned(),
             Tab::Requests => format!("Requests, {} waiting", n.requests),

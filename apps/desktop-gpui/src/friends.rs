@@ -216,7 +216,7 @@ impl Shell {
         self.friends.is_some()
     }
 
-    /// Whether a page (Activity, Friends, message requests, or your settings) covers the open
+    /// Whether a page (For you, Friends, message requests, or your settings) covers the open
     /// channel: it isn't on screen, read or marked read meanwhile.
     pub(crate) fn page_open(&self) -> bool {
         self.activity_open()

@@ -182,6 +182,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// The ⋯ button on `user`'s row at `place`: their menu, from the row, or none if it was open.
+    pub(crate) fn person_more(
+        &mut self,
+        user: UserDto,
+        place: MenuPlace,
+        click: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = self.menu_of(user, place);
+        self.person_menu.button_clicked(target, click, window, cx);
+        cx.notify();
+    }
+
     /// `user`'s profile card's More button: their menu there, over the window.
     pub(crate) fn open_card_more(
         &mut self,

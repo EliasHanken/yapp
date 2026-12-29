@@ -1,4 +1,4 @@
-//! The message you were brought to, by a reply's quote, a search, a pin, a mention or Activity: a
+//! The message you were brought to, by a reply's quote, a search, a pin, a mention or For you: a
 //! wash behind it and a mark at its left edge, which gets wider twice, and then both fade. Drawn
 //! still for who asked for less motion, and gone as soon.
 

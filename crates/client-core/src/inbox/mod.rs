@@ -1,5 +1,5 @@
-//! Activity (`inbox.v1`, docs/plans/2026-12-22-activity-inbox.md): one list of everything
-//! that needs you, in every workspace.
+//! Activity (`inbox.v1`, docs/plans/2026-12-22-activity-inbox.md), which the apps call "For
+//! you": one list of everything that needs you, in every workspace.
 //!
 //! The server keeps the mentions and replies; one-to-one conversations, requests, due
 //! reminders, reports, followed threads and mentions in docs ([`doc_mentions`]) have homes of

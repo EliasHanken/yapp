@@ -1,4 +1,4 @@
-//! What the Activity page lists, decided without GPUI: its groups and rows, held still
+//! What For you lists, decided without GPUI: its groups and rows, held still
 //! while you're on it. A row you're looking at stays where it is: what it says follows
 //! client-core, one that no longer needs you keeps its place without its words, and new
 //! ones wait to be brought in. Only what you do yourself moves rows: finishing one,
@@ -17,16 +17,19 @@ use super::words::Words;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Group {
     New,
+    /// It comes later today, and doesn't need you yet.
+    Later,
     Seen,
     AlsoNew,
 }
 
 impl Group {
-    const ALL: [Group; 3] = [Group::New, Group::Seen, Group::AlsoNew];
+    const ALL: [Group; 4] = [Group::New, Group::Later, Group::Seen, Group::AlsoNew];
 
     pub(super) fn title(self) -> &'static str {
         match self {
             Group::New => "New",
+            Group::Later => "Later today",
             Group::Seen => "Seen, not done",
             Group::AlsoNew => "Also new",
         }
@@ -35,6 +38,7 @@ impl Group {
     fn rows(self, inbox: &Inbox) -> &[InboxRow] {
         match self {
             Group::New => &inbox.new,
+            Group::Later => &inbox.later,
             Group::Seen => &inbox.seen,
             Group::AlsoNew => &inbox.also_new,
         }
@@ -52,23 +56,36 @@ pub(super) enum Line {
 #[derive(Debug)]
 pub(super) struct Listed {
     pub(super) row: InboxRow,
-    /// Not seen yet, whichever group it's drawn in.
-    pub(super) new: bool,
+    /// Which group it belongs to, whichever it's drawn in.
+    pub(super) group: Group,
+    /// You opened it, and that was all it needed: it says what it did, and is over.
+    over: bool,
     pub(super) words: Words,
 }
 
 impl Listed {
     fn new(row: &InboxRow, group: Group) -> Self {
         Listed {
-            new: group != Group::Seen,
-            words: Words::of(row, OffsetDateTime::now_utc()),
+            group,
+            over: false,
+            words: Words::of(row, group == Group::Later, OffsetDateTime::now_utc()),
             row: row.clone(),
         }
     }
 
     /// Whether it already says what `row` in `group` does.
     fn is(&self, row: &InboxRow, group: Group) -> bool {
-        self.new == (group != Group::Seen) && self.row == *row
+        !self.over && self.group == group && self.row == *row
+    }
+
+    /// Not seen yet.
+    pub(super) fn new_to_you(&self) -> bool {
+        !self.over && matches!(self.group, Group::New | Group::AlsoNew)
+    }
+
+    /// It's of later today.
+    pub(super) fn later(&self) -> bool {
+        self.group == Group::Later
     }
 }
 
@@ -85,6 +102,8 @@ pub(super) struct Board {
     rows: HashMap<InboxKey, Option<Listed>>,
     /// Rows you finished, until client-core answered: it may still list them.
     leaving: HashSet<InboxKey>,
+    /// Rows you opened since everything was put where it belongs.
+    opened: HashSet<InboxKey>,
     waiting: usize,
     untidy: bool,
     any_seen: bool,
@@ -101,7 +120,17 @@ impl Board {
 
     /// The row `key`, if it's listed and still needs you.
     pub(super) fn row(&self, key: InboxKey) -> Option<&Listed> {
+        self.shown(key).filter(|listed| !listed.over)
+    }
+
+    /// The row `key` as it's drawn: one you opened says what it did, also once it's over.
+    pub(super) fn shown(&self, key: InboxKey) -> Option<&Listed> {
         self.rows.get(&key)?.as_ref()
+    }
+
+    /// You opened `key`. If that's all it needs, it doesn't lose its words under your eyes.
+    pub(super) fn open(&mut self, key: InboxKey) {
+        self.opened.insert(key);
     }
 
     /// The row `key` is drawn at `now`. What an event's says goes by the time, and it may
@@ -110,13 +139,13 @@ impl Board {
         if let Some(Some(listed)) = self.rows.get_mut(&key)
             && matches!(listed.row.about, InboxAbout::Event { .. })
         {
-            listed.words = Words::of(&listed.row, now);
+            listed.words = Words::of(&listed.row, listed.later(), now);
         }
     }
 
     /// Everything listed that still needs you.
     pub(super) fn listed(&self) -> impl Iterator<Item = &Listed> {
-        self.rows.values().flatten()
+        self.rows.values().flatten().filter(|listed| !listed.over)
     }
 
     /// How many new rows wait to be brought in.
@@ -142,11 +171,14 @@ impl Board {
     }
 
     fn find_untidy(&self) -> bool {
-        let kept = |group, new| {
+        let kept = |group: Group| {
             let drawn = self.drawn_in(group);
-            (drawn.into_iter()).any(|key| self.row(key).is_none_or(|row| row.new != new))
+            (drawn.into_iter()).any(|key| self.row(key).is_none_or(|row| row.group != group))
         };
-        kept(Group::New, true) || kept(Group::Seen, false) || kept(Group::AlsoNew, true)
+        let later = self.inbox.later.iter().map(InboxRow::key);
+        Group::ALL.into_iter().any(kept)
+            || (later.into_iter())
+                .any(|key| !self.rows.contains_key(&key) && !self.leaving.contains(&key))
     }
 
     /// The rows' keys, in the order shown.
@@ -172,7 +204,7 @@ impl Board {
     /// The rows drawn under Seen that are seen: not one marked unread since.
     pub(super) fn seen(&self) -> Vec<InboxKey> {
         let mut keys = self.drawn_in(Group::Seen);
-        keys.retain(|key| self.row(*key).is_some_and(|row| !row.new));
+        keys.retain(|key| self.row(*key).is_some_and(|row| row.group == Group::Seen));
         keys
     }
 
@@ -209,19 +241,28 @@ impl Board {
             );
         }
         now.retain(|key, _| !self.leaving.contains(key));
-        if !still || !self.rows.keys().any(|key| now.contains_key(key)) {
+        let needs_you = |key| {
+            now.get(key)
+                .is_some_and(|(group, _)| *group != Group::Later)
+        };
+        if !still || !self.rows.keys().any(needs_you) {
             return self.bring_in();
         }
         for (key, held) in &mut self.rows {
             match now.remove(key) {
-                None => *held = None,
+                None => match held {
+                    Some(held) if self.opened.contains(key) => held.over = true,
+                    _ => *held = None,
+                },
                 Some((group, row)) if held.as_ref().is_none_or(|h| !h.is(row, group)) => {
                     *held = Some(Listed::new(row, group))
                 }
                 Some(_) => {}
             }
         }
-        self.waiting = now.len();
+        // What's later today is no news: it comes in as you tidy up.
+        let news = |(group, _): &&(Group, &InboxRow)| *group != Group::Later;
+        self.waiting = now.values().filter(news).count();
         self.look_over();
         None
     }
@@ -230,6 +271,7 @@ impl Board {
     /// you goes, and each row is in the group it belongs to now.
     pub(super) fn bring_in(&mut self) -> Change {
         self.rows.clear();
+        self.opened.clear();
         self.waiting = 0;
         let mut groups = Group::ALL.map(|_| Vec::new());
         for (group, keys) in Group::ALL.into_iter().zip(&mut groups) {
@@ -259,7 +301,7 @@ impl Board {
 
     fn keep_rows(&mut self, stays: impl Fn(&InboxKey, &Option<Listed>) -> bool) -> Change {
         self.rows.retain(|key, listed| stays(key, listed));
-        if self.listed().next().is_none() {
+        if self.listed().all(Listed::later) {
             return self.bring_in();
         }
         let groups = Group::ALL.map(|group| {
@@ -296,7 +338,7 @@ impl Board {
 
     /// Draw `groups`, each under its heading if it has any. What the lines have in common
     /// with those before, at the top and at the end, stays.
-    fn draw(&mut self, groups: [Vec<InboxKey>; 3]) -> Change {
+    fn draw(&mut self, groups: [Vec<InboxKey>; 4]) -> Change {
         let mut lines = Vec::with_capacity(self.rows.len() + groups.len());
         for (group, keys) in Group::ALL.into_iter().zip(groups) {
             if !keys.is_empty() {

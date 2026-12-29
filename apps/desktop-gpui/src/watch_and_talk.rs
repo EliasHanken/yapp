@@ -181,9 +181,16 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// How wide the page is with all that's beside it: the window without the workspaces, and
-    /// without the sidebar where that has a place of its own. As of the last draw.
-    pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
+    /// How wide the open channel is with all that's beside it: the page, or what For you
+    /// leaves of it. As of the last draw.
+    pub(crate) fn room_of_the_channel(&self) -> f32 {
+        let page = self.room_of_the_page();
+        self.beside_for_you(page).unwrap_or(page)
+    }
+
+    /// How wide the page is: the window without the workspaces, and without the sidebar where
+    /// that has a place of its own. As of the last draw.
+    pub(crate) fn room_of_the_page(&self) -> f32 {
         let layout = self.theme.layout;
         let sidebar = match self.sidebar_is() {
             Sits::Beside => layout.sidebar_width,

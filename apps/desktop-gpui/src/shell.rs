@@ -1149,7 +1149,7 @@ impl Shell {
             Some(ClientEvent::DocsChanged(workspace)) => self.doc_list_changed(workspace, cx),
             Some(ClientEvent::DocsOpenChanged(ws)) => self.docs_open_changed(ws, cx),
             Some(ClientEvent::DocCopiesChanged(new)) => self.doc_copies_changed(new, cx),
-            // They're in Activity: client-core reads them and says `InboxChanged`.
+            // They're in For you: client-core reads them and says `InboxChanged`.
             Some(ClientEvent::DocMentionsChanged) => {}
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1269,7 +1269,7 @@ impl Shell {
             Some(ClientEvent::ExportChanged(_)) => {}
             // The sidebar's count and the open requests page.
             Some(ClientEvent::DmRequestsChanged) => self.requests_changed(cx),
-            // The sidebar's Activity row, red counts and the open Activity page.
+            // The sidebar's For you row, red counts and the open For you page.
             Some(ClientEvent::InboxChanged) => self.activity_changed(cx),
             Some(ClientEvent::InboxChangeRefused { rows, done }) => {
                 self.activity_refused(&rows, done, cx)
@@ -1556,7 +1556,7 @@ impl Shell {
             && let Some((ws, ch)) = self.initial_channel()
         {
             self.ws_ix = ws;
-            // Nobody asked for it, so Activity stays, with it underneath.
+            // Nobody asked for it, so For you stays, with it underneath.
             match self.activity_open() {
                 true => self.show_channel(ch, cx),
                 false => self.select_channel(ch, cx),
@@ -1616,7 +1616,7 @@ impl Shell {
 
     pub(crate) fn select_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.sidebar.chose();
-        // A channel takes the main area back from Activity, the requests or Friends page.
+        // A channel takes the main area back from For you, the requests or Friends page.
         self.close_pages(cx);
         self.show_channel(channel, cx);
     }
@@ -3295,7 +3295,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The top of the sidebar: search (⌘K), Activity (or your mentions, on a server
+    /// The top of the sidebar: search (⌘K), For you (or your mentions, on a server
     /// without it), your saved messages and the threads you follow (with how many have new
     /// replies), each a row that opens its page or panel.
     fn render_places(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3331,7 +3331,7 @@ impl Shell {
             // Mentions and saved messages come from the server; the offline fixture
             // has neither.
             .when(!self.fixture, |d| {
-                // Activity takes the place of your mentions, on a server that has it.
+                // For you takes the place of your mentions, on a server that has it.
                 d.child(match self.client.server_has_inbox() {
                     true => self.render_activity_place(cx),
                     false => place(
@@ -3466,8 +3466,10 @@ impl Shell {
         let tint = tint.filter(|_| self.channel == Some(channel));
         let t = self.theme;
         let c = t.colors;
-        // Under Activity, the requests or Friends page, the channel isn't on screen.
-        let active = self.channel == Some(channel) && !self.page_open();
+        // Under For you, the requests or Friends page, the channel isn't on screen; beside For
+        // you, that's the row you're at.
+        let here = self.channel == Some(channel) && !self.page_open();
+        let active = here && !self.for_you_is_beside();
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
@@ -3541,6 +3543,10 @@ impl Shell {
             Some(badge) => row = row.end(badge),
             None if pinned => row = row.end(icon(Icon::Pin, 14.0, c.muted)),
             None => {}
+        }
+        // The one you're at shows its menu to a mouse without a right button, too.
+        if here && self.offers_pin(channel).is_some() {
+            row = row.end(self.render_conversation_more(channel, person.clone(), cx));
         }
         row.build(&t)
             .when_some(self.channel_list.row_keys(channel), |row, keys| {
@@ -3892,6 +3898,7 @@ impl Render for Shell {
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
         self.settle_your_place();
+        self.settle_for_you(window, cx);
         self.settle_settings(window, cx);
         self.settle_sidebar(window, cx);
         self.settle_over_picture(window, cx);
@@ -4218,6 +4225,8 @@ impl Render for Shell {
                 };
                 // The settings have its place, and their list the call.
                 let settings = self.settings_page();
+                // For you, with this channel beside it.
+                let for_you = self.for_you_with_room();
                 let sidebar = match settings {
                     Some(_) => Sits::Away,
                     None => self.sidebar_is(),
@@ -4294,6 +4303,29 @@ impl Render for Shell {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
                                         .child(self.with_way_to_sidebar(gone, cx))
+                                } else if let Some((page, wide)) = for_you {
+                                    let list = div()
+                                        .debug_selector(|| "for-you-list".into())
+                                        .flex_none()
+                                        .w(px(wide))
+                                        .h_full()
+                                        .child(self.with_way_to_sidebar(page, cx));
+                                    let opened = div()
+                                        .debug_selector(|| "beside-for-you".into())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .border_l_1()
+                                        .border_color(c.line)
+                                        .flex()
+                                        .flex_col()
+                                        .children(self.render_beside_header(cx))
+                                        .children(panel_tabs)
+                                        .children(catch_up)
+                                        .children(stage)
+                                        .children(chat.map(under_stage));
+                                    let both = div().flex_1().min_h_0().flex();
+                                    d.children(banner).child(both.child(list).child(opened))
                                 } else if let Some(large) = enlarged {
                                     let d = d
                                         .children((!alone).then_some(header))
@@ -4335,7 +4367,7 @@ impl Render for Shell {
                                 }
                             }),
                     )
-                    // Activity, requests and Friends have neither a thread nor details, nor
+                    // For you, requests and Friends have neither a thread nor details, nor
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         // The thread takes the details panel's place while open.

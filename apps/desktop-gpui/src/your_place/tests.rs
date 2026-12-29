@@ -211,15 +211,11 @@ fn back_from_what_you_opened_there_is_back_there(cx: &mut TestAppContext) {
             s.keeping_activity(cx, |s, cx| s.select_channel(there, cx));
         });
         assert!(!in_your_place(&mut o));
-        let back = match yours {
-            true => "Back to For you",
-            false => "Back to Activity",
-        };
         let tree = a11y_tree::tree(o.cx);
-        assert!(tree.has("Button", back), "{back}");
+        assert!(tree.has("Button", "Back to For you"));
         o.shell(|s, window, cx| s.leave_page(window, cx));
         assert!(o.shell(|s, _, _| s.activity_open()));
-        assert_eq!(in_your_place(&mut o), yours);
+        assert!(in_your_place(&mut o), "wherever it was opened from");
         o.press("cmd-1");
     }
 }
@@ -293,7 +289,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
             "Sidebar, shown",
             "Search (Command K)",
             "For you, open",
-            "Friends, nobody online",
+            "Friends",
             "Threads",
             "Saved messages",
             "Reminders",
@@ -321,7 +317,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
     }
     click(&mut o, "your-friends");
     assert!(o.shell(|s, _, _| s.friends_open()));
-    a11y_tree::tree(o.cx).labelled("Friends, open, nobody online");
+    a11y_tree::tree(o.cx).labelled("Friends, open");
 }
 
 #[gpui::test]
@@ -434,6 +430,22 @@ fn one_you_pin_stays_near_the_top_also_after_a_restart(cx: &mut TestAppContext) 
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
     assert_eq!(listed(&mut o)[0], "P0");
+}
+
+/// Pin is there for whoever has no right button, on the conversation you're in.
+#[gpui::test]
+fn the_conversation_youre_in_has_its_menu_on_a_button(cx: &mut TestAppContext) {
+    let (mut o, channels) = home(cx, &names(["Ada", "Bo"]));
+    o.press(THERE);
+    assert!(!drawn(&mut o, "conversation-more"));
+    click(&mut o, "row-Bo");
+    click(&mut o, "conversation-more");
+    let tree = a11y_tree::tree(o.cx);
+    tree.labelled("Pin conversation");
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(channels[1]));
+    // Again closes it.
+    click(&mut o, "conversation-more");
+    assert!(!a11y_tree::tree(o.cx).has("MenuItem", "Pin conversation"));
 }
 
 #[gpui::test]
@@ -648,6 +660,8 @@ fn your_place_says_when_there_is_no_connection(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(!drawn(&mut o, "your-connection"));
+    // Only now is it known.
+    a11y_tree::tree(o.cx).labelled("Friends, nobody online");
     assert_eq!(row(&mut o), format!("{name}, your profile and status"));
 }
 

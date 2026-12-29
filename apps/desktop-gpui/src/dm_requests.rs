@@ -299,7 +299,7 @@ impl Shell {
         let had_keys = (self.requests.as_ref())
             .is_some_and(|open| open.page.read(cx).focus.contains_focused(window, cx));
         self.reload_workspaces();
-        // Back to Activity still goes there, if you came from it.
+        // Back to For you still goes there, if you came from it.
         self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
         // Ready to answer, unless you're writing somewhere else by now.
         if had_keys {

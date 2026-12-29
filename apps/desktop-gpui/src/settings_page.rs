@@ -14,7 +14,7 @@ use gpui::{
     ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use crate::activity::inbox_name;
+use crate::activity::FOR_YOU;
 use crate::confirm::Confirmation;
 use crate::paged::Paged as _;
 use crate::palette::Command;
@@ -66,7 +66,7 @@ impl Shell {
     /// What the settings are over, by name.
     fn under_the_settings(&self) -> SharedString {
         let page = [
-            (self.activity_open(), inbox_name(self.in_your_place())),
+            (self.in_for_you(), FOR_YOU),
             (self.events_open(), "Events"),
             (self.docs_open(), "Docs"),
             (self.requests_open(), "Message requests"),

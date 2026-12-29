@@ -1,5 +1,5 @@
-//! The Activity page: what needs you, in one list you empty (New · Seen, not done · Also
-//! new). ↑ ↓ Home End move, Enter opens, E is done, J joins an event's voice channel; the
+//! The For you page: what needs you, in one list you empty (New · Later today · Seen, not
+//! done · Also new). ↑ ↓ Home End move, Enter opens, E is done, J joins an event's voice channel; the
 //! keys stay on the list, with the row they're on as its active descendant, so finishing
 //! one leaves you on the next. The list holds still while you're on it ([`Board`]): what's
 //! new waits behind a button in the header (↑ from the top row brings it in too).
@@ -21,16 +21,17 @@ use time::OffsetDateTime;
 use yapp_client_core::{ClientHandle, ConnectionState, Inbox, InboxAbout, InboxKey, InboxRow};
 use yapp_domain::ChannelId;
 
+use super::FOR_YOU;
 use super::board::{Board, Change, Group, Line, Listed};
-use super::words::{Face, GONE};
+use super::words::{Face, GONE, since};
 use crate::avatar::{self, ProfileImages};
 use crate::channel_events::joining::{WayIn, way_in};
 use crate::channel_events::next_look::NextLook;
 use crate::icons::{Icon, icon};
 use crate::keys;
-use crate::message_list::now_ms;
+use crate::message_list::{now_ms, time_label};
 use crate::theme::Theme;
-use crate::thread_summary::{ago, ago_spoken};
+use crate::thread_summary::ago_spoken;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
@@ -42,7 +43,13 @@ use crate::ui::tooltip::Tooltip;
 
 /// Every row is as tall, so one whose words change moves nothing.
 const ROW_HEIGHT: f32 = 52.0;
+/// The same in a list with the place on a line of its own.
+const TALL_ROW_HEIGHT: f32 = 70.0;
+/// A list narrower than this hasn't got room for the place beside who it was.
+const PLACE_BESIDE_FROM: f32 = 560.0;
 const HEADING_HEIGHT: f32 = 36.0;
+/// What's at the start of a row that's new.
+const DOT: f32 = 6.0;
 /// How far beyond the view rows are drawn.
 const OVERDRAW: f32 = 200.0;
 pub(crate) const LIST_CONTEXT: &str = "Activity";
@@ -51,6 +58,7 @@ const KEYS: &str = "Up and Down move through the list. Enter opens, E is done, J
 
 const CLEAR_OFFLINE: &str =
     "Clearing a reminder needs a connection. Try again once you're connected.";
+const NOT_YET: &str = "It comes later today. Open it to change that.";
 const ANSWER_THERE: &str = "Accept or decline it on the Requests page.";
 
 actions!(
@@ -76,8 +84,6 @@ pub(crate) enum ActivityEvent {
 impl EventEmitter<ActivityEvent> for ActivityPage {}
 
 pub(crate) struct ActivityPage {
-    /// Its title.
-    called: &'static str,
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
@@ -87,7 +93,11 @@ pub(crate) struct ActivityPage {
     pub(super) board: Board,
     /// The row the keys act on.
     cursor: Option<InboxKey>,
+    /// The row whose conversation is open beside the list.
+    beside: Option<InboxKey>,
     list: ListState,
+    /// The place has a line of its own.
+    narrow: bool,
     /// The page's, for Tab to go round in.
     scope: FocusHandle,
     /// The list's: it has the keys while you go through the rows.
@@ -107,7 +117,6 @@ impl ActivityPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut page = ActivityPage {
-            called: "Activity",
             theme,
             rt,
             client,
@@ -115,6 +124,8 @@ impl ActivityPage {
             ready: false,
             board: Board::default(),
             cursor: None,
+            beside: None,
+            narrow: false,
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
@@ -152,6 +163,39 @@ impl ActivityPage {
         self.pointed_at = false;
     }
 
+    /// What `row` is about is beside the list now, or (`None`) nothing.
+    pub(super) fn has_beside(&mut self, row: Option<InboxKey>, cx: &mut Context<Self>) {
+        self.beside = row;
+        cx.notify();
+    }
+
+    /// The page is `width` wide from the next draw on.
+    pub(super) fn is_as_wide_as(&mut self, width: f32) {
+        let narrow = width < PLACE_BESIDE_FROM;
+        if std::mem::replace(&mut self.narrow, narrow) != narrow {
+            self.list.remeasure_items(0..self.board.lines().len());
+        }
+    }
+
+    fn row_height(&self) -> f32 {
+        match self.narrow {
+            true => TALL_ROW_HEIGHT,
+            false => ROW_HEIGHT,
+        }
+    }
+
+    fn height(&self, line: Line) -> f32 {
+        match line {
+            Line::Heading(_) => HEADING_HEIGHT,
+            Line::Row(_) => self.row_height(),
+        }
+    }
+
+    /// Whether the keys are somewhere on the page.
+    pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.scope.contains_focused(window, cx)
+    }
+
     /// Client-core has finished `keys`.
     pub(crate) fn finished(&mut self, keys: &[InboxKey], cx: &mut Context<Self>) {
         self.board.answered(keys);
@@ -159,8 +203,8 @@ impl ActivityPage {
     }
 
     /// You're on the page now, for the first time or again: the keys are on a row.
-    pub(crate) fn opened(&mut self, called: &'static str, cx: &mut Context<Self>) {
-        self.called = called;
+    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+        self.beside = None;
         cx.notify();
         if self.cursor.is_none() {
             self.go_to(self.board.first(), cx);
@@ -232,13 +276,13 @@ impl ActivityPage {
     /// heights: the list knows only those of lines it has drawn.
     fn reveal(&self, ix: usize) {
         let lines = self.board.lines();
-        let top_of = |ix: usize| lines[..ix].iter().map(|l| height(*l)).sum::<f32>();
+        let top_of = |ix: usize| lines[..ix].iter().map(|l| self.height(*l)).sum::<f32>();
         let (shown, now) = (
             f32::from(self.list.viewport_bounds().size.height),
             self.list.logical_scroll_top(),
         );
         let from = top_of(now.item_ix.min(lines.len())) + f32::from(now.offset_in_item);
-        let (top, bottom) = (top_of(ix), top_of(ix) + height(lines[ix]));
+        let (top, bottom) = (top_of(ix), top_of(ix) + self.height(lines[ix]));
         let mut to = match (top < from, bottom > from + shown) {
             (true, _) => top,
             // Before the first draw there's no telling: it starts at the top.
@@ -246,14 +290,14 @@ impl ActivityPage {
             _ => return,
         };
         for (item_ix, line) in lines.iter().enumerate() {
-            if to < height(*line) {
+            if to < self.height(*line) {
                 let offset_in_item = px(to);
                 return self.list.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item,
                 });
             }
-            to -= height(*line);
+            to -= self.height(*line);
         }
     }
 
@@ -273,8 +317,11 @@ impl ActivityPage {
 
     fn open(&mut self, key: InboxKey, cx: &mut Context<Self>) {
         self.cursor = Some(key);
-        match self.board.row(key) {
-            Some(listed) => cx.emit(ActivityEvent::Open(listed.row.clone())),
+        match self.board.shown(key) {
+            Some(listed) => {
+                cx.emit(ActivityEvent::Open(listed.row.clone()));
+                self.board.open(key);
+            }
             None => cx.emit(ActivityEvent::Say(GONE)),
         }
         cx.notify();
@@ -307,6 +354,9 @@ impl ActivityPage {
         };
         let row = &listed.row;
         let offline = self.client.connection() != ConnectionState::Online;
+        if listed.later() {
+            return cx.emit(ActivityEvent::Say(NOT_YET));
+        }
         if !finishable(&row.about) {
             return cx.emit(ActivityEvent::Say(ANSWER_THERE));
         }
@@ -335,13 +385,6 @@ impl ActivityPage {
         self.relist(|board| board.leave(keys));
         // With nothing left, what waited came in, and the keys wait for you to move.
         self.go_to(next.filter(|key| self.board.line_of(*key).is_some()), cx);
-    }
-}
-
-fn height(line: Line) -> f32 {
-    match line {
-        Line::Heading(_) => HEADING_HEIGHT,
-        Line::Row(_) => ROW_HEIGHT,
     }
 }
 
@@ -382,9 +425,9 @@ impl ActivityPage {
                 div()
                     .id("activity-title")
                     .role(Role::Heading)
-                    .aria_label(self.called)
+                    .aria_label(FOR_YOU)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.called),
+                    .child(FOR_YOU),
             )
             .child(
                 div()
@@ -464,17 +507,19 @@ impl ActivityPage {
         let t = self.theme;
         let c = t.colors;
         let chosen = self.chosen(window) == Some(key);
+        let beside = self.beside == Some(key);
         let row = div()
             .id(("activity-row", ix))
             .debug_selector(move || format!("activity-row-{ix}"))
             .role(Role::ListItem)
+            .when(beside, |d| d.bg(c.hover))
             .when(chosen, |d| {
                 d.aria_selected(true)
                     .aria_active_descendant()
                     .bg(c.selected)
             })
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(px(self.row_height()))
             .px(Theme::space(2))
             .rounded(px(t.radius.md))
             .border_1()
@@ -489,30 +534,43 @@ impl ActivityPage {
         // asked, "Coming up" would stay until it's over.
         let clock = OffsetDateTime::now_utc();
         self.board.drawn(key, clock);
-        let Some(listed) = self.board.row(key) else {
+        let Some(listed) = self.board.shown(key) else {
             return row
                 .aria_label(GONE)
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
+                .child(div().flex_none().size(px(DOT)))
                 .child(div().flex_none().size(px(AvatarSize::Message.px())))
                 .child(GONE)
                 .into_any_element();
         };
         let (now, at) = (now_ms(), listed.row.at.map(ms));
-        let spoken = at.map(|at| ago_spoken(at, now, &self.tz));
+        let later = listed.later();
+        let spoken = at.map(|at| match later {
+            true => format!("at {}", time_label(at, &self.tz)),
+            false => ago_spoken(at, now, &self.tz),
+        });
+        let new = listed.new_to_you();
+        let said = listed.words.spoken(new, spoken.as_deref());
         let row = row
-            .aria_label(SharedString::from(
-                listed.words.spoken(listed.new, spoken.as_deref()),
-            ))
+            .aria_label(SharedString::from(match beside {
+                true => format!("Open: {said}"),
+                false => said,
+            }))
             .hover(|s| s.bg(c.hover))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.rows, cx);
                 this.open(key, cx)
             }));
-        let when = at.map(|at| ago(at, now, &self.tz));
-        let words = render_words(listed, when, &t);
-        let done = finishable(&listed.row.about).then(|| {
+        let when = at.map(|at| match later {
+            true => time_label(at, &self.tz),
+            false => since(at, now, &self.tz),
+        });
+        let words = render_words(ix, listed, when, self.narrow, &t);
+        let done =
+            (self.board.row(key)).filter(|listed| !listed.later() && finishable(&listed.row.about));
+        let done = done.map(|listed| {
             let name = format!("Done: {}", listed.words.title);
             IconButton::new(("activity-done", ix), Icon::Check, "Done")
                 .shortcut(keys::DONE.shown())
@@ -532,6 +590,11 @@ impl ActivityPage {
             let at = (clock, &self.tz);
             (self.next_look).after(event, at, |_: &mut Self, cx| cx.notify(), cx);
         }
+        let dot = div()
+            .flex_none()
+            .size(px(DOT))
+            .rounded_full()
+            .when(new, |d| d.bg(c.accent));
         let join = self.way_in(&listed.row, clock).map(|way| {
             let name = format!("{}: {}", way.word, listed.words.title);
             let button = button::secondary_button(("activity-join", ix), way.word, &t)
@@ -550,7 +613,8 @@ impl ActivityPage {
             })
         });
         let face = listed.words.face.clone();
-        row.child(self.render_face(&face, cx))
+        row.child(dot)
+            .child(self.render_face(&face, cx))
             .child(words)
             .children(join)
             .children(done)
@@ -611,9 +675,33 @@ impl ActivityPage {
 }
 
 /// Who, what and where, with the time at the end; under it, the first words.
-fn render_words(listed: &Listed, when: Option<String>, t: &Theme) -> impl IntoElement + use<> {
+fn render_words(
+    ix: usize,
+    listed: &Listed,
+    when: Option<String>,
+    narrow: bool,
+    t: &Theme,
+) -> impl IntoElement + use<> {
     let c = t.colors;
     let words = &listed.words;
+    let place = |place: SharedString| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .child(place)
+    };
+    let (beside, under) = match narrow {
+        true => {
+            let under = words.place_alone().map(place);
+            (
+                None,
+                under.map(|d| d.debug_selector(move || format!("activity-place-{ix}"))),
+            )
+        }
+        false => (words.place.clone().map(place), None),
+    };
     div()
         .flex_1()
         .min_w_0()
@@ -627,25 +715,21 @@ fn render_words(listed: &Listed, when: Option<String>, t: &Theme) -> impl IntoEl
                 .gap(Theme::space(2))
                 .child(
                     div()
-                        .flex_none()
-                        .max_w(gpui::relative(0.6))
+                        .map(|d| match narrow {
+                            true => d.flex_1().min_w_0(),
+                            false => d.flex_none().max_w(gpui::relative(0.6)),
+                        })
                         .truncate()
-                        .text_color(if listed.new { c.text } else { c.soft })
-                        .font_weight(match listed.new {
+                        .text_color(if listed.new_to_you() { c.text } else { c.soft })
+                        .font_weight(match listed.new_to_you() {
                             true => FontWeight::SEMIBOLD,
                             false => FontWeight::MEDIUM,
                         })
                         .child(words.title.clone()),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(t.size.small))
-                        .text_color(c.muted)
-                        .children(words.place.clone()),
-                )
+                .when(!narrow, |d| {
+                    d.child(div().flex_1().min_w_0().children(beside))
+                })
                 .children(when.map(|when| {
                     div()
                         .flex_none()
@@ -654,6 +738,7 @@ fn render_words(listed: &Listed, when: Option<String>, t: &Theme) -> impl IntoEl
                         .child(when)
                 })),
         )
+        .children(under)
         .child(
             div()
                 .min_w_0()
@@ -702,6 +787,7 @@ impl Render for ActivityPage {
                 // Always here, so the keys have somewhere to be when the last row goes.
                 div()
                     .id("activity-list")
+                    .debug_selector(|| "activity-list".into())
                     .role(Role::List)
                     .aria_label("What needs you")
                     .aria_description(KEYS)

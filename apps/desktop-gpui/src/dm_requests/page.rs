@@ -467,8 +467,9 @@ impl RequestsPage {
 
     fn render_tabs(&self, fit: Fit, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let online = |user: &&UserId| crate::friends::is_online(self.client.status_of(**user));
+        let connected = self.client.connection() == yapp_client_core::ConnectionState::Online;
         let counts = Counts {
-            online: self.friends.iter().filter(online).count(),
+            online: connected.then(|| self.friends.iter().filter(online).count()),
             all: self.friends.len(),
             requests: self.friend_requests.len() + self.requests.len(),
         };
@@ -508,7 +509,7 @@ impl RequestsPage {
             .border_b_1()
             .border_color(c.line)
             .when(reading.is_some(), |d| {
-                // From Activity, the back key goes there.
+                // From For you, the back key goes there.
                 let key = self
                     .opened_from_the_list()
                     .then(|| crate::keys::BACK.here(cx));

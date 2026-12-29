@@ -64,7 +64,7 @@ impl Shell {
     }
 
     /// ⌃Tab: the last place you were, and from there back again. From a page over the
-    /// channel (Activity, Friends), that channel. Not while something covers the window, or
+    /// channel (For you, Friends), that channel. Not while something covers the window, or
     /// ⌘J's list is open.
     pub(crate) fn go_to_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.modal_is(ModalKind::Settings) && self.confirming.is_none();
@@ -85,11 +85,12 @@ impl Shell {
         channels.any(|c| c.id == channel) || self.directs.iter().any(|d| d.id == channel)
     }
 
-    /// Whether the details can be beside the chat: not in a narrow window, nor where a
-    /// thread, something large or the chat beside a call has the room.
+    /// Whether the details can be beside the chat: not in a narrow window, nor in For you,
+    /// nor where a thread, something large or the chat beside a call has the room.
     pub(crate) fn room_for_details(&self) -> bool {
         self.window_is.width >= DETAILS_FROM
             && self.thread.is_none()
+            && !self.in_for_you()
             && !self.watching_large()
             && !matches!(self.chat_is(), Some(Chat::Beside(_)))
     }

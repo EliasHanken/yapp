@@ -74,6 +74,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// The ⋯ button on `channel`'s row: its menu, or none if it was open.
+    pub(crate) fn channel_more(
+        &mut self,
+        channel: ChannelId,
+        click: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let target = ChannelMenuTarget::new(channel, Place::Sidebar);
+        self.channel_menu.button_clicked(target, click, window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn channel_summary(&self, channel: ChannelId) -> Option<&ChannelSummary> {
         self.workspaces
             .iter()

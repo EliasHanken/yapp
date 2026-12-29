@@ -673,7 +673,7 @@ fn join_comes_to_an_open_page_when_its_time(cx: &mut TestAppContext) {
     assert!(f.has("Button", "Join lounge, Games"), "on its row too");
 }
 
-/// Activity is open while an event starts.
+/// For you is open while an event starts.
 #[gpui::test]
 fn a_row_in_activity_says_so_once_its_event_is_on(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);

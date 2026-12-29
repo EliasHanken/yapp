@@ -151,7 +151,7 @@ impl ThreadPanel {
 impl Shell {
     /// How wide the open thread is beside the chat, if there's room for both.
     pub(crate) fn thread_beside_the_chat(&self) -> Option<f32> {
-        beside_the_chat(self.room_beside_the_sidebar())
+        beside_the_chat(self.room_of_the_channel())
     }
 
     /// Whether the open thread is in the chat's place.

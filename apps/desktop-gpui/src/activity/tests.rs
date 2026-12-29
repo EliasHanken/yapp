@@ -1,4 +1,4 @@
-//! Activity without the shell: what's listed and that it holds still ([`Board`]), what
+//! For you without the shell: what's listed and that it holds still ([`Board`]), what
 //! rows say ([`Words`]), and the page with its keys.
 
 use std::cell::RefCell;
@@ -17,7 +17,7 @@ use yapp_protocol::reminders::ReminderDto;
 
 use super::board::{Board, Change, Group, Line};
 use super::page::{ActivityEvent, ActivityPage};
-use super::words::{Face, GONE, Words};
+use super::words::{Face, GONE, Words, since};
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::offline_client;
 use crate::friends::tests::person;
@@ -157,6 +157,32 @@ fn inbox(new: &[&InboxRow], seen: &[&InboxRow], also_new: &[&InboxRow]) -> Arc<I
         new: rows(new),
         seen: rows(seen),
         also_new: rows(also_new),
+        later: Vec::new(),
+    })
+}
+
+/// One that comes `in_minutes`.
+fn waits(body: &str, in_minutes: i64) -> InboxRow {
+    let at = OffsetDateTime::now_utc() + time::Duration::minutes(in_minutes);
+    let reminder = Arc::new(ReminderDto {
+        message: message(&person("Mira"), body),
+        remind_at: at,
+        only_if_no_reply: false,
+        due_since: None,
+    });
+    let item = None;
+    InboxRow {
+        at: Some(at),
+        count: 0,
+        ..row(InboxAbout::Reminder { reminder, item }, place("design"))
+    }
+}
+
+fn with_later(inbox: Arc<Inbox>, later: &[&InboxRow]) -> Arc<Inbox> {
+    let later = later.iter().map(|r| (*r).clone()).collect();
+    Arc::new(Inbox {
+        later,
+        ..(*inbox).clone()
     })
 }
 
@@ -244,7 +270,10 @@ fn a_row_you_read_elsewhere_stays_where_it_is_until_you_bring_things_in() {
     let mut f = Followed::of(inbox(&[&a, &b], &[], &[]));
     f.after(|board| board.take(inbox(&[&b], &[&a], &[]), true));
     assert_eq!(f.keys(), keys(&[&a, &b]));
-    assert!(!f.board.row(a.key()).unwrap().new, "but it isn't new");
+    assert!(
+        !f.board.row(a.key()).unwrap().new_to_you(),
+        "but it isn't new"
+    );
     assert!(f.board.is_untidy(), "and can be moved to where it belongs");
     f.after(Board::bring_in);
     assert_eq!(f.keys(), keys(&[&b, &a]));
@@ -321,6 +350,68 @@ fn undo_puts_a_row_back_where_it_was_and_nothing_else_in() {
 }
 
 #[test]
+fn what_comes_later_is_under_the_new_and_is_no_news() {
+    let (a, b, soon, late) = (
+        mention("Mira", "a"),
+        mention("Ida", "b"),
+        waits("call", 5),
+        waits("pay", 9),
+    );
+    let mut f = Followed::of(with_later(inbox(&[&a], &[&b], &[]), &[&soon]));
+    assert_eq!(f.keys(), keys(&[&a, &soon, &b]));
+    assert!(!f.board.row(soon.key()).unwrap().new_to_you());
+    assert!(!f.board.is_untidy());
+    // One more is no reason to say that something's new.
+    f.after(|board| board.take(with_later(inbox(&[&a], &[&b], &[]), &[&soon, &late]), true));
+    assert_eq!((f.board.waiting(), f.keys().len()), (0, 3));
+    assert!(f.board.is_untidy());
+    f.after(Board::bring_in);
+    assert_eq!(f.keys(), keys(&[&a, &soon, &late, &b]));
+    // With only that left there's nothing to hold still.
+    let new = mention("Tom", "new");
+    f.after(|board| board.leave(&keys(&[&a, &b])));
+    f.after(|board| board.take(with_later(inbox(&[&new], &[], &[]), &[&soon]), true));
+    assert_eq!(f.keys(), keys(&[&new, &soon]));
+}
+
+#[test]
+fn a_conversation_you_opened_keeps_its_words_until_you_tidy_up() {
+    let (talk, a) = (conversation("Ida", 1, Some("hey")), mention("Mira", "a"));
+    let mut f = Followed::of(inbox(&[&talk, &a], &[], &[]));
+    f.board.open(talk.key());
+    f.after(|board| board.take(inbox(&[&a], &[], &[]), true));
+    assert!(f.board.row(talk.key()).is_none(), "it needs nothing more");
+    let shown = f.board.shown(talk.key()).expect("its words");
+    assert!(!shown.new_to_you());
+    assert!(f.board.is_untidy());
+    f.after(Board::bring_in);
+    assert_eq!(f.keys(), keys(&[&a]));
+}
+
+#[test]
+fn the_time_at_the_end_of_a_row_is_short() {
+    let tz = jiff::tz::TimeZone::UTC;
+    // A Tuesday, 29 December 2026, 12:00.
+    let now = 1_798_545_600_000;
+    let ago = |minutes: i64| since(now - minutes * 60_000, now, &tz);
+    let day = 24 * 60;
+    assert_eq!(
+        [0, 5, 59, 60, day - 1, day, 5 * day, 6 * day, 400 * day].map(ago),
+        [
+            "now",
+            "5 min",
+            "59 min",
+            "1 h",
+            "23 h",
+            "Mon",
+            "Thu",
+            "23 Dec",
+            "24 Nov 2025"
+        ]
+    );
+}
+
+#[test]
 fn steps_stop_at_either_end() {
     let (a, b) = (mention("Mira", "a"), mention("Ida", "b"));
     let board = Followed::of(inbox(&[&a], &[&b], &[])).board;
@@ -336,7 +427,7 @@ fn steps_stop_at_either_end() {
 }
 
 fn said(row: &InboxRow) -> String {
-    Words::of(row, OffsetDateTime::now_utc()).spoken(false, None)
+    Words::of(row, false, OffsetDateTime::now_utc()).spoken(false, None)
 }
 
 #[test]
@@ -405,7 +496,7 @@ fn a_mention_in_a_doc_says_who_the_page_and_the_line_as_it_was() {
         "Mira mentioned you in Raid plan, Acme. - [ ] @offline brings potions"
     );
     let now = OffsetDateTime::now_utc();
-    let face = Words::of(&plan, now).face;
+    let face = Words::of(&plan, false, now).face;
     assert!(matches!(face, Face::Person(mira) if mira.display_name == "Mira"));
     assert_eq!(
         said(&doc_mention(Some("Mira"), true, "@offline which one?")),
@@ -416,7 +507,7 @@ fn a_mention_in_a_doc_says_who_the_page_and_the_line_as_it_was() {
         said(&nobodys),
         "Someone mentioned you in Raid plan, Acme. Open it to see it"
     );
-    assert_eq!(Words::of(&nobodys, now).face, Face::Icon(Icon::Book));
+    assert_eq!(Words::of(&nobodys, false, now).face, Face::Icon(Icon::Book));
 }
 
 #[test]
@@ -461,7 +552,7 @@ fn news_of_an_event_has_its_time_and_nobodys_face() {
         )
     );
     assert_eq!(
-        Words::of(&moved, OffsetDateTime::now_utc()).face,
+        Words::of(&moved, false, OffsetDateTime::now_utc()).face,
         Face::Icon(Icon::Calendar)
     );
     let off = said(&news(InboxKind::EventCancelled, "Board games", false));
@@ -522,7 +613,7 @@ fn an_event_without_a_name_is_still_told_of() {
 #[test]
 fn a_screen_reader_hears_whether_its_new_and_when() {
     assert_eq!(
-        Words::of(&mention("Mira", "hey"), OffsetDateTime::now_utc())
+        Words::of(&mention("Mira", "hey"), false, OffsetDateTime::now_utc())
             .spoken(true, Some("5 minutes ago")),
         "New: Mira mentioned you in # design, Acme, 5 minutes ago. hey"
     );
@@ -601,7 +692,7 @@ fn open(cx: &mut TestAppContext, inbox: Arc<Inbox>) -> Opened<'_> {
     let (page, cx) = cx.add_window_view(move |_, cx| {
         let mut page = ActivityPage::new(handle, client, Theme::load(false), cx);
         page.show(inbox, false, cx);
-        page.opened("Activity", cx);
+        page.opened(cx);
         page
     });
     let asked: Rc<RefCell<Vec<ActivityEvent>>> = Rc::default();
@@ -650,7 +741,7 @@ fn the_keys_go_through_the_rows_and_a_screen_reader_follows(cx: &mut TestAppCont
     assert_eq!(tree.labelled("What needs you").role, "List");
     let headings = tree.with_role("Heading");
     let headings: Vec<_> = headings.iter().filter_map(|n| n.label.as_deref()).collect();
-    assert_eq!(headings, ["Activity", "New", "Seen, not done"]);
+    assert_eq!(headings, ["For you", "New", "Seen, not done"]);
     assert_eq!(tree.labelled("Done: Mira mentioned you").role, "Button");
 }
 
@@ -887,6 +978,53 @@ fn in_a_narrow_window_every_part_of_a_row_is_inside_it(cx: &mut TestAppContext) 
     let (row, done) = (o.at("activity-row-1"), o.at("activity-done-1"));
     assert!(row.right() <= gpui::px(360.0), "{row:?}");
     assert!(done.right() <= row.right(), "{done:?} in {row:?}");
+}
+
+#[gpui::test]
+fn in_a_narrow_list_the_place_has_its_own_line(cx: &mut TestAppContext) {
+    let rows: Vec<InboxRow> = (0..60).map(|n| mention("Mira", &format!("n{n}"))).collect();
+    let mut o = open(cx, inbox(&rows.iter().collect::<Vec<_>>(), &[], &[]));
+    let low = o.at("activity-row-1").size.height;
+    assert!(o.cx.debug_bounds("activity-place-1").is_none());
+    let page = o.page.clone();
+    let is_wide = |o: &mut Opened<'_>, width| {
+        (o.cx).update(|_, cx| {
+            page.update(cx, |p, cx| {
+                p.is_as_wide_as(width);
+                cx.notify();
+            })
+        });
+        o.cx.run_until_parked();
+    };
+    is_wide(&mut o, 420.0);
+    let row = o.at("activity-row-1");
+    let place = o.at("activity-place-1");
+    assert!(row.size.height > low);
+    assert!(
+        place.top() >= row.top() && place.bottom() <= row.bottom(),
+        "{place:?} in {row:?}"
+    );
+    // The keys still get to the last, and it's in view.
+    o.press("end");
+    assert!(o.on().unwrap().ends_with("n59"));
+    let last = o.at("activity-row-60");
+    let list = o.at("activity-list");
+    assert!(last.bottom() <= list.bottom(), "{last:?} in {list:?}");
+    is_wide(&mut o, 800.0);
+    assert_eq!(o.at("activity-row-60").size.height, low);
+}
+
+#[gpui::test]
+fn what_comes_later_says_when_and_cant_be_done_yet(cx: &mut TestAppContext) {
+    let soon = waits("call the bank", 5);
+    let mut o = open(cx, with_later(inbox(&[], &[], &[]), &[&soon]));
+    let row = o.on().expect("the keys are on it");
+    assert!(!row.starts_with("New") && row.contains(", at "), "{row}");
+    assert!(o.cx.debug_bounds("activity-done-1").is_none());
+    o.press("e");
+    assert!(matches!(o.asks()[..], [ActivityEvent::Say(_)]));
+    o.press("enter");
+    assert!(matches!(o.asks()[..], [ActivityEvent::Open(_)]));
 }
 
 #[gpui::test]
