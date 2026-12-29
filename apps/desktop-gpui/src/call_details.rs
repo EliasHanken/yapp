@@ -24,6 +24,7 @@ use crate::ui::button::ghost_button;
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// The report's lines the panel shows, in order, and what each is called there.
 const SHOWN: [(&str, &str); 8] = [
@@ -277,13 +278,12 @@ impl Shell {
                     .focus_visible(|st| st.bg(c.hover))
                     .rounded(px(t.radius.sm))
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.call_details.scroll)
                     .flex()
                     .flex_col()
                     .gap(Theme::space(3))
                     .child(list.flex_none())
-                    .children(self.render_call_delays()),
+                    .children(self.render_call_delays())
+                    .scrolls_with(&self.call_details.scroll, &t),
             )
             .child(self.call_details.hand_on_keys())
             .into_any_element()

@@ -6,8 +6,8 @@
 //! it. So push-to-talk hears its key come up like any other, and nothing you type for YAPP
 //! goes there.
 //!
-//! Only a Mac shows another program's picture. Until it was looked at on every macOS we have
-//! games on, it's a switch for developers and no release has it.
+//! Only a Mac shows another program's picture, and only on a macOS where somebody looked are
+//! games here. Everywhere else, and when the picture doesn't come, a game has its own window.
 
 use std::time::Duration;
 
@@ -33,8 +33,10 @@ pub(super) mod picture;
 use picture::Picture;
 
 /// How long a game that was open already has to bring its picture. Then it stays in its own
-/// window. One that is just starting has said by itself when it's there.
-const TO_COME: Duration = Duration::from_secs(2);
+/// window. It has drawn itself before, so it needs less than a first picture may take, but its
+/// window may have to leave the full screen first. One that is just starting says by itself
+/// when it's there.
+pub(super) const TO_COME: Duration = Duration::from_secs(10);
 
 /// What the shell keeps of the game's own program.
 #[derive(Default)]
@@ -73,12 +75,12 @@ pub(super) fn offered(client: &ClientHandle, cx: &App) -> Option<Shows> {
     if let Some(Offered(kind)) = cx.try_global::<Offered>() {
         return Some(*kind);
     }
-    (can_be_tried() && client.tries_games_inside()).then_some(Shows::Real)
+    (can_be(cx) && client.games_inside()).then_some(Shows::Real)
 }
 
-/// Whether there's a switch for it. Never in a release: ADR-0021 has why.
-pub(crate) fn can_be_tried() -> bool {
-    cfg!(debug_assertions) && picture::can_be()
+/// Whether another program's picture can be here at all: on which systems, ADR-0021 has why.
+pub(crate) fn can_be(cx: &App) -> bool {
+    picture::can_be(cx)
 }
 
 pub(super) fn is_stand_in(cx: &App) -> bool {
@@ -135,7 +137,7 @@ impl Shell {
         if let Some(it) = &mut self.game_inside.it
             && it.place.game == game
         {
-            it.stand = Stand::Fell;
+            it.stand = Stand::Out;
         }
         let waited = &mut self.game_inside.real.just_played;
         if waited.take_if(|played| *played == game).is_some() {

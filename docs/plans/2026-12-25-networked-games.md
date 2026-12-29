@@ -578,7 +578,7 @@ the community *Northside*.
 The question, word for word, as built (#699). It asks for less than was planned: a program never gets a name.
 
 > **May Small Blocks know you again next time?**
-> Small Blocks is made by Bo. Tove added its program here, and it runs outside YAPP. It can keep what it's told, and whoever
+> Small Blocks is made by Bo. Tove added its program here, and YAPP doesn't run it. It can keep what it's told, and whoever
 > runs it could work out who you are if they see you play. If you say yes, it gets a number that stands for you in this
 > community. What it keeps for you is there again on your other computers. Either way it gets what you do in the game, and
 > never your name, picture or address.

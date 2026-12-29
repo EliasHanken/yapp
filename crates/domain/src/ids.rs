@@ -123,6 +123,26 @@ id_type!(
     SectionId
 );
 id_type!(
+    /// One of a workspace's docs, the same in every version of it.
+    DocId
+);
+id_type!(
+    /// A picture in one of a workspace's docs.
+    DocPictureId
+);
+id_type!(
+    /// One edit of a doc, made up by whoever makes it: sent twice, it's done once.
+    DocEditId
+);
+id_type!(
+    /// A comment on a doc, made up by whoever writes it. A thread goes by its first one's.
+    DocCommentId
+);
+id_type!(
+    /// That someone was mentioned in a doc, or in a comment on one.
+    DocMentionId
+);
+id_type!(
     /// A server-assigned message identifier.
     MessageId
 );

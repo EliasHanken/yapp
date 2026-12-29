@@ -9,7 +9,8 @@ use yapp_client_core::VoiceInput;
 use yapp_client_core::game_inside::PictureId;
 
 use super::*;
-use crate::games::inside::real::picture::{repeats, strikes};
+use crate::games::inside::real::TO_COME;
+use crate::games::inside::real::picture::{CanBe, repeats, strikes};
 use crate::lifecycle::PutAway;
 
 /// The key E, as the system numbers it.
@@ -177,6 +178,8 @@ fn it_has_the_keys_only_while_yapp_is_in_front(cx: &mut TestAppContext) {
     assert_eq!(t.heard_of("keys"), [json!(false)], "under a dialog");
     t.o.press("escape");
     t.o.cx.run_until_parked();
+    assert_eq!(t.heard_of("keys"), Vec::<Value>::new(), "not by itself");
+    t.o.press("enter");
     assert_eq!(t.heard_of("keys"), [json!(true)]);
     t.o.press("escape");
     assert_eq!(t.heard_of("keys"), [json!(false)]);
@@ -379,7 +382,8 @@ fn without_a_picture_it_has_its_own_window(cx: &mut TestAppContext) {
             s.game_begins(place, cx);
         });
         t.o.cx.run_until_parked();
-        assert!(t.large(), "its place says how it goes");
+        assert!(t.large());
+        assert!(t.has("Status", "Opening Chess…"));
         if wrote {
             t.o.press("a");
         }
@@ -388,7 +392,14 @@ fn without_a_picture_it_has_its_own_window(cx: &mut TestAppContext) {
         assert!(!t.large());
         assert_eq!(t.heard().contains(&json!("show")), !wrote);
         let row = t.row("You and Bo are playing Chess. In its own window");
-        assert_eq!(row, ["Show Chess", "Leave Chess"], "it can't be put back");
+        assert_eq!(row, ["Show Chess", "Put Chess back", "Leave Chess"]);
+        // One press, and it's here after all.
+        t.o.tab_to("Put Chess back");
+        t.o.press("enter");
+        assert_eq!(t.heard_of("in").len(), 1, "with its place");
+        t.has_picture(picture(7));
+        assert!(t.large());
+        assert_eq!(t.shown(), picture(7));
     }
 }
 
@@ -431,7 +442,7 @@ fn its_own_window_stays_behind_once_you_go_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn put_back_it_has_two_seconds_to_come(cx: &mut TestAppContext) {
+fn put_back_it_has_a_while_to_come(cx: &mut TestAppContext) {
     for comes in [true, false] {
         let mut t = real(cx);
         t.you_sit();
@@ -445,7 +456,12 @@ fn put_back_it_has_two_seconds_to_come(cx: &mut TestAppContext) {
         t.o.press("enter");
         assert!(t.large());
         assert_eq!(t.heard_of("in").len(), 1, "with its place");
-        t.waits(Duration::from_millis(1900));
+        t.waits(Duration::from_secs(6));
+        assert!(
+            t.large(),
+            "its window may have to leave the full screen first"
+        );
+        t.waits((TO_COME - Duration::from_millis(100)).saturating_sub(Duration::from_secs(6)));
         assert!(t.large());
         if comes {
             t.has_picture(picture(8));
@@ -495,7 +511,7 @@ fn the_second_game_may_come_from_a_window_of_its_own(cx: &mut TestAppContext) {
             s.client.pretend_game_now(place.game, GameNow::Open);
             s.game_begins(place, cx);
         });
-        t.waits(Duration::from_millis(1900));
+        t.waits(TO_COME - Duration::from_millis(100));
         assert_eq!(t.shown(), picture(7));
         assert!(!t.heard().contains(&json!("out")));
         if comes {
@@ -570,7 +586,7 @@ fn one_that_begins_anew_elsewhere_is_yours_there(cx: &mut TestAppContext) {
             s.game_begins(place, cx);
         });
         t.goes(GameNow::Closed);
-        t.waits(Duration::from_millis(2100));
+        t.waits(TO_COME * 2);
         t.o.shell(move |s, _, _| {
             s.client.pretend_shown_game(Some(GamePlace {
                 game,
@@ -611,7 +627,7 @@ fn left_while_it_begins_anew_it_takes_no_place(cx: &mut TestAppContext) {
     assert!(!t.large());
 }
 
-/// Each has its own two seconds, and only the one you pressed Play for comes to the front.
+/// Each has its own time, and only the one you pressed Play for comes to the front.
 #[gpui::test]
 fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {
     let mut t = real(cx);
@@ -622,18 +638,18 @@ fn neither_of_two_that_dont_come_is_waited_for_longer(cx: &mut TestAppContext) {
     t.o.tab_to("Put Chess back");
     t.o.press("enter");
     assert!(t.large());
-    t.waits(Duration::from_millis(1000));
+    t.waits(TO_COME / 2);
     let place = t.lantern();
     t.o.shell(move |s, _, cx| {
         s.client.pretend_game_now(place.game, GameNow::Open);
         s.game_begins(place, cx);
     });
     t.heard();
-    t.waits(Duration::from_millis(1100));
+    t.waits(TO_COME / 2 + Duration::from_millis(100));
     let heard = t.heard();
     assert!(heard.contains(&json!("out")), "{heard:?}");
     assert!(!heard.contains(&json!("show")), "{heard:?}");
-    t.waits(Duration::from_millis(1000));
+    t.waits(TO_COME / 2);
     assert!(!t.large(), "nothing stays on its way");
     let asked =
         t.o.shell(move |s, _, _| s.client.pretend_game_was_asked(place.game));
@@ -724,15 +740,20 @@ fn the_microphone_closes_as_yapp_leaves_the_front(cx: &mut TestAppContext) {
     assert!(!client.mic_open());
 }
 
-/// In a release there's no switch, and nothing else brings a game in.
+/// Nobody has to turn anything on, and in trouble there's a switch that turns it off.
 #[gpui::test]
-fn without_the_switch_nothing_is_asked_in(cx: &mut TestAppContext) {
+fn games_come_inside_by_themselves_where_they_can_be(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.o.cx.update(|_, cx| {
         cx.remove_global::<crate::games::inside::Offered>();
     });
-    let place = t.o.shell(|s, _, cx| s.place_for_a_game(cx));
-    assert_eq!(place, None);
-    let on = t.o.shell(|s, _, _| s.client.tries_games_inside());
-    assert!(!on, "off until you say so");
+    let asked_in = |t: &mut Table| t.o.shell(|s, _, cx| s.place_for_a_game(cx).is_some());
+    assert!(!asked_in(&mut t), "no other program's picture can be here");
+    t.o.cx.update(|_, cx| cx.set_global(CanBe));
+    assert!(asked_in(&mut t));
+    for inside in [false, true] {
+        t.o.shell(move |s, _, _| s.client.let_games_inside(inside));
+        assert!(t.o.until(move |s| s.client.games_inside() == inside));
+        assert_eq!(asked_in(&mut t), inside);
+    }
 }

@@ -305,6 +305,13 @@ impl ProfileImages {
         self.scale = scale;
     }
 
+    /// How many pictures and banners are on their way.
+    pub(crate) fn under_way(&self) -> usize {
+        let pictures = self.pictures.values();
+        let pictures = pictures.filter(|made| matches!(made, Made::Loading(_)));
+        pictures.count() + self.banners.under_way()
+    }
+
     /// The picture made for `size` points, or its stand-in (never starts one: for
     /// rendering code whose view called [`picture`](Self::picture) earlier).
     pub fn ready_picture(&self, id: impl Into<PictureId>, size: f32) -> Option<Arc<RenderImage>> {
@@ -399,7 +406,7 @@ async fn make_picture(client: ClientHandle, id: PictureId, side: u32) -> Option<
 }
 
 /// Frames in RGBA order as a GPUI image, which wants BGRA.
-fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
+pub(crate) fn render_image(mut frames: Vec<image::Frame>) -> RenderImage {
     for frame in &mut frames {
         for pixel in frame.buffer_mut().pixels_mut() {
             pixel.0.swap(0, 2);

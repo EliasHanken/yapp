@@ -66,6 +66,8 @@ pub struct Here {
     pub requests: bool,
     pub activity: bool,
     pub events: bool,
+    /// The server has docs.
+    pub docs: bool,
     pub threads: bool,
     pub reminders: bool,
     pub sentences: bool,
@@ -117,6 +119,7 @@ impl Shell {
             requests: client.server_has_dm_requests(),
             activity: client.server_has_inbox(),
             events: client.server_has_events(),
+            docs: client.server_has_docs(),
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),

@@ -62,7 +62,7 @@ impl Room {
 }
 
 fn sharing(seat: &VoiceStateDto) -> Option<&'static str> {
-    match (&seat.sharing, &seat.terminal) {
+    match (seat.sharing.or(seat.second_share), &seat.terminal) {
         (Some(share), _) if share.kind == Some(ShareKind::Window) => Some("sharing a window"),
         (Some(_), _) => Some("sharing a screen"),
         (None, Some(_)) => Some("sharing a terminal"),

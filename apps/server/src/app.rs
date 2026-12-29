@@ -172,6 +172,19 @@ pub struct Config {
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
     /// (`voice.aside.v1`): everyone who sees the call is told of each.
     pub asides_per_user: (usize, Duration),
+    /// Edits and cursors one person may send, and pages they may open, over a window
+    /// (`docs.live.v1`). An app sends one or two each 150 ms.
+    pub doc_edits_per_user: (usize, Duration),
+    /// Characters one person may send to be kept in docs, as edits and as whole pages.
+    pub doc_chars_per_user: (usize, Duration),
+    /// Times a person may have what they missed of a doc read from the database, at its largest
+    /// (4 MB): smaller ones count for as much as they are.
+    pub doc_catch_ups_per_user: (usize, Duration),
+    /// How often it's looked for docs that are due a version, and for edits kept for long enough.
+    pub doc_upkeep_every: Duration,
+    /// How many bytes of docs are held in memory for those who read and write them, about. No
+    /// more are opened then.
+    pub docs_in_memory: usize,
     /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
     /// reads the channel is told of each. Getting up is never limited.
     pub game_seats_per_user: (usize, Duration),
@@ -232,6 +245,10 @@ pub struct Config {
     /// listed. Off by default: the operator's switch is opt-in. Off, making a token,
     /// turning a workspace's AI tools on and every use of a token answer `503`.
     pub mcp: bool,
+    /// On (`--docs`): workspaces have docs (docs/plans/2026-12-27-docs.md), and `docs.v1` and
+    /// what goes with it are listed. Off by default. Off, their routes answer as unknown ones,
+    /// and what's stored of them is left as it is.
+    pub docs: bool,
     /// Failed AI token lookups per address (ADR-0020 §5): someone trying made-up tokens.
     pub ai_token_failures_per_address: (usize, Duration),
     /// Requests to `/v1/mcp` per AI token, and per person across their tokens (ADR-0020
@@ -321,6 +338,15 @@ impl Default for Config {
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
+            // Two devices that write without a pause, and half as much again.
+            doc_edits_per_user: (400, Duration::from_secs(10)),
+            // The longest page ten times over.
+            doc_chars_per_user: (10 * yapp_domain::MAX_DOC_CHARS, Duration::from_secs(60)),
+            // All a device may have open, and half as many again.
+            doc_catch_ups_per_user: (30, Duration::from_secs(60)),
+            doc_upkeep_every: Duration::from_secs(60),
+            // Over a hundred pages of the longest kind that are written in without a pause.
+            docs_in_memory: 128 * 1024 * 1024,
             game_seats_per_user: (20, Duration::from_secs(60)),
             game_tables_per_user: (20, Duration::from_secs(60)),
             most_game_tables: crate::games::tables::MOST_TABLES,
@@ -346,6 +372,7 @@ impl Default for Config {
             incoming_webhooks: true,
             app_registration: Default::default(),
             mcp: false,
+            docs: false,
             ai_token_failures_per_address: (20, Duration::from_secs(60)),
             mcp_calls_per_token: (30, Duration::from_secs(60)),
             mcp_calls_per_person: (60, Duration::from_secs(60)),
@@ -403,6 +430,9 @@ pub struct AppState {
     pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
+    pub doc_edit_limiter: Arc<LoginLimiter>,
+    /// The docs people write in now.
+    pub docs_live: Arc<crate::docs::live::LiveDocs>,
     pub game_seat_limiter: Arc<LoginLimiter>,
     pub table_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
@@ -587,6 +617,11 @@ impl AppState {
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
             )),
+            doc_edit_limiter: Arc::new(LoginLimiter::new(
+                config.doc_edits_per_user.0,
+                config.doc_edits_per_user.1,
+            )),
+            docs_live: Arc::default(),
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
@@ -707,6 +742,7 @@ impl AppState {
         crate::games::seats::recheck(self, users).await;
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
+        crate::docs::live::recheck(self, crate::docs::live::Whose::People(users)).await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -756,6 +792,30 @@ impl AppState {
     /// Count one small change by `user` ([`Config::changes`]), or refuse it.
     pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
         limit_unnamed(&self.change_limiter, user)
+    }
+
+    /// Count one edit or cursor of `user`'s in a doc ([`Config::doc_edits_per_user`]), or
+    /// refuse it.
+    pub fn limit_doc_edits(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.doc_edit_limiter, user)
+    }
+
+    /// Count `chars` that `user` sends for a doc ([`Config::doc_chars_per_user`]), or refuse them.
+    pub fn limit_doc_chars(
+        &self,
+        user: yapp_domain::UserId,
+        chars: usize,
+    ) -> Result<(), crate::error::AppError> {
+        (self.docs_live).limit_sent(user, chars, self.config.doc_chars_per_user)
+    }
+
+    /// Count that what `user` missed of a doc is read from the database
+    /// ([`Config::doc_catch_ups_per_user`]), or refuse it.
+    pub fn limit_doc_catching_up(
+        &self,
+        user: yapp_domain::UserId,
+    ) -> Result<(), crate::error::AppError> {
+        (self.docs_live).limit_read(user, self.config.doc_catch_ups_per_user)
     }
 
     /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.
@@ -837,6 +897,10 @@ fn limit_unnamed(
 
 /// The HTTP router.
 pub fn router(state: AppState) -> Router {
+    let (docs, doc_uploads) = match state.config.docs {
+        true => (crate::docs::routes(), crate::docs::uploads()),
+        false => (Router::new(), Router::new()),
+    };
     let api = Router::new()
         .route("/v1/sessions", post(http::login).get(http::list_sessions))
         .route("/v1/sessions/current", delete(http::logout))
@@ -1108,6 +1172,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/welcome/seen",
             post(crate::welcome::post_seen),
         )
+        .merge(docs)
         .route(
             "/v1/workspaces/{id}/lockdown",
             axum::routing::put(crate::peace::start_lockdown).delete(crate::peace::lift_lockdown),
@@ -1423,6 +1488,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::start_share).delete(http::stop_share),
         )
         .route(
+            "/v1/voice/second-share",
+            axum::routing::put(http::start_second_share).delete(http::stop_second_share),
+        )
+        .route(
             "/v1/voice/watching",
             axum::routing::put(crate::voice::company::http::watch)
                 .delete(crate::voice::company::http::unwatch),
@@ -1560,6 +1629,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/channels/{id}/attachments",
             post(http::upload_attachment),
         )
+        .merge(doc_uploads)
         .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
         .route("/v1/account/banner", axum::routing::put(http::set_banner))
         .route(
@@ -1839,6 +1909,8 @@ async fn spawn_inner(
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
+    // Also with docs off: what people wrote isn't kept for longer than was said because of it.
+    crate::docs::live::spawn(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.

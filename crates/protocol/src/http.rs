@@ -1566,6 +1566,20 @@ pub enum AuditAction {
     /// (`games.together.v1`).
     GamesEnabled,
     GamesDisabled,
+    /// A doc was made, changed or deleted (`docs.v1`); `detail` is its title, or both after a
+    /// new one ("Rules to House rules"). Never its text.
+    DocAdded,
+    DocChanged,
+    DocDeleted,
+    /// A doc was put into another, or to the top (`docs.tree.v1`); `detail` is its title. Not
+    /// from where to where: those may be closed to whoever reads the log.
+    DocMoved,
+    /// Who sees or changes a doc was set (`docs.access.v1`); `detail` says the doc and what holds
+    /// now ("Plans: seen by Raiders; changed by everyone who sees it").
+    DocAccessChanged,
+    /// A deleted doc was restored, with what was deleted with it (`docs.v1`); `detail` is its
+    /// title.
+    DocRestored,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1747,9 +1761,28 @@ pub struct VoiceStateDto {
     /// out when they have chosen nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<crate::aside::AsideDto>,
+    /// The second window or screen they share (`share.second.v1`), with or without
+    /// `sharing`; left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_share: Option<crate::share::ShareDto>,
 }
 
-fn is_false(b: &bool) -> bool {
+impl VoiceStateDto {
+    /// What they share in `slot`, if anything.
+    pub fn share(&self, slot: crate::share::ShareSlot) -> Option<crate::share::ShareDto> {
+        match slot {
+            crate::share::ShareSlot::First => self.sharing,
+            crate::share::ShareSlot::Second => self.second_share,
+        }
+    }
+
+    /// They share a window or a screen, or two.
+    pub fn shares_a_screen(&self) -> bool {
+        self.sharing.is_some() || self.second_share.is_some()
+    }
+}
+
+pub(crate) fn is_false(b: &bool) -> bool {
     !*b
 }
 
@@ -1775,6 +1808,9 @@ pub struct ReclaimVoiceRequest {
     /// before: those watching it know it by that. A share begun since is told as any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<crate::share::ShareDto>,
+    /// Likewise your second share (`share.second.v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_share: Option<crate::share::ShareDto>,
     /// The sound you share without a picture, if that went on (`voice.listen.v1`, see
     /// [`crate::company`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
