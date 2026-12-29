@@ -282,7 +282,7 @@ impl DocsPage {
         if let Some(now) = now.filter(|_| stands) {
             let over = tree::way_to(&now.docs, id);
             self.opened.extend(over.iter().map(|d| d.id));
-            self.cursor = Some(id);
+            self.reveal(id);
         }
         self.reload(workspace, cx);
     }
