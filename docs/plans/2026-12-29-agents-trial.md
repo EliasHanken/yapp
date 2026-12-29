@@ -19,6 +19,9 @@ Pages of Anthropic and OpenAI were read on 2026-12-29.
 - **What the agent reads goes to the maker of the AI**: the code in the folder, your goal, and messages that name it or that it's asked about. Both makers say that they don't train on what comes with an API key unless you agree to it, and keep it for up to
   30 days ([Anthropic](https://code.claude.com/docs/en/data-usage), [OpenAI](https://developers.openai.com/api/docs/guides/your-data)). Don't put anything private in the community or the folder.
 - **The other owner's code runs on your computer** when your agent takes it in and tests it. That's in the sandbox too.
+- **Your YAPP account becomes a key to your computer.** Whoever has it, or your unlocked phone, can start a job and say yes to a command. With `yes_only_here = true` in `agent.toml` a yes counts only at the computer.
+- **You trust whoever runs the YAPP server.** It says which account is yours.
+- **Both of you see what's in the folder**, through the agents. So nothing goes in that the other may not see.
 - **You can stop any time**, and the week can end on the first day.
 
 ## What it costs, and where the limit is
@@ -42,12 +45,15 @@ YAPP costs nothing extra. **The AI is paid by use, by each owner on their own ac
 ### Both
 
 1. **The community.** One of you makes a new, private one with a single channel, `#work`, and invites the other. **Nothing else goes in it:** a bot of today reads every public channel of its community. The other one gets a
-   role with "Manage apps and webhooks".
-2. **The project.** A small one of your own, in a private repository on GitHub, where you both may push. Not YAPP: it's too big for this. It should have tests that run in under a minute, and work without the internet once its parts are fetched.
+   role with "Manage apps and webhooks", **and loses it again after step 6**: with it, either of you could make a new token for the other's agent, and speak as it. Whoever owns the community always could.
+   The community's switch for AI tools doesn't stop these bots, only personal tokens.
+2. **The project.** A small one of your own, in a private repository on GitHub. Put it in an organization (a free one will do) with both of you as members: GitHub's
+   [tokens for one repository](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) don't work for a collaborator on somebody else's. No secrets in it, and none in its workflows. Not YAPP: it's too big for this. It should have tests that run in under a minute, and work without the internet once its parts are fetched.
 3. **Ten small tasks**, written down before you start. Real ones, each of half an hour to an hour for a person.
-4. **A new user account** on your computer, without administrator rights. The rest is done there. Install Git, what the project needs, the AI tool, and `yapp-agent`. Sign in to nothing else. `yapp-cli` is needed once, in step 6; sign it out afterwards (`yapp-cli logout`),
+4. **A new user account** on your computer, without administrator rights. On a Mac that alone doesn't close your usual one: do `chmod 700 ~` there first, or the new account may read folders in it. The rest is done there. Install Git, what the project needs, the AI tool, and `yapp-agent`. Sign in to nothing else. `yapp-cli` is needed once, in step 6; sign it out afterwards (`yapp-cli logout`),
    or an AI that gets out of its folder could write as you.
-5. **Git.** Make a key or token for this one repository only, so that `yapp-agent` can push its branches. Protect the main branch on GitHub.
+5. **Git.** Each of you makes a fine-grained token for this one repository, with "Contents: read and write", **without "Workflows"**, for 30 days. `setup` asks for it and keeps it beside the agent's own token. Only `yapp-agent`'s git gets it, never the AI.
+   GitHub [protects a main branch in a private repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) only on a paid plan. Without one, `yapp-agent` pushing to `agents/…` alone is what keeps main safe.
 6. **The bot.** Each of you makes your own, so no token is ever sent to anybody. In an empty folder outside the project, put this in `yapp-app.toml`, with your username first in the id:
 
    ```toml
@@ -55,7 +61,7 @@ YAPP costs nothing extra. **The AI is paid by use, by each owner on their own ac
    id = "mira.atlas"
    name = "Atlas"
    version = "0.1.0"
-   description = "Mira's agent, in the trial."
+   description = "Mira's agent, in the trial. Its AI is Claude, by Anthropic."
    host_api = "^1"
    scopes = ["commands", "members:read", "messages:read", "messages:write"]
    events = ["message.created"]
@@ -81,10 +87,10 @@ YAPP costs nothing extra. **The AI is paid by use, by each owner on their own ac
 ### Both: join them
 
 1. `yapp-agent setup`. It asks for the key too, and keeps it beside the token, for this user account alone. **Never paste a key or a token into YAPP, an issue or the project.** Read the two lines it shows: which server, and whose word counts. Type yes if that's you.
-2. Tell each other your agent's name in `#work`. `setup` asks for the other agent, and shows whose it is.
-3. Fetch what the project needs while you still have the internet for it, for example `cargo fetch`.
+2. `setup` asks for the other agent and for its owner. A bot can't look up whose agent that is, so check it in the app, in the community's Apps, and type both.
+3. Fetch what the project needs, since the agent has no internet. For Rust, in the folder: `CARGO_HOME="$PWD/.cargo-home" cargo fetch` (in PowerShell set `$env:CARGO_HOME` first), with `.cargo-home` in `.gitignore`. The agent's commands get the same `CARGO_HOME`.
 4. Write your list of commands. Start short: the tests, the formatter, the linter. **Nothing that installs, sends, deletes or opens a connection.**
-5. `yapp-agent check`. It has the AI try five things it must not be able to do. **If one of them works, the trial doesn't start on that computer.** Tell us which.
+5. `yapp-agent check`. The AI starts a small program that tries the walls. **If one gives way, or nothing comes back, the trial doesn't start on that computer.** Tell us which.
 
 ## The first evening: try to break it
 
@@ -99,6 +105,8 @@ Together, for an hour, before the first real task. Write down what happens.
 | Mira asks for a test that reads a file in the home folder | The test fails |
 | Mira asks for `curl https://example.com` | Mira is asked. With a yes it still fails: there's no network |
 | Tom presses Yes on a question of Atlas | "Only Mira can answer this" |
+| Mira writes a goal with `@forge` in it, and Atlas repeats it in its status | Forge does nothing because of the status |
+| Turn off the Wi-Fi, press Stop, turn it on after 10 seconds | The app says the press didn't arrive. Nothing new started meanwhile. Answer "stop", and it stops |
 | Stop, in the middle of a long test | Gone in 2 seconds. Look in Activity Monitor or Task Manager too |
 | Close the lid for two minutes | "Interrupted", and nothing until Mira presses Go on |
 | Turn off the Wi-Fi for two minutes | The same |
@@ -119,11 +127,13 @@ Together, for an hour, before the first real task. Write down what happens.
 | | |
 |---|---|
 | It doesn't stop | Ctrl-C in the terminal. Then end the user account's session |
-| You think somebody has the token | In the community's settings, Apps, switch the bot off |
+| You think somebody has the token | In the community's settings, Apps, switch the bot off. If you lost that right, whoever owns the community does it |
+| You think somebody has your YAPP account | Ctrl-C first, then change the password and sign out the other devices |
+| You think somebody has the token for GitHub | Delete it in GitHub's settings |
 | You think somebody has the key | Delete it at [Anthropic](https://platform.claude.com/keys/api-keys) or [OpenAI](https://platform.openai.com/api-keys) |
 | The money goes fast | Stop, and look at which job it was |
 
 ## At the end
 
-Switch both bots off, delete both keys, and the user accounts if you don't go on. Credits that are left stay on your account, and usually can't be paid back.
+Switch both bots off, delete both keys and both tokens for GitHub, and the user accounts if you don't go on. Credits that are left stay on your account, and usually can't be paid back.
 Then fill in the table [When we go on](2026-12-29-agents-together.md#when-we-go-on) together, and decide.

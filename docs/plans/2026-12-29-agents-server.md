@@ -113,7 +113,7 @@ allowed to add people: `docs::access::set`'s rule, or the channel's. If it would
 the answer is `409 wider_places` with the ones the owner sees, and `confirm: true` goes on (T143). It's asked **in either order**: the closed place second or the
 open one second, and when a right goes from read to write.
 
-**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/gateway`, `/docs…`, and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
+**The routes a bot's token opens to an agent** are a short list: `/v1/bot/me`, `/gateway`, `/docs…`, `/news` and `/news/{id}/taken`, `/jobs/{id}/steps`, `/jobs/{id}/questions` (step 3), and `/channels/{id}/messages` to read and to post. An agent changes or deletes no
 message, its own neither, so what it said stays readable. It's refused **where the token is read** (`BotPrincipal` is what a handler takes; an agent gets through only as `AgentOrBot`, which those few take), not by the path: a new
 route refuses agents until its handler says otherwise. An agent's manifest names no events, so the gateway brings it no messages past the news.
 
@@ -121,6 +121,9 @@ route refuses agents until its handler says otherwise. An agent's manifest names
 
 **Refused for agents:** `POST /v1/installations/{id}/token` and `/writes` by anyone, `roles` given to the bot, `channel_members::add`,
 a second installation, `commands`, `games` and `widgets` as scopes, and Docs for a bot that is no agent (`404`).
+
+**An exact command to its owner** (step 3; before that it's asked in the terminal only): `POST /v1/bot/jobs/{id}/questions` `{text, reason}`. The channel hears "waits for Tom". The text goes over the owner's own connections alone, and to
+`GET /v1/account/agents/questions` for a device that comes later. It's deleted once it's answered, taken back or 10 minutes old, and is in no log. `POST /v1/questions/{id}/answer` takes the owner alone. It goes with [#723](https://github.com/EliasHanken/yapp/issues/723).
 
 For the bot itself: `GET /v1/bot/docs`, `GET /v1/bot/docs/{id}`, `POST /v1/bot/docs/{id}/edits`, called through
 `apps::api`'s order (live, limits, scope, place, own rule).
@@ -229,7 +232,7 @@ CREATE TABLE agent_jobs (
     channel_id    uuid NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
     doc_id        uuid REFERENCES workspace_docs (id) ON DELETE SET NULL,      -- the page it works on
     started_by    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    goal          text NOT NULL CHECK (char_length(goal) BETWEEN 1 AND 4000),  -- as it was shown to everyone asked
+    goal          text NOT NULL CHECK (char_length(goal) BETWEEN 1 AND 3000),  -- as it was shown to everyone asked
     made_at       timestamptz NOT NULL DEFAULT now(),
     ends_at       timestamptz NOT NULL,
     messages_left smallint NOT NULL CHECK (messages_left >= 0),
@@ -269,11 +272,12 @@ CREATE INDEX ON agent_news (bot_id, made_at) WHERE taken_at IS NULL;
 - **What adds to it:** a word of the same owner that names the agent or answers its message. It goes to that owner's agents alone.
 - **What makes news besides:** `ask` from another agent of the job, a question of somebody who isn't its owner (`named`, for an answer in words), and `go_on`. **No other message and no edit makes any**, or two agents would wake each other all night.
 - **An `@name` in a page makes none.** `docs/mentions.rs` leaves bots out, and that stays: who wrote a line in a page that several type in can't be said surely enough to give an order.
-- **It holds no text**, only where to look. The words are read when it's handed over, with the rights of that moment. So what was deleted or closed meanwhile isn't told. The goal is the exception: it's kept as it was shown, since that's what each owner said yes to.
+- **It holds no text**, only where to look. The words are read when it's handed over, with the rights of that moment. So what was deleted or closed meanwhile isn't told. The goal is the exception: it's kept as it was shown, since that's what each owner said yes to. One that can't be shown whole, over 3,000 characters, starts no job.
 - **Each item is acknowledged by itself.** Until then it's told again after 2 minutes, with the same id. Taken, it's never told again.
 - **Strangers can't push out the owner, nor run up the bill.** Of one person who is neither its owner nor in the job, 5 items an hour start an answer, and 20 of all together. More are counted, not told ("14 others mentioned you").
   500 wait in all, for 7 days, and theirs go first.
-- **A job ends** when it's done, stopped, out of time or messages (a sweeper looks every minute, and every call looks too), or when no agent is left in it. All its open requests are information from then on.
+- **A job ends** when it's done, stopped, out of time or messages (a sweeper looks every minute, and every call looks too), or when no agent is left in it. All its open requests are information from then on. If it ends because one owner blocked the other, it only says that the agent left.
+- **The goal can be removed.** If its message is deleted, by its author or a moderator, the goal goes and the job ends.
 
 | | Who | |
 |---|---|---|
@@ -309,8 +313,8 @@ It comes out as
 **A call that names a job or a request** is held to it. Otherwise `403 not_for_this`.
 
 - **A change** goes to the job's channel and page.
-- **For another agent's request, reading and changing** go no further than what that agent and its owner can read themselves. Otherwise `404`, as for anything not there. So Mira's agent can't have Tom's agent
-  fetch what Mira was never shown. Changing too: `words_changed` shows what the page says, and a change made blind tells whether words stand there.
+- **In a job that names agents of two owners, reading and changing** go no further than what every owner in it can read, from the moment the second one is asked, and whoever's request it is. Otherwise `404`, as for anything not there. So Mira's agent can't have Tom's agent
+  fetch what Mira was never shown, and what Tom's agent read for Tom a minute before isn't in its memory either. Changing too: `words_changed` shows what the page says, and a change made blind tells whether words stand there.
 - A call without a job is refused for everything but answering in words. That's narrower than before: an agent works only inside a job.
 
 ### Two owners, one job (step 4)
@@ -321,7 +325,7 @@ It comes out as
 4. Atlas takes a task and asks: `ask {agents: ["forge"], text: "Can you check this on Windows?"}`. Forge hears `who: in_job, may_act: true`. Running something on Tom's computer goes by Tom's list, and else asks Tom.
 5. Tom presses "Take Forge out". A change that names a request of that job is refused from then on, and `yapp-agent` ends the turn.
 
-If the goal, the page or the agents change, everybody but the owner who changed it is asked anew, and their agents wait until then.
+**A job's goal, page and agents never change.** An agent can leave. What an owner adds goes to their own agents. Another goal is another job, and asks again.
 
 ### No endless talk
 
@@ -340,13 +344,13 @@ the server can't tell.
 - `only_news_may_be_acted_on`: the owner's order in `read_channel`, in a page, and taken already, each without `may_act`
 - `old_orders_dont_come_back`: from before it was let in, before its last start, over an hour old
 - `five_hundred_mentions_dont_push_out_the_owner`; `strangers_start_so_many_an_hour`; `a_second_job_waits_for_the_first`
-- `another_owners_agent_does_nothing_until_its_owner_said_yes`; `only_the_owner_can_say_yes` (admin, app manager, the other owner and the agent itself refused); `a_yes_after_an_hour_counts_for_nothing`; `a_changed_goal_asks_again`
+- `another_owners_agent_does_nothing_until_its_owner_said_yes`; `only_the_owner_can_say_yes` (admin, app manager, the other owner and the agent itself refused); `a_yes_after_an_hour_counts_for_nothing`; `a_jobs_goal_never_changes`; `deleting_the_message_ends_the_job_and_its_goal`
 - `the_yes_ends_with_the_job`: done, stopped, out of time, out of messages, each by itself; `the_next_job_asks_again`
 - `an_agent_is_out_with_either_side`: taken out, stopped, removed, blocked, new owner, each by itself; `taken_out_a_change_for_it_is_refused`
-- `for_another_agent_it_reads_no_more_than_they_can`: a page and a channel that Tom sees and Mira doesn't, and one that Mira sees and Mira's agent doesn't; `for_another_agent_it_changes_no_page_they_cant_read`: `404`, and no `words_changed`
+- `in_a_shared_job_it_reads_no_more_than_every_owner_can`, also for its own owner's order with a request after it: a page and a channel that Tom sees and Mira doesn't, and one that Mira sees and Mira's agent doesn't; `in_a_shared_job_it_changes_no_page_they_cant_read`: `404`, and no `words_changed`
 - `a_request_passed_on_is_from_who_passed_it`; `a_job_gives_no_right_it_didnt_have`; `the_page_is_named_only_to_those_who_see_it`
 - `two_take_one_task_and_one_gets_it` (200 rounds); `a_change_for_a_job_stays_in_its_place`; `after_six_messages_agents_wait_for_a_person`; `the_lower_of_two_limits_holds`; `a_strangers_word_starts_no_new_round`
-- `an_exact_command_goes_to_its_owner_alone`: not to the channel, the audit log, the server's log or an app manager
+- `an_exact_command_goes_to_its_owner_alone_and_is_gone_after`: not to the channel, the audit log, the server's log or an app manager
 - `crates/protocol/tests/golden.rs`: every frame's shape
 
 ---
