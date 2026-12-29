@@ -248,8 +248,9 @@ impl Tile {
     pub(crate) fn said(&self) -> String {
         let name = &self.person.display_name;
         let what = match (self.target, &self.seat) {
-            (Target::Share(_), seat) => {
-                share_name(name, seat.as_ref().and_then(|s| s.sharing?.kind))
+            (Target::Share(share), seat) => {
+                let on = seat.as_ref().and_then(|s| s.share(share.slot));
+                share_name(name, on.and_then(|on| on.kind), share.slot)
             }
             (Target::Person(_), Some(seat)) if self.level.is_some() => {
                 format!("{}, speaking", describe(name, seat))
@@ -539,9 +540,13 @@ impl Tile {
                 self.seat.as_ref().and_then(mute_mark),
                 self.person.display_name.clone(),
             ),
-            Target::Share(_) => {
-                let kind = self.seat.as_ref().and_then(|seat| seat.sharing?.kind);
-                (None, share_name(&self.person.display_name, kind))
+            Target::Share(share) => {
+                let on = (self.seat.as_ref()).and_then(|seat| seat.share(share.slot));
+                let kind = on.and_then(|on| on.kind);
+                (
+                    None,
+                    share_name(&self.person.display_name, kind, share.slot),
+                )
             }
         };
         div()

@@ -13,8 +13,9 @@ use yapp_protocol::http::MemberDto;
 use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 
 use super::catalog::Category;
-use super::{Open, RolesPage, starting, view};
+use super::{Doing, Open, RolesPage, starting, view};
 use crate::a11y_tree::{self, A11yTree};
+use crate::form::testing::press;
 use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::theme::Theme;
 use crate::ui::keys_to::KeysTo;
@@ -625,6 +626,18 @@ fn focus(page: &mut Shown, which: impl FnOnce(&RolesPage) -> gpui::FocusHandle) 
 fn has_keys(page: &mut Shown, which: impl FnOnce(&RolesPage) -> gpui::FocusHandle) -> bool {
     let handle = page.page.read_with(page.cx, |p, _| which(p));
     page.cx.update(|window, _| handle.is_focused(window))
+}
+
+#[gpui::test]
+fn while_one_is_made_new_role_still_opens_the_starting_points(cx: &mut TestAppContext) {
+    let mut page = shown(cx, admin());
+    page.update(|p, cx| {
+        p.doing.push(Doing::Making);
+        cx.notify();
+    });
+    assert!(!page.tree().labelled("New role").disabled);
+    press(page.cx, "role-new");
+    assert!(page.page.read_with(page.cx, |p, _| p.starting));
 }
 
 #[gpui::test]

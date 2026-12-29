@@ -12,14 +12,16 @@ use std::rc::Rc;
 use gpui::{
     App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId,
     Hitbox, HitboxBehavior, Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative,
+    MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative, size,
 };
 
 use yapp_client_core::format::Segment;
 
 use crate::mention_pills::{self, Named, Pill, PillColors};
-use crate::rich_text::{RichColors, recolor, styled_runs};
-use crate::text_layout::{Layout, MeasureKey, TextMetrics, colored_runs, lay_out, selection_quads};
+use crate::rich_text::{Edit, RichColors, edited, recolor, styled_runs};
+use crate::text_layout::{
+    Layout, MeasureKey, TextMetrics, colored_runs, lay_out, rows_of_words, selection_quads,
+};
 use crate::text_model::word_range;
 use crate::theme::Theme;
 
@@ -38,6 +40,8 @@ pub enum SelectEvent {
 
 type Handler = Rc<dyn Fn(SelectEvent, &mut Window, &mut App)>;
 /// A mention was pressed: its text (`@alice`) and the bottom left of the pill pressed.
+type RightHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+
 type MentionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
 /// A link was pressed: its text and its address.
 type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>;
@@ -50,7 +54,7 @@ fn pill_hit(rows: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<(usize
 /// The links among `segments`: where each is, and its address. A link's runs
 /// (`[**a**b](…)` is two) are one link, so pressing any part of it goes with all of
 /// its text.
-fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
+pub(crate) fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
     let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
     for s in segments {
         let Some(url) = &s.style.link else { continue };
@@ -64,6 +68,9 @@ fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
     links
 }
 
+/// Where words came or went: byte ranges, in order.
+pub type Edits = Vec<(Range<usize>, Edit)>;
+
 pub struct SelectableText {
     text: SharedString,
     color: Hsla,
@@ -74,14 +81,22 @@ pub struct SelectableText {
     drag_active: bool,
     /// Where pointer events go; none for text that's only read.
     on_select: Option<Handler>,
+    /// Where the right button goes: with the letter it's on, if it's on one.
+    on_right: Option<RightHandler>,
     /// Where a press on a person's mention goes; none and mentions are only drawn.
     on_mention: Option<MentionHandler>,
     /// How each run looks, when the text is formatted.
     styles: Option<(Vec<Segment>, RichColors)>,
+    /// What came and what went, when two versions are shown as one, and in whose colours.
+    edits: Option<(Edits, Theme)>,
     /// The links in the text: where each is, and its address.
     links: Vec<(Range<usize>, SharedString)>,
     /// Where a press on a link goes; none and links are only drawn.
     on_link: Option<LinkHandler>,
+    /// Whatever it's in is to scroll to the first thing that came or went.
+    shows_edit: bool,
+    /// Only as wide as its words, instead of all the width there is.
+    hugs: bool,
 }
 
 impl SelectableText {
@@ -97,11 +112,22 @@ impl SelectableText {
             pills: Vec::new(),
             drag_active: false,
             on_select: Some(Rc::new(on_select)),
+            on_right: None,
             on_mention: None,
             styles: None,
+            edits: None,
+            shows_edit: false,
             links: Vec::new(),
             on_link: None,
+            hugs: false,
         }
+    }
+
+    /// Only as wide as its words need, as in a table's cell. Otherwise it takes all the width
+    /// there is.
+    pub fn hugging(mut self) -> Self {
+        self.hugs = true;
+        self
     }
 
     /// The same text, drawn alike (mentions included), but not for selecting.
@@ -129,6 +155,13 @@ impl SelectableText {
         self
     }
 
+    /// The right button on this text calls `on` with where the letter under it starts, if it's
+    /// on one. Whoever is around the text hears it after that.
+    pub fn on_right(mut self, on: impl Fn(Option<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_right = Some(Rc::new(on));
+        self
+    }
+
     /// Pressing a mention of a person calls `on` with its text (`@alice`) and the
     /// bottom left of the pill, instead of starting a selection.
     pub fn on_mention(
@@ -148,6 +181,19 @@ impl SelectableText {
         self
     }
 
+    /// Ask whatever it's in to have the first of its edits in view.
+    pub fn showing_edit(mut self, shows: bool) -> Self {
+        self.shows_edit = shows;
+        self
+    }
+
+    /// Show what came and what went among the words: `edits` are byte ranges, in order. An empty
+    /// one is an empty line.
+    pub fn edited(mut self, edits: Edits, t: &Theme) -> Self {
+        self.edits = (!edits.is_empty()).then_some((edits, *t));
+        self
+    }
+
     /// Pressing a link calls `on` with its text and address, instead of starting a
     /// selection.
     pub fn on_link(
@@ -160,16 +206,36 @@ impl SelectableText {
 
     /// The text's runs: its color or formatting, and each mention's color.
     fn runs(&self, window: &Window) -> Vec<gpui::TextRun> {
-        let spans: Vec<_> = self
-            .pills
-            .iter()
-            .map(|(range, colors, _)| (range.clone(), colors.text))
-            .collect();
+        let spans = self.pills.iter().filter_map(|(range, colors, _)| {
+            let ink = match self.edit_at(range) {
+                None => colors.text,
+                Some((Edit::Added, t)) => t.colors.accent_text,
+                // As the words around it.
+                Some((Edit::Removed, _)) => return None,
+            };
+            Some((range.clone(), ink))
+        });
+        let spans: Vec<_> = spans.collect();
         let font = window.text_style().font();
         match &self.styles {
-            Some((segments, colors)) => recolor(styled_runs(segments, &font, colors), &spans),
+            Some((segments, colors)) => {
+                let runs = styled_runs(segments, &font, colors);
+                let runs = match &self.edits {
+                    Some((edits, t)) => edited(runs, edits, t),
+                    None => runs,
+                };
+                recolor(runs, &spans)
+            }
             None => colored_runs(self.text.len(), font, self.color, &spans),
         }
+    }
+
+    /// Whether what's at `range` came or went. Then it has that behind it, and no pill.
+    fn edit_at(&self, range: &Range<usize>) -> Option<(Edit, &Theme)> {
+        let (edits, t) = self.edits.as_ref()?;
+        let next = edits.partition_point(|(edit, _)| edit.end <= range.start);
+        let (_, edit) = edits.get(next).filter(|(e, _)| e.start < range.end)?;
+        Some((*edit, t))
     }
 
     /// A press on one of `targets` (rows of the ranges `rows` index) calls `on` with
@@ -236,8 +302,11 @@ impl Element for SelectableText {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, ()) {
+        let hugs = self.hugs;
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
+        if !hugs {
+            style.size.width = relative(1.).into();
+        }
         let text = self.text.clone();
         let runs = self.runs(window);
         let key = MeasureKey::new(text.clone(), usize::MAX, window);
@@ -248,9 +317,18 @@ impl Element for SelectableText {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (_, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let (lines, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let words = || {
+                    let widths = lines.iter().map(|l| l.line.size(metrics.line_height).width);
+                    // A whole pixel, so that rounding doesn't break the last word off.
+                    widths.fold(px(0.), Pixels::max).ceil()
+                };
                 Size {
-                    width: width.unwrap_or_default(),
+                    width: match (known.width, width) {
+                        (None, Some(room)) if hugs => words().min(room),
+                        (None, None) if hugs => words(),
+                        _ => width.unwrap_or_default(),
+                    },
                     height,
                 }
             });
@@ -280,6 +358,11 @@ impl Element for SelectableText {
             line_height: window.line_height(),
             height,
         };
+        if let Some((edits, _)) = self.edits.as_ref().filter(|_| self.shows_edit)
+            && let Some((_, first)) = rows_of_words(&layout, &edits[..1]).first()
+        {
+            window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut pill_rows = Vec::new();
         for (ix, (range, _, _)) in self.pills.iter().enumerate() {
@@ -341,7 +424,29 @@ impl Element for SelectableText {
         cx: &mut App,
     ) {
         let layout = &prepaint.layout;
+        if let Some((edits, t)) = &self.edits {
+            let c = t.colors;
+            for (ix, row) in rows_of_words(layout, edits) {
+                let row = Bounds::new(row.origin + bounds.origin, row.size);
+                let (range, edit) = &edits[ix];
+                let (fill, line, down) = match edit {
+                    Edit::Added => (c.added_pill, c.success, 1.0),
+                    Edit::Removed => (c.removed_pill, c.danger, 0.5),
+                };
+                window.paint_quad(gpui::fill(row, fill).corner_radii(px(3.0)));
+                if range.is_empty() {
+                    // It has no letters to be underlined or struck through.
+                    let thick = px(1.0);
+                    let at = point(row.left(), row.top() + (row.size.height - thick) * down);
+                    let line_at = Bounds::new(at, size(row.size.width, thick));
+                    window.paint_quad(gpui::fill(line_at, line));
+                }
+            }
+        }
         for (ix, row) in &prepaint.pill_rows {
+            if self.edit_at(&self.pills[*ix].0).is_some() {
+                continue;
+            }
             let fill = self.pills[*ix].1.fill;
             window.paint_quad(gpui::fill(*row, fill).corner_radii(px(mention_pills::RADIUS)));
         }
@@ -405,6 +510,22 @@ impl Element for SelectableText {
             line_height: prepaint.layout.line_height,
             height: prepaint.layout.height,
         });
+        if let Some(on_right) = self.on_right.clone() {
+            let (layout, hitbox) = (layout.clone(), prepaint.hitbox.clone());
+            let text = self.text.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                let is_here = e.button == MouseButton::Right && hitbox.is_hovered(window);
+                if phase != DispatchPhase::Bubble || !is_here {
+                    return;
+                }
+                let from = layout.character_at(e.position - bounds.origin);
+                let long = text[from..].chars().next().map_or(0, char::len_utf8);
+                let (width, none) = (bounds.size.width, gpui::transparent_black());
+                let rows = selection_quads(&layout, from..from + long, bounds.origin, width, none);
+                let is_on_it = rows.iter().any(|row| row.bounds.contains(&e.position));
+                on_right(is_on_it.then_some(from), window, cx);
+            });
+        }
         let len = self.text.len();
         // The place in the text at a point, as `within` finds it in the layout.
         let place_at = {

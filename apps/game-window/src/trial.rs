@@ -53,6 +53,7 @@ pub fn limits() -> Limits {
         patience: set("TRIAL_PATIENCE", ours.patience),
         gives_up: set("TRIAL_GIVES_UP", ours.gives_up),
         to_load: Duration::from_millis(set("TRIAL_TO_LOAD", ours.to_load.as_millis() as u64)),
+        to_draw: Duration::from_millis(set("TRIAL_TO_DRAW", ours.to_draw.as_millis() as u64)),
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
         quiet: set("TRIAL_QUIET", true),
@@ -63,6 +64,7 @@ pub fn limits() -> Limits {
                 ("calls", Fault::Calls),
                 ("number", Fault::Number),
                 ("drawn", Fault::Drawn),
+                ("late", Fault::Late),
             ];
             let found = known.into_iter().find(|(name, _)| *name == fault);
             found.expect("a fault there is").1

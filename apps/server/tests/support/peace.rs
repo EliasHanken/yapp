@@ -14,11 +14,12 @@ impl Ctx {
     /// Stop this server and start another on the same database: what's kept in memory
     /// is gone, what's in the database stays.
     pub async fn restart(&mut self) {
+        let config = yapp_server::app::Config {
+            docs: self.srv.state().config.docs,
+            ..Default::default()
+        };
         let srv = yapp_server::app::spawn(
-            yapp_server::app::AppState::with_config(
-                self.pool.clone(),
-                yapp_server::app::Config::default(),
-            ),
+            yapp_server::app::AppState::with_config(self.pool.clone(), config),
             "127.0.0.1:0".parse().unwrap(),
         )
         .await

@@ -12,6 +12,7 @@ use gpui::{
     Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
+use yapp_client_core::call::ShareId;
 use yapp_domain::{UserId, only_whats_drawn};
 use yapp_protocol::http::UserDto;
 
@@ -261,10 +262,10 @@ impl Shell {
         name_of(self.client.known_user(user).as_ref())
     }
 
-    /// Who watches `user`'s screen; `None` where that isn't known.
-    pub(crate) fn share_watched_by(&self, user: UserId) -> Option<Watchers> {
-        let watchers = self.client.share_watchers(user)?;
-        Some(self.taking(user, watchers, Doing::Watch))
+    /// Who watches `share`; `None` where that isn't known.
+    pub(crate) fn share_watched_by(&self, share: ShareId) -> Option<Watchers> {
+        let watchers = self.client.share_watchers(share)?;
+        Some(self.taking(share.user, watchers, Doing::Watch))
     }
 
     /// These `watchers` of what `user` shares, or those who listen to it, by name.

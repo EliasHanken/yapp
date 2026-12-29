@@ -9,6 +9,9 @@ pub mod command_option;
 mod custom_emoji;
 mod direct;
 mod dm_safety;
+mod doc;
+mod doc_comment;
+mod doc_edit;
 mod file_name;
 mod forum;
 mod friends;
@@ -52,6 +55,17 @@ pub use custom_emoji::{
 };
 pub use direct::DirectConnections;
 pub use dm_safety::{DmFrom, DmRequest};
+pub use doc::{
+    DOC_BIN_DAYS, DocChangers, DocKind, DocText, DocTitle, DocTitleError, MAX_DOC_CHARS,
+    MAX_DOC_DEPTH, MAX_DOC_LINES, MAX_DOC_PEOPLE, MAX_DOC_TITLE_CHARS, MAX_DOC_VERSIONS,
+    MAX_DOC_VERSIONS_A_DAY, MAX_DOCS, MAX_DOCS_EACH, MAX_DOCS_IN_ALL, MAX_DOCS_IN_BIN,
+    MAX_DOCS_IN_BIN_EACH,
+};
+pub use doc_comment::{
+    DocCommentError, DocCommentText, MAX_DOC_COMMENT_CHARS, MAX_DOC_COMMENT_LINES,
+    MAX_DOC_COMMENTS, MAX_DOC_COMMENTS_CHARS,
+};
+pub use doc_edit::{DocEdit, DocEditError, DocEditPart, MAX_DOC_EDIT_PARTS, Stays, move_undo_past};
 pub use file_name::{MAX_FILE_NAME_BYTES, clean_file_name, file_name_on_disk};
 pub use forum::{MAX_POST_TITLE_CHARS, PostTitle, PostTitleError};
 pub use friends::{
@@ -64,11 +78,11 @@ pub use game::{
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
-    DeliveryId, FriendRequestId, GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError,
-    InstallationId, InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId,
-    ProfileImageId, ProgramTableId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId,
-    SectionId, SessionId, SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId,
-    WorkspaceId, spread,
+    DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId, DocPictureId, FriendRequestId,
+    GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError, InstallationId, InteractionId,
+    InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId, ProgramTableId,
+    RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
+    StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{
