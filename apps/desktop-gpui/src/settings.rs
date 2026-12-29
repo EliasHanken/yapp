@@ -2194,6 +2194,27 @@ mod tests {
         );
     }
 
+    /// They can't be focused, but a screen reader still comes by them and hears what they do.
+    #[gpui::test]
+    fn choices_that_wait_for_another_say_they_cant_be_used(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let rows = [
+            "Show message text in notifications: Off: they say only who wrote and where.",
+            "Calls: Someone calling you, with Answer and Decline.",
+        ];
+        let prefs = client.notification_prefs();
+        for on in [true, false] {
+            let prefs = yapp_client_core::NotificationPrefs { on, ..prefs };
+            rt.block_on(client.set_notification_prefs(prefs)).unwrap();
+            redraw(&view, cx);
+            let tree = a11y_tree::tree(cx);
+            for row in rows {
+                let row = tree.labelled(row);
+                assert_eq!((row.disabled, row.accepts("Focus")), (!on, on), "{row:?}");
+            }
+        }
+    }
+
     #[gpui::test]
     fn every_kind_of_sound_can_be_played_from_its_row(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sounds);
@@ -2224,6 +2245,9 @@ mod tests {
             apps_own,
             "the app's own stay as they are"
         );
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.labelled("Soundboard volume: Low").disabled);
+        assert!(!tree.labelled("Volume: Low").disabled);
     }
 
     #[gpui::test]

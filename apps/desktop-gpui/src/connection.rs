@@ -66,6 +66,7 @@ impl Shell {
         self.requests_changed(cx);
         self.friends_changed(cx);
         self.activity_changed(cx);
+        self.docs_changed(cx);
     }
 
     /// Take the connection as the client has it, for where its event may have been missed.
@@ -92,6 +93,7 @@ impl Shell {
         self.requests_changed(cx);
         self.friends_changed(cx);
         self.activity_changed(cx);
+        self.docs_changed(cx);
     }
 
     /// Fetch what may have changed while nothing was heard.
@@ -100,6 +102,7 @@ impl Shell {
         tests::came_online(cx);
         self.crash_reports_online(cx);
         self.stickers_changed(None, cx);
+        self.docs_connected(cx);
         self.load_saved_ids(cx);
         self.profile_images.retry_pictures();
         self.look_banners.retry();
