@@ -108,7 +108,6 @@ impl Shell {
             layout.day_separator.is_some(),
             new_line,
         );
-        let highlighted = self.highlighted == Some(row.local_id);
         let mentions_me = row.author.id != me && row.mentions(self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
@@ -248,8 +247,7 @@ impl Shell {
                     self.keyboard_row(pane),
                 )
                 || self.row_menu_open_on(pane, local_id));
-        let lit = highlighted
-            || being_edited
+        let lit = being_edited
             || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.quick_reactions.is_under(pane, local_id)
@@ -311,10 +309,10 @@ impl Shell {
                         )
                     })
                     .hover(|s| s.bg(c.hover))
+                    .children(self.render_found_mark(local_id, cx))
                     // The list takes the keys itself when the row is pressed, but not when
                     // a button in it is: pressing In while you write leaves the caret be.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.highlighted = None;
                         this.clicked_row(pane);
                         cx.notify();
                     }))
