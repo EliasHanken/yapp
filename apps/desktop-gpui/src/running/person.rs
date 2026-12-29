@@ -118,6 +118,7 @@ impl RunPanel {
             PersonAction::Join(_)
             | PersonAction::Aside(_)
             | PersonAction::Mention
+            | PersonAction::KeepHere(_)
             | PersonAction::TheText
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)

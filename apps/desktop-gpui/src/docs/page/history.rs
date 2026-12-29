@@ -5,6 +5,7 @@
 //! What's shown and what's kept of it is only of versions the server just gave: it does so for
 //! those who may change the page. When you no longer may, all of it goes ([`DocsPage::leave_history`]).
 
+mod list;
 mod row;
 mod view;
 mod when;
@@ -15,6 +16,7 @@ use gpui::{AppContext as _, Context, ScrollHandle, Task};
 use yapp_domain::DocId;
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse};
 
+use self::list::Drawn;
 use super::super::changes::{self, Compared};
 use super::super::nameable;
 use super::super::reader::Reader;
@@ -52,6 +54,10 @@ pub(super) struct History {
     /// The window has no room for the list and the version.
     is_narrow: bool,
     list_scroll: ScrollHandle,
+    /// How the row the keys are on was drawn last; `None` to bring it into sight.
+    drawn: Option<Drawn>,
+    /// The list was asked for, and there's no answer yet.
+    is_asked: bool,
     _list: Option<Task<()>>,
     load: Option<Task<()>>,
 }
@@ -212,6 +218,7 @@ impl History {
     /// The keys go to row `at`.
     fn go_to(&mut self, at: usize) {
         self.at = at;
+        self.drawn = None;
         if self.chosen() == Some(Which::BeingWritten) {
             // More may be written since it was here.
             self.texts.retain(|(of, _)| *of != Which::BeingWritten);
@@ -310,6 +317,7 @@ impl DocsPage {
             return;
         };
         history.failed = None;
+        history.is_asked = true;
         if history.listed().is_none() {
             history.versions = Some(Remote::Loading);
         }
@@ -322,6 +330,7 @@ impl DocsPage {
             let _ = this.update(cx, |this, cx| {
                 if let Some(history) = this.history_mut() {
                     let had_list = history.is_listed();
+                    history.is_asked = false;
                     history.list_is(versions, now);
                     // From then on they stay where they are.
                     this.refocus |= !had_list;
@@ -329,6 +338,16 @@ impl DocsPage {
                 }
             });
         }));
+    }
+
+    /// The connection is back: what couldn't be had before is asked for again, and what was asked
+    /// for just then, as that may still fail.
+    pub(super) fn ask_again_for_versions(&mut self, cx: &mut Context<Self>) {
+        let asks = |h: &History| !h.is_listed() || h.is_asked || h.failed.is_some();
+        if self.history().is_some_and(asks) {
+            self.load_versions(cx);
+            cx.notify();
+        }
     }
 
     /// Back to the page as it is now. Nothing of its older versions is kept.
@@ -389,6 +408,8 @@ impl DocsPage {
             if at != history.at {
                 history.go_to(at);
             }
+            // Also if it was that one before: it may have been scrolled away from.
+            history.drawn = None;
             // The keys are in the list, and stay there as the version comes.
             history.is_open = false;
         }
