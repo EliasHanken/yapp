@@ -26,7 +26,6 @@ pub(super) const IN_HEADER: f32 = 22.0;
 pub(super) const IN_LIST: f32 = 18.0;
 /// So many pictures, and then "+3".
 pub(super) const AT_MOST: usize = 5;
-const AT_MOST_IN_LIST: usize = 3;
 /// Two hues nearer than this (of 1) are one to the eye.
 const ALIKE: f32 = 20.0 / 360.0;
 
@@ -256,10 +255,36 @@ impl Readers {
     }
 }
 
+/// How much room there is for faces in a row of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InList {
+    /// Three, and "+2".
+    Three,
+    /// Two, or one and "+2".
+    Two,
+    /// One, whoever else is there.
+    One,
+}
+
+impl InList {
+    /// How many faces of `known` people, and how many more there are with `unnamed` others.
+    fn shown(self, known: usize, unnamed: usize) -> (usize, usize) {
+        let all = known + unnamed;
+        let faces = match self {
+            InList::Three => known.min(3),
+            InList::Two if all > 2 => known.min(1),
+            InList::Two => known,
+            InList::One => return (known.min(1), 0),
+        };
+        (faces, all - faces)
+    }
+}
+
 /// Small pictures of `readers`, who have a page of the list open. The row says who they are.
 pub(super) fn small_row(
     page: DocId,
     readers: &Readers,
+    room: InList,
     images: &ProfileImages,
     t: &Theme,
 ) -> Option<AnyElement> {
@@ -267,8 +292,7 @@ pub(super) fn small_row(
     if users.is_empty() {
         return None;
     }
-    let (faces, more) = shown(users.len(), AT_MOST_IN_LIST);
-    let more = more + readers.unnamed;
+    let (faces, more) = room.shown(users.len(), readers.unnamed);
     let faces = (users.iter().take(faces)).map(|user| face(user.as_ref(), IN_LIST, images, t));
     let who = readers.names();
     let selector = format!("doc-open-by: {who}");
@@ -279,10 +303,11 @@ pub(super) fn small_row(
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(3.0))
+        .gap(px(2.0))
         .children(faces)
         .children((more > 0).then(|| {
             div()
+                .ml(px(2.0))
                 .text_size(px(t.size.small))
                 .text_color(t.colors.muted)
                 .child(format!("+{more}"))

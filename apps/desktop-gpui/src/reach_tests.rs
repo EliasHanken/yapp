@@ -665,7 +665,9 @@ fn plain_node(key: &str, role: &str, children: &[&str]) -> A11yNode {
         value: None,
         placeholder: None,
         toggled: None,
+        disabled: false,
         selected: None,
+        nth: None,
         actions: (children.is_empty().then(|| "Click".into()))
             .into_iter()
             .collect(),

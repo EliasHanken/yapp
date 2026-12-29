@@ -66,6 +66,9 @@ pub(super) trait TakesPictures: Sized + 'static {
         if self.may_add(cx).is_none() {
             return;
         }
+        if let Some(text) = self.words() {
+            text.update(cx, |text, cx| text.go_under_the_line(cx));
+        }
         self.hold_place(cx);
         let picked = crate::file_dialog::several("Add", cx);
         cx.spawn(async move |this, cx| {

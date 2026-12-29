@@ -2,7 +2,9 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod history;
 mod in_the_bin;
+mod list;
 mod mentioned;
 mod typing_together;
 
@@ -34,6 +36,7 @@ use crate::shell_fixture::person;
 
 mod pictures;
 mod slow_answers;
+mod who_may;
 
 /// The server's docs, each with its versions, oldest first.
 #[derive(Default)]
@@ -45,6 +48,12 @@ struct Kept {
     bin_broken: bool,
     /// You may write them, in every workspace.
     may_write: bool,
+    /// But not in this one.
+    only_read: Option<WorkspaceId>,
+    /// Those who may write there may also say who does, unless this says no.
+    only_writes: bool,
+    /// It's from before every member wrote, and says nothing of who sets access or deletes.
+    is_older: bool,
     /// It doesn't answer as it should.
     broken: bool,
     /// Only when asked for a picture.
@@ -54,6 +63,8 @@ struct Kept {
     /// The same for the lists of pages, and how many were asked for.
     slow_lists: Option<tokio::sync::watch::Sender<()>>,
     lists_asked: usize,
+    /// How often the versions were.
+    versions_asked: usize,
     /// What's written, moved or deleted is done, and the answer doesn't come.
     lost: bool,
     /// More was typed than the newest versions say.
@@ -141,6 +152,7 @@ impl Kept {
                 parent,
                 closed: false,
                 may_change: None,
+                may_delete: None,
                 title: title.into(),
                 version: 1,
                 changed_by: Some(person("Ada")),
@@ -216,8 +228,14 @@ impl Kept {
             }
             let newest = self.docs.iter().map(|d| d.last().unwrap().summary.clone());
             let docs = newest.filter(|d| d.workspace_id == ws).collect();
-            let may_write = self.may_write;
-            return json(200, &DocsResponse { docs, may_write });
+            let may_write = self.may_write && self.only_read != Some(ws);
+            let may_set_access = (!self.is_older).then_some(may_write && !self.only_writes);
+            let all = DocsResponse {
+                docs,
+                may_write,
+                may_set_access,
+            };
+            return json(200, &all);
         }
         if let ["workspaces", ws, "docs", "bin"] = parts[..] {
             if self.bin_broken {
@@ -271,7 +289,10 @@ impl Kept {
                 json(200, &CantSeeResponse { people })
             }
             ("GET", []) => json(200, versions.last().unwrap()),
+            // As it was before is only for those who may change it.
+            ("GET", ["versions", ..]) if !self.may_write => refused(403, ErrorCode::Forbidden),
             ("GET", ["versions"]) => {
+                self.versions_asked += 1;
                 let versions = versions.iter().rev().map(|d| d.summary.clone()).collect();
                 json(
                     200,
@@ -283,10 +304,10 @@ impl Kept {
             }
             ("GET", ["versions", n]) => {
                 let n: u32 = n.parse().unwrap();
-                json(
-                    200,
-                    versions.iter().find(|d| d.summary.version == n).unwrap(),
-                )
+                match versions.iter().find(|d| d.summary.version == n) {
+                    Some(version) => json(200, version),
+                    None => refused(404, ErrorCode::NotFound),
+                }
             }
             ("GET", ["pictures", _]) if self.pictures_broken => refused(500, ErrorCode::Internal),
             ("POST", ["pictures"]) => {
@@ -531,6 +552,15 @@ impl Fx<'_> {
         self.sees("TreeItem", "House rules. Ada, just now");
     }
 
+    /// A new "Page" or "Folder", from the New button.
+    fn makes(&mut self, what: &str) {
+        self.click("docs-new");
+        self.click(match what {
+            "Folder" => "menu: Folder",
+            _ => "menu: Page",
+        });
+    }
+
     /// House rules, open.
     fn at_rules(&mut self) {
         self.at_docs();
@@ -583,14 +613,14 @@ fn enter_on_a_button_over_the_list_presses_it(cx: &mut TestAppContext) {
         f.keys("tab");
         let tree = crate::a11y_tree::tree(f.o.cx);
         let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
-        on.any(|n| n.label.as_deref() == Some("New page in Gamers"))
+        on.any(|n| n.label.as_deref() == Some("New in Gamers"))
     });
     assert!(at_it, "Tab never gets to it");
     f.keys("enter");
     let keystroke = gpui::Keystroke::parse("enter").unwrap();
     f.o.cx.simulate_event(gpui::KeyUpEvent { keystroke });
     f.o.cx.run_until_parked();
-    assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
+    assert!(f.has("MenuItem", "Page"), "{:#?}", f.named());
 }
 
 #[gpui::test]
@@ -599,7 +629,7 @@ fn a_member_only_reads(cx: &mut TestAppContext) {
     f.meanwhile("new");
     f.click("open-docs");
     f.sees("TreeItem", "House rules. Tom, just now");
-    assert!(!f.has("Button", "New page in Gamers"));
+    assert!(!f.has("Button", "New in Gamers"));
     f.click("doc-House rules");
     f.sees("Paragraph", "new");
     assert!(!f.has("Button", "Edit") && !f.has("Button", "Delete the page"));
@@ -645,10 +675,7 @@ fn a_version_names_those_who_wrote_it(cx: &mut TestAppContext) {
         about.more_authors = 2;
     }
     f.click("docs-history");
-    f.sees(
-        "ListItem",
-        "Version 1, the newest. Ada, Tom, Mo +2, just now",
-    );
+    f.sees_version(1, "Ada, Tom, Mo and 2 more, Today, ");
 }
 
 #[gpui::test]
@@ -657,9 +684,9 @@ fn the_newest_version_can_be_restored_while_more_is_typed(cx: &mut TestAppContex
     f.kept.lock().unwrap().typing = true;
     f.at_rules();
     f.click("docs-history");
-    f.sees("ListItem", "Version 1, the newest. Ada, just now");
+    f.sees_version(1, "Ada, ");
+    assert!(!f.has("Button", "Restore"), "what's written now is shown");
     f.click("doc-version-1");
-    f.sees("Heading", "House rules, version 1");
     f.sees("Button", "Restore");
 }
 
@@ -667,7 +694,7 @@ fn the_newest_version_can_be_restored_while_more_is_typed(cx: &mut TestAppContex
 fn a_new_doc_is_written_previewed_and_saved(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     assert!(f.has("Heading", "New page in Gamers"));
     f.types("Game night");
     f.keys("enter");
@@ -690,7 +717,7 @@ fn a_new_doc_is_written_previewed_and_saved(cx: &mut TestAppContext) {
 fn a_doc_without_a_title_isnt_saved_and_says_why(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.keys("enter");
     f.types("words");
     f.click("doc-save");
@@ -716,7 +743,7 @@ fn what_you_wrote_stays_when_someone_saved_first(cx: &mut TestAppContext) {
     f.sees("Button", "History");
     assert_eq!(f.texts(), [format!("{RULES} Mine.")]);
     f.click("docs-history");
-    f.sees("ListItem", "Version 2. Tom, just now");
+    f.sees_version(2, "Tom, ");
 }
 
 #[gpui::test]
@@ -728,10 +755,11 @@ fn an_older_version_is_put_back_on_top(cx: &mut TestAppContext) {
     f.click("doc-House rules");
     f.sees("Paragraph", "oops");
     f.click("docs-history");
-    f.sees("ListItem", "Version 2, the newest. Tom, just now");
+    f.sees_version(2, "Tom, ");
+    assert!(!f.has("Button", "Restore"), "it's what the page says");
     f.keys("down enter");
     f.sees("Heading", "Be kind");
-    assert!(f.has("Heading", "House rules, version 1"));
+    assert!(f.has("Button", "Restore"));
     f.click("docs-restore");
     f.sees("Button", "Edit");
     assert_eq!(f.texts(), [RULES]);
@@ -892,7 +920,7 @@ fn something_new_is_made_inside_from_the_menu(cx: &mut TestAppContext) {
     f.at_docs();
     f.keys("down shift-f10");
     assert!(f.has("MenuItem", "New page inside"), "{:#?}", f.named());
-    f.keys("down enter");
+    f.keys("down down enter");
     assert!(f.has("Heading", "New page in Raids"));
     f.types("Loot");
     f.click("doc-save");
@@ -910,13 +938,13 @@ fn something_new_is_made_inside_from_the_menu(cx: &mut TestAppContext) {
 fn a_folder_gets_a_name_and_another_one(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-folder-1");
+    f.makes("Folder");
     assert!(f.has("Dialog", "New folder in Gamers"));
     f.types("Raids");
     f.keys("enter");
     f.sees("TreeItem", "Raids. Folder, Empty");
     f.keys("shift-f10");
-    f.keys("down down down enter");
+    f.keys("down down down down enter");
     assert!(f.has("Dialog", "Rename the folder"), "{:#?}", f.named());
     f.types("!");
     f.keys("enter");
@@ -961,7 +989,9 @@ fn a_member_has_no_menu_and_an_older_server_no_folders(cx: &mut TestAppContext) 
         s.open_docs(window, cx)
     });
     f.sees("Button", "Menu for House rules");
-    assert!(!f.has("Button", "New folder in Gamers"));
+    f.click("docs-new");
+    assert!(f.has("MenuItem", "Page") && !f.has("MenuItem", "Folder"));
+    f.keys("escape");
     f.keys("shift-f10");
     assert!(f.has("MenuItem", "Rename") && !f.has("MenuItem", "New page inside"));
 }
@@ -990,7 +1020,7 @@ fn a_page_is_moved_to_a_place_found_by_typing(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.at_docs();
     f.keys("shift-f10");
-    f.keys("down down down down enter");
+    f.click("menu: Move…");
     assert!(f.has("Dialog", "Move House rules to"), "{:#?}", f.named());
     assert!(!f.has("ListItem", "The top of Gamers"), "it's there");
     assert!(f.has("ListItem", "The first, in Raids › Bosses"));
@@ -1031,7 +1061,7 @@ fn a_page_is_closed_to_all_but_a_role_and_someone_added(cx: &mut TestAppContext)
     f.click("doc-access-save");
     f.sees(
         "TreeItem",
-        "Bosses. Ada, just now, 1 inside, only some see it",
+        "Bosses. Ada, just now, 1 inside, only for Raiders",
     );
     let kept = f.kept.lock().unwrap();
     let set = kept.access.as_ref().unwrap();
@@ -1087,7 +1117,7 @@ fn a_wide_table_moves_sideways_by_itself(cx: &mut TestAppContext) {
 fn a_table_shows_in_the_preview_before_its_saved(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.keys("tab");
     f.types("| Boss | Tries |\n|:--|--:|\n| Zul | 12 |");
     f.click("doc-preview");
@@ -1151,7 +1181,7 @@ fn a_chosen_picture_is_named_after_its_file_until_you_say_more(cx: &mut TestAppC
 fn words_copied_with_a_picture_of_them_are_pasted_as_words(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.keys("tab");
     copied_picture(&mut f, Some("Boss\r\nZul"));
     f.keys("cmd-v");
@@ -1163,7 +1193,7 @@ fn words_copied_with_a_picture_of_them_are_pasted_as_words(cx: &mut TestAppConte
 fn a_new_doc_is_saved_before_it_has_pictures(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     f.click("doc-add-picture");
     assert!(!f.o.cx.did_prompt_for_paths());
     let says = "Save it once first. Then it can have pictures.";
@@ -1192,7 +1222,7 @@ fn a_picture_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
 fn quitting_and_signing_out_ask_before_whats_written_is_lost(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_docs();
-    f.click("docs-new-1");
+    f.makes("Page");
     let quit = std::rc::Rc::new(std::cell::Cell::new(0));
     let try_to = |f: &mut Fx<'_>| {
         let quit = quit.clone();
@@ -1215,4 +1245,128 @@ fn quitting_and_signing_out_ask_before_whats_written_is_lost(cx: &mut TestAppCon
     try_to(&mut f);
     f.keys("enter");
     assert_eq!(quit.get(), 2);
+}
+
+#[gpui::test]
+fn where_everyone_writes_only_your_own_pages_are_yours_to_delete(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.only_writes = true;
+        let folder = kept.add_in(f.ws, None, DocKind::Folder, "Mine", "");
+        kept.add_in(f.ws, Some(folder.summary.id), DocKind::Page, "Theirs", "");
+        for (doc, may) in [(0, false), (1, true), (2, false)] {
+            kept.docs[doc][0].summary.may_delete = Some(may);
+        }
+    }
+    f.at_docs();
+    f.keys("shift-f10");
+    assert!(f.has("Menu", "House rules"), "{:#?}", f.named());
+    assert!(f.has("MenuItem", "Rename") && f.has("MenuItem", "Move…"));
+    assert!(!f.has("MenuItem", "Delete"));
+    assert!(!f.has("MenuItem", "Who can see and change it…"));
+    // Nor with somebody else's page in it.
+    f.keys("escape down shift-f10");
+    assert!(f.has("Menu", "Mine"), "{:#?}", f.named());
+    assert!(!f.has("MenuItem", "Delete"));
+    f.keys("escape");
+    f.kept.lock().unwrap().docs[2][0].summary.may_delete = Some(true);
+    f.shell(|s, window, cx| s.open_docs(window, cx));
+    f.o.cx.run_until_parked();
+    f.sees("TreeItem", "Mine. Folder, 1 inside");
+    f.keys("shift-f10");
+    f.sees("MenuItem", "Delete");
+}
+
+#[gpui::test]
+fn who_only_writes_is_offered_no_place_that_opens_or_hides_a_page(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.only_writes = true;
+        // House rules is 0.
+        for name in ["Closed", "Open"] {
+            kept.add_in(f.ws, None, DocKind::Folder, name, "");
+        }
+        let closed = kept.docs[1][0].summary.id;
+        kept.add_in(f.ws, Some(closed), DocKind::Page, "Secret", "");
+        kept.docs[1][0].summary.closed = true;
+        for versions in &mut kept.docs {
+            versions[0].summary.may_delete = Some(false);
+        }
+    }
+    let offered = |f: &mut Fx<'_>, doc: &str, to_move: &str| {
+        f.keys("shift-f10");
+        assert!(f.has("Menu", doc), "{:#?}", f.named());
+        f.keys(to_move);
+        assert!(
+            f.has("Dialog", &format!("Move {doc} to")),
+            "{:#?}",
+            f.named()
+        );
+        let tree = a11y_tree::tree(f.o.cx);
+        let places = tree.children_of(tree.labelled("Where it can go"));
+        let places = places.into_iter().filter(|n| n.role == "ListItem");
+        places.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+    };
+    f.at_docs();
+    assert_eq!(offered(&mut f, "House rules", "up enter"), ["Open"]);
+    // Into Closed.
+    f.keys("escape down right right");
+    assert!(offered(&mut f, "Secret", "up enter").is_empty());
+    // Their own they may close off.
+    f.keys("escape");
+    f.kept.lock().unwrap().docs[0][0].summary.may_delete = Some(true);
+    f.shell(|s, window, cx| s.open_docs(window, cx));
+    f.o.cx.run_until_parked();
+    // Once that's here.
+    f.keys("up up shift-f10");
+    f.sees("MenuItem", "Delete");
+    f.keys("escape");
+    assert_eq!(
+        offered(&mut f, "House rules", "up up enter"),
+        ["Closed", "Secret, in Closed", "Open"]
+    );
+}
+
+#[gpui::test]
+fn moving_to_the_top_says_that_everyone_can_change_it_there(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down right right shift-f10");
+    assert!(f.has("Menu", "Bosses"), "{:#?}", f.named());
+    f.keys("up up up enter");
+    let says = |f: &mut Fx<'_>| {
+        let tree = a11y_tree::tree(f.o.cx);
+        tree.one("Dialog").description.clone().unwrap_or_default()
+    };
+    let top = "What’s inside goes along. Everyone in Gamers sees it there and can change it, \
+               unless its own access says otherwise.";
+    assert_eq!(says(&mut f), top);
+    // Elsewhere it goes by the place.
+    f.keys("down");
+    let place = "What’s inside goes along. Whoever sees the new place sees it there, and whoever \
+                 changes that can change it, unless its own access says otherwise.";
+    assert_eq!(says(&mut f), place);
+}
+
+#[gpui::test]
+fn at_the_top_everyone_changes_a_page_unless_its_said(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.shell(|s, _, _| {
+        let ws = s.workspaces[1].id;
+        let me = yapp_domain::Standing::built_in(yapp_domain::Role::Owner);
+        s.client.pretend_all_to_run(ws, me)
+    });
+    f.at_docs();
+    f.keys("shift-f10 up up enter");
+    f.sees("RadioButton", "All who see it");
+    assert!(!f.has("RadioButton", "As what it’s in"));
+    f.click("doc-access-change-managers");
+    f.click("doc-access-save");
+    let kept = f.kept.clone();
+    let set = run_jobs_until(&f.o.rt, f.o.cx, |_| kept.lock().unwrap().access.is_some());
+    assert!(set, "{:#?}", f.named());
+    let changers = kept.lock().unwrap().access.as_ref().unwrap().changers;
+    assert_eq!(changers, DocChangers::Managers);
 }

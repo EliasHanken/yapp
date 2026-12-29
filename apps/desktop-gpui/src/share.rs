@@ -13,6 +13,7 @@ use yapp_client_core::call::{
     CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget, SoundOf,
 };
 use yapp_domain::ChannelUse;
+use yapp_protocol::share::ShareSlot;
 
 use crate::ended_unseen::{EndedUnseen, Shown};
 use crate::icons::{Icon, icon};
@@ -161,7 +162,7 @@ impl Shell {
                 self.start_share(ShareTarget::SystemPicker, None, false, cx)
             }
             ShareAction::OurPicker => self.open_share_picker(window, cx),
-            ShareAction::Stop => self.stop_share(cx),
+            ShareAction::Stop => self.stop_share(ShareSlot::First, cx),
             ShareAction::Wait => {}
         }
     }
@@ -220,10 +221,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Stop your share, or call off one that is starting.
-    pub(crate) fn stop_share(&mut self, cx: &mut Context<Self>) {
+    /// Stop your share in `slot`, or call off one that is starting.
+    pub(crate) fn stop_share(&mut self, slot: ShareSlot, cx: &mut Context<Self>) {
         // Detached: it's done when capture has stopped, and says so with ShareChanged.
-        drop(self.rt.spawn(self.client.stop_screen_share()));
+        drop(self.rt.spawn(self.client.stop_share(slot)));
         cx.notify();
     }
 
@@ -252,7 +253,7 @@ impl Shell {
             self.your_share_changed();
             self.ended_unseen.ending(Shown::Share, away);
         }
-        self.stop_share(cx);
+        self.stop_share(ShareSlot::First, cx);
     }
 
     /// At the top of the main area: why your share stopped or couldn't start, until you close
@@ -313,6 +314,9 @@ impl Shell {
 
 #[cfg(test)]
 pub(crate) mod shell_tests;
+
+#[cfg(test)]
+mod two_tests;
 
 #[cfg(test)]
 mod tests {

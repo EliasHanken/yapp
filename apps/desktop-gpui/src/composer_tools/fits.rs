@@ -81,7 +81,7 @@ fn begin(cx: &mut TestAppContext, width: f32, large: bool) -> (Opened<'_>, Messa
             s.client
                 .pretend_in_voice(lounge, vec![sharing(lounge, ada)]);
             s.client.watch_share(ada);
-            s.enlarged_share = Some(ada);
+            s.enlarged_share = Some(ada.into());
         }
         s.select_channel(lounge, cx);
         s.focus_composer(window, cx);

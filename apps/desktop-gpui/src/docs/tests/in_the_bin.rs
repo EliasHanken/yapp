@@ -224,7 +224,7 @@ fn losing_the_right_while_in_the_bin_takes_whats_in_it_away(cx: &mut TestAppCont
     f.sees("Alert", "You don't have permission to do that.");
     f.sees(
         "Note",
-        "There’s nothing here you can restore. Those who may change docs find here what was \
+        "There’s nothing here you can restore. Those who may change docs find here what they \
          deleted.",
     );
     assert_eq!(f.ids_in_bin().len(), 2);

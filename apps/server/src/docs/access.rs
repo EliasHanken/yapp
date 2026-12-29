@@ -122,7 +122,8 @@ async fn set(
     let view = View::at(&mut tx, actor, doc).await?;
     let now = response(&mut tx, &view, doc).await?;
     let title = read(&mut tx, doc, None).await?.summary.title;
-    let said = in_words(&mut tx, &title, &now).await?;
+    let is_at_top = view.parent(doc).is_none();
+    let said = in_words(&mut tx, (&title, is_at_top), &now).await?;
     let action = AuditAction::DocAccessChanged;
     record_doc(&mut tx, view.workspace, actor, action, &said, doc).await?;
     let seen = Seen::after(state, &mut tx, view.workspace, vec![doc]).await?;
@@ -264,7 +265,7 @@ pub(super) async fn hold(
 /// The doc called `title` and its `access`, as the audit log says it.
 async fn in_words(
     db: &mut PgConnection,
-    title: &str,
+    (title, is_at_top): (&str, bool),
     access: &DocAccessResponse,
 ) -> Result<String, AppError> {
     let mut names = Vec::new();
@@ -292,8 +293,8 @@ async fn in_words(
         false => some(&names[0], access.people.len()),
     };
     let changed = match access.changers {
-        DocChangers::AsAbove => "the same as what it's in".to_owned(),
-        DocChangers::Everyone => "everyone who sees it".to_owned(),
+        DocChangers::AsAbove if !is_at_top => "the same as what it's in".to_owned(),
+        DocChangers::AsAbove | DocChangers::Everyone => "everyone who sees it".to_owned(),
         DocChangers::Some => some(&names[1], access.change_people.len()),
         DocChangers::Managers | DocChangers::Unknown => "those who manage the workspace".to_owned(),
     };

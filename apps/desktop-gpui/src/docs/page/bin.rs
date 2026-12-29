@@ -2,15 +2,17 @@
 //! its name, with who deleted them, where they go back to and when they're gone for good. ↑ ↓
 //! Home End move, Enter restores, Escape and the back key lead back to the list.
 //!
-//! Nothing can be deleted from it: the server keeps each its time, whoever asks. The way in is
-//! shown only to those who may change something, as only they may have anything in it.
+//! Who manages the workspace finds all of it there, others what they deleted. Nothing can be
+//! deleted from it: the server keeps each its time, whoever asks. The way in is shown only to
+//! those who may change something, as only they may have anything in it.
 
 use std::collections::HashMap;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::ClientError;
@@ -27,7 +29,9 @@ use crate::theme::Theme;
 use crate::thread_summary::ago;
 use crate::ui::button;
 use crate::ui::empty_state::empty_state;
+use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::follow;
+use crate::ui::list::Room;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
 use crate::ui::way_back::{self, back_to};
@@ -120,19 +124,29 @@ impl DocsPage {
     }
 
     /// The way in, over the list.
-    pub(super) fn render_way_to_bin(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_way_to_bin(
+        &self,
+        room: Room,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
         let offered = self.places.iter().any(Self::may_restore_in);
         offered.then(|| {
-            button::ghost_button("docs-bin", "Bin", &self.theme)
-                .flex_none()
+            let way = match room {
+                Room::Wide => button::ghost_button("docs-bin", "Bin", &t),
+                Room::Middle | Room::Narrow => icon_button("docs-bin", Icon::Delete, "Bin", &t),
+            };
+            way.flex_none()
                 .aria_description("What was deleted, to restore it")
                 .debug_selector(|| "docs-bin".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.open_bin(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_bin(window, cx)))
                 .into_any_element()
         })
     }
 
-    fn open_bin(&mut self, cx: &mut Context<Self>) {
+    fn open_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_list_menus(window, cx);
+        self.stop_finding(cx);
         self.bin = Some(Bin::default());
         for ix in 0..self.places.len() {
             self.load_bin(ix, cx);
@@ -356,7 +370,7 @@ impl DocsPage {
                 true => ("The bin is empty", self.kept_for()),
                 false => (
                     "There’s nothing here you can restore",
-                    "Those who may change docs find here what was deleted.".to_owned(),
+                    "Those who may change docs find here what they deleted.".to_owned(),
                 ),
             };
             // Words alone are silent to a screen reader.
@@ -405,7 +419,13 @@ impl DocsPage {
     }
 
     fn kept_for(&self) -> String {
-        format!("What’s deleted stays here for {DOC_BIN_DAYS} days. Then it’s gone for good.")
+        // Others find only what they deleted themselves.
+        let mut places = self.places.iter();
+        let what = match places.any(|p| p.may_write() && p.manages() != Some(false)) {
+            true => "What’s deleted",
+            false => "What you delete",
+        };
+        format!("{what} stays here for {DOC_BIN_DAYS} days. Then it’s gone for good.")
     }
 
     /// The bin of the `ix`th workspace under its name. Before it there are `first` rows.
@@ -474,6 +494,57 @@ impl DocsPage {
             .children(trouble)
             .children(loading)
             .children(rows)
+            .into_any_element()
+    }
+
+    /// A row of the bin, chosen by the keys or not. `says` is all of it for a screen reader.
+    /// It's higher than those of [`crate::ui::list`]: what it says is what one decides by.
+    fn row(
+        &self,
+        id: SharedString,
+        role: Role,
+        says: String,
+        chosen: bool,
+        window: &Window,
+    ) -> Stateful<Div> {
+        let (t, c) = (self.theme, self.theme.colors);
+        let chosen = chosen && self.rows.is_focused(window);
+        div()
+            .id(id)
+            .role(role)
+            .aria_label(SharedString::from(says))
+            .when(chosen, |d| {
+                d.aria_selected(true)
+                    .aria_active_descendant()
+                    .bg(c.selected)
+            })
+            .w_full()
+            .px(Theme::space(3))
+            .py(Theme::space(2))
+            .rounded(px(t.radius.md))
+            .border_1()
+            .border_color(match chosen && window.last_input_was_keyboard() {
+                true => c.focus_ring,
+                false => gpui::transparent_black(),
+            })
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+    }
+
+    /// A row the keys are on stays in sight.
+    fn kept_in_sight(&self, row: Stateful<Div>, chosen: bool, window: &Window) -> AnyElement {
+        if !chosen || !self.rows.is_focused(window) || !window.last_input_was_keyboard() {
+            return row.into_any_element();
+        }
+        let asks = gpui::canvas(
+            |bounds, window, _| window.request_autoscroll(bounds),
+            |_, _, _, _| {},
+        );
+        row.relative()
+            .child(asks.absolute().inset_0())
             .into_any_element()
     }
 
@@ -576,6 +647,7 @@ impl DocsPage {
             return false;
         }
         self.turned(cx);
+        self.bring_into_sight();
         // Not said over the bin, which says it of itself.
         self.went_wrong = self.places.iter().find_map(|place| place.old.clone());
         window.focus(&self.rows, cx);

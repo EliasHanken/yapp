@@ -5,6 +5,7 @@
 //! is lost: what you wrote stays, theirs can be looked at, and saving again puts yours on
 //! top of theirs, which stays in the doc's history.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui::{
@@ -579,7 +580,7 @@ impl DocEditor {
     }
 
     /// What's selected of what's shown instead of the text.
-    pub(crate) fn selection(&self) -> Option<&str> {
+    pub(crate) fn selection(&self) -> Option<Cow<'_, str>> {
         match self.reading.as_ref()? {
             Reading::Mine(reader) | Reading::Theirs(reader) => reader.selection(),
         }

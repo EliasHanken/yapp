@@ -805,7 +805,7 @@ fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
         c.o.shell(|s, _, cx| {
             s.stage_folded = None;
             s.client.watch_share(ada);
-            s.enlarged_share = Some(ada);
+            s.enlarged_share = Some(ada.into());
             cx.notify();
         });
         c.o.cx.run_until_parked();

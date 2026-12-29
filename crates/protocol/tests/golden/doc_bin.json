@@ -13,6 +13,7 @@
         "id": "01900000-0000-7000-8000-00000000000a",
         "kind": "folder",
         "may_change": true,
+        "may_delete": false,
         "title": "For members",
         "version": 1,
         "workspace_id": "01900000-0000-7000-8000-000000000002"

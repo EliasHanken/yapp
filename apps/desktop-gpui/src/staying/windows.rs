@@ -172,7 +172,8 @@ impl Taskbar for Clock {
     }
 }
 
-fn handle(window: &Window) -> Option<HWND> {
+/// The window as Windows knows it.
+pub(crate) fn handle(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => window_of(handle.hwnd.get()),
         _ => None,

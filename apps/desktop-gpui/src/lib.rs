@@ -381,11 +381,13 @@ pub fn run() {
             games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
-        let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
+        let inside = size(px(1200.0), px(800.0));
+        let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             lifecycle::window_options(display_id, bounds),
             move |window, cx| {
                 lifecycle::manage(window, cx);
+                lifecycle::settle(window, inside, cx);
                 cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
         );
