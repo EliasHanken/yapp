@@ -19,8 +19,6 @@ const SETTINGS: [&str; 5] = [
     "agents",
     "commands",
 ];
-/// Of those, what Claude Code also loads from a folder further down, by `/add-dir`.
-const LOADED: [&str; 3] = ["skills", "agents", "commands"];
 /// Folders in a person's home that hold sign-ins and keys.
 const SIGN_INS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
 
@@ -137,7 +135,7 @@ fn leads_nowhere_else(git: &Path) -> Result<()> {
 }
 
 /// Whether every `.git` in `folder` and below is a plain folder, and no `.claude` there has
-/// [`LOADED`] in it. Any other `.git` leads git somewhere else as soon as the person asks for
+/// [`SETTINGS`] in it. Any other `.git` leads git somewhere else as soon as the person asks for
 /// `git status`.
 fn nothing_planted(folder: &Path) -> Result<()> {
     let entries = match fs::read_dir(folder) {
@@ -161,15 +159,16 @@ fn nothing_planted(folder: &Path) -> Result<()> {
             }
             leads_nowhere_else(&path)?;
         } else if entry.file_name().eq_ignore_ascii_case(".claude") {
-            if let Some(loaded) = LOADED
+            if let Some(found) = SETTINGS
                 .map(|name| path.join(name))
                 .iter()
                 .find(|p| is_there(p))
             {
                 bail!(
-                    "{} would be loaded with its hooks once somebody types /add-dir in the \
-                     console. Take it away, or pick another folder.",
-                    loaded.display()
+                    "{} can start programs outside the sandbox once somebody types /add-dir or \
+                     /cd in the console. If your project needs it, delete it in the agent's clone \
+                     alone, and leave that out when you commit. Or pick another folder.",
+                    found.display()
                 );
             }
             if is_a_folder(&path) {
@@ -325,14 +324,23 @@ mod tests {
         home.check("agents/shop/src").unwrap();
     }
 
-    /// `/add-dir` loads them from a folder further down, with their hooks.
+    /// `/add-dir` and `/cd` load them from a folder further down, with their hooks.
     #[test]
-    fn skills_further_down_are_refused() {
-        for name in ["skills", "agents", "commands"] {
+    fn settings_further_down_are_refused() {
+        for name in [
+            "settings.json",
+            "settings.local.json",
+            "skills/x/SKILL.md",
+            "agents/x.md",
+            "commands/x.md",
+        ] {
             for at in ["lib", "lib/deep/er"] {
                 let home = Home::new();
-                home.put(&format!("agents/shop/{at}/.claude/{name}/x.md"));
-                home.refused("agents/shop", &format!("{at}/.claude/{name}"));
+                home.put(&format!("agents/shop/{at}/.claude/{name}"));
+                // Which one, and what to do: a project of many parts may rightly have some.
+                let entry = name.split('/').next().unwrap();
+                home.refused("agents/shop", &format!("{at}/.claude/{entry}"));
+                home.refused("agents/shop", "in the agent's clone");
             }
         }
         let home = Home::new();

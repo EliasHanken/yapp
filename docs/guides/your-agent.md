@@ -28,7 +28,7 @@ your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-part)).
    Go on if that's the only name there.
 
 It says no to a folder that brings hooks or settings for Claude Code along (`.claude/settings.json`,
-`.claude/skills`, `.claude/agents`, `.claude/commands`; the last three also further down), that
+`.claude/skills`, `.claude/agents`, `.claude/commands`, there or in any folder further down), that
 holds your sign-ins, or whose git
 folder is somewhere else. The start looks at all of it again.
 

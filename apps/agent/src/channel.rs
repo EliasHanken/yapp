@@ -193,9 +193,7 @@ impl Channel {
     /// The AI called `hello`.
     pub fn hello(&mut self, now: Instant) -> (Called, Vec<Do>) {
         if self.hello_seen {
-            if self.hook != Hook::There {
-                self.hook = Hook::There;
-            }
+            self.hook = Hook::There;
             let told = Called::Told("Hello. Your person's message comes next.".to_owned());
             return (told, self.go_on(now));
         }

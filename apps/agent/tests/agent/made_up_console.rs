@@ -219,6 +219,14 @@ impl Console {
         }
     }
 
+    /// What ends the server from outside, so that nobody waits for its next word for ever.
+    pub fn end_it(&self) -> impl FnOnce() + use<> {
+        let pid = self.server.id().to_string();
+        move || {
+            Command::new("/bin/kill").arg(pid).status().unwrap();
+        }
+    }
+
     /// The server dies.
     pub fn lose_the_server(&mut self) {
         self.input = None;

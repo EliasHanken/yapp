@@ -49,12 +49,17 @@ impl Team {
         todo: impl FnOnce(&mut Console) -> T + Send + 'static,
     ) -> T {
         let mut console = self.console.take().unwrap();
+        let end_it = console.end_it();
         let done = tokio::task::spawn_blocking(move || {
             let done = todo(&mut console);
             (console, done)
         });
-        let done = tokio::time::timeout(std::time::Duration::from_secs(60), done).await;
-        let (console, done) = done.unwrap().unwrap();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(30), done).await;
+        let Ok(done) = done else {
+            end_it();
+            panic!("the console heard nothing");
+        };
+        let (console, done) = done.unwrap();
         self.console = Some(console);
         done
     }
