@@ -16,14 +16,14 @@ whatever you look at. They're always there, not only when somebody has written.
 | Fewer than four | A new one comes on top, so no face moves |
 | Somebody else talks with you | They take the spot of the one who has been quiet longest |
 | The pointer or the keys are on the rail, or a menu from it is open | Nothing changes or moves until they've left |
-| Just after signing in, or starting the app | Nobody comes or goes until this device has the messages it missed, or 10 seconds have passed |
+| Without a connection, and each time it's back (a start, a computer that slept) | Nobody comes or goes until this device has the messages it missed, or has been online for 10 seconds |
 | "Keep here", in the menu of a face | They have the spot until you say otherwise, also if you keep all four |
-| You block them, or leave the group | They go at once. The next in line has the spot |
+| You block them, or leave the group | They go at once. The next in line has the spot. If the keys were on that face, they go to the next one, or else to the message box |
 
 - **Quiet** is how long since the newest message in the conversation, yours too. The server lists conversations by when they
   were begun, so this device goes by the messages it holds. One it holds nothing of counts as quietest. Replies in a thread
   don't count.
-- Requests, those you've blocked, deleted accounts and conversations with nobody left in them never have a spot.
+- Requests, those you've blocked, deleted accounts, groups of only those and conversations with nobody left in them never have a spot.
 - The spots and what's kept are this device's, for each account, in `LeftAt`.
 
 The rules are plain functions over ids (`faces/spots.rs`), so they're tested without a window.
@@ -33,7 +33,7 @@ The rules are plain functions over ids (`faces/spots.rs`), so they're tested wit
 - A dot, as a workspace has, for new messages. No number, and none for a muted conversation.
 - Their status at the bottom right, and a wave at the top left while they wave at you.
 - A ring while their conversation is open. A group has the pictures of two in it.
-- To a screen reader: a list "People you talk with", then "Maya, online, new messages". `Tab` reaches them after the
+- To a screen reader: a list "People you talk with", then "Maya, online, new messages", and "kept" if you keep them there. `Tab` reaches them after the
   workspaces.
 - A right-click, the Menu key or ⇧F10 has "Keep here", then the menu we have for that person or group. It lies over
   the faces, so their name is at its top.

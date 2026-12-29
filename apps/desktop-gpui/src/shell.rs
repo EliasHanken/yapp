@@ -1217,6 +1217,7 @@ impl Shell {
             // Whose messages are hidden is read while rendering. An open card shows less, or
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
+                self.look_who_may_have_a_face();
                 self.card_may_have_changed(None, cx);
                 // A share of theirs you had open has closed.
                 self.forget_unwatched_videos(cx);

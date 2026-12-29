@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
@@ -49,8 +49,8 @@ const WORKSPACES: f32 = 140.0;
 /// The call at the bottom, and what a camera adds to it (`Shell::render_call_in_rail`).
 const CALL: f32 = 116.0;
 const CAMERA: f32 = 32.0;
-/// How long they wait for the messages this device missed, before they come in the order
-/// known by then.
+/// How long after coming online they wait for the messages this device missed, before they
+/// come in the order known by then.
 const WAITS: Duration = Duration::from_secs(10);
 
 /// How high a face is, with what's around it.
@@ -95,13 +95,13 @@ impl CallsPlace {
 pub(crate) struct Faces {
     /// The place of each conversation by who talked last, from the last one on.
     lately: HashMap<ChannelId, usize>,
-    /// Those who may have a face, who talked last first, as of this draw.
+    /// Those who may have a face, who talked last first.
     may: Vec<ChannelId>,
     /// This device has the messages it missed, so it knows who talked last. Until then
     /// nobody comes or goes.
     caught_up: bool,
-    /// It won't wait for them much longer.
-    waits: bool,
+    /// Since it's online, it won't wait for them much longer.
+    waits: Option<Task<()>>,
     /// Those in sight, from the bottom up.
     shown: Vec<ChannelId>,
     /// How high the window was then.
@@ -120,7 +120,7 @@ impl Faces {
             lately: HashMap::new(),
             may: Vec::new(),
             caught_up: false,
-            waits: false,
+            waits: None,
             shown: Vec::new(),
             high: 0.0,
             call: CallsPlace::default(),
@@ -133,6 +133,17 @@ impl Faces {
     /// `lately`: your conversations, who talked last first.
     fn talked(&mut self, lately: Vec<ChannelId>) {
         self.lately = lately.into_iter().zip(0..).collect();
+    }
+
+    /// From now on this device misses messages, until it has caught up again.
+    pub(crate) fn miss_messages(&mut self) {
+        self.caught_up = false;
+        self.waits = None;
+    }
+
+    /// Whether `channel` has a face that's drawn, not only the empty place of one.
+    fn is_drawn(&self, channel: ChannelId) -> bool {
+        self.shows(channel) && self.may.contains(&channel)
     }
 
     /// Whether one of them has the keys.
@@ -162,6 +173,7 @@ impl Shell {
             Ok(lately) => self.faces.talked(lately),
             Err(e) => log::warn!("reading who you talked with last: {e}"),
         }
+        self.look_who_may_have_a_face();
         // Only once it's online does it know what there is to catch up on.
         let online = self.client.connection() == ConnectionState::Online;
         if !self.faces.caught_up && online && !self.directs.is_empty() {
@@ -172,12 +184,19 @@ impl Shell {
         }
     }
 
+    /// Your conversations, who talked last in them or whom you blocked changed. Not with each
+    /// draw: a video draws the window with every picture.
+    pub(crate) fn look_who_may_have_a_face(&mut self) {
+        self.faces.may = self.may_have_a_face();
+    }
+
     /// Those who may have a face, who talked last first.
     fn may_have_a_face(&self) -> Vec<ChannelId> {
         let mut may: Vec<_> = (self.directs.iter())
             .filter(|direct| match direct.others.as_slice() {
-                [] => false,
-                [one] => !self.client.is_blocked(one.id) && !is_deleted(one),
+                // Also with nobody left in it.
+                others if others.iter().all(is_deleted) => false,
+                [one] => !self.client.is_blocked(one.id),
                 _ => true,
             })
             .map(|direct| direct.id)
@@ -242,25 +261,30 @@ impl Shell {
         }
     }
 
-    /// Whether this device knows who talked last. It gives up waiting for that in a while.
+    /// Whether this device knows who talked last. Once online it gives up waiting for that in
+    /// a while.
     fn knows_who_talked(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.faces.caught_up && !std::mem::replace(&mut self.faces.waits, true) {
-            cx.spawn(async move |this, cx| {
+        let online = self.client.connection() == ConnectionState::Online;
+        if !self.faces.caught_up && online && self.faces.waits.is_none() {
+            let wait = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(WAITS).await;
                 let _ = this.update(cx, |this, cx| {
                     this.faces.caught_up = true;
                     cx.notify();
                 });
-            })
-            .detach();
+            });
+            self.faces.waits = Some(wait);
         }
         self.faces.caught_up
     }
 
     /// Before each draw: who has a face, which of them there's room for, and where your call
     /// is.
-    pub(crate) fn settle_faces(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.faces.may = self.may_have_a_face();
+    pub(crate) fn settle_faces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut keys = self.faces.keys.iter();
+        let keyed = keys.find(|(_, keys)| keys.is_focused(window));
+        let keyed = keyed.map(|(channel, _)| *channel);
+        let before = self.faces.shown.clone();
         let call = match self.sidebar_is() == Sits::Away && self.client.my_voice_channel().is_some()
         {
             true if self.client.camera() == YourCamera::Off => CALL,
@@ -291,6 +315,36 @@ impl Shell {
         for channel in shown {
             let keys = || cx.focus_handle().tab_stop(true);
             self.faces.keys.entry(*channel).or_insert_with(keys);
+        }
+        if let Some(channel) = keyed
+            && !self.faces.is_drawn(channel)
+        {
+            self.keys_leave_face(channel, &before, window, cx);
+        }
+    }
+
+    /// `channel`'s face had the keys and went, as when you blocked them from its menu: the
+    /// keys go to the next of those that were there `before`, or else to the message box.
+    fn keys_leave_face(
+        &self,
+        channel: ChannelId,
+        before: &[ChannelId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = before.iter().position(|one| *one == channel);
+        // From the bottom up, and Tab goes down.
+        let (below, above) = before.split_at(at.unwrap_or(0));
+        let mut others = below.iter().rev().chain(above);
+        let next = others.find(|one| self.faces.is_drawn(**one));
+        if let Some(keys) = next.and_then(|one| self.faces.keys.get(one)) {
+            return window.focus(keys, cx);
+        }
+        let other = self.one_to_one();
+        match other.is_some_and(|other| self.client.is_blocked(other.id)) {
+            // There's no message box with someone you've blocked.
+            true => window.focus(&self.focus, cx),
+            false => self.focus_where_you_were(window, cx),
         }
     }
 
@@ -455,6 +509,7 @@ impl Shell {
             (waves, "waves at you"),
             (news, "new messages"),
             (direct.muted, "muted"),
+            (self.keeps_face(channel), "kept"),
         ];
         let more: Vec<_> = (more.into_iter())
             .filter_map(|(so, words)| so.then_some(words))

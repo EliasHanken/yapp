@@ -4,8 +4,10 @@
 use std::time::Duration;
 
 use gpui::{
-    Bounds, Modifiers, MouseButton, MouseExitEvent, Pixels, Point, TestAppContext, point, px, size,
+    Bounds, Focusable as _, Modifiers, MouseButton, MouseExitEvent, Pixels, Point, TestAppContext,
+    point, px, size,
 };
+use yapp_client_core::ConnectionState;
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::{DirectDto, UserDto};
@@ -89,10 +91,18 @@ impl Talks<'_> {
 
     fn keep_a_message(&mut self, name: &str) {
         let id = self.id(name);
-        self.said += 1;
         let one = self.all.iter_mut().find(|one| one.0 == id).expect("there");
         one.2 += 1;
-        let mut said = message(id, one.2, &one.1[0], "hello");
+        let nth = one.2;
+        self.keep_the(nth, name);
+    }
+
+    /// The `nth` message of `name` comes, which may leave out some before it.
+    fn keep_the(&mut self, nth: i64, name: &str) {
+        let id = self.id(name);
+        self.said += 1;
+        let one = self.all.iter().find(|one| one.0 == id).expect("there");
+        let mut said = message(id, nth, &one.1[0], "hello");
         said.created_at += time::Duration::seconds(self.said as i64);
         let kept = self.o.cache.apply_messages(vec![said]);
         self.o.rt.block_on(kept).expect("kept");
@@ -108,9 +118,59 @@ impl Talks<'_> {
     /// `name` writes to you now.
     fn writes(&mut self, name: &str) {
         self.keep_a_message(name);
+        self.hears_of(name);
+    }
+
+    /// The window hears that messages of `name` came.
+    fn hears_of(&mut self, name: &str) {
         let channel_id = self.id(name);
         let news = yapp_client_core::ClientEvent::MessagesChanged { channel_id };
         self.o.shell(|s, _, cx| s.on_event(Some(news), cx));
+    }
+
+    fn wait_a_minute(&mut self) {
+        self.o.cx.executor().advance_clock(Duration::from_secs(60));
+        self.o.cx.run_until_parked();
+    }
+
+    fn connection(&mut self, state: ConnectionState) {
+        self.o.shell(|s, _, cx| {
+            s.client.pretend_connection(state.clone());
+            s.connection_is(state, cx);
+            cx.notify();
+        });
+    }
+
+    fn block(&mut self, name: &str) {
+        let id = self.id(name);
+        self.o.shell(|s, _, cx| {
+            let with = s.directs.iter().find(|d| d.id == id).expect("there");
+            s.client.pretend_blocked(with.others[0].id);
+            s.on_event(Some(yapp_client_core::ClientEvent::BlocksChanged), cx);
+            cx.notify();
+        });
+    }
+
+    /// The first `many` of those in the conversation with `name` delete their accounts.
+    fn are_deleted(&mut self, name: &str, many: usize) {
+        let id = self.id(name);
+        self.o.shell(|s, _, cx| {
+            let with = s.directs.iter_mut().find(|d| d.id == id).expect("there");
+            for one in &mut with.others[..many] {
+                one.username = "deleted-0123456789abcdef01234567".into();
+                one.display_name = "Deleted account".into();
+            }
+            s.look_who_may_have_a_face();
+            cx.notify();
+        });
+    }
+
+    /// What has the keys, to a screen reader.
+    fn keys_on(&mut self) -> Option<String> {
+        let tree = tree(self.o.cx);
+        let mut nodes = tree.nodes.iter();
+        let on = nodes.find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.and_then(|n| n.label.clone())
     }
 
     /// What a screen reader hears of the faces, from the top down.
@@ -264,7 +324,7 @@ fn keep_here_keeps_the_spot_after_a_restart_too(cx: &mut TestAppContext) {
     assert_eq!(t.names(), ["Bo", "Ada", "Dan", "Eve"], "Cem went");
     t.o.restart();
     assert_eq!(t.names(), ["Bo", "Ada", "Dan", "Eve"]);
-    t.o.tab_to("Bo, offline");
+    t.o.tab_to("Bo, offline, kept");
     t.o.cx.simulate_keystrokes("shift-f10");
     assert_eq!(t.rows()[0], "Don't keep here");
 }
@@ -288,7 +348,7 @@ fn a_muted_one_is_quiet_and_a_blocked_one_has_none(cx: &mut TestAppContext) {
     let mut t = talks(cx, &["Ada", "Bo"]);
     t.writes("Ada");
     t.writes("Bo");
-    let (ada, bo) = (t.id("Ada"), t.id("Bo"));
+    let ada = t.id("Ada");
     t.o.shell(|s, _, cx| {
         let muted = s.directs.iter_mut().find(|d| d.id == ada);
         muted.expect("there").muted = true;
@@ -296,13 +356,21 @@ fn a_muted_one_is_quiet_and_a_blocked_one_has_none(cx: &mut TestAppContext) {
     });
     assert!(t.faces()[0].ends_with("muted"));
     assert!(!t.faces()[0].contains("new messages"));
-    t.o.shell(|s, _, cx| {
-        let with = s.directs.iter().find(|d| d.id == bo).expect("there");
-        s.client.pretend_blocked(with.others[0].id);
-        s.on_event(Some(yapp_client_core::ClientEvent::BlocksChanged), cx);
-        cx.notify();
-    });
+    t.block("Bo");
     assert_eq!(t.names(), ["Ada"]);
+}
+
+/// Their menu gives the keys back to the face, which goes.
+#[gpui::test]
+fn the_keys_go_on_from_the_face_of_whom_you_block(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo"]);
+    assert_eq!(t.names(), ["Ada", "Bo"]);
+    t.o.tab_to("Ada, offline");
+    t.block("Ada");
+    assert_eq!(t.keys_on().as_deref(), Some("Bo, offline"));
+    t.block("Bo");
+    let writes = (t.o).shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window));
+    assert!(writes, "nobody is left");
 }
 
 #[gpui::test]
@@ -486,14 +554,13 @@ fn nobody_comes_while_the_keys_are_on_your_call(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_deleted_account_has_none(cx: &mut TestAppContext) {
-    let mut t = talks(cx, &["Ada", "Bo"]);
-    let bo = t.id("Bo");
-    t.o.shell(|s, _, cx| {
-        let with = s.directs.iter_mut().find(|d| d.id == bo).expect("there");
-        with.others[0].username = "deleted-0123456789abcdef01234567".into();
-        with.others[0].display_name = "Deleted account".into();
-        cx.notify();
-    });
+    let mut t = talks(cx, &["Ada", "Bo", "Cem Dan"]);
+    t.are_deleted("Bo", 1);
+    assert_eq!(t.names().len(), 2);
+    // A group has one for as long as somebody is left in it.
+    t.are_deleted("Cem Dan", 1);
+    assert_eq!(t.names().len(), 2);
+    t.are_deleted("Cem Dan", 2);
     assert_eq!(t.names(), ["Ada"]);
 }
 
@@ -518,13 +585,31 @@ fn after_a_start_those_from_before_stay_until_it_caught_up(cx: &mut TestAppConte
     t.o.restart();
     let as_before = ["Bo", "Cem", "Dan", "Eve"];
     t.writes("Ada");
+    t.wait_a_minute();
     assert_eq!(t.names(), as_before, "not online yet");
-    t.o.shell(|s, _, cx| {
-        s.client.pretend_online();
-        s.connection_is(yapp_client_core::ConnectionState::Online, cx);
-        cx.notify();
-    });
+    t.connection(ConnectionState::Online);
     assert_eq!(t.names(), ["Ada", "Cem", "Dan", "Eve"]);
+}
+
+/// As after the computer slept.
+#[gpui::test]
+fn they_stay_until_it_caught_up_each_time_the_connection_was_lost(cx: &mut TestAppContext) {
+    let mut t = talks(cx, &["Ada", "Bo", "Cem", "Dan", "Eve"]);
+    t.connection(ConnectionState::Online);
+    let first = ("Ada", ["Ada", "Cem", "Dan", "Eve"]);
+    for (who, now) in [first, ("Bo", ["Ada", "Bo", "Dan", "Eve"])] {
+        let shown = t.names();
+        t.connection(ConnectionState::Offline { retry_in_ms: 1000 });
+        t.wait_a_minute();
+        // The newest of theirs is here, and the one before it isn't.
+        t.keep_the(3, who);
+        t.connection(ConnectionState::Online);
+        t.hears_of(who);
+        assert_eq!(t.names(), shown);
+        t.keep_the(2, who);
+        t.hears_of(who);
+        assert_eq!(t.names(), now);
+    }
 }
 
 #[gpui::test]
@@ -537,7 +622,7 @@ fn they_dont_wait_for_ever(cx: &mut TestAppContext) {
     assert_eq!(t.names(), ["Bo", "Ada"]);
 }
 
-/// They're put in order with each draw.
+/// They're put in order with each message.
 #[gpui::test]
 fn thousands_of_conversations_are_in_order_quickly(cx: &mut TestAppContext) {
     let mut t = talks(cx, &["Ada"]);
