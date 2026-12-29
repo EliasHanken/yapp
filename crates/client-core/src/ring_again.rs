@@ -1,0 +1,75 @@
+//! Ringing one person of the call you're in again (`calls.again.v1`, ADR-0013). The server
+//! decides whether they are rung, and leaves them in peace in between; what's here is for an
+//! app to show how it stands and not to offer what would be turned down.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::calls::{REST_DECLINED, REST_UNANSWERED, RINGS_FOR};
+
+use crate::client::ClientHandle;
+use crate::declines::Word;
+use crate::error::{ClientError, Result};
+
+/// Whether the server rings someone again, as it said on connecting.
+#[derive(Default)]
+pub(crate) struct RingsAgain(AtomicBool);
+
+impl RingsAgain {
+    pub(crate) fn connected(&self, server: bool) {
+        self.0.store(server, Ordering::Relaxed);
+    }
+}
+
+impl ClientHandle {
+    /// Whether the server can ring one person of a call again: offer it only then.
+    pub fn server_rings_again(&self) -> bool {
+        self.shared.rings_again.0.load(Ordering::Relaxed)
+    }
+
+    /// Ring `user` again in the call you're in in `channel`: only them, on all their devices.
+    /// That it's done doesn't say that it reached them. Too soon after their last ring, or
+    /// after they declined, it's refused with
+    /// [`RateLimitKind::Rings`](yapp_protocol::http::RateLimitKind::Rings).
+    pub async fn ring_again(&self, channel: ChannelId, user: UserId) -> Result<()> {
+        if !self.server_rings_again() {
+            return Err(ClientError::ServerOutdated);
+        }
+        Ok(self.shared.api.ring_again(channel, user).await?)
+    }
+
+    /// Since when each person whom someone in the call you're in in `channel` rang again is
+    /// rung, unless they declined or came in since; not people you've blocked. Known, and
+    /// changing, as [`Self::declined_in`] is. How long they ring is [`RINGS_FOR`].
+    pub fn rung_again_in(&self, channel: ChannelId) -> Vec<(UserId, Instant)> {
+        let said = self.last_words(channel).into_iter();
+        let rung = said.filter(|said| said.word == Word::RungAgain);
+        rung.map(|said| (said.user, said.at)).collect()
+    }
+
+    /// Until when the server leaves `user` in peace after what was said of them last in that
+    /// call, as far as this device was told: none if nothing was.
+    pub fn in_peace_until(&self, channel: ChannelId, user: UserId) -> Option<Instant> {
+        let mut said = self.last_words(channel).into_iter();
+        let said = said.find(|said| said.user == user)?;
+        let rest = match said.word {
+            Word::RungAgain => RINGS_FOR + REST_UNANSWERED,
+            Word::Declined => REST_DECLINED,
+        };
+        Some(said.at + rest)
+    }
+
+    /// As if the server rang people again, or didn't, for tests of what's drawn.
+    #[doc(hidden)]
+    pub fn pretend_rings_again(&self, server: bool) {
+        self.shared.rings_again.connected(server);
+    }
+
+    /// As if someone in the call in `channel` had rung `user` again at `at`, for tests of
+    /// what's drawn.
+    #[doc(hidden)]
+    pub fn pretend_rung_again(&self, channel: ChannelId, user: UserId, at: Instant) {
+        crate::declines::rung_again(&self.shared, channel, user, at);
+    }
+}

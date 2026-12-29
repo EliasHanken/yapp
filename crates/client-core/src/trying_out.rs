@@ -245,6 +245,7 @@ mod tests {
                 "/v1/channels/01900000/events/01900000/reminder",
             ),
             (Method::DELETE, "/v1/channels/01900000/call/decline"),
+            (Method::POST, "/v1/channels/01900000/call/ring/01900000"),
             (Method::PUT, "/v1/channels/01900000/unread"),
             (Method::DELETE, "/v1/sessions/01900000"),
             (Method::PATCH, "/v1/account/profile"),

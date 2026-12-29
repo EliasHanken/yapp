@@ -391,8 +391,9 @@ pub enum ClientEvent {
         channel_id: ChannelId,
         ended: Option<yapp_protocol::gateway::RingEnd>,
     },
-    /// Who declined the call in a conversation you're in changed: someone declined, or
-    /// the call ended (see [`ClientHandle::declined_in`]).
+    /// Who declined the call in a conversation you're in, or was rung again there, changed:
+    /// someone did, was, or came in, or the call ended (see [`ClientHandle::declined_in`] and
+    /// [`ClientHandle::rung_again_in`]).
     DeclinesChanged {
         channel_id: ChannelId,
     },
@@ -1035,6 +1036,7 @@ impl ClientHandle {
             voice: Default::default(),
             rings: Default::default(),
             declines: Default::default(),
+            rings_again: Default::default(),
             calls: Default::default(),
             alone: Default::default(),
             custom_emoji: Default::default(),

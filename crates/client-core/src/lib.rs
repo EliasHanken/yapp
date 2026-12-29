@@ -84,6 +84,7 @@ mod remembered;
 pub mod reminders;
 mod renewal;
 mod reports;
+mod ring_again;
 mod rings;
 pub mod role_rules;
 mod roles;

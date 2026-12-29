@@ -12,8 +12,11 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, PW, back_online, cut_off, eventually};
 use yapp_client_core::cache::MessageView;
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, IncomingCall, RingEnd};
+use yapp_client_core::{
+    ClientError, ClientEvent, ClientHandle, ConnectionState, IncomingCall, RingEnd,
+};
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::RateLimitKind;
 
 const T: Duration = support::PATIENCE;
 
@@ -359,5 +362,99 @@ async fn an_outage_forgets_who_declined_and_a_renewal_doesnt(pool: PgPool) {
     proxy.set_accepting(true);
     back_online(&[&alice]).await;
     assert_eq!(alice.voice_here(), Some(dm), "still in the call");
+    env.stop_server().await;
+}
+
+/// A server that leaves nobody in peace between rings, for what isn't about that.
+fn no_rests() -> yapp_server::app::Config {
+    yapp_server::app::Config {
+        ring_rests: yapp_server::calls::RingRests {
+            unanswered: Duration::ZERO,
+            declined: Duration::ZERO,
+        },
+        ..support::server_config()
+    }
+}
+
+fn rung_again(c: &ClientHandle, channel: ChannelId) -> Vec<UserId> {
+    let rung = c.rung_again_in(channel).into_iter();
+    rung.map(|(user, _)| user).collect()
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn ringing_someone_again_takes_back_their_decline_until_they_come(pool: PgPool) {
+    let mut env = Env::with_config(pool, no_rests()).await;
+    let (alice, bob, carol, group) = group_call(&env).await;
+    carol.join_voice(group).await.unwrap();
+    let there = || async { alice.voice_in(group).len() == 2 };
+    assert!(eventually(T, there).await);
+    let bob_id = env.s.bob;
+    bob.decline_call(group).await.unwrap();
+    let declined = || async { alice.declined_in(group) == [bob_id] };
+    assert!(eventually(T, declined).await);
+
+    assert!(carol.server_rings_again());
+    carol.ring_again(group, bob_id).await.unwrap();
+    for c in [&alice, &carol] {
+        let shown = || async { rung_again(c, group) == [bob_id] };
+        assert!(eventually(T, shown).await, "everyone in the call sees it");
+        assert!(c.declined_in(group).is_empty(), "the last word counts");
+        assert!(c.in_peace_until(group, bob_id).is_some());
+    }
+    let rung = || async { ringing(&bob) == [(group, env.s.carol)] };
+    assert!(eventually(T, rung).await, "by whoever rang him");
+
+    bob.join_voice(group).await.unwrap();
+    let gone = || async { rung_again(&alice, group).is_empty() };
+    assert!(eventually(T, gone).await, "he came");
+    assert_eq!(alice.in_peace_until(group, bob_id), None);
+    env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn ringing_again_too_soon_says_how_long_and_an_older_server_isnt_asked(pool: PgPool) {
+    let mut env = Env::new(pool).await;
+    let (alice, _bob, _carol, group) = group_call(&env).await;
+    let bob_id = env.s.bob;
+    match alice.ring_again(group, bob_id).await {
+        Err(ClientError::RateLimited {
+            limit: Some(RateLimitKind::Rings),
+            retry_after_s: 31..=40,
+        }) => {}
+        other => panic!("it still rings him: {other:?}"),
+    }
+    assert!(rung_again(&alice, group).is_empty());
+
+    alice.pretend_rings_again(false);
+    let asked = alice.ring_again(group, bob_id).await;
+    assert!(
+        matches!(asked, Err(ClientError::ServerOutdated)),
+        "{asked:?}"
+    );
+    env.stop_server().await;
+}
+
+/// Someone who may not ring them is told as if they had been, and nothing rings.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_block_shows_nothing_when_someone_is_rung_again(pool: PgPool) {
+    let mut env = Env::with_config(pool, no_rests()).await;
+    let (alice, bob, carol, group) = group_call(&env).await;
+    carol.join_voice(group).await.unwrap();
+    let bob_id = env.s.bob;
+    bob.decline_call(group).await.unwrap();
+    bob.block(env.s.alice).await.unwrap();
+    let there = || async { alice.voice_in(group).len() == 2 };
+    assert!(eventually(T, there).await);
+
+    alice.ring_again(group, bob_id).await.unwrap();
+    for c in [&alice, &carol] {
+        let shown = || async { rung_again(c, group) == [bob_id] };
+        assert!(eventually(T, shown).await);
+    }
+    assert!(ringing(&bob).is_empty(), "he blocked alice");
+
+    // And alice, who blocks him too, sees nothing more of him.
+    alice.block(bob_id).await.unwrap();
+    assert!(rung_again(&alice, group).is_empty());
     env.stop_server().await;
 }
