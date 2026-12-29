@@ -992,7 +992,7 @@ async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses
             let down = scene.hold().await;
             scene.is(AsideWay::Open).await;
             tokio::time::sleep(ON_ITS_WAY).await;
-            heard.push(scene.heard("Bo").first(down, |tone| tone != TO_ALL));
+            heard.push(scene.heard("Bo").comes(down, true).await);
             scene.let_go().await;
             scene.is(AsideWay::Ready).await;
             tokio::time::sleep(ON_ITS_WAY).await;
@@ -1062,7 +1062,7 @@ async fn sounds_that_were_never_sent_leave_no_place_to_take() {
         let down = scene.hold().await;
         scene.is(AsideWay::Open).await;
         tokio::time::sleep(ON_ITS_WAY).await;
-        heard.push(scene.heard("Bo").first(down, |tone| tone != TO_ALL));
+        heard.push(scene.heard("Bo").comes(down, true).await);
         scene.let_go().await;
         tokio::time::sleep(ON_ITS_WAY).await;
     }
@@ -1168,7 +1168,7 @@ async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
         let down = scene.hold().await;
         scene.is(AsideWay::Open).await;
         tokio::time::sleep(ON_ITS_WAY).await;
-        heard.push(scene.heard("Bo").first(down, |tone| tone != TO_ALL));
+        heard.push(scene.heard("Bo").comes(down, true).await);
         scene.let_go().await;
         scene.is(AsideWay::Ready).await;
         tokio::time::sleep(ON_ITS_WAY).await;
