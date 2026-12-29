@@ -57,7 +57,7 @@ is made up. Your sign-in files it only tries to open, without reading them, and 
 and never the value. Everything it made is gone afterwards, but for a small file that
 says it was clean, and what couldn't be tried. Claude Code itself may remember that it was in that
 folder once. On a Mac it opens a made-up app for a moment, without a window, to see that this works
-at all outside the sandbox.
+at all outside the sandbox. macOS may keep that app's name in its own list of apps, though it's gone.
 
 **Run it again after each update of Claude Code, and after a big one of your system.** Until then the
 start says that nobody tried. It can't prove that there's no way out: only that these don't work.

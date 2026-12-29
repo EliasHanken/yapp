@@ -505,7 +505,7 @@ And the version that Claude Code names in the console has to be compared with th
 | [Hooks](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails) | **Changed in 2.1.354:** a hook that's one of our tools is tried again when our program restarts, so it may ask twice about one step | Nothing: the same step again counts once |
 | [Sandbox settings](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem) | **New in 2.1.354:** `filesystem.ask`, files a command may open after a question | We don't use it: in our folder there's nothing to ask about |
 | [What commands can write](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem) | Besides the folder: a temporary folder, `/tmp/claude` and `~/.npm/_logs` | Known and left: other sessions of the same person may read `/tmp/claude` |
-| [`**` on Linux](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths) | As before, for writing only at the end of a path | The list of what's there at the start stays, and the new rule for `.git` |
+| [`**` on Linux](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths) | As before, for writing only at the end of a path | The list of what's there at the start stays, and the new rule for `.git`. **Tried in a container** with the published sandbox 0.0.84: a folder with a `.git` from the start can't be moved, nor one above it ("Device or resource busy"). It can be shut, and a new one can be made: both end the next step |
 
 ### How it's tested without a paid AI
 
