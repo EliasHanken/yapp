@@ -1077,8 +1077,8 @@ impl Shell {
         let username = client.user().username.clone();
         // Settings' Voice page may have the microphone open, and the camera's dialog shows
         // you: neither stays while the server takes its time.
-        self.modal
-            .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
+        self.modal.take_if(|modal| modal.kind == ModalKind::Camera);
+        self.drop_settings();
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             let left = job.await.unwrap_or(Err(ClientError::Closed));
