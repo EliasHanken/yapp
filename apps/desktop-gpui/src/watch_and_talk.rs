@@ -405,7 +405,27 @@ impl Shell {
                 .child(div().min_w_0().truncate().child(said));
             Some(line.into_any_element())
         });
-        let said: Vec<AnyElement> = said.collect();
+        // Yours, held without a key: who hears you must never be out of sight.
+        let yours = self.aside_in_words();
+        let yours = yours.filter(|_| self.aside.is_locked()).map(|yours| {
+            let line = SharedString::from(yours.says.first().cloned().unwrap_or_default());
+            div()
+                .id("picture-your-aside")
+                .debug_selector(|| "picture-your-aside".into())
+                .role(Role::Status)
+                .aria_label(line.clone())
+                .flex()
+                .items_start()
+                .gap(Theme::space(1))
+                .text_color(match yours.wrong {
+                    true => c.warning,
+                    false => c.accent_text,
+                })
+                .child(icon(Icon::TalkAside, 14.0, c.accent_text))
+                .child(div().min_w_0().child(line))
+                .into_any_element()
+        });
+        let said: Vec<AnyElement> = yours.into_iter().chain(said).collect();
         (!said.is_empty()).then(|| {
             div()
                 .absolute()

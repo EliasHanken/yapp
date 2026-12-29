@@ -32,6 +32,21 @@ pub(crate) enum Wants {
     MenuInText(Point<Pixels>),
 }
 
+/// `shown` is `user`'s name in something that's pressed as a whole: only their menu is on it, and a
+/// click goes on to what it's in.
+pub(super) fn has_menu_of(
+    shown: Stateful<Div>,
+    user: &UserDto,
+    asks: impl Fn(Someone, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let user = user.clone();
+    shown.on_mouse_down(MouseButton::Right, move |press, window, cx| {
+        cx.stop_propagation();
+        let (user, wants) = (user.clone(), Wants::Menu(press.position));
+        asks(Someone { user, wants }, window, cx);
+    })
+}
+
 /// `shown` is `user`'s picture or name: pressing it asks for what they have. Where the keys
 /// should get to it, it's `reachable` too.
 pub(super) fn is_someone(

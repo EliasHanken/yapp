@@ -75,15 +75,19 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   don't name, such as `uname`. The files with secrets stay closed to them, and so do the names it
   never writes. But what they say about your computer, such as its name and yours, can end up in the
   channel.
-- For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to more: "and don't ask
-  again" may write a settings file into the project, and then the agent refuses every step until you
-  take that file away. "Accept edits" switches to another mode, and there every step is refused:
-  Shift+Tab until the bar says the mode it had at the start brings it back.
-- Some files Claude Code always asks about, whatever we allow, since other tools start programs by
-  them: `.husky`, `.cargo`, `.zshrc`, `.pre-commit-config.yaml` and the like.
-- It never writes in `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`,
-  `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`. So **it doesn't commit**: you
+- For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to
+  more: "and don't ask again" may write a settings file into the project, and then the agent refuses
+  every step until you take that file away. "Accept edits" switches to another mode, and there every
+  step is refused: Shift+Tab until the bar says the mode it had at the start brings it back.
+- It never writes in `.git`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`, `.idea`,
+  `.cursor`, `.zed`, `.gemini`, `.windsurf` or `.husky`, nor `.gitmodules`, `.mcp.json`,
+  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` or `.windsurfrules`:
+  other tools of yours start programs by them, or take them as orders. So **it doesn't commit**: you
   do, after you've read the changes.
+- **There are more files like that**, such as `.cargo/config.toml`, `.zshrc` or
+  `.pre-commit-config.yaml`. Its file tools ask you before they write one, and so does a command
+  that puts its output there. **A program that runs doesn't ask**: a `cargo test` from your list can
+  write `.cargo/config.toml`. So look for them among the changes.
 - **Don't use `/add-dir` or `/cd` in this console.** The first opens folders outside the project to
   the agent, and loads skills from folders further down. The second takes the console elsewhere,
   with the settings there, and every step is refused until you start it again.
@@ -96,6 +100,10 @@ The walls are around the agent. **Your own terminal has none.**
 
 - **What it made is a stranger's program.** `cargo run`, `npm install` or a test in your terminal
   runs it with all your rights. Ask the agent to run it, or read it first.
+- **An editor can run it by just opening the folder**: many build a project to check it, with its
+  `build.rs`, or load its `eslint.config.js`. Before you open the folder there, run
+  `git status --ignored -uall` in its top folder and read what's new: plain `git diff` doesn't show
+  new files. `git diff` shows the rest. Or say no when the editor asks whether you trust the folder.
 - **Git can start programs too.** The agent can't write in `.git`. But it can make a folder that
   only looks like a git folder, with files such as `HEAD` and `config` and folders `objects` and
   `refs`, and a plain `git status` *inside that folder* runs what its `config` says. A prompt that
@@ -106,9 +114,10 @@ The walls are around the agent. **Your own terminal has none.**
   git config --global safe.bareRepository explicit
   ```
 
-- **On Linux and WSL 2** the ban on names further down covers what was there at the start. A `.git`
-  that a command makes later in a new folder isn't covered, and the next start refuses only one
-  that leads somewhere else.
+- **On Linux and WSL 2** the ban on names further down covers commands only for what was there at the
+  start. This goes for each of the names above: a `.git`, `.cursor` or `CLAUDE.md` that a command
+  makes later in a folder below isn't covered. The next start refuses a `.git` that leads somewhere
+  else and settings for Claude Code, and nothing of the others.
 
 ## Where there's no wall
 

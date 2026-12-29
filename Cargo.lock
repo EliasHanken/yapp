@@ -13304,7 +13304,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-gpui"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
