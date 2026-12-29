@@ -11,7 +11,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
-use yapp_domain::{ChannelId, Seq};
+use yapp_domain::{ChannelId, MessageId, PollOptionId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
@@ -263,7 +263,7 @@ pub(crate) struct Shared {
     /// Interactions waiting for bots' answers, and answers only you see.
     pub(crate) interactions: crate::interactions::Interactions,
     /// Your votes on their way (#161), shown before the server answers.
-    pub(crate) polls: crate::polls::Pending,
+    pub(crate) polls: crate::at_once::AtOnce<MessageId, Vec<PollOptionId>>,
     /// What's coming in the channels you read.
     pub(crate) channel_events: crate::channel_events::ChannelEvents,
     /// Keeps an older workspace list from replacing a newer one.

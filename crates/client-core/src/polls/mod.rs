@@ -1,5 +1,5 @@
 //! Native polls from the client (#161): post one, vote, close, edit and see who voted.
-//! A vote shows at once ([`pending`]): if the server refuses it, the poll goes back to
+//! A vote shows at once (`at_once`): if the server refuses it, the poll goes back to
 //! what the server last said. Counts from others arrive live (`poll.changed`, applied
 //! by the engine) and are kept in the cache with the message.
 
@@ -8,7 +8,6 @@ pub mod form;
 mod pending;
 pub mod present;
 
-pub(crate) use pending::Pending;
 pub use pending::shown;
 
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, PollOptionId};
@@ -67,7 +66,7 @@ impl ClientHandle {
     /// `held` (a message's poll as the cache has it) as it should show: with a vote of
     /// yours that's on its way.
     pub fn poll_shown(&self, message: MessageId, held: &PollDto) -> PollDto {
-        shown(held, self.shared.polls.picks(message).as_deref())
+        shown(held, self.shared.polls.shown(&message).as_deref())
     }
 
     /// Vote for (`on`) or take back your vote for `option` in the poll at `at`, `held`
@@ -84,25 +83,14 @@ impl ClientHandle {
         let picks = held
             .choice
             .after_vote(before.mine.as_deref().unwrap_or_default(), &option, on);
-        let ticket = self.shared.polls.start(at.message, picks);
-        self.poll_changed(at);
-        let answer = self
-            .shared
-            .api
-            .vote(at.channel, at.message, option, on)
-            .await;
-        let stored = match answer {
-            Ok(answer) => {
-                (self.shared.cache)
-                    .apply_own_poll(at.message, answer.rev, answer.poll)
-                    .await
-            }
-            Err(e) => Err(e.into()),
+        let sh = &self.shared;
+        let vote = (sh.polls).change(at.message, Some(picks), || self.poll_changed(at));
+        let ask = async {
+            let answer = sh.api.vote(at.channel, at.message, option, on).await?;
+            let own = sh.cache.apply_own_poll(at.message, answer.rev, answer.poll);
+            own.await.map(drop)
         };
-        if self.shared.polls.finish(at.message, ticket) {
-            self.poll_changed(at);
-        }
-        stored.map(drop)
+        vote.settle_each(ask).await
     }
 
     /// Close your poll at `at` now.

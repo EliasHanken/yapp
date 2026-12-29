@@ -157,11 +157,7 @@ async fn muted_and_unmuted_quickly_it_ends_as_the_last_click(pool: PgPool) {
     }
     assert!(seen.iter().all(|m| *m == Some(false)), "{seen:?}");
     let there = sqlx::query_scalar("SELECT count(*) FROM channel_mutes WHERE channel_id = $1");
-    let there: i64 = there
-        .bind(ch.as_uuid())
-        .fetch_one(&env.pool)
-        .await
-        .unwrap();
+    let there: i64 = there.bind(ch.as_uuid()).fetch_one(&env.pool).await.unwrap();
     assert_eq!(there, 0, "and at the server");
 }
 

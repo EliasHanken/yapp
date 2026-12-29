@@ -278,6 +278,32 @@ async fn quick_clicks_end_as_the_last_one_without_a_flicker(pool: PgPool) {
     }
 }
 
+/// Two emoji on one message, the first answered last: its answer is older, and takes nothing
+/// away.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn answers_in_another_order_leave_both_reactions(pool: PgPool) {
+    let two = Two::new(pool).await;
+    let (alice, ch, yes, film) = (&two.alice, two.ch, emoji("🍕"), emoji("🎬"));
+    two.proxy.hold_gateway(true);
+    let pizza: String = yes.as_str().bytes().map(|b| format!("%{b:02X}")).collect();
+    two.proxy.hold_answers(Some(&pizza));
+    let first = alice.react(ch, two.m, &yes, true);
+    let second = async {
+        two.answered().await;
+        alice.react(ch, two.m, &film, true).await.unwrap();
+        let both = [&yes, &film].map(|e| on(alice, ch, e));
+        assert_eq!(both, [Some((1, true)); 2], "the second is answered");
+        two.proxy.hold_answers(None);
+    };
+    let (first, ()) = tokio::join!(first, second);
+    first.unwrap();
+    let both = || [&yes, &film].map(|e| on(alice, ch, e));
+    assert_eq!(both(), [Some((1, true)); 2], "and the first");
+    two.proxy.hold_gateway(false);
+    two.alice_has_heard("🍿").await;
+    assert_eq!(both(), [Some((1, true)); 2], "and their news is here");
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn offline_a_reaction_isnt_shown_and_says_why(pool: PgPool) {
     let two = Two::new(pool).await;

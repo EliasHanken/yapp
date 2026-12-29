@@ -71,6 +71,11 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
     );
     let refused = alice.create_section(ws, "Work").await;
     assert!(matches!(refused, Err(ClientError::Refused(_))));
+    // What shows on the click otherwise doesn't look done either.
+    let mutes = alice.set_muted(general, true);
+    let all = alice.workspaces().unwrap();
+    assert!(!all.iter().flat_map(|w| &w.channels).any(|c| c.muted));
+    assert!(matches!(mutes.await, Err(ClientError::Refused(_))));
     let refused = alice.retry(1).await;
     assert!(
         matches!(refused, Err(ClientError::Refused(_))),

@@ -46,6 +46,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::at_once::OverTheCache;
 use crate::error::{ClientError, Result};
 pub(crate) use channel_events::with_mine as event_with_mine;
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
@@ -122,6 +123,8 @@ pub(crate) struct Inner {
     left: unsent::Left,
     people_changed: people::ChangedAt,
     order: order::Order,
+    /// What you changed that the server hasn't answered, laid over what's read here.
+    over: OverTheCache,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -996,9 +999,9 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
 
 /// A mute as stored: whether it's on, and when it ends by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Mute {
-    on: bool,
-    until: Option<OffsetDateTime>,
+pub(crate) struct Mute {
+    pub(crate) on: bool,
+    pub(crate) until: Option<OffsetDateTime>,
 }
 
 /// The mute in columns `at` (`muted`) and `at + 1` (`muted_until`) as of `now`: one whose
@@ -1120,8 +1123,14 @@ impl Cache {
                 left: unsent::Left::default(),
                 people_changed: people::ChangedAt::default(),
                 order: order::Order::default(),
+                over: OverTheCache::default(),
             }),
         })
+    }
+
+    /// Your changes on their way to the server, over what's held here.
+    pub(crate) fn over(&self) -> &OverTheCache {
+        &self.inner.over
     }
 
     // ---- writes -------------------------------------------------------------------
@@ -1165,6 +1174,21 @@ impl Cache {
                 let delta = apply_in_tx(&tx, &messages)?;
                 tx.commit()?;
                 Ok(delta)
+            })
+            .await
+    }
+
+    /// The server took your mute of `channel`, or that it's off.
+    pub(crate) async fn set_mute(&self, channel: ChannelId, mute: Mute) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let until = mute.until.map(OffsetDateTime::unix_timestamp);
+                conn.execute(
+                    "UPDATE channels SET muted = ?2, muted_until = ?3 WHERE id = ?1",
+                    params![blob(channel.as_uuid()), mute.on, until],
+                )?;
+                Ok(())
             })
             .await
     }
@@ -1770,6 +1794,7 @@ impl Cache {
     /// Your workspaces and their channels; `username` is yours, for counting mentions.
     pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut ws_stmt = conn.prepare_cached(
                 "SELECT id, name, role, standing FROM workspaces ORDER BY position",
@@ -1813,8 +1838,10 @@ impl Cache {
                     0 => 0,
                     _ => read_state::unread_mentions(conn, &blob(id), &me, username, mark)?,
                 };
+                let id = ChannelId::from_uuid(id);
+                let mute = over.mute_of(id, mute);
                 let summary = ChannelSummary {
-                    id: ChannelId::from_uuid(id),
+                    id,
                     workspace_id: WorkspaceId::from_uuid(ws),
                     name,
                     kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
@@ -1837,6 +1864,7 @@ impl Cache {
 
     /// Direct-message conversations, newest first, each with its other members.
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, latest_seq, last_read_seq, base_seq, muted, muted_until FROM channels
@@ -1856,8 +1884,10 @@ impl Cache {
                 })?
                 .map(|row| {
                     let (id, latest, mark, base, mute) = row?;
+                    let channel = ChannelId::from_uuid(id);
+                    let mute = over.mute_of(channel, mute);
                     Ok(DirectView {
-                        id: ChannelId::from_uuid(id),
+                        id: channel,
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
                         unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
@@ -2082,11 +2112,12 @@ impl Cache {
 
     /// The cached message with server id `message`.
     pub fn message(&self, message: MessageId) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.id = ?1", view::SELECT_ROWS))?;
             Ok(stmt
-                .query_row([blob(message.as_uuid())], view::map_row)
+                .query_row([blob(message.as_uuid())], |r| view::map_row(r, &over))
                 .optional()?)
         })
     }
@@ -2110,10 +2141,13 @@ impl Cache {
 
     /// The cached message at row `local_id`, sent or not.
     pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.local_id = ?1", view::SELECT_ROWS))?;
-            Ok(stmt.query_row([local_id], view::map_row).optional()?)
+            Ok(stmt
+                .query_row([local_id], |r| view::map_row(r, &over))
+                .optional()?)
         })
     }
 
@@ -2123,16 +2157,16 @@ impl Cache {
         author: UserId,
         key: ClientMessageId,
     ) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE m.author_id = ?1 AND m.client_message_id = ?2",
                 view::SELECT_ROWS
             ))?;
             Ok(stmt
-                .query_row(
-                    params![blob(author.as_uuid()), blob(key.as_uuid())],
-                    view::map_row,
-                )
+                .query_row(params![blob(author.as_uuid()), blob(key.as_uuid())], |r| {
+                    view::map_row(r, &over)
+                })
                 .optional()?)
         })
     }
@@ -2318,6 +2352,7 @@ impl Cache {
         // Some hits are other names that start the same ("@bobby") or from people
         // skipped: read in pages until there are enough.
         let page = limit.saturating_mul(4).saturating_add(20);
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
@@ -2338,7 +2373,7 @@ impl Cache {
                     |r| {
                         Ok(Mention {
                             channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),
-                            message: view::map_row(r)?,
+                            message: view::map_row(r, &over)?,
                         })
                     },
                 )?;

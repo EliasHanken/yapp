@@ -50,9 +50,11 @@ impl Cache {
         );
         let until = until.map_or(farthest, Seq::get);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let over = self.inner.over.now();
         let mut rows: Vec<MessageView> = self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt.query_map(params![id, from.get(), until, limit], map_row)?;
+            let rows =
+                stmt.query_map(params![id, from.get(), until, limit], |r| map_row(r, &over))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })?;
         if toward == Toward::Older {

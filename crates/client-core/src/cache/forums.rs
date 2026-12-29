@@ -93,6 +93,7 @@ impl Cache {
             ForumSort::New => BY_NEW,
         };
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let over = self.inner.over.now();
         self.inner.reads().with(|conn| {
             let listed: Vec<(i64, Option<String>, i64)> = conn
                 .prepare_cached(sql)?
@@ -104,7 +105,8 @@ impl Cache {
             let mut out = Vec::with_capacity(listed.len());
             for (local_id, title, last_activity_ms) in listed {
                 // Gone between the two reads: the caller refreshes on the change.
-                if let Some(root) = one.query_row([local_id], map_row).optional()? {
+                let root = one.query_row([local_id], |r| map_row(r, &over));
+                if let Some(root) = root.optional()? {
                     out.push(PostView {
                         root,
                         title,
