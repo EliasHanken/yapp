@@ -51,6 +51,35 @@ pub fn word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// The names of the terminal's variables that a console gets, of those that are set.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    let set = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    NAMES.into_iter().chain(MAYBE).filter(set)
+}
+
+/// What git goes by in a console, as names and values.
+pub fn git() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let words = GIT.into_iter().flat_map(str::split_whitespace);
+    words.filter_map(|word| word.split_once('='))
+}
+
+/// How Claude Code is told of its walls: the same in [`script`] and in a check of them.
+pub fn walls(own: &Own) -> [std::ffi::OsString; 11] {
+    [
+        "--setting-sources".into(),
+        "project".into(),
+        "--tools".into(),
+        TOOLS.join(",").into(),
+        "--strict-mcp-config".into(),
+        "--mcp-config".into(),
+        own.servers().into(),
+        "--settings".into(),
+        own.settings().into(),
+        "--permission-mode".into(),
+        MODE.into(),
+    ]
+}
+
 /// What a script is made of.
 #[derive(Debug, Clone)]
 pub struct Line<'a> {
@@ -128,6 +157,11 @@ pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
     };
     let settings = settings::claude(&at, &config.list.runs, &secret, &below)?;
     let servers = settings::servers(ours, own.path())?;
+    let gits = match below {
+        Below::Anywhere => None,
+        Below::Each(_) => Some(folder::gits_below(&folder)?),
+    };
+    let gits = serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
     // Whoever starts it sits here, so a Stop from before is over, and nothing runs yet.
     for left in [own.stopped(), own.read_up_to()] {
         match std::fs::remove_file(&left) {
@@ -138,6 +172,7 @@ pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
             _ => {}
         }
     }
+    own.put(&own.gits(), &gits, Kind::Kept)?;
     own.put(&own.secret(), &secret, Kind::Kept)?;
     own.put(&own.settings(), &format!("{settings:#}\n"), Kind::Kept)?;
     own.put(&own.servers(), &format!("{servers:#}\n"), Kind::Kept)
@@ -188,6 +223,12 @@ mod tests {
             "  --dangerously-load-development-channels server:yapp",
             "",
         ];
-        assert_eq!(script(&line, &own), whole.join("\n"));
+        let script = script(&line, &own);
+        assert_eq!(script, whole.join("\n"));
+        // A check of the walls starts it with the same ones, in this order.
+        let words = script.replace(['\'', '\\', '\n'], " ");
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let walls = walls(&own).map(|word| word.into_string().unwrap());
+        assert!(words.contains(&walls.join(" ")), "{words}");
     }
 }

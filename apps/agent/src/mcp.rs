@@ -35,7 +35,7 @@ use crate::settings::{
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
 
 /// The revision with channels. A server on the newer one can't have any.
-const REVISION: &str = "2025-11-25";
+pub(crate) const REVISION: &str = "2025-11-25";
 const TICK: Duration = Duration::from_secs(1);
 /// How long what was said last may take to go out once the console closed.
 const LAST_WORDS: Duration = Duration::from_secs(5);
@@ -53,8 +53,14 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
     let folder = held.as_ref().map_err(|e| format!("{e:#}"));
     let folder =
         folder.and_then(|_| right_place(&own, &here, &around).map_err(|e| format!("{e:#}")));
+    let gits = gits(&own);
+    let folder = folder.and_then(|folder| match &gits {
+        Ok(_) => Ok(folder),
+        Err(why) => Err(format!("{why:#}")),
+    });
     let guard = Guard {
         secret: secret.trim().to_owned(),
+        gits: gits.unwrap_or_default(),
         home: around.home,
         wrong: folder.as_ref().err().cloned(),
         // Where it isn't right nothing runs anyway.
@@ -110,6 +116,19 @@ fn reach(own: &Own) -> Result<(Client, Config, String)> {
     let token = BotToken::from_file(&own.token())?;
     let words = token.expose().to_owned();
     Ok((Client::new(config.server.as_str(), token)?, config, words))
+}
+
+/// Each `.git` that was there further down at the start, if a new one is to be looked for.
+fn gits(own: &Own) -> Result<Option<Vec<PathBuf>>> {
+    let read = std::fs::read_to_string(own.gits()).ok();
+    let read = read.and_then(|read| serde_json::from_str(&read).ok());
+    read.with_context(|| {
+        let start = own.start();
+        format!(
+            "This console wasn't started right. Start it with {}",
+            start.display()
+        )
+    })
 }
 
 /// The folder it was set up for, if that's `here` and still right.
@@ -762,11 +781,11 @@ impl Console {
     }
 }
 
-fn answer(id: &Value, result: &Value) -> Value {
+pub(crate) fn answer(id: &Value, result: &Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
-fn told(text: &str, is_error: bool) -> Value {
+pub(crate) fn told(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
@@ -875,7 +894,7 @@ fn the_hooks_tool() -> Value {
     })
 }
 
-fn error(id: &Value, code: i32, message: &str) -> Value {
+pub(crate) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
@@ -911,6 +930,7 @@ mod tests {
             folder: folder.clone(),
             wrong: None,
             version: None,
+            gits: None,
         };
         let mut out = Vec::new();
         // As JSON writes it: a path on Windows has backslashes.
@@ -976,6 +996,7 @@ mod tests {
             folder: folder.clone(),
             wrong: None,
             version: None,
+            gits: None,
         };
         let (from_yapp, heard) = mpsc::channel(4);
         let (wishes, mut to_yapp) = mpsc::channel(4);
@@ -1109,6 +1130,7 @@ mod tests {
                 folder: folder.clone(),
                 wrong: None,
                 version: None,
+                gits: None,
             };
             let (pages, mut asked) = mpsc::channel(4);
             let way = Way { pages, ..nowhere() };

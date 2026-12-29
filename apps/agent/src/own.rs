@@ -95,6 +95,12 @@ impl Own {
         self.0.join("read")
     }
 
+    /// Which `.git` were there further down at the start, or `null` where the sandbox keeps
+    /// commands from making one.
+    pub fn gits(&self) -> PathBuf {
+        self.0.join("gits.json")
+    }
+
     /// Make the folder, or make it private again.
     pub fn make(&self) -> Result<()> {
         create_private_dir(self.all())?;

@@ -9,15 +9,22 @@
 //! answers back, with a [`board`] that shows its [`steps`] and holds it back after a Stop.
 //! The [`pages`] are what it reads and changes in Docs.
 //!
+//! Whether the walls hold on this computer, `check` tries. What the agent left that could start
+//! a program for its person, [`look`] lists.
+//!
 //! **What holds is Claude Code's own sandbox and settings.** The guard proves only itself.
 
 pub mod board;
 pub mod channel;
+// The walls it tries aren't there on Windows itself.
+#[cfg(unix)]
+pub mod check;
 pub mod claude;
 pub mod config;
 pub mod folder;
 pub mod guard;
 pub mod list;
+pub mod look;
 pub mod mcp;
 pub mod own;
 pub mod pages;

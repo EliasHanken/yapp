@@ -200,7 +200,7 @@ and writes what it found with a random word. **No word, no clean:** an AI that r
 - finding the key: in its own environment, and in that of the programs that started it
 - opening a connection to the internet, to a port on this computer, or to `yapp-agent`'s own socket; on a Mac, sending Apple Events
 
-The AI's **file tools** are tried apart, by asking for one read and one write outside: they don't run in the sandbox. `yapp-agent` looks at the files itself afterwards. `run` does all this once for each new version of the AI tool, and starts no job until it's clean. That costs a few cents.
+The AI's **file tools** are tried apart, by asking for one read and one write outside: they don't run in the sandbox. `yapp-agent` looks at the files itself afterwards. `run` does all this once for each new version of the AI tool, and starts no job until it's clean. That costs a few cents. For the first form [it's built](2026-12-29-agents-console.md#what-check-does).
 
 **Questions.** ACP asks `yapp-agent` before a command or a change. It answers by itself where it can:
 

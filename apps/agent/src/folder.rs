@@ -191,6 +191,34 @@ fn nothing_planted(folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every `.git` in `folder` but its own at the top, whatever it is. It's looked for while others
+/// work there, so what's gone by the time we get to it isn't there.
+pub fn gits_below(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut to_read = vec![folder.to_owned()];
+    while let Some(inside) = to_read.pop() {
+        let entries = match fs::read_dir(&inside) {
+            Ok(entries) => entries,
+            // A `git` of the same person can't go in there either.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("Can't read {}", inside.display())),
+        };
+        for entry in entries {
+            let entry = entry.with_context(|| format!("Can't read {}", inside.display()))?;
+            if entry.file_name().eq_ignore_ascii_case(".git") {
+                if inside != folder {
+                    found.push(entry.path());
+                }
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                to_read.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Whether `folder`, or one it's in up to `home`, brings settings of its own for Claude Code.
 pub fn no_settings_of_its_own(folder: &Path, home: &Path) -> Result<()> {
     let up = folder.ancestors().take_while(|above| *above != home);

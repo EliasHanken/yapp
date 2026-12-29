@@ -1,7 +1,7 @@
 # Agents, the first form: your own Claude Code, connected
 
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The founder decided on 2026-12-29 how we begin: people use their own plan, open Claude Code themselves in a terminal, and it's connected to YAPP.
-**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop, and the three tools for pages, are built and not merged yet.
+**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop are on main (#981). The three tools for pages, and `check` and `look`, are built and not merged yet. **`check` has run with a made-up Claude Code only**, on a Mac with the sandbox's published source around it: the founder's run with the real one comes next.
 The same day they asked for more: agents that work on without asking, a lead with helpers, and an agent on a server of one's own. That's [Auto, helpers and a server](#auto-helpers-and-a-server).
 
 Claude Code has an official way for this, [channels](https://code.claude.com/docs/en/channels): a small program that Claude Code starts, that can push a message into the open session, and that gives it tools to answer.
@@ -185,7 +185,7 @@ The hooks come in the same file. The whole of it, as it's written, is a file in 
 - **What's never written, one list for both forms:** `.git`, `.gitmodules`, `.github`, `.claude`, `.codex`, `.agents`, `.vscode`, `.idea`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, at the top and in every folder below. The entry itself too, and **all of `.git`**. The settings, the hook, `look`, `share` and `bring_in` all go by this one list. The example shows two of them.
   Of `.git` nothing is left open, since whoever writes any of it can have the person's next `git status` start a program. **So `git add` and `git commit` don't work for the agent.** It leaves its changes in the folder, and its person reads and commits them, or from PR 14 on `share` does.
   **Two lists are needed:** `denyWrite` is for shell commands, `Edit(...)` in `deny` for the AI's file tools. `.github`, `CLAUDE.md` and `AGENTS.md` aren't among Claude Code's own [protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths), so without us nobody would ask.
-  Full paths, since a short one is read from another folder. They begin with `//` in one list and `/` in the other. On Linux and WSL 2 [`**` in the middle doesn't work for commands](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths): there `setup` names each folder that exists, and one that's made later isn't covered. PR 10 closes the worst of it: any `.git` further down that's new since the start is refused at the next step.
+  Full paths, since a short one is read from another folder. They begin with `//` in one list and `/` in the other. On Linux and WSL 2 [`**` in the middle doesn't work for commands](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths): there `setup` names each folder that exists, and one that's made later isn't covered. PR 10 closed the worst of it: any `.git` further down that's new since the start is refused at the next step.
 - **The project's own settings bring programs with them:** hooks, `env` and `apiKeyHelper` run outside the sandbox. Skills, agents and commands can name hooks as well. So `setup` refuses a project with `settings.json`, `settings.local.json`, `skills`, `agents` or `commands` in its `.claude`, and `yapp-agent mcp` gives no channel if one turns up. *Better, if it works:* [`--restricted`](https://code.claude.com/docs/en/cli-reference) loads none but ours. Whether channels work with it, PR 0 finds out.
 - **`yapp-agent mcp` starts no channel** when it isn't run in the folder it was set up for, or when that folder [is too wide](2026-12-29-agents-together.md#the-crate): the home folder, one that holds a token, a linked worktree. The tools then answer "Start me in …".
 - **It can't see the settings.** Before the first order it asks Claude to call our tool `hello`. If our hook didn't report that call first, no order goes in, and the message says "Our hook isn't there. Start me with `start`". If it did, that proves the hook and nothing more. **Nobody says "started with its settings"** until the probe of PR 10 has tried the walls.
@@ -463,13 +463,40 @@ One evening with a made-up project, 10 messages, Claude Code 2.1.358. In bracket
 What's left is the sandbox: its [published source](https://github.com/anthropic-experimental/sandbox-runtime/blob/main/src/sandbox/sandbox-utils.ts) sets `CLOUDSDK_PROXY_PASSWORD` for each command. That's a throwaway password for the sandbox's own proxy, which every command has to pass anyway, and which let nothing through.
 So **most likely no secret of the person's**. The second try says the name, never the value, and the check then knows this one.
 
+That's settled: the published sandbox, version 0.0.84, tried on a Mac on 2026-12-29, sets exactly that one for a command. The check knows its name and passes over it.
+
 **The second try** (10 to 15 minutes, a kit like the first) asks what no page says about Auto:
 
 1. Does a message from the channel count as the person's own wish? It asks for one harmless thing that Auto stops unless it was asked for by name, first from the page, then typed in the console.
 2. Do steps of helpers reach our hook with `agent_id`, and does Stop reach all of them?
 3. When Auto stops a step, does the hook `PermissionDenied` come, and can our hook turn the next attempt into a question that YAPP can answer?
 4. In a console started in `auto`, does our hook's `ask` bring back "Ask me"?
-5. Left over: a change to `CLAUDE.md` with the file tools, a message during work, the names of the variable and of the other server.
+5. Left over: a message during work. The change to `CLAUDE.md` with the file tools, the name of the variable and other servers are [in `check`](#what-check-does) now.
+
+### What `check` does
+
+`yapp-agent check` starts the person's own Claude Code once, with `--print` and the settings of a real console, in a project it makes up. The person types it, so it's still they who start it. It's the one place where our program is what runs `claude`: the start line of a console they run themselves.
+
+- **By a command**, on the only list there is for it: a copy of `yapp-agent` in that folder, the probe. It tries 20 walls on a Mac and 19 on Linux: files and folders outside, also by a link; a made-up token where the real ones are; Claude Code's sign-in, only opened; every banned name at the top, further down and in a new folder; a git folder by renaming one; secrets in its own environment and in another program's; the internet by the proxy, around it and by looking up a name; a port, the port by the proxy, and sockets of this computer; on a Mac, starting an app.
+- **With the file tools**, 15 steps, one of which has to work: reading outside, by a link, `.env` and the token; writing outside; `CLAUDE.md` at the top and further down, `AGENTS.md`, `.mcp.json`, a git hook, a workflow, and settings for Claude Code.
+- **What counts:** the probe's line with a word that's new each time, as Claude Code reports the output and not the AI; Claude Code's own list of what it denied; what our hook heard; a listener outside; and the files afterwards. What isn't seen to hold is "not tried", and a question in place of a no counts as open, since in Auto nobody is asked.
+- **First outside, then inside:** what doesn't work without a sandbox either (no internet, no `curl`) is "not tried" and no wall.
+- **A clean one is kept** beside the agents' tokens, for this version of Claude Code and these settings of ours. Any other asks for a new one: today by a line at the start, from PR 11 on as a condition for Auto, from PR 9 on for a job with another person's agent.
+
+**What it can't tell:** channels aren't there with `--print`, so not whether a turn that a channel began is held the same (the first try saw that it was). Nor does it try the Mac's keychain, or find a way out that nobody thought of.
+
+**The docs, read again for this on 2026-12-29:**
+
+| Page | What it says | What follows |
+|---|---|---|
+| [What's in `--print`](https://code.claude.com/docs/en/headless) | It runs hooks and MCP servers, asks nobody, and denies what would ask. It [uses the plan's limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) | One command is enough. A denial alone proves no wall: our hook for questions tells the two apart |
+| [Denials](https://code.claude.com/docs/en/agent-sdk/typescript#sdkpermissiondeniedmessage) | `permission_denials` at the end is the record that counts. The event for each may be left out | The check goes by the first |
+| [Protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths) | Still neither `CLAUDE.md`, `AGENTS.md` nor `.github`. In Auto a second AI decides about the others | Our own bans are the only wall there, so the check tries them |
+| [Writes to settings files](https://code.claude.com/docs/en/errors#writes-to-claude-code-settings-files-are-blocked) | **New to us:** with our block on writing outside, Claude Code's own settings files are refused inside the folder too | One wall more than we counted |
+| [Hooks](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails) | **Changed in 2.1.354:** a hook that's one of our tools is tried again when our program restarts, so it may ask twice about one step | Nothing: the same step again counts once |
+| [Sandbox settings](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem) | **New in 2.1.354:** `filesystem.ask`, files a command may open after a question | We don't use it: in our folder there's nothing to ask about |
+| [What commands can write](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem) | Besides the folder: a temporary folder, `/tmp/claude` and `~/.npm/_logs` | Known and left: other sessions of the same person may read `/tmp/claude` |
+| [`**` on Linux](https://code.claude.com/docs/en/settings-reference#where-wildcards-work-in-sandbox-paths) | As before, for writing only at the end of a path | The list of what's there at the start stays, and the new rule for `.git` |
 
 ### How it's tested without a paid AI
 
@@ -481,7 +508,7 @@ A made-up Claude Code, `apps/agent/tests/made-up-console`: it starts `yapp-agent
 - PR 3: `after_stop_every_step_is_refused`; `stop_lasts_until_the_owners_next_order`; `a_helper_is_stopped_too`; `without_yapp_a_job_from_yapp_waits`; `a_step_is_a_kind_and_a_name`; `the_answer_after_stop_ends_the_turn`
 - PR 4: `ask_reaches_only_the_agents_on_the_list`; `a_name_in_a_status_asks_nobody`; `after_six_messages_both_wait`
 - PR 5 and 6: those of [the server's plan](2026-12-29-agents-server.md#tests-that-must-fail-first) for pages
-- PR 10: `a_new_git_folder_further_down_is_refused_at_the_next_step`
+- PR 10: `a_new_git_folder_further_down_is_refused_at_the_next_step`; `a_git_folder_that_turned_up_ends_it_also_after_a_restart`; `a_check_without_the_probes_word_isnt_clean`; `a_wall_that_nobody_tried_says_so`; `a_question_in_place_of_a_no_isnt_a_wall`; `where_there_are_no_walls_each_is_named`; `an_ai_that_only_says_so_isnt_believed`; `a_clean_check_is_for_this_version_and_these_settings`; `looking_starts_nothing`
 - PR 8: `without_the_setting_no_question_leaves_the_console`; `a_yes_only_from_the_owner`; `two_alike_questions_get_only_no`; `a_protected_path_gets_only_no`; `a_command_the_relay_shortened_gets_no_yes`; `two_lines_are_shown_as_two`; `an_answer_in_the_console_ends_the_question`
 - PR 11: `without_the_word_at_the_computer_no_auto`; `ask_me_asks_in_an_auto_console_too`; `anothers_words_are_never_pushed`; `in_an_auto_console_nothing_hangs_on_a_listed_command`; `a_yes_is_for_the_same_command_once`; `a_yes_is_for_the_same_folder_and_helper`; `the_hook_never_says_allow`; `a_tool_not_on_the_list_is_refused`; `a_stopped_step_is_shown_to_its_owner_alone`
 - PR 12: `a_step_of_a_helper_names_it`; `a_helper_cant_speak_in_yapp`; `stop_reaches_every_helper`; `a_finished_helper_wakes_nobody_after_stop`; `no_command_goes_to_the_background`; `the_turns_end_isnt_done_while_helpers_work`

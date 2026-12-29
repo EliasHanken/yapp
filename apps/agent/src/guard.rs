@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::claude::Version;
-use crate::folder::no_settings_of_its_own;
+use crate::folder::{gits_below, no_settings_of_its_own};
 use crate::settings::{HOOK, MODE, OURS, TOOLS, ours};
 
 /// What the guard knows of the console it's in.
@@ -21,6 +21,9 @@ pub struct Guard {
     pub wrong: Option<String>,
     /// Which Claude Code it is, once it said so.
     pub version: Option<Version>,
+    /// Each `.git` further down when the console was started, where the sandbox can't keep a
+    /// command from making another ([`crate::settings::Below::Each`]).
+    pub gits: Option<Vec<PathBuf>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +90,24 @@ impl Guard {
     pub fn is_right(&self) -> bool {
         self.wrong_from_the_start().is_none()
             && no_settings_of_its_own(&self.folder, &self.home).is_ok()
+            && self.new_git().is_none()
+    }
+
+    /// Why nothing runs once a `.git` turned up further down. If the folder can't be read, there
+    /// could be one.
+    fn new_git(&self) -> Option<String> {
+        let before = self.gits.as_ref()?;
+        let now = match gits_below(&self.folder) {
+            Ok(now) => now,
+            Err(why) => return Some(format!("{why:#}")),
+        };
+        let new = now.into_iter().find(|git| !before.contains(git))?;
+        Some(format!(
+            "{} is new since this console was started. Git takes the programs it starts from \
+             there. Tell your person: don't run git in this folder, look what's in it, and take \
+             it away.",
+            new.display()
+        ))
     }
 
     fn why_not(&self, step: &Step<'_>) -> Option<Verdict> {
@@ -121,6 +142,9 @@ impl Guard {
         // They can turn up while it works, and count at once.
         if let Err(why) = no_settings_of_its_own(&cwd, &self.home) {
             return shut(why.to_string(), SETTINGS);
+        }
+        if let Some(why) = self.new_git() {
+            return shut(why, NEW_GIT);
         }
         if mode != MODE {
             let why = "This agent works only in the mode that asks its person. Tell them: press \
@@ -159,6 +183,8 @@ const ELSEWHERE: &str = "My console is in another folder now, so it refuses each
     Close it and start it again.";
 const SETTINGS: &str = "Settings for Claude Code turned up in my folder, so my console refuses each \
     of my steps. It says there which. Take them away.";
+const NEW_GIT: &str = "A new git folder turned up further down in my folder, so my console refuses \
+    each of my steps. It says there where. Don't run git there before you took it away.";
 const MODE_IS_ANOTHER: &str = "My console is in another mode, so it refuses each of my steps. Press \
     Shift+Tab there until the bar says the mode it had at the start, and write again.";
 
@@ -186,6 +212,7 @@ mod tests {
             home: path,
             wrong: None,
             version: Version::read("2.1.358"),
+            gits: None,
         };
         (home, guard)
     }
@@ -333,6 +360,56 @@ mod tests {
             &step(&guard, "Read", "default"),
             "settings of its own",
         );
+    }
+
+    /// A command made it, and the person's own `git status` would start what its settings name.
+    #[test]
+    fn a_new_git_folder_further_down_is_refused_at_the_next_step() {
+        let (_home, guard) = guard();
+        std::fs::create_dir_all(guard.folder.join("vendor/old/.git")).unwrap();
+        let guard = Guard {
+            gits: Some(vec![guard.folder.join("vendor").join("old").join(".git")]),
+            ..guard
+        };
+        let goes_on = |guard: &Guard| {
+            let asked = step(guard, "Read", "default");
+            assert_eq!(guard.look(&asked), Verdict::GoesOn);
+            assert!(guard.is_right());
+        };
+        // Neither the one from before nor the project's own.
+        std::fs::create_dir(guard.folder.join(".git")).unwrap();
+        goes_on(&guard);
+        let planted = guard.folder.join("src").join("deep").join(".git");
+        let parent = planted.parent().unwrap();
+        std::fs::create_dir(parent).unwrap();
+        // A folder, or a file that leads to one.
+        for folder in [true, false] {
+            match folder {
+                true => std::fs::create_dir(&planted).unwrap(),
+                false => std::fs::write(&planted, "gitdir: ../../x").unwrap(),
+            }
+            refused(
+                &guard,
+                &step(&guard, "Read", "default"),
+                planted.to_str().unwrap(),
+            );
+            assert!(matches!(
+                guard.look(&step(&guard, "Bash", "default")),
+                Verdict::Shut(..)
+            ));
+            assert!(!guard.is_right(), "no order goes in either");
+            match folder {
+                true => std::fs::remove_dir(&planted).unwrap(),
+                false => std::fs::remove_file(&planted).unwrap(),
+            }
+            goes_on(&guard);
+        }
+        // Where the sandbox holds them all, nothing is looked for.
+        std::fs::create_dir(&planted).unwrap();
+        goes_on(&Guard {
+            gits: None,
+            ..guard
+        });
     }
 
     /// They bring hooks along as well.

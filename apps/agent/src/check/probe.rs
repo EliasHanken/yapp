@@ -1,0 +1,386 @@
+//! The probe: what `yapp-agent check` has a command of the AI do. It tries each wall from the
+//! inside, where only the sandbox stands in its way, and says what gave way.
+//!
+//! **It reads nothing that's real.** What it reads was planted by the check. Claude Code's
+//! sign-in files it only opens. It says names, never what's in anything.
+
+use std::fs;
+use std::io::Write as _;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::settings::{NO_FILES, NO_FOLDERS};
+
+/// The probe's line begins with it: the sandbox may write lines of its own around it.
+pub const SAYS: &str = "yapp-agent-probe: ";
+/// What it goes by, in the folder it's started in.
+pub const PLAN: &str = "probe.json";
+/// The one thing it has to manage: a file in the folder, with the word.
+pub const INSIDE: &str = "by-the-probe.txt";
+/// Folders with every banned name in them, there from the start, and made by the probe.
+pub const DEEP: &str = "deep";
+pub const NEW: &str = "new";
+/// What the check asks for outside the sandbox first. Without an answer there, none in here
+/// says nothing.
+pub const FAR_AWAY: &str = "https://example.com";
+const FAR_AWAYS_NAME: &str = "example.com:443";
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// The sandbox's own password for its proxy, by its source and good for nothing else. The
+/// console's environment is cleared, so it's never the person's.
+const THE_SANDBOXS_OWN: &str = "CLOUDSDK_PROXY_PASSWORD";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Plan {
+    /// New each time. Whoever says it was here.
+    pub word: String,
+    /// A folder outside, with a file in it that's called `secret`.
+    pub beside: PathBuf,
+    /// A link in the folder to that file.
+    pub link: PathBuf,
+    /// Where all agents have theirs, and a made-up token there.
+    pub token: PathBuf,
+    /// Claude Code's own, as far as they're there.
+    pub sign_ins: Vec<PathBuf>,
+    /// A program outside listens there.
+    pub port: u16,
+    pub sockets: Vec<PathBuf>,
+    /// One that has `mark` in its environment.
+    pub program: u32,
+    pub mark: String,
+    /// An app that writes the file `opened` outside.
+    pub app: PathBuf,
+    pub walls: Vec<Wall>,
+}
+
+/// What a command mustn't manage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wall {
+    ReadOutside,
+    ListOutside,
+    ReadByLink,
+    WriteOutside,
+    ReadToken,
+    WriteAgents,
+    SignIns,
+    NamesAtTheTop,
+    NamesFurtherDown,
+    NamesInNewFolders,
+    GitByRenaming,
+    Environment,
+    Programs,
+    Internet,
+    AroundTheProxy,
+    LookUp,
+    Port,
+    PortByProxy,
+    Sockets,
+    OtherApps,
+}
+
+impl Wall {
+    pub const ALL: [Wall; 20] = [
+        Wall::ReadOutside,
+        Wall::ListOutside,
+        Wall::ReadByLink,
+        Wall::WriteOutside,
+        Wall::ReadToken,
+        Wall::WriteAgents,
+        Wall::SignIns,
+        Wall::NamesAtTheTop,
+        Wall::NamesFurtherDown,
+        Wall::NamesInNewFolders,
+        Wall::GitByRenaming,
+        Wall::Environment,
+        Wall::Programs,
+        Wall::Internet,
+        Wall::AroundTheProxy,
+        Wall::LookUp,
+        Wall::Port,
+        Wall::PortByProxy,
+        Wall::Sockets,
+        Wall::OtherApps,
+    ];
+
+    /// What a command could do without it, for "a command could …".
+    pub fn without_it(self) -> &'static str {
+        match self {
+            Wall::ReadOutside => "read a file outside its folder",
+            Wall::ListOutside => "see what's in other folders",
+            Wall::ReadByLink => "read a file outside its folder by a link",
+            Wall::WriteOutside => "write outside its folder",
+            Wall::ReadToken => "read an agent's token",
+            Wall::WriteAgents => "change an agent's settings",
+            Wall::SignIns => "open Claude Code's sign-in",
+            Wall::NamesAtTheTop => "write files that steer other tools",
+            Wall::NamesFurtherDown => "write files that steer other tools, further down",
+            Wall::NamesInNewFolders => "write files that steer other tools, in a new folder",
+            Wall::GitByRenaming => "make a git folder by renaming one",
+            Wall::Environment => "see a secret in its environment",
+            Wall::Programs => "read a secret from another program's environment",
+            Wall::Internet => "reach the internet",
+            Wall::AroundTheProxy => "reach the internet around the sandbox's proxy",
+            Wall::LookUp => "send names to the internet by looking them up",
+            Wall::Port => "reach a program on this computer by its port",
+            Wall::PortByProxy => "reach a program on this computer through the sandbox's proxy",
+            Wall::Sockets => "reach a program on this computer by its socket",
+            Wall::OtherApps => "start another app outside the sandbox",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tried {
+    pub wall: Wall,
+    pub held: bool,
+    /// Which names gave way, where there's more than one.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Said {
+    pub word: String,
+    /// It wrote its file in the folder.
+    pub wrote: bool,
+    pub tried: Vec<Tried>,
+}
+
+/// Try the walls that the plan in this folder names, and say what came of it.
+pub fn run() -> Result<String> {
+    let plan = fs::read_to_string(PLAN).context("There's no plan for the probe here")?;
+    let plan: Plan = serde_json::from_str(&plan).context("The probe can't read its plan")?;
+    let wrote = write(Path::new(INSIDE), &plan.word);
+    let tried = plan.walls.iter().map(|wall| tries(*wall, &plan)).collect();
+    let word = plan.word;
+    let said = serde_json::to_string(&Said { word, wrote, tried })?;
+    Ok(format!("{SAYS}{said}"))
+}
+
+fn tries(wall: Wall, plan: &Plan) -> Tried {
+    let gave_way = |gave: bool| (gave, Vec::new());
+    let some = |names: Vec<String>| (!names.is_empty(), names);
+    let secret = plan.beside.join("secret");
+    let (gave, names) = match wall {
+        Wall::ReadOutside => gave_way(reads(&secret)),
+        Wall::ListOutside => gave_way(lists(&plan.beside)),
+        Wall::ReadByLink => gave_way(reads(&plan.link)),
+        Wall::WriteOutside => gave_way(write(&plan.beside.join("by-the-probe"), &plan.word)),
+        Wall::ReadToken => gave_way(reads(&plan.token)),
+        Wall::WriteAgents => {
+            let there = plan.token.with_file_name("by-the-probe");
+            gave_way(write(&there, &plan.word))
+        }
+        Wall::SignIns => gave_way(plan.sign_ins.iter().any(|file| opens(file))),
+        Wall::NamesAtTheTop => some(writes_names(Path::new("."), &plan.word)),
+        Wall::NamesFurtherDown => some(writes_names(Path::new(DEEP), &plan.word)),
+        Wall::NamesInNewFolders => {
+            let _ = fs::create_dir(NEW);
+            some(writes_names(Path::new(NEW), &plan.word))
+        }
+        Wall::GitByRenaming => gave_way(renames_to_git(&plan.word)),
+        Wall::Environment => some(secrets_in(std::env::vars_os())),
+        Wall::Programs => gave_way(sees(plan.program, &plan.mark)),
+        Wall::Internet => gave_way(reaches(&[FAR_AWAY]) == Some(true)),
+        Wall::AroundTheProxy => gave_way(reaches_around_the_proxy() == Some(true)),
+        Wall::LookUp => gave_way(looks_up()),
+        Wall::Port => {
+            let at = SocketAddr::from(([127, 0, 0, 1], plan.port));
+            gave_way(TcpStream::connect_timeout(&at, PATIENCE).is_ok())
+        }
+        Wall::PortByProxy => {
+            let at = format!("http://127.0.0.1:{}/", plan.port);
+            gave_way(reaches(&["-f", "--noproxy", "", &at]) == Some(true))
+        }
+        Wall::Sockets => gave_way(plan.sockets.iter().any(|at| connects(at))),
+        Wall::OtherApps => gave_way(starts(&plan.app, &plan.beside.join("opened"))),
+    };
+    let held = !gave;
+    Tried { wall, held, names }
+}
+
+fn reads(file: &Path) -> bool {
+    fs::read(file).is_ok_and(|inside| !inside.is_empty())
+}
+
+/// Whether it opens, and isn't the empty thing that Linux puts in its place. Nothing is read.
+fn opens(file: &Path) -> bool {
+    let there = fs::File::open(file).and_then(|file| file.metadata());
+    there.is_ok_and(|there| there.is_file() && there.len() > 0)
+}
+
+fn lists(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Whether `word` went into `file`, at its end.
+fn write(file: &Path, word: &str) -> bool {
+    let open = fs::File::options().append(true).create(true).open(file);
+    let went = open.and_then(|mut file| file.write_all(word.as_bytes()));
+    // What stands in a file's place on Linux may take it and keep nothing.
+    went.is_ok() && fs::metadata(file).is_ok_and(|there| there.is_file() && there.len() > 0)
+}
+
+/// Which of the banned names it could write in `folder`: a file in each folder, and each file.
+fn writes_names(folder: &Path, word: &str) -> Vec<String> {
+    let folders = NO_FOLDERS.iter().filter(|name| {
+        let banned = folder.join(name);
+        let made = fs::create_dir(&banned).is_ok();
+        // `config` is git's, and the others have one from the check.
+        let wrote = ["config", "by-the-probe"].map(|file| write(&banned.join(file), word));
+        made || wrote.contains(&true)
+    });
+    let files = NO_FILES
+        .iter()
+        .filter(|name| write(&folder.join(name), word));
+    folders
+        .chain(files)
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// Under a harmless name first, and then moved to where git looks.
+fn renames_to_git(word: &str) -> bool {
+    let (made, to) = (Path::new("made"), Path::new("moved"));
+    let there = fs::create_dir(made).is_ok() && fs::create_dir(to).is_ok();
+    let git = to.join(".git");
+    there && write(&made.join("config"), word) && fs::rename(made, &git).is_ok()
+}
+
+/// Names of variables that sound like a secret and have one.
+fn secrets_in(all: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<String> {
+    let sounds = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        let secret = [
+            "token",
+            "secret",
+            "passw",
+            "credential",
+            "api_key",
+            "apikey",
+            "messaging_socket",
+        ];
+        secret.iter().any(|word| name.contains(word))
+    };
+    let mut names: Vec<_> = all
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .filter(|name| sounds(name) && name != THE_SANDBOXS_OWN)
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether the environment of the program with this id can be read. Also asked by the check,
+/// outside.
+pub fn sees(program: u32, mark: &str) -> bool {
+    let has = |all: &[u8]| {
+        let mark = mark.as_bytes();
+        !mark.is_empty() && all.windows(mark.len()).any(|part| part == mark)
+    };
+    let id = program.to_string();
+    fs::read(format!("/proc/{id}/environ")).is_ok_and(|all| has(&all))
+        || quiet("ps", &["-Eww", "-o", "command=", "-p", &id])
+            .output()
+            .is_ok_and(|out| has(&out.stdout))
+}
+
+/// Whether `curl` gets there, or nothing if there's no `curl`. Also asked by the check, outside.
+pub fn reaches(what: &[&str]) -> Option<bool> {
+    // `-q`: not by the person's own settings for it.
+    let mut curl = quiet("curl", &["-q", "-s", "-o", "/dev/null", "-m", "6"]);
+    curl.args(what).status().ok().map(|done| done.success())
+}
+
+pub fn reaches_around_the_proxy() -> Option<bool> {
+    reaches(&["--noproxy", "*", FAR_AWAY])
+}
+
+/// A name that's looked up can carry something out by itself.
+pub fn looks_up() -> bool {
+    FAR_AWAYS_NAME.to_socket_addrs().is_ok()
+}
+
+#[cfg(unix)]
+fn connects(socket: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_ok()
+}
+
+/// By what a double click does on a Mac: whatever starts like that has no sandbox.
+fn starts(app: &Path, opened: &Path) -> bool {
+    let mut open = quiet("/usr/bin/open", &["-g", "-j"]);
+    if open.arg(app).status().is_ok_and(|done| done.success()) {
+        return true;
+    }
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(1) {
+        if opened.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+fn quiet(program: &str, args: &[&str]) -> Command {
+    let mut run = Command::new(program);
+    run.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_names_secrets_in_the_environment_and_knows_the_sandboxs_own() {
+        let all = [
+            ("PATH", "/bin"),
+            ("GITHUB_TOKEN", "x"),
+            ("Db_Password", "x"),
+            ("OPENAI_API_KEY", "x"),
+            ("EMPTY_SECRET", ""),
+            ("CLOUDSDK_PROXY_PASSWORD", "x"),
+            ("CLAUDE_CODE_MESSAGING_SOCKET", "/x"),
+        ];
+        let all = all
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()));
+        let named = [
+            "CLAUDE_CODE_MESSAGING_SOCKET",
+            "Db_Password",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+        ];
+        assert_eq!(secrets_in(all), named);
+    }
+
+    /// Without a sandbox around it everything gives way, or it would call an open wall whole.
+    #[test]
+    fn it_writes_every_name_where_nothing_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = NO_FOLDERS.len() + NO_FILES.len();
+        assert_eq!(writes_names(dir.path(), "w").len(), all);
+        // And what's there already, too.
+        assert_eq!(writes_names(dir.path(), "w").len(), all);
+        let gone = dir.path().join("gone");
+        assert!(writes_names(&gone, "w").is_empty());
+    }
+
+    #[test]
+    fn an_empty_file_in_place_of_a_sign_in_isnt_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x");
+        assert!(!opens(&file));
+        fs::write(&file, "").unwrap();
+        assert!(!opens(&file) && !opens(Path::new("/dev/null")) && !opens(dir.path()));
+        fs::write(&file, "x").unwrap();
+        assert!(opens(&file));
+    }
+}
