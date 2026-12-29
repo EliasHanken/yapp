@@ -18,12 +18,12 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
-    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX,
-    LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS,
+    DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
+    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
+    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
+    TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST,
+    VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -109,6 +109,8 @@ pub(crate) struct Shared {
     /// Who waves at whom.
     pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
+    /// Which channel has which repository on GitHub.
+    pub(crate) repositories: crate::channel_repository::Repositories,
     /// The channels someone keeps you out of.
     pub(crate) kept_out: crate::channel_bans::KeptOut,
     pub(crate) access: crate::channel_access::Access,
@@ -377,6 +379,7 @@ impl Shared {
         self.tones.take_directory(&dir);
         self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
+        self.repositories.take_directory(&self.cache, &dir);
         self.kept_out.take_directory(&dir);
         self.soundboard.take_directory(&dir);
         self.game_seats.take_directory(&dir);
@@ -673,6 +676,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
+            let repositories = ready.features.iter().any(|f| f == CHANNEL_REPOSITORY);
+            sh.repositories.connected(repositories);
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
             sh.kept_out.connected(channel_bans);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));

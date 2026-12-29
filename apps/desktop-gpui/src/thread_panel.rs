@@ -701,7 +701,7 @@ impl Shell {
                 .child(rich.unwrap_or_else(|| {
                     let shown = yapp_client_core::format::rendered(&row.body);
                     let key = row.local_id as u64 as usize;
-                    self.render_message_text(shown, c.text, key, None, cx)
+                    self.render_message_text(shown, c.text, key, self.numbers_in(row), None, cx)
                 }))
         });
         let files = (!row.attachments.is_empty()).then(|| {

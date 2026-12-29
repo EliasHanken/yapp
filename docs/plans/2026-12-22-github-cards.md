@@ -2,8 +2,8 @@
 
 A pasted link to a pull request, issue or workflow run becomes a card that stays current.
 Builds on [incoming webhooks](2026-12-19-webhooks.md). **Status: slices 1 and 2 built
-(see [as built](#as-built-slices-1-and-2)), the rest a plan.** Claims about our
-code were read in it. Claims about GitHub are linked, or marked **tried** (requests without
+(see [as built](#as-built-slices-1-and-2)), and [numbers](#numbers) like `#123`; the rest a
+plan.** Claims about our code were read in it. Claims about GitHub are linked, or marked **tried** (requests without
 a token to a public repository, 2026-12-22) or **to verify**.
 
 ## Bot, app or built in?
@@ -205,6 +205,39 @@ Where the code differs from the plan above, and why:
 - A public repository that goes private loses its cards at the next look, so not before
   someone opens a channel that shows one an hour (a merged one: a day) after the last.
 
+## Numbers
+
+`#123` in a message is a link to that issue or pull request, in a channel that has a
+repository (#916). Channels without one are as they were.
+
+- **Someone chooses it.** Until now nothing said which repository a channel is about: our
+  GitHub webhook doesn't keep it, and one webhook can serve many. So whoever may manage
+  webhooks (`ManageWebhooks`) and can read the channel sets it, under Run … in the
+  workspace's menu, on GitHub: `PUT /v1/channels/{id}/repository`. It's audited, and the log's entry shows only
+  to those who can read the channel. Everyone who can read the channel sees the name.
+- **One repository a channel,** so a number never means two things (question 4).
+- **The app makes the link,** from the channel's repository and the number, for everyone's
+  messages, bots' and webhooks' too. The server changes no text and gets no more requests:
+  writing `#123` asks GitHub nothing, so a channel full of numbers doesn't use up the hour.
+- **What is a number:** `#` and up to nine digits, by itself. Not in code or in a link
+  that's there already, not `word#123`, `acme/app#123`, `#0`, `#007` or `#1.5`. A
+  forwarded message keeps its text: its numbers were about the channel it came from.
+- **The title comes when the pointer rests on it:** `GET /v1/channels/{id}/repository/{n}`,
+  answered from what's held, or by a look for it. Those looks have a share of their own (10
+  an hour for a person, 20 for a workspace) and never use the tenth kept for new links.
+- **Choosing a repository gives nobody a private title.** Only public items have one. For a
+  private or a missing one, and past the limit, the hint says only `acme/app #123`, and the
+  server gives the same answer for all three. The link is there either way.
+- **Cards off** (the workspace's switch or `--no-link-cards`) means no titles: numbers are
+  still links, for which nobody asks GitHub.
+- **`channel.repository.v1`:** an older app shows the text as before, and an older server
+  names no repository, so there are no links and no page to choose one.
+
+Known gaps: a colour such as `#333333` reads as a number in these channels; a message with
+custom emoji has no links at all yet, so none of these either; links in messages can't be
+reached by keyboard yet; and choosing another repository changes what the numbers in older
+messages lead to.
+
 ## Questions only the founder can answer
 
 1. **May I register a GitHub App in your GitHub account, for our server?** (a) Yes, (b) no,
@@ -219,6 +252,10 @@ Where the code differs from the plan above, and why:
 3. **Cards in direct messages?** (a) No, (b) yes, for public links. My pick: **(a)** for
    now. The server must read a link to make a card, and encrypted direct messages are
    planned, so we'd be giving something we'd later take away. Costs: plain links there.
+4. **Several repositories in one channel?** (a) One each, as built, (b) several: the first is
+   the one `#123` means, and the others are written `app#123`. My pick: **(a)** until a
+   channel asks for more. The server would answer (b) with a second table column and the app
+   with another form of number; nothing built now stands in its way.
 
 [rl]: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
 [bp]: https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api

@@ -35,6 +35,11 @@ fn kind(card: &LinkCardDto) -> Option<(Icon, &'static str)> {
     }
 }
 
+/// The word for `card`'s state, if this app knows it.
+pub(crate) fn state_word(card: &LinkCardDto) -> Option<&'static str> {
+    state(card.state).map(|(word, ..)| word)
+}
+
 /// How a state reads at a glance, besides its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tone {

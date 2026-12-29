@@ -152,6 +152,7 @@ mod new_direct;
 mod new_item;
 mod notice;
 mod notifications;
+mod number_link;
 mod offline_banner;
 mod one_at_a_time;
 mod one_sign;

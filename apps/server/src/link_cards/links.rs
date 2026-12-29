@@ -2,13 +2,8 @@
 //! repository, its name and a number. Every request and address is built from those, so
 //! nothing someone writes ever picks where this server calls (T89).
 
+use yapp_domain::{GITHUB, Repository};
 use yapp_protocol::link_cards::MAX_LINK_CARDS;
-
-/// How a link on GitHub starts. Nothing else is looked at.
-pub(super) const GITHUB: &str = "https://github.com/";
-/// The longest a GitHub account's and a repository's name get.
-const MAX_OWNER: usize = 39;
-const MAX_REPO: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ItemKind {
@@ -82,21 +77,24 @@ impl Item {
         }
     }
 
+    /// What `#number` in a channel with `repository` means: GitHub counts issues and pull
+    /// requests together, and answers for either as an issue.
+    pub(super) fn numbered(repository: &Repository, number: u32) -> Item {
+        Item {
+            kind: ItemKind::Issue,
+            owner: repository.owner().to_owned(),
+            repo: repository.name().to_owned(),
+            number: number.into(),
+        }
+        .key()
+    }
+
     /// The item an address starting with [`GITHUB`] leads to, if it's one we know. What
     /// may follow the number is the rest of its page (`/files`, `#issuecomment-1`).
     pub(super) fn at(address: &str) -> Option<Item> {
         let (owner, rest) = address.strip_prefix(GITHUB)?.split_once('/')?;
         let (repo, rest) = rest.split_once('/')?;
-        let owner_ok = (1..=MAX_OWNER).contains(&owner.len())
-            && owner
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        let repo_ok = (1..=MAX_REPO).contains(&repo.len())
-            && ![".", ".."].contains(&repo)
-            && (repo.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-        if !owner_ok || !repo_ok {
-            return None;
-        }
+        let repository = Repository::of(owner, repo)?;
         let (kind, rest) = ItemKind::ALL.into_iter().find_map(|kind| {
             let rest = rest.strip_prefix(kind.in_page())?.strip_prefix('/')?;
             Some((kind, rest))
@@ -108,8 +106,8 @@ impl Item {
         }
         Some(Item {
             kind,
-            owner: owner.to_owned(),
-            repo: repo.to_owned(),
+            owner: repository.owner().to_owned(),
+            repo: repository.name().to_owned(),
             number: number.parse().ok()?,
         })
     }

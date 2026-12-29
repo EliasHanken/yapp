@@ -19,6 +19,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use yapp_domain::{CodeBlock, code_blocks};
+use yapp_domain::{Repository, number_spans};
 
 /// How a run of text looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,6 +31,9 @@ pub struct Style {
     pub block: bool,
     /// Where it links to.
     pub link: Option<Arc<str>>,
+    /// The issue or pull request it is, if it's a link only because the channel has a
+    /// repository ([`Rendered::link_numbers`]): its address is ours, not the writer's.
+    pub number: Option<u32>,
     /// Markup (`**`, `` ` ``, a link's `](address)`): shown dimmed while writing,
     /// hidden in a message.
     pub marker: bool,
@@ -158,6 +162,46 @@ impl Rendered {
         }
         prose(at..self.text.len(), &mut parts);
         parts
+    }
+
+    /// Make each `#123` that stands by itself a link to `repository`'s issue or pull request.
+    /// Not in code, nor in what's a link already.
+    pub fn link_numbers(&mut self, repository: &Repository) {
+        let mut numbers = number_spans(&self.text).peekable();
+        if numbers.peek().is_none() {
+            return;
+        }
+        let mut cut = Vec::with_capacity(self.segments.len() + 2);
+        for s in self.segments.drain(..) {
+            let mut at = s.range.start;
+            while let Some((n, number)) = numbers.next_if(|(n, _)| n.start < s.range.end) {
+                // One that's only partly in this look, as in `#1**2**`, stays text.
+                let whole = n.start >= s.range.start && n.end <= s.range.end;
+                if !whole || s.style.code || s.style.link.is_some() {
+                    continue;
+                }
+                let mut push = |range: Range<usize>, style: Style| {
+                    if !range.is_empty() {
+                        cut.push(Segment { range, style });
+                    }
+                };
+                push(at..n.start, s.style.clone());
+                at = n.end;
+                let linked = Style {
+                    link: Some(repository.page_of(number).into()),
+                    number: Some(number),
+                    ..s.style.clone()
+                };
+                push(n, linked);
+            }
+            if at < s.range.end {
+                cut.push(Segment {
+                    range: at..s.range.end,
+                    style: s.style,
+                });
+            }
+        }
+        self.segments = cut;
     }
 
     /// The segments over `range` of the text, as ranges into that range.
@@ -902,6 +946,68 @@ mod tests {
             rendered("[a [b](https://x.example) c]").text,
             "[a b c]",
             "the link starts at the last bracket"
+        );
+    }
+
+    /// `text`'s links once its numbers are `acme/app`'s: what shows, where it goes, and
+    /// whether it's a number's.
+    fn numbered(text: &str) -> Vec<(String, String, Option<u32>)> {
+        let mut shown = rendered(text);
+        let before = shown.text.clone();
+        shown.link_numbers(&Repository::parse("acme/app").unwrap());
+        assert_eq!(shown.text, before, "only the look changes");
+        let mut at = 0;
+        for s in &shown.segments {
+            assert_eq!(s.range.start, at, "{text}");
+            at = s.range.end;
+        }
+        assert_eq!(at, shown.text.len(), "the segments still cover the text");
+        (shown.segments.iter())
+            .filter_map(|s| {
+                let link = s.style.link.as_deref()?.to_owned();
+                Some((shown.text[s.range.clone()].to_owned(), link, s.style.number))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_number_is_a_link_to_the_channels_repository() {
+        let page = |n: u32| format!("https://github.com/acme/app/issues/{n}");
+        assert_eq!(
+            numbered("#12 fixes **#3**, *see #4*.\n(#5)"),
+            [12, 3, 4, 5].map(|n| (format!("#{n}"), page(n), Some(n)))
+        );
+        let mut shown = rendered("**fix #3 now**");
+        shown.link_numbers(&Repository::parse("acme/app").unwrap());
+        assert!(shown.segments.iter().all(|s| s.style.bold));
+    }
+
+    #[test]
+    fn a_number_in_code_or_in_a_link_stays_as_it_was_written() {
+        for text in [
+            "`#12`",
+            "run `git show #12` now",
+            "```\n#12\n```",
+            "word#12",
+            "word**#12**",
+            "#1**2**",
+            "https://x.example/#12",
+            "nothing here",
+            "",
+        ] {
+            assert_eq!(numbered(text), [], "{text}");
+        }
+        // Someone's own link keeps its own address, whatever it calls itself.
+        assert_eq!(
+            numbered("[#12](https://evil.example/x) and #13"),
+            [
+                ("#12".to_owned(), "https://evil.example/x".to_owned(), None),
+                (
+                    "#13".to_owned(),
+                    "https://github.com/acme/app/issues/13".to_owned(),
+                    Some(13)
+                )
+            ]
         );
     }
 

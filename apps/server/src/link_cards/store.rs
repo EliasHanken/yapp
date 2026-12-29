@@ -10,7 +10,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, Repository, UserId, WorkspaceId};
 use yapp_protocol::link_cards::LinkCardDto;
 
 use super::Cause;
@@ -74,6 +74,31 @@ pub(super) async fn has_links(
         .await
 }
 
+/// The id `item` is held under in `workspace`, held from now on if it wasn't. The row is
+/// locked until the transaction ends.
+async fn hold(
+    conn: &mut PgConnection,
+    workspace: WorkspaceId,
+    item: &Item,
+) -> Result<Uuid, sqlx::Error> {
+    // An update that changes nothing, so the row is locked and answers its id.
+    sqlx::query_scalar(
+        "INSERT INTO github_items (id, workspace_id, kind, owner, repo, number) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (workspace_id, kind, owner, repo, number) \
+             DO UPDATE SET number = excluded.number \
+         RETURNING id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(workspace.as_uuid())
+    .bind(item.kind.as_str())
+    .bind(&item.owner)
+    .bind(&item.repo)
+    .bind(item.number)
+    .fetch_one(conn)
+    .await
+}
+
 /// Hold `items` as what `message` links to, in place of what was held. What was hidden is
 /// held on to, so a link taken out and put back stays hidden. The items' ids, in order.
 pub(super) async fn set_links(
@@ -85,23 +110,7 @@ pub(super) async fn set_links(
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     let mut ids = Vec::with_capacity(items.len());
     for item in items {
-        // An update that changes nothing, so the row is locked and answers its id.
-        let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO github_items (id, workspace_id, kind, owner, repo, number) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (workspace_id, kind, owner, repo, number) \
-                 DO UPDATE SET number = excluded.number \
-             RETURNING id",
-        )
-        .bind(Uuid::now_v7())
-        .bind(workspace.as_uuid())
-        .bind(item.kind.as_str())
-        .bind(&item.owner)
-        .bind(&item.repo)
-        .bind(item.number)
-        .fetch_one(&mut *tx)
-        .await?;
-        ids.push(id);
+        ids.push(hold(&mut *tx, workspace, item).await?);
     }
     sqlx::query(
         "DELETE FROM message_links \
@@ -242,8 +251,8 @@ pub(super) async fn linked_in(
     .await
 }
 
-/// Queue `items` to be looked at, for `person`'s link or visit. One that waits already
-/// stays as it is, but a new link takes over what waits only for a visit.
+/// Queue `items` to be looked at, for what `person` did. One that waits already stays as it
+/// is, but a new link takes over what waits for less, and a number what a visit asked for.
 pub(super) async fn want(
     conn: &mut PgConnection,
     items: &[Uuid],
@@ -255,7 +264,8 @@ pub(super) async fn want(
          failures = CASE WHEN wanted_at IS NULL THEN 0 ELSE failures END, \
          wanted_at = coalesce(wanted_at, now()) \
          WHERE id = ANY ($1) \
-             AND (wanted_at IS NULL OR (wanted_for = 'visit' AND $3 = 'link'))",
+             AND (wanted_at IS NULL OR (wanted_for <> 'link' AND $3 = 'link') \
+                 OR (wanted_for = 'visit' AND $3 = 'number'))",
     )
     .bind(items)
     .bind(person.as_uuid())
@@ -279,11 +289,97 @@ pub(super) async fn give_up(pool: &PgPool, wanted: &Wanted) -> Result<(), sqlx::
     Ok(())
 }
 
+/// Nobody waits with the pointer on a number until GitHub answers again: forget those that
+/// were asked about.
+pub(super) async fn give_up_numbers(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE github_items SET wanted_at = NULL, failures = 0 \
+         WHERE wanted_at IS NOT NULL AND wanted_for = 'number'",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The id of what `#number` in `channel` means, held from now on; none in a channel without
+/// a repository, or where cards are off.
+pub(super) async fn numbered(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    number: u32,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT w.id, r.owner, r.repo FROM channel_repositories r \
+         JOIN channels c ON c.id = r.channel_id \
+         JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards \
+         WHERE r.channel_id = $1",
+    )
+    .bind(channel.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((workspace, owner, repo)) = row else {
+        return Ok(None);
+    };
+    // Only checked names are stored (a CHECK).
+    let Some(repository) = Repository::of(&owner, &repo) else {
+        return Ok(None);
+    };
+    let item = Item::numbered(&repository, number);
+    let id = hold(conn, WorkspaceId::from_uuid(workspace), &item).await?;
+    Ok(Some(id))
+}
+
+/// Whether `item` waits to be looked at now, and what's held of it until then.
+pub(super) async fn held(
+    pool: &PgPool,
+    item: Uuid,
+) -> Result<(bool, Option<LinkCardDto>), sqlx::Error> {
+    let row: Option<(bool, Option<Json<LinkCardDto>>)> = sqlx::query_as(
+        "SELECT coalesce(wanted_at <= now(), false), card FROM github_items WHERE id = $1",
+    )
+    .bind(item)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map_or((false, None), |(waits, card)| {
+        (waits, card.map(|Json(c)| c))
+    }))
+}
+
+/// Have `channel`'s repository be `repository`, or none. Whether that changed anything.
+pub(super) async fn choose(
+    tx: &mut PgConnection,
+    channel: ChannelId,
+    repository: Option<&Repository>,
+) -> Result<bool, sqlx::Error> {
+    let changed = match repository {
+        Some(r) => {
+            sqlx::query(
+                "INSERT INTO channel_repositories AS r (channel_id, owner, repo) \
+                 VALUES ($1, $2, $3) ON CONFLICT (channel_id) \
+                     DO UPDATE SET owner = excluded.owner, repo = excluded.repo \
+                     WHERE (r.owner, r.repo) <> (excluded.owner, excluded.repo)",
+            )
+            .bind(channel.as_uuid())
+            .bind(r.owner())
+            .bind(r.name())
+            .execute(tx)
+            .await?
+        }
+        None => {
+            sqlx::query("DELETE FROM channel_repositories WHERE channel_id = $1")
+                .bind(channel.as_uuid())
+                .execute(tx)
+                .await?
+        }
+    };
+    Ok(changed.rows_affected() > 0)
+}
+
 /// An item to look at now, and what for.
 pub(super) struct Wanted {
     pub(super) id: Uuid,
     pub(super) item: Item,
-    /// Someone's link or visit asked for it, and where.
+    /// What someone did that asked for it, and where.
     pub(super) cause: Cause,
     pub(super) person: UserId,
     pub(super) workspace: WorkspaceId,
@@ -296,25 +392,31 @@ impl Wanted {
     pub(super) fn need(&self) -> Need {
         match self.cause {
             Cause::Link if self.never_looked_at => Need::New,
-            Cause::Link | Cause::Visit => Need::Again,
+            Cause::Link | Cause::Number | Cause::Visit => Need::Again,
         }
     }
 }
 
-/// The next item to look at: new links first, then others, then what visits ask for,
-/// cards before links without one. One that nothing shows any more (its messages deleted
-/// or hidden, or the switch turned off) isn't asked about.
+/// The next item to look at: new links first, then numbers, as someone waits, then other
+/// links, then what visits ask for, cards before links without one. One that nothing shows
+/// any more (its messages deleted or hidden, no channel with that repository, or the switch
+/// turned off) isn't asked about.
 pub(super) async fn next_wanted(pool: &PgPool) -> Result<Option<Wanted>, sqlx::Error> {
     type Row = (Uuid, String, String, String, i64, bool, Uuid, Uuid, String);
     let row: Option<Row> = sqlx::query_as(
         "SELECT i.id, i.kind, i.owner, i.repo, i.number, i.looked_at IS NULL, i.wanted_by, \
          i.workspace_id, i.wanted_for FROM github_items i \
-         WHERE i.wanted_at <= now() AND EXISTS (SELECT 1 FROM message_links l \
+         WHERE i.wanted_at <= now() AND (EXISTS (SELECT 1 FROM message_links l \
              JOIN messages m ON m.id = l.message_id AND m.deleted_at IS NULL \
              JOIN channels c ON c.id = l.channel_id \
              JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards \
              WHERE l.item_id = i.id AND NOT l.hidden) \
-         ORDER BY (i.wanted_for = 'link' AND i.looked_at IS NULL) DESC, i.wanted_for = 'link' DESC, \
+           OR i.wanted_for = 'number' AND EXISTS (SELECT 1 FROM channel_repositories r \
+             JOIN channels c ON c.id = r.channel_id AND c.workspace_id = i.workspace_id \
+             JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards \
+             WHERE lower(r.owner) = i.owner AND lower(r.repo) = i.repo)) \
+         ORDER BY (i.wanted_for = 'link' AND i.looked_at IS NULL) DESC, \
+             i.wanted_for = 'number' DESC, i.wanted_for = 'link' DESC, \
              i.card IS NULL, i.wanted_at, i.id LIMIT 1",
     )
     .fetch_optional(pool)
@@ -513,8 +615,9 @@ fn places(rows: Vec<(Uuid, Uuid)>) -> Vec<(ChannelId, MessageId)> {
         .collect()
 }
 
-/// Forget the links of deleted messages, and the items nothing links to any more. How
-/// many items went.
+/// Forget the links of deleted messages, and the items nothing links to any more, a day
+/// after their last answer: someone may have asked for one by its number. How many items
+/// went.
 pub(super) async fn sweep(pool: &PgPool) -> Result<u64, sqlx::Error> {
     sqlx::query(
         "DELETE FROM message_links l USING messages m \
@@ -524,7 +627,9 @@ pub(super) async fn sweep(pool: &PgPool) -> Result<u64, sqlx::Error> {
     .await?;
     let gone = sqlx::query(
         "DELETE FROM github_items i \
-         WHERE NOT EXISTS (SELECT 1 FROM message_links l WHERE l.item_id = i.id)",
+         WHERE NOT EXISTS (SELECT 1 FROM message_links l WHERE l.item_id = i.id) \
+             AND (wanted_at IS NULL OR wanted_at < now() - interval '1 hour') \
+             AND (looked_at IS NULL OR looked_at < now() - interval '1 day')",
     )
     .execute(pool)
     .await?;

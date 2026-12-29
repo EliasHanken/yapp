@@ -14,6 +14,16 @@
 //!   for its owner and admins; off shows in
 //!   [`WorkspaceDto::link_cards_off`](crate::http::WorkspaceDto::link_cards_off).
 //!
+//! A channel may have a repository (`channel.repository.v1`): `#123` in its messages, by
+//! anyone, is then a link to that issue or pull request. The app finds the numbers itself
+//! (`yapp_domain::number_spans`) and asks for a title only when someone wants to see it.
+//!
+//! - `PUT /v1/channels/{id}/repository` ([`SetChannelRepositoryRequest`]): choose it, for those
+//!   who may manage webhooks and can read the channel. `204`; it shows in
+//!   [`ChannelDto::repository`](crate::http::ChannelDto::repository).
+//! - `GET /v1/channels/{id}/repository/{number}`: what `#number` there is
+//!   ([`NumberResponse`]), for the channel's readers. It waits a few seconds for GitHub.
+//!
 //! Text in a card is a stranger's: the server cuts it to one bounded line with nothing
 //! hidden in it, and an app draws it as plain text, never as markup.
 
@@ -124,6 +134,23 @@ pub struct LinkCardsChange {
     pub message_id: MessageId,
     pub rev: u64,
     pub cards: Vec<LinkCardDto>,
+}
+
+/// Body of `PUT /v1/channels/{id}/repository`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetChannelRepositoryRequest {
+    /// `owner/name`, or `null` for none; never left out, which would read as `null`.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub repository: Option<String>,
+}
+
+/// What a number in a channel's messages leads to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumberResponse {
+    /// The issue or pull request; none for one that isn't there or isn't public (nobody is
+    /// told which), and while GitHub can't be asked.
+    pub card: Option<LinkCardDto>,
 }
 
 /// Body and answer of `PUT /v1/workspaces/{id}/link-cards`.

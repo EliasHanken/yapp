@@ -168,8 +168,13 @@ address: past that, new links stay plain links until the next hour, and cards ke
 they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
 channels, which looks again at what's old, 5 and 10 more.
 
+In a channel that has a repository, a number like `#123` is a link to its issue or pull
+request, and resting the pointer on it asks for the title, if it isn't held already: 10 an
+hour for one person and 20 for a workspace. Writing numbers asks nothing.
+
 A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
 it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
+Numbers stay links then, without titles.
 
 ### Behind a reverse proxy instead
 

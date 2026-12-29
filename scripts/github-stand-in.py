@@ -6,7 +6,8 @@
 
 Or start a server with `--dev-github-api http://127.0.0.1:7399`.
 
-It has these, all in acme/app (any other link is "not found"):
+It has these, all in acme/app (any other link is "not found"), and answers for a pull
+request's number as an issue too, as GitHub does: set acme/app for a channel to try #412.
 
     https://github.com/acme/app/pull/412           open
     https://github.com/acme/app/pull/413           a draft, with markup in its title
@@ -42,6 +43,9 @@ used_up = False
 
 def item(key):
     """What the API says of `key` now; None if it isn't there."""
+    if key.startswith("issues/") and key.replace("issues/", "pulls/") in state:
+        pull = item(key.replace("issues/", "pulls/"))
+        return pull and {**pull, "pull_request": {"merged_at": pull["merged_at"]}}
     now = state.get(key)
     if now in (None, "gone"):
         return None

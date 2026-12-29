@@ -1560,6 +1560,8 @@ struct ChannelRow {
     is_room: bool,
     room_maker: Option<Uuid>,
     section_id: Option<Uuid>,
+    /// Its repository on GitHub, `owner/name`.
+    repository: Option<String>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1662,8 +1664,9 @@ pub async fn list_workspaces(
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
          cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
          r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker, \
-         p.section_id \
+         p.section_id, g.owner || '/' || g.repo AS repository \
          FROM channels c \
+         LEFT JOIN channel_repositories g ON g.channel_id = c.id \
          LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
          LEFT JOIN channel_places p ON p.channel_id = c.id \
          LEFT JOIN channel_sections s ON s.id = p.section_id \
@@ -1736,6 +1739,7 @@ pub async fn list_workspaces(
                             made_by: c.room_maker.map(UserId::from_uuid),
                         }),
                         access: access.get(&c.id).cloned().unwrap_or_default(),
+                        repository: c.repository.clone(),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;

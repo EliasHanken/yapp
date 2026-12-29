@@ -14,6 +14,7 @@ use yapp_client_core::format::{PartKind, Rendered};
 
 use crate::icons::Icon;
 use crate::mention_pills;
+use crate::number_link::Numbers;
 use crate::rich_text::RichColors;
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::shell::{Shell, input_colors};
@@ -58,17 +59,22 @@ pub(crate) fn from_part(event: SelectEvent, base: usize) -> SelectEvent {
 
 impl Shell {
     /// `shown` drawn in `color`, a code block in a box; `key` tells this message's
-    /// Copy buttons from others'. With `selecting`, it can be selected.
+    /// Copy buttons from others'. Its `numbers`, if they mean something here, are links.
+    /// With `selecting`, it can be selected.
     pub(crate) fn render_message_text(
         &self,
-        shown: Rendered,
+        mut shown: Rendered,
         color: Hsla,
         key: usize,
+        numbers: Option<Numbers>,
         selecting: Option<Selecting>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let rich = RichColors::of(&t, color);
+        if let Some(numbers) = &numbers {
+            shown.link_numbers(&numbers.repository);
+        }
         let parts = shown.parts();
         let mut out = Vec::with_capacity(parts.len());
         for (i, part) in parts.into_iter().enumerate() {
@@ -99,6 +105,10 @@ impl Shell {
                     .mentions(pills, &t)
                     .on_mention(self.mention_opens_card(cx))
                     .on_link(self.link_opener(cx));
+                if let Some(numbers) = &numbers {
+                    text =
+                        text.number_hints(format!("number-{key}-{i}"), self.number_hint(numbers));
+                }
                 out.push(text.into_any_element());
                 continue;
             };

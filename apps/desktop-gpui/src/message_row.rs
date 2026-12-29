@@ -214,7 +214,15 @@ impl Shell {
                     drag_active,
                 };
                 let key = local_id as u64 as usize;
-                d.child(self.render_message_text(shown, body_color, key, Some(selecting), cx))
+                let numbers = self.numbers_in(&row);
+                d.child(self.render_message_text(
+                    shown,
+                    body_color,
+                    key,
+                    numbers,
+                    Some(selecting),
+                    cx,
+                ))
             })
             .when(
                 edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),
