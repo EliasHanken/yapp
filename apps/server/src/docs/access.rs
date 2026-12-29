@@ -20,6 +20,7 @@ use yapp_domain::{
 use yapp_protocol::docs::{DocAccessResponse, SetDocAccessRequest};
 use yapp_protocol::http::{AuditAction, RateLimitKind, UserDto};
 
+use super::agents;
 use super::live::Seen;
 use super::tree::{CHANGE, Item, Named, SEE, View};
 use super::{mentions, read, record_doc};
@@ -57,7 +58,8 @@ async fn response(
         people: people(&mut *db, &seen_by.people).await?,
         changers: item.changers,
         change_roles: ids(&item.changed_by.roles),
-        change_people: people(db, &item.changed_by.people).await?,
+        change_people: people(&mut *db, &item.changed_by.people).await?,
+        agents: agents::here(db, view, doc).await?,
     })
 }
 
@@ -184,11 +186,12 @@ async fn ensure_known(
     )
     .bind(workspace.as_uuid())
     .bind(&people)
-    .fetch_all(tx)
+    .fetch_all(&mut *tx)
     .await?;
     if (found.len(), there.len()) != (roles.len(), people.len()) {
         return Err(AppError::NotFound);
     }
+    crate::apps::agents::ensure_none(&mut *tx, &people).await?;
     match found.contains(&true) {
         true => Err(AppError::InvalidRequest(
             "that role is everyone's: say that everyone may instead".into(),

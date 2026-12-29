@@ -255,8 +255,9 @@ impl Shell {
                 true => window.focus_next(cx),
                 false => window.focus_prev(cx),
             }
-            let there =
-                self.sidebar.around.contains_focused(window, cx) || self.rail.has_keys(window);
+            let there = self.sidebar.around.contains_focused(window, cx)
+                || self.rail.has_keys(window)
+                || self.faces.has_keys(window);
             if there || window.focused(cx) == first {
                 return;
             }
@@ -323,13 +324,14 @@ impl Shell {
     /// Whether something waits that only the sidebar says: a conversation, Activity, a request,
     /// replies in a thread you follow, a reminder, a friend who waves or a new version.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
-        self.directs.iter().any(|d| d.unread > 0 && !d.muted)
+        (self.directs.iter()).any(|d| d.unread > 0 && !d.muted && !self.faces.shows(d.id))
             || self.activity.number > 0
             || self.requests_waiting() + self.friend_requests_waiting() > 0
             || (self.offers_follows() && self.followed.threads_with_unread() > 0)
             || (self.offers_reminders() && self.reminders_due() > 0)
             || (self.friends_in_sidebar().iter())
-                .any(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
+                .filter(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
+                .any(|friend| !self.has_a_face(friend.id))
             || crate::updates::dot(cx)
     }
 
@@ -476,7 +478,8 @@ impl Shell {
             tone => tone_color(tone, &c),
         };
         let hint = match leaving {
-            Some(leaving) => SharedString::from(leaving),
+            Some(leaving) if more.is_empty() => SharedString::from(leaving),
+            Some(leaving) => format!("{leaving} {more}").into(),
             None => said.clone(),
         };
         // Only the box has what ends these.
@@ -484,7 +487,7 @@ impl Shell {
         let (glyph, does) = match (held, to_the_box) {
             (true, _) => (
                 Icon::TalkAside,
-                "You're talking aside. Show the call in the sidebar".to_owned(),
+                "Your aside is held. Show the call in the sidebar".to_owned(),
             ),
             (false, true) => (Icon::Voice, "Show the call in the sidebar".to_owned()),
             (false, false) => (Icon::Voice, format!("Back to the call in {name}")),

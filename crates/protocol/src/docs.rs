@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{DocChangers, DocId, DocKind, DocPictureId, RoleId, UserId, WorkspaceId};
 
+use crate::agents::AgentHereDto;
 use crate::http::UserDto;
 
 /// A doc without its text, or one version of it.
@@ -224,6 +225,10 @@ pub struct DocAccessResponse {
     /// The people who change it by name, when only some do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub change_people: Vec<UserDto>,
+    /// The agents that read it (`agents.v1`), as their owners let them in here or into something
+    /// it's in. Not part of what's set with it: see [`crate::agents`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentHereDto>,
 }
 
 /// Body of `PUT /v1/docs/{id}/access`: replaces all of it. Whoever sets it is added by name

@@ -1,0 +1,28 @@
+{
+  "agent": {
+    "bot": {
+      "display_name": "Claude",
+      "id": "00000000-0000-0000-0000-000000000002",
+      "username": "claude"
+    },
+    "computer_label": "The one in the attic",
+    "connected": true,
+    "heard_at": "2026-12-28T20:52:00Z",
+    "installation_id": "00000000-0000-0000-0000-000000000015",
+    "owner": {
+      "display_name": "Ada",
+      "id": "00000000-0000-0000-0000-000000000001",
+      "username": "ada"
+    },
+    "places": [
+      {
+        "doc_id": "00000000-0000-0000-0000-00000000000b",
+        "may": "read"
+      }
+    ]
+  },
+  "link": {
+    "code": "K7QM-4M2B",
+    "runs_out_at": "2026-12-28T20:52:00Z"
+  }
+}

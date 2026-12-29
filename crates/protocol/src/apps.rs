@@ -276,6 +276,9 @@ pub struct BotSelfDto {
     /// `message_cards.v1` ([`crate::version`]). Empty from servers before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// Whose agent it is ([`crate::agents`]), if it's one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<UserDto>,
 }
 
 /// `POST /v1/apps/{id}/webhook-secret` (its developer, `apps.dev.v1`): a new webhook
