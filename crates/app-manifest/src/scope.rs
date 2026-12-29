@@ -10,6 +10,10 @@ pub enum Scope {
     /// Slash commands in the composer, and the interactions they and its buttons send.
     #[serde(rename = "commands")]
     Commands,
+    /// Read the docs its owner let it into. For agents alone: the server makes those, and takes no
+    /// manifest with it from anybody.
+    #[serde(rename = "docs:read")]
+    DocsRead,
     /// Its game's program sits at the game's tables.
     #[serde(rename = "games")]
     Games,
@@ -32,8 +36,9 @@ pub enum Scope {
 
 impl Scope {
     /// Every scope, in canonical order.
-    pub const ALL: [Scope; 7] = [
+    pub const ALL: [Scope; 8] = [
         Scope::Commands,
+        Scope::DocsRead,
         Scope::Games,
         Scope::MembersRead,
         Scope::MessagesRead,
@@ -46,6 +51,7 @@ impl Scope {
     pub fn as_str(self) -> &'static str {
         match self {
             Scope::Commands => "commands",
+            Scope::DocsRead => "docs:read",
             Scope::Games => "games",
             Scope::MembersRead => "members:read",
             Scope::MessagesRead => "messages:read",

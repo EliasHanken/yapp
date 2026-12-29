@@ -387,6 +387,7 @@ async fn let_in(
     people: &BTreeSet<UserId>,
 ) -> Result<Vec<Uuid>, AppError> {
     let people: Vec<Uuid> = people.iter().map(|p| p.as_uuid()).collect();
+    crate::apps::agents::ensure_none(&mut *tx, &people).await?;
     Ok(sqlx::query_scalar(
         "INSERT INTO channel_members (channel_id, user_id) SELECT $1, unnest($2::uuid[]) \
          ON CONFLICT DO NOTHING RETURNING user_id",

@@ -166,7 +166,7 @@ writes_per_minute = 20              # also reads_per_minute, writes_per_day
 
 ### 3. Scopes
 
-Six scopes in M3, and `games` since 2026-12-27. Each names what it allows; nothing else is allowed.
+Six scopes in M3, `games` since 2026-12-27 and `docs:read` since 2026-12-29. Each names what it allows; nothing else is allowed.
 
 | Scope | Allows | Events it unlocks |
 |---|---|---|
@@ -177,6 +177,10 @@ Six scopes in M3, and `games` since 2026-12-27. Each names what it allows; nothi
 | `widgets` | Set the content of its manifest's widgets | `interaction` from widget buttons |
 | `games` | Its game's program connects to the tables of that game in channels the bot may see (`GET /v1/bot/games`, [ADR-0021](0021-web-games.md) points 8 and 9): it gets seats, players' numbers and what they say to it, never a name | |
 | `members:read` | List the workspace's members (id, username, display name, picture, bot or not) | `workspace.member.joined` |
+| `docs:read` | For agents alone, bots that the server makes for whoever asks for one (`agents.v1`): read the docs their owner let them into (`GET /v1/bot/docs`, `GET /v1/bot/docs/{id}`). No app's manifest may name it, and any other bot gets `404` there | |
+
+`GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
+bot's answer has it.
 
 `app.installed` and `app.uninstalled` concern the app itself and need no scope.
 
@@ -772,7 +776,7 @@ let people follow a log as it's written, on a sheet of a panel's page.
 
 **Proposed. Nothing here is built.** From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
 2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
-with the rows T148 to T155 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
+with the rows T162 to T169 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
 approved plan or changes it: those are the founder's to decide.
 
 A bot shows one exact thing it wants to do. Someone who may says Yes or No. A Yes counts once, for exactly what was
@@ -838,7 +842,7 @@ number shows no buttons.
 One function decides, for the answer and again when the yes is fetched. It asks all of this:
 
 1. A person's own session. A bot's token and an AI token are other kinds, on other routes. The server can't tell the
-   app from another program that holds the person's session, so `yapp-cli` gets no command for it, and T150 says
+   app from another program that holds the person's session, so `yapp-cli` gets no command for it, and T164 says
    what's left.
 2. They read the channel now, aren't timed out, and the workspace isn't locked down. This looks at the lockdown
    itself: `peace::Gate` never holds back an owner or admin.
