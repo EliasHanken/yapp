@@ -491,6 +491,10 @@ mod tests {
     }
 
     async fn said(lines: &str) -> Vec<Value> {
+        said_with(nowhere(), lines).await
+    }
+
+    async fn said_with(way: Way, lines: &str) -> Vec<Value> {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
@@ -502,9 +506,7 @@ mod tests {
         };
         let mut out = Vec::new();
         let lines = lines.replace("HERE", folder.to_str().unwrap());
-        serve(guard, nowhere(), lines.as_bytes(), &mut out)
-            .await
-            .unwrap();
+        serve(guard, way, lines.as_bytes(), &mut out).await.unwrap();
         let out = String::from_utf8(out).unwrap();
         out.lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -628,6 +630,28 @@ mod tests {
             assert_eq!(hello["capabilities"], json!({ "tools": {} }), "{version}");
             assert_eq!(hello["instructions"], Value::Null);
             assert_eq!(said[1]["result"]["isError"], true);
+        }
+        // Nor what was written before it said who it is, whichever comes first here.
+        for _ in 0..30 {
+            use crate::words::tests::{me, message};
+            let (from_yapp, heard) = mpsc::channel(4);
+            let (posts, _to_yapp) = mpsc::channel(4);
+            let me = me();
+            let mut order = message(&me, me.owner, "@atlas look");
+            order.created_at = time::OffsetDateTime::now_utc();
+            from_yapp.try_send(Heard::Open(me, Vec::new())).unwrap();
+            from_yapp.try_send(Heard::Words(vec![order])).unwrap();
+            drop(from_yapp);
+            let way = Way {
+                heard,
+                posts,
+                secrets: Vec::new(),
+            };
+            let hello = json!({ "clientInfo": { "version": "2.1.340" } });
+            let ready = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
+            let lines = call(1, "initialize", hello) + ready + &call(2, "ping", json!({}));
+            let said = said_with(way, &lines).await;
+            assert!(!format!("{said:?}").contains("claude/channel"), "{said:?}");
         }
     }
 
