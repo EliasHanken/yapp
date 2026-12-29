@@ -1215,6 +1215,8 @@ const USUAL_IN_LISTS: &[Key] = &[
     found_below(docs::MOVE_CONTEXT),
     found_above(docs::FIND_CONTEXT),
     found_below(docs::FIND_CONTEXT),
+    found_above(crate::friends::FIND_CONTEXT),
+    found_below(crate::friends::FIND_CONTEXT),
     found_above(paged::FINDER_CONTEXT),
     found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),

@@ -1876,8 +1876,11 @@ impl Shell {
             self.yours.leave();
             match self.channel_left_in(index) {
                 Some(channel) => self.select_channel(channel, cx),
-                // Without a channel to show there, the other one's docs still go.
-                None => self.close_docs(cx),
+                // Without a channel to show there, the page from before still goes.
+                None => {
+                    self.close_pages(cx);
+                    cx.notify();
+                }
             }
             // Now you want to see the channels there.
             self.sidebar.stays();
@@ -3297,7 +3300,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         // `name` is what a screen reader says: the words, plus the shortcut if any.
-        let place = |id: &'static str, glyph: Icon, label: &'static str, name: &'static str| {
+        let place = |id: &'static str, glyph: Icon, label: &'static str, name: SharedString| {
             Row::new(id, label)
                 .lead(icon(glyph, t.layout.icon, c.muted))
                 .build(&t)
@@ -3309,14 +3312,19 @@ impl Shell {
             .flex_col()
             .gap(px(1.0))
             .child(
-                place("open-search", Icon::Search, "Search", "Search (Command K)")
-                    .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(shortcut::label(crate::keys::SEARCH.shown())),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
+                place(
+                    "open-search",
+                    Icon::Search,
+                    "Search",
+                    crate::your_place::search_says().into(),
+                )
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(shortcut::label(crate::keys::SEARCH.shown())),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
             // Mentions and saved messages come from the server; the offline fixture
             // has neither.
@@ -3328,14 +3336,19 @@ impl Shell {
                         "open-mentions",
                         Icon::AtSign,
                         "Your mentions",
-                        "Your mentions",
+                        "Your mentions".into(),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.open_mentions(window, cx)))
                     .into_any_element(),
                 })
                 .child(
-                    place("open-saved", Icon::Save, "Saved messages", "Saved messages")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
+                    place(
+                        "open-saved",
+                        Icon::Save,
+                        "Saved messages",
+                        "Saved messages".into(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_saved(window, cx))),
                 )
             })
             .when(self.offers_events(), |d| {

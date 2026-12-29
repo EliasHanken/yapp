@@ -287,10 +287,12 @@ mockup's colour keeps its other jobs:
   read before you say Done, or answer. Its letters are keys on the strip only, once per
   press; after a reply the caret stays in the message box, and Escape goes to the strip.
   "All caught up" is never said while something new waits.
-- The Friends page sorts by what people are up for: in a room you can drop in on, around,
-  away. Drop in opens a microphone, so it goes by `ui::steady` and only ever to the room
-  its button showed. Rows move as people come and go; the keys stay with the person they
-  were on. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
+- The Friends page shows what people are up for: a card for each voice room friends are in,
+  then who's online, then the rest, folded. A card names friends only; others in the room
+  are a number. Join opens a microphone, so it goes by `ui::steady` and only ever to the
+  room its button showed. Rows move as people come and go; the keys stay with the person
+  they were on. A row's buttons show under the pointer or with the keys, but Wave back
+  always does. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
   Not Disturb. Calling and ending a friendship are in the ⋯ menu.
 - Where the caret goes: a click on a channel or conversation puts it in the message box
   there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going

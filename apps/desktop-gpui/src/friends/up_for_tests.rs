@@ -77,6 +77,14 @@ fn labels(o: &mut Opened<'_>, role: &str) -> Vec<String> {
     nodes.iter().filter_map(|n| n.label.clone()).collect()
 }
 
+/// What's listed on the page, and not in the sidebar beside it: from its tabs on.
+fn on_page(o: &mut Opened<'_>, role: &str) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let page = tree.nodes.iter().skip_while(|n| n.role != "TabList");
+    let nodes = page.filter(|n| n.role == role);
+    nodes.filter_map(|n| n.label.clone()).collect()
+}
+
 fn waves(o: &mut Opened<'_>, from: UserId) {
     o.shell(|s, _, _| s.client.pretend_wave(from));
     let came = |s: &mut crate::shell::Shell| s.toasts.showing().is_some();
@@ -89,55 +97,58 @@ fn toast(o: &mut Opened<'_>) -> Option<String> {
 }
 
 #[gpui::test]
-fn a_friend_in_a_room_comes_first_with_who_is_there(cx: &mut TestAppContext) {
-    let (mut o, lounge, [_, tom, ida]) = open(cx);
-    assert!(labels(&mut o, "List").contains(&"Away · 2".to_owned()));
+fn a_room_friends_are_in_is_a_card_that_names_only_them(cx: &mut TestAppContext) {
+    let (mut o, lounge, [mira, tom, ida]) = open(cx);
+    assert_eq!(on_page(&mut o, "List"), ["Offline · 2"]);
     in_voice(&mut o, vec![seat(&tom, lounge), seat(&ida, lounge)]);
-    let sections = labels(&mut o, "List");
-    let at = |name: &str| sections.iter().position(|s| s == name);
-    assert!(at("In a room · 1").expect("Tom") < at("Away · 1").expect("Mira"));
-    let people = labels(&mut o, "ListItem");
-    assert!(
-        people.contains(&"Tom (@tom), In lounge with Ida".to_owned()),
-        "{people:?}"
+    assert_eq!(on_page(&mut o, "List"), ["Together now · 1", "Offline · 1"]);
+    let people = on_page(&mut o, "ListItem");
+    assert_eq!(people[0], "lounge, Home: Tom and 1 other");
+    assert!(people.iter().all(|label| !label.contains("Ida")));
+    let me = o.shell(|s, _, _| s.client.user());
+    in_voice(
+        &mut o,
+        vec![seat(&tom, lounge), seat(&mira, lounge), seat(&me, lounge)],
     );
+    let people = on_page(&mut o, "ListItem");
+    assert_eq!(people, ["lounge, Home: You, Mira and Tom"]);
     in_voice(&mut o, vec![]);
-    assert!(labels(&mut o, "List").contains(&"Away · 2".to_owned()));
+    assert_eq!(on_page(&mut o, "List"), ["Offline · 2"]);
 }
 
-/// Where someone is stays theirs when it's no room you have.
+/// Where someone is stays theirs when it's no room you have, and a room without friends is
+/// nothing to show here.
 #[gpui::test]
-fn a_room_you_dont_have_isnt_shown(cx: &mut TestAppContext) {
-    let (mut o, _, [_, tom, _]) = open(cx);
-    in_voice(&mut o, vec![seat(&tom, ChannelId::new())]);
-    assert!(labels(&mut o, "List").contains(&"Away · 2".to_owned()));
+fn a_room_you_dont_have_or_without_friends_isnt_shown(cx: &mut TestAppContext) {
+    let (mut o, lounge, [_, tom, ida]) = open(cx);
+    in_voice(
+        &mut o,
+        vec![seat(&tom, ChannelId::new()), seat(&ida, lounge)],
+    );
+    assert_eq!(on_page(&mut o, "List"), ["Offline · 2"]);
 }
 
 #[gpui::test]
-fn dropping_in_is_never_an_accident(cx: &mut TestAppContext) {
+fn joining_is_never_an_accident(cx: &mut TestAppContext) {
     let (mut o, lounge, [_, tom, _]) = open(cx);
     in_voice(&mut o, vec![seat(&tom, lounge)]);
-    let button = o.cx.debug_bounds("friend-drop-in-0").expect("Drop in");
+    let button = o.cx.debug_bounds("friends-join-0").expect("Join");
     o.cx.simulate_click(button.center(), Modifiers::none());
     assert_eq!(asked(&mut o), [], "it just turned up there");
     o.cx.executor().advance_clock(Duration::from_secs(1));
     o.cx.run_until_parked();
     o.cx.simulate_click(button.center(), Modifiers::none());
     assert_eq!(asked(&mut o), [(lounge, false)]);
-    assert!(
-        o.shell(|s, _, _| s.friends_open()),
-        "not a click on the row"
-    );
 }
 
-/// The room is read off the button, so it's that room or none.
+/// The room is read off the card, so it's that room or none.
 #[gpui::test]
-fn dropping_in_is_only_to_the_room_the_button_showed(cx: &mut TestAppContext) {
+fn joining_is_only_to_the_room_the_button_showed(cx: &mut TestAppContext) {
     let (mut o, [lounge, studio], [mira, tom, _]) = open_with(cx, &["lounge", "studio"]);
     in_voice(&mut o, vec![seat(&tom, lounge)]);
     o.cx.executor().advance_clock(Duration::from_secs(1));
     o.cx.run_until_parked();
-    let button = o.cx.debug_bounds("friend-drop-in-0").expect("Drop in");
+    let button = o.cx.debug_bounds("friends-join-0").expect("Join");
     // Tom moves just before the press, and then while the button is held.
     in_voice(&mut o, vec![seat(&tom, studio)]);
     o.cx.simulate_click(button.center(), Modifiers::none());
@@ -150,33 +161,27 @@ fn dropping_in_is_only_to_the_room_the_button_showed(cx: &mut TestAppContext) {
     o.cx.simulate_mouse_up(button.center(), left, Modifiers::none());
     assert_eq!(asked(&mut o), [], "pressed for studio, let go over lounge");
 
-    // By keyboard: the keys are on Tom's room, and he goes somewhere else.
-    o.tab_to("Drop in: lounge");
+    // By keyboard: the keys are on Tom's room, and it empties.
+    o.tab_to("Join: lounge, Home");
     in_voice(&mut o, vec![seat(&tom, studio)]);
     o.press("enter");
     assert_eq!(asked(&mut o), []);
-    // Or Mira comes, whose row is before his.
-    o.tab_to("Drop in: studio");
+    // Or Mira goes to one that's listed before it.
+    o.tab_to("Join: studio, Home");
     in_voice(&mut o, vec![seat(&tom, studio), seat(&mira, lounge)]);
     o.press("enter");
     assert_eq!(asked(&mut o), [(studio, false)], "still Tom's room");
 }
 
-/// Whoever comes online takes a place in the list, not the keys.
+/// Someone in a room is on their card, and by name under All.
 #[gpui::test]
-fn the_keys_stay_with_a_friend_whose_row_moves(cx: &mut TestAppContext) {
-    let (mut o, _, [mira, tom, _]) = open(cx);
-    o.tab_to("Message Tom");
-    let ada = person("Ada");
-    let friends = lists(&[&ada, &mira, &tom]);
-    o.shell(|s, _, cx| s.show_friends(true, friends, cx));
-    let tree = a11y_tree::tree(o.cx);
-    let on = tree
-        .nodes
-        .iter()
-        .find(|n| Some(&n.key) == tree.focus.as_ref());
-    let on = on.and_then(|n| n.label.clone());
-    assert_eq!(on.as_deref(), Some("Message Tom"));
+fn under_all_a_friend_in_a_room_says_which(cx: &mut TestAppContext) {
+    let (mut o, lounge, [_, tom, ida]) = open(cx);
+    in_voice(&mut o, vec![seat(&tom, lounge), seat(&ida, lounge)]);
+    let all = o.cx.debug_bounds("friends-tab-all").expect("All");
+    o.cx.simulate_click(all.center(), Modifiers::none());
+    let people = on_page(&mut o, "ListItem");
+    assert_eq!(people, ["Mira (@mira), Offline", "Tom (@tom), In lounge"]);
 }
 
 #[gpui::test]

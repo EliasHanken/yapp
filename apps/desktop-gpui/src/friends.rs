@@ -17,15 +17,18 @@
 mod acting;
 mod add;
 mod page;
+mod people;
+mod rooms;
 #[cfg(test)]
 mod shell_tests;
+pub(crate) mod top;
 mod up_for;
 #[cfg(test)]
 mod up_for_tests;
 
 pub(crate) use acting::FriendAction;
 pub(crate) use add::{AddFriendDialog, AddFriendEvent};
-pub(crate) use page::{FriendsEvent, FriendsPage};
+pub(crate) use page::{FIND_CONTEXT, FriendsEvent, FriendsPage};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _,
@@ -278,15 +281,23 @@ impl Shell {
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let (lists, rooms) = (self.friend_lists.clone(), self.friends_in_rooms());
+        let waiting = self.requests_waiting();
         let page = cx.new(|cx| {
             let mut page = FriendsPage::new(rt, client, theme, lists, cx);
             page.set_rooms(rooms, cx);
+            page.set_message_requests(waiting, cx);
             page
         });
         let sub = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             FriendsEvent::Message(user) => this.message_friend(*user, cx),
             FriendsEvent::AddFriend => this.add_friend(window, cx),
-            FriendsEvent::OpenRequests => this.open_requests(window, cx),
+            FriendsEvent::OpenRequests { keys } => {
+                this.open_requests(window, cx);
+                let page = this.requests.as_ref().map(|open| open.page.clone());
+                if let Some(page) = page.filter(|_| *keys) {
+                    page.update(cx, |page, cx| page.keys_to_tabs(window, cx));
+                }
+            }
             FriendsEvent::PersonMenu(user, at) => {
                 this.open_person_menu_at(user.clone(), *at, window, cx)
             }
@@ -294,7 +305,7 @@ impl Shell {
                 let pressed = pressed_at(click);
                 this.person_clicked(user.clone(), MenuPlace::Window, *at, pressed, window, cx)
             }
-            FriendsEvent::DropIn(room) => this.join_voice(*room, cx),
+            FriendsEvent::Join(room) => this.join_voice(*room, cx),
             FriendsEvent::Wave(user) => this.wave_at(*user, cx),
         });
         // The requests page gives way.
@@ -307,6 +318,20 @@ impl Shell {
         window.focus(&page.focus_handle(cx), cx);
         self.friends = Some(OpenFriends { page, _sub: sub });
         cx.notify();
+    }
+
+    /// Show the Friends page on `tab`, from the requests; with the keys on its tabs, if `keys`.
+    pub(crate) fn open_friends_on(
+        &mut self,
+        tab: top::Tab,
+        keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_friends(window, cx);
+        if let Some(open) = &self.friends {
+            (open.page).update(cx, |page, cx| page.show_tab(tab, keys, window, cx));
+        }
     }
 
     /// Open your conversation with the friend `user`: the one in the sidebar if there

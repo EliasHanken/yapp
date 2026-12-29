@@ -236,12 +236,24 @@ fn caption(
                 color: c.soft,
             }
         }
-        ConnectionState::Connecting => only("Connecting…".to_owned(), c.muted),
-        ConnectionState::Offline { retry_in_ms } => only(
-            format!("Offline · retrying in {} s", retry_in_ms.div_ceil(1000)),
-            c.warning,
-        ),
-        ConnectionState::AuthExpired => only("Session expired".to_owned(), c.danger),
+        without => {
+            let (text, color) = connection_words(without, t).unwrap_or_default();
+            only(text, color)
+        }
+    }
+}
+
+/// What's said of a `connection` that isn't there, and in which colour.
+pub(crate) fn connection_words(connection: &ConnectionState, t: &Theme) -> Option<(String, Hsla)> {
+    let c = t.colors;
+    match connection {
+        ConnectionState::Online => None,
+        ConnectionState::Connecting => Some(("Connecting…".to_owned(), c.muted)),
+        ConnectionState::Offline { retry_in_ms } => {
+            let seconds = retry_in_ms.div_ceil(1000);
+            Some((format!("Offline · retrying in {seconds} s"), c.warning))
+        }
+        ConnectionState::AuthExpired => Some(("Session expired".to_owned(), c.danger)),
     }
 }
 

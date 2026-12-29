@@ -12,9 +12,10 @@ use yapp_protocol::inbox::InboxKind;
 use super::few::LISTED;
 use crate::a11y_tree;
 use crate::activity::tests::item;
-use crate::shell::ModalKind;
+use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::sidebar::Sits;
+use crate::ui::shortcut;
 
 const THERE: &str = "cmd-0";
 
@@ -288,7 +289,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
     assert_eq!(
         rows,
         [
-            &format!("{name}, your profile and status"),
+            &format!("{name}, Offline, your profile and status"),
             "Sidebar, shown",
             "Search (Command K)",
             "For you, open",
@@ -396,7 +397,7 @@ fn who_talked_last_is_listed_and_all_of_them_a_press_away(cx: &mut TestAppContex
 #[gpui::test]
 fn one_you_pin_stays_near_the_top_also_after_a_restart(cx: &mut TestAppContext) {
     let people: Vec<UserDto> = (0..12).map(|n| person(&format!("P{n}"))).collect();
-    let (mut o, directs) = home(cx, &people);
+    let (mut o, _) = home(cx, &people);
     let pin = |o: &mut Opened<'_>| {
         let row = o.cx.debug_bounds("row-P5").expect("listed").center();
         o.cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
@@ -617,4 +618,50 @@ fn a_waiting_update_shows_there_as_it_does_on_the_gear(cx: &mut TestAppContext) 
     o.cx.run_until_parked();
     a11y_tree::tree(o.cx).labelled("Settings, an update is waiting");
     assert!(drawn(&mut o, "update-notice"));
+}
+
+/// Nothing from before stays over a community without a channel to show.
+#[gpui::test]
+fn a_community_without_channels_still_takes_the_window(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx, &[]);
+    o.shell(|s, _, _| s.workspaces[1].channels.clear());
+    for open_page in [Shell::open_activity, Shell::open_requests] {
+        o.press(THERE);
+        o.shell(open_page);
+        assert!(o.shell(|s, _, _| s.page_open() && s.in_your_place()));
+        o.shell(|s, _, cx| s.switch_workspace(1, cx));
+        assert!(o.shell(|s, _, _| !s.page_open() && !s.in_your_place()));
+    }
+}
+
+#[gpui::test]
+fn your_place_says_when_there_is_no_connection(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx, &[]);
+    o.press(THERE);
+    let name = o.shell(|s, _, _| s.client.user().display_name);
+    let row = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).buttons_in("Your place")[0].clone();
+    let without = row(&mut o);
+    assert!(drawn(&mut o, "your-connection"), "{without}");
+    assert_ne!(without, format!("{name}, your profile and status"));
+    o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        cx.notify();
+    });
+    assert!(!drawn(&mut o, "your-connection"));
+    assert_eq!(row(&mut o), format!("{name}, your profile and status"));
+}
+
+#[gpui::test]
+fn search_is_said_with_this_systems_key(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx, &[]);
+    o.press(THERE);
+    let mut said = Vec::new();
+    let all = std::cell::RefCell::new(&mut said);
+    shortcut::testing::with_both_names(&mut o, |o| {
+        o.shell(|_, _, cx| cx.notify());
+        let rows = a11y_tree::tree(o.cx).buttons_in("Your place");
+        let search = rows.into_iter().find(|row| row.starts_with("Search"));
+        all.borrow_mut().extend(search);
+    });
+    assert_eq!(said, ["Search (Command K)", "Search (Control K)"]);
 }

@@ -3,21 +3,23 @@
 //! and Report), then **Message requests**: the conversations waiting on you (the people,
 //! the newest message, when, and Accept · Ignore · Block), and one of them read-only,
 //! with a bar in place of the composer saying who wants to message you and the same
-//! three answers. Each section shows only while someone is in it. Files and links in a
+//! three answers. Then **Sent**, the friend requests you sent ([`super::sent_rows`]). Each
+//! section shows only while someone is in it. With friends it's the last tab of the Friends
+//! page, and has its top ([`crate::friends::top`]). Files and links in a
 //! request don't open until it's accepted (the server keeps its files closed anyway):
 //! nothing unsolicited comes to you by a click.
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, container_query, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientHandle, format};
-use yapp_domain::{ChannelId, Seq, UserId};
+use yapp_domain::{ChannelId, FriendRequestId, Seq, UserId};
 use yapp_protocol::dm_requests::DmRequestDto;
-use yapp_protocol::friends::IncomingFriendRequestDto;
+use yapp_protocol::friends::{IncomingFriendRequestDto, OutgoingFriendRequestDto};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::friend_rows::FriendAnswer;
@@ -27,6 +29,7 @@ use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
+use crate::friends::top::{self, Counts, Fit, Tab};
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
 use crate::remote::Remote;
@@ -44,10 +47,11 @@ use crate::ui::menu::ContextMenu;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
+use crate::ui::tabs::Tabs;
 use crate::ui::way_back::{self, back_to};
 
 /// A picture beside a message or a request, in points.
-const PICTURE: f32 = AvatarSize::Message.px();
+pub(super) const PICTURE: f32 = AvatarSize::Message.px();
 
 /// What the page tells the shell.
 pub(crate) enum RequestsEvent {
@@ -59,6 +63,10 @@ pub(crate) enum RequestsEvent {
     Report(ReportSubject),
     /// Change who can write to you or ask to be friends.
     ChooseWho,
+    /// Open the Add friend dialog.
+    AddFriend,
+    /// Go to this tab of the Friends page, which keeps the keys if they were on the tabs.
+    Friends { tab: Tab, keys: bool },
     /// An answer didn't go through, and why: the page says it while it's open.
     Failed(String),
 }
@@ -123,6 +131,11 @@ pub struct RequestsPage {
     pub(super) requests: Vec<DmRequestDto>,
     /// The friend requests waiting on you, as client-core last held them, newest first.
     pub(super) friend_requests: Vec<IncomingFriendRequestDto>,
+    /// The friend requests you sent, as client-core last held them.
+    pub(super) sent: Vec<OutgoingFriendRequestDto>,
+    /// Your friends, to count on the other tabs.
+    friends: Vec<UserId>,
+    tabs: Tabs,
     /// Whether friends are offered (a server with them, or lists kept from one): the
     /// page is "Requests", in sections, rather than message requests alone.
     pub(super) friends_offered: bool,
@@ -131,6 +144,8 @@ pub struct RequestsPage {
     pub(super) answering: Option<(ChannelId, Answer)>,
     /// The friend request an answer is on its way for: every answer waits.
     pub(super) friend_answering: Option<(UserId, FriendAnswer)>,
+    /// The request you sent that's being cancelled: the answers wait for that too.
+    pub(super) cancelling: Option<FriendRequestId>,
     /// A friend request's ⋯ menu.
     pub(super) friend_menu: ContextMenu<UserDto>,
     /// Why the last answer didn't go through.
@@ -159,10 +174,14 @@ impl RequestsPage {
             tz: TimeZone::system(),
             requests: Vec::new(),
             friend_requests: Vec::new(),
+            sent: Vec::new(),
+            friends: Vec::new(),
+            tabs: Tabs::new(cx),
             friends_offered: false,
             reading: None,
             answering: None,
             friend_answering: None,
+            cancelling: None,
             friend_menu: ContextMenu::new(cx),
             error: None,
             rows: Vec::new(),
@@ -191,10 +210,13 @@ impl RequestsPage {
         let requests = self.client.dm_requests();
         self.requests = keeping(&self.requests, requests, |r| Some(r.id) == answering);
         let answering = self.friend_answering.map(|(id, _)| id);
-        let friends = self.client.friend_lists().incoming;
-        self.friend_requests = keeping(&self.friend_requests, friends, |r| {
+        let lists = self.client.friend_lists();
+        self.friend_requests = keeping(&self.friend_requests, lists.incoming, |r| {
             Some(r.user.id) == answering
         });
+        let cancelling = self.cancelling;
+        self.sent = keeping(&self.sent, lists.outgoing, |r| Some(r.id) == cancelling);
+        self.friends = lists.friends.iter().map(|friend| friend.user.id).collect();
         self.friends_offered = crate::friends::offered(&self.client);
         // A menu for a request that's gone (answered elsewhere) goes with it.
         let asking = |id| self.friend_requests.iter().any(|r| r.user.id == id);
@@ -244,7 +266,7 @@ impl RequestsPage {
 
     /// Whether an answer (to any request) is on its way: the answers wait.
     pub(super) fn busy(&self) -> bool {
-        self.answering.is_some() || self.friend_answering.is_some()
+        self.answering.is_some() || self.friend_answering.is_some() || self.cancelling.is_some()
     }
 
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
@@ -253,6 +275,7 @@ impl RequestsPage {
             .iter()
             .flat_map(|r| r.members.iter().filter_map(|u| u.avatar))
             .chain(self.friend_requests.iter().filter_map(|r| r.user.avatar))
+            .chain(self.sent.iter().filter_map(|r| r.user.as_ref()?.avatar))
             .collect();
         if let Some(Reading {
             messages: Remote::Loaded(list),
@@ -432,8 +455,41 @@ impl RequestsPage {
             }))
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Give the tabs the keys.
+    pub(crate) fn keys_to_tabs(&self, window: &mut Window, cx: &mut App) {
+        self.tabs.enter(window, cx);
+    }
+
+    /// Whether it's showing as a tab of the Friends page.
+    fn is_tab(&self) -> bool {
+        self.friends_offered && self.reading.is_none()
+    }
+
+    fn render_tabs(&self, fit: Fit, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let online = |user: &&UserId| crate::friends::is_online(self.client.status_of(**user));
+        let counts = Counts {
+            online: self.friends.iter().filter(online).count(),
+            all: self.friends.len(),
+            requests: self.friend_requests.len() + self.requests.len(),
+        };
+        let page = cx.entity().downgrade();
+        let go = move |tab, keys, _: &mut Window, cx: &mut App| {
+            let _ = page.update(cx, |_, cx| match tab {
+                Tab::Requests => {}
+                tab => cx.emit(RequestsEvent::Friends { tab, keys }),
+            });
+        };
+        let (on, t) = (Tab::Requests, &self.theme);
+        let strip = top::strip(&self.tabs, on, counts, fit, window, t, go);
+        top::bar(None, strip, fit).into_any_element()
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        if self.is_tab() {
+            let add = cx.listener(|_, _, _, cx| cx.emit(RequestsEvent::AddFriend));
+            return top::header(&t, |button| button.on_click(add)).into_any_element();
+        }
         let c = t.colors;
         let me = self.client.user_id();
         let reading = self
@@ -441,12 +497,7 @@ impl RequestsPage {
             .as_ref()
             .and_then(|r| self.request(r.id))
             .map(|r| names(r, me));
-        let title = reading
-            .clone()
-            .unwrap_or_else(|| match self.friends_offered {
-                true => "Requests".into(),
-                false => "Message requests".into(),
-            });
+        let title = reading.clone().unwrap_or_else(|| "Message requests".into());
         div()
             .flex_none()
             .h(px(t.layout.header_height))
@@ -477,6 +528,7 @@ impl RequestsPage {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
+            .into_any_element()
     }
 
     fn render_error(&self) -> Option<impl IntoElement + use<>> {
@@ -490,9 +542,10 @@ impl RequestsPage {
         })
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, fit: Fit, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        if self.requests.is_empty() && self.friend_requests.is_empty() {
+        let nobody = self.requests.is_empty() && self.friend_requests.is_empty();
+        if nobody && self.sent.is_empty() {
             let (title, detail) = match self.friends_offered {
                 true => (
                     "No requests",
@@ -542,15 +595,23 @@ impl RequestsPage {
             };
             sections.push(self.section("message-requests", title, self.friends_offered, rows));
         }
+        if !self.sent.is_empty() {
+            let rows = (self.sent.iter().enumerate())
+                .map(|(i, r)| self.render_sent(i, r, now, cx))
+                .collect();
+            let title = format!("Sent · {}", self.sent.len());
+            sections.push(self.section("friends-outgoing", title, true, rows));
+        }
+        let inside = match self.friends_offered {
+            true => fit.edges(div()).py(Theme::space(5)),
+            false => div().p(Theme::space(3)),
+        };
+        let inside = inside.flex().flex_col().gap(Theme::space(4));
         div()
             .id("requests")
             .flex_1()
             .min_h_0()
-            .p(Theme::space(3))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(4))
-            .children(sections)
+            .child(inside.children(sections))
             .scrolls(&self.theme)
             .into_any_element()
     }
@@ -858,7 +919,22 @@ impl Render for RequestsPage {
         let error = self.render_error();
         let body = match &self.reading {
             Some(reading) => self.render_reading(reading, cx),
-            None => self.render_list(cx),
+            None => {
+                let drawn = container_query(cx.processor(
+                    |this: &mut Self, room: gpui::Size<Pixels>, window, cx| {
+                        let fit = Fit::of(room.width);
+                        let tabs = (this.is_tab()).then(|| this.render_tabs(fit, window, cx));
+                        let page = div().size_full().flex().flex_col().children(tabs);
+                        page.child(this.render_list(fit, cx)).into_any_element()
+                    },
+                ));
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(drawn.absolute().inset_0())
+                    .into_any_element()
+            }
         };
         div()
             .id("requests-page")
@@ -901,6 +977,8 @@ mod tests {
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
+    use yapp_protocol::friends::FriendsResponse;
+
     use super::*;
     use crate::a11y_tree;
     use crate::dm_requests::tests::{person, request};
@@ -929,10 +1007,73 @@ mod tests {
         let mut kept = crate::friends::tests::lists(&[]);
         kept.incoming
             .push(crate::friends::tests::incoming(&person("Ola")));
+        open_with_friends(cx, kept)
+    }
+
+    fn open_with_friends(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
         let client = offline_client_with(move |cache| async move {
             cache.store_friends(Some(&kept)).await.expect("kept");
         });
         open_with(cx, client)
+    }
+
+    /// You asked @zed, whom you can't see, and Ola, whom you can.
+    fn open_with_sent(cx: &mut TestAppContext) -> Opened<'_> {
+        use crate::friends::tests::{lists, outgoing};
+        let mut kept = lists(&[]);
+        kept.outgoing.push(outgoing("zed", None));
+        kept.outgoing.push(outgoing("ola", Some(&person("Ola"))));
+        open_with_friends(cx, kept)
+    }
+
+    #[gpui::test]
+    fn the_requests_you_sent_are_last_and_can_be_cancelled(cx: &mut TestAppContext) {
+        let mut o = open_with_sent(cx);
+        let tree = a11y_tree::tree(o.cx);
+        assert_eq!(list_labels(&tree), ["Message requests · 1", "Sent · 2"]);
+        let rows = tree.with_role("ListItem");
+        let rows: Vec<_> = rows.iter().filter_map(|n| n.label.clone()).collect();
+        // A stranger shows only as the name typed; someone you can see, by name.
+        assert!(rows[1].starts_with("Request to @zed, sent "), "{rows:?}");
+        assert!(rows[2].starts_with("Request to Ola, sent "), "{rows:?}");
+        tree.labelled("Cancel your request to Ola");
+        let id = o.cx.update(|_, cx| o.view.read(cx).sent[0].id);
+        click(&mut o, "friend-cancel-0");
+        assert_eq!(o.cx.update(|_, cx| o.view.read(cx).cancelling), Some(id));
+        settle(&mut o);
+        let e = error(&mut o).expect("without the feature, client-core says no");
+        assert!(
+            e.starts_with("Couldn't cancel your request to @zed: "),
+            "{e}"
+        );
+    }
+
+    #[gpui::test]
+    fn after_a_cancel_goes_through_the_page_has_the_keys(cx: &mut TestAppContext) {
+        let mut o = open_with_sent(cx);
+        let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
+        o.cx.update(|window, cx| window.focus(&focus, cx));
+        let has_keys = |o: &mut Opened<'_>| {
+            let tree = a11y_tree::tree(o.cx);
+            Some(&tree.labelled("Cancel your request to @zed").key) == tree.focus.as_ref()
+        };
+        for _ in 0..20 {
+            if has_keys(&mut o) {
+                break;
+            }
+            crate::form::testing::step(o.cx);
+        }
+        assert!(has_keys(&mut o));
+        // Its row and button go with it.
+        o.cx.update(|window, cx| {
+            o.view.update(cx, |p, cx| {
+                p.client.pretend_friends(crate::friends::no_lists());
+                p.cancelled("@zed", Ok(()), window, cx)
+            })
+        });
+        o.cx.run_until_parked();
+        let page_has_it = o.cx.update(|window, _| focus.is_focused(window));
+        assert!(page_has_it, "the page took the keys");
     }
 
     fn open_with(
@@ -962,6 +1103,8 @@ mod tests {
                     }
                     RequestsEvent::Report(subject) => format!("report: {}", subject.title()),
                     RequestsEvent::ChooseWho => "who".to_owned(),
+                    RequestsEvent::AddFriend => "add".to_owned(),
+                    RequestsEvent::Friends { .. } => "friends".to_owned(),
                     // Said on the page, which each test looks at.
                     RequestsEvent::Failed(_) => return,
                 });
@@ -1121,7 +1264,8 @@ mod tests {
     fn friend_requests_come_first_in_their_own_section(cx: &mut TestAppContext) {
         let o = open_with_friend_request(cx);
         let tree = a11y_tree::tree(o.cx);
-        assert_eq!(tree.labelled("Requests").role, "Heading");
+        let title = tree.with_role("Heading");
+        assert_eq!(title[0].label.as_deref(), Some("Friends"));
         assert_eq!(
             list_labels(&tree),
             ["Friend requests · 1", "Message requests · 1"]
@@ -1208,7 +1352,10 @@ mod tests {
             window.focus(&focus, cx);
             view.read(cx).friend_requests[0].user.id
         });
-        crate::form::testing::step(o.cx);
+        // Past Add friend and the tabs.
+        for _ in 0..3 {
+            crate::form::testing::step(o.cx);
+        }
         view.update(o.cx, |p, cx| {
             let per = crate::friends::tests::incoming(&person("Per"));
             p.friend_requests.insert(0, per);
@@ -1356,7 +1503,7 @@ mod tests {
         let focus = o.cx.update(|_, cx| o.view.read(cx).focus.clone());
         o.cx.update(|window, cx| window.focus(&focus, cx));
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..6 {
             crate::form::testing::step(o.cx);
             let tree = a11y_tree::tree(o.cx);
             seen.push(
@@ -1370,6 +1517,8 @@ mod tests {
         assert_eq!(
             seen,
             [
+                Some("Add friend"),
+                Some("Friends"),
                 Some("Accept Ola's friend request"),
                 Some("Decline Ola's friend request"),
                 Some("More for Ola's request"),

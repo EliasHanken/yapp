@@ -44,6 +44,11 @@ actions!(yapp_your_place, [OpenYourPlace]);
 /// How many more of your conversations All messages shows at a time.
 const MORE: usize = 50;
 
+/// What a screen reader says for Search, with the key as this system names it.
+pub(crate) fn search_says() -> String {
+    format!("Search ({})", shortcut::spoken(keys::SEARCH.shown()))
+}
+
 /// Your status on your picture in the rail, which has the number too.
 const SMALL: Badge = Badge {
     dot: 10.0,
@@ -429,7 +434,16 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let name = self.client.user().display_name;
-        let says = format!("{name}, your profile and status");
+        // The bar that says so elsewhere isn't in your place.
+        let connection = crate::user_card::connection_words(&self.client.connection(), &t);
+        let says = match &connection {
+            // Without the seconds left, which would be read out as they go.
+            Some((words, _)) => {
+                let words = words.split(" · ").next().unwrap_or_default();
+                format!("{name}, {words}, your profile and status")
+            }
+            None => format!("{name}, your profile and status"),
+        };
         reachable(div().id("your-name"))
             .debug_selector(|| "your-name".into())
             .role(Role::Button)
@@ -438,7 +452,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .px(Theme::space(2))
-            .py(px(4.0))
+            .py(px(if connection.is_some() { 0.0 } else { 4.0 }))
             .rounded(px(t.radius.sm))
             .border_1()
             .border_color(gpui::transparent_black())
@@ -447,6 +461,15 @@ impl Shell {
             .hover(|s| s.bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .child(div().truncate().child(name))
+            .children(connection.map(|(words, color)| {
+                div()
+                    .debug_selector(|| "your-connection".into())
+                    .truncate()
+                    .text_size(px(t.size.caption))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(color)
+                    .child(words)
+            }))
             .on_click(
                 cx.listener(|this, press, window, cx| this.your_name_clicked(press, window, cx)),
             )
@@ -505,7 +528,7 @@ impl Shell {
             .flex_col()
             .gap(px(1.0))
             .child(
-                button(search, "your-search", "Search (Command K)".into())
+                button(search, "your-search", search_says().into())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
             .child(match inbox {
@@ -517,16 +540,23 @@ impl Shell {
             .when(self.friends_shown, |d| {
                 d.child(self.render_your_friends(cx))
             })
+            // With friends they're a tab there.
             .children(
-                crate::dm_requests::requests_row(
-                    self.friend_requests_waiting(),
-                    self.requests_waiting(),
-                    self.requests_open(),
-                    &t,
-                )
-                .map(|row| {
-                    row.on_click(cx.listener(|this, _, window, cx| this.open_requests(window, cx)))
-                }),
+                (!self.friends_shown)
+                    .then(|| {
+                        crate::dm_requests::requests_row(
+                            self.friend_requests_waiting(),
+                            self.requests_waiting(),
+                            self.requests_open(),
+                            &t,
+                        )
+                    })
+                    .flatten()
+                    .map(|row| {
+                        row.on_click(
+                            cx.listener(|this, _, window, cx| this.open_requests(window, cx)),
+                        )
+                    }),
             )
             .when(self.offers_follows(), |d| {
                 let row = with_count(
@@ -579,7 +609,9 @@ impl Shell {
     /// Your friends as one row, with how many are online, and a dot while one waves at you.
     fn render_your_friends(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let open = self.friends_open();
+        // The requests are its last tab.
+        let open = self.friends_open() || self.requests_open();
+        let requests = self.friend_requests_waiting() + self.requests_waiting();
         let status =
             |friend: &FriendDto| crate::friends::is_online(self.client.status_of(friend.user.id));
         let online = self
@@ -591,7 +623,7 @@ impl Shell {
         let waves = |friend: &&FriendDto| self.client.wave_with(friend.user.id) == Wave::Theirs;
         let waves = self.friend_lists.friends.iter().find(waves);
         let mut row = self.your_row("your-friends", Icon::Members, "Friends", open);
-        if waves.is_some() {
+        if waves.is_some() || requests > 0 {
             row = row.after_label(crate::updates::quiet_dot(&t));
         }
         if online > 0 {
@@ -603,6 +635,11 @@ impl Shell {
         };
         if let Some(friend) = waves {
             says += &format!(", {} waves", friend.user.display_name);
+        }
+        match requests {
+            0 => {}
+            1 => says += ", 1 request",
+            n => says += &format!(", {n} requests"),
         }
         row.build(&t)
             .role(Role::Button)
