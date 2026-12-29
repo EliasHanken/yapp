@@ -25,6 +25,7 @@
 #                            manager. Never on a server or in CI.
 #   YAPP_UPDATE_UPLOAD       the update source's folder for scp, user@host:/path/ (not
 #                            needed for --dry-run; *the update host is to decide*)
+#   YAPP_UPDATE_SSH_CONFIG   an ssh config file for scp (optional)
 #   YAPP_UPDATE_VERSION      the version (default: apps/desktop-gpui/Cargo.toml's)
 #   YAPP_UPDATE_DAYS         how long the manifest lives, 1 to 14 days (default 7)
 #   YAPP_UPDATE_TOOL         a built yapp-update (default: built here)
@@ -75,6 +76,12 @@ else
 fi
 [[ $upload =~ ^[A-Za-z0-9._@-]+:/[^\ ]*/$ ]] || refuse "YAPP_UPDATE_UPLOAD: user@host:/path/ (ending in /)"
 
+ssh_config=()
+if [ -n "${YAPP_UPDATE_SSH_CONFIG:-}" ]; then
+    [ -f "$YAPP_UPDATE_SSH_CONFIG" ] || refuse "YAPP_UPDATE_SSH_CONFIG: no such file"
+    ssh_config=(-F "$YAPP_UPDATE_SSH_CONFIG")
+fi
+
 version=${YAPP_UPDATE_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)}
 name=$(basename "$file")
 # The file must be this version's, for this platform's system: YAPP-<version>-<os>-…,
@@ -115,9 +122,9 @@ echo "==> sign $channel $platform $version"
     --source "$source" --file "$file"
 
 echo "==> upload: the download, then the signature, then the manifest"
-step scp -q "$file" "${upload}downloads/$name"
-step scp -q "$manifest.sig" "${upload}$channel/$platform.json.sig"
-step scp -q "$manifest" "${upload}$channel/$platform.json"
+step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$file" "${upload}downloads/$name"
+step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$manifest.sig" "${upload}$channel/$platform.json.sig"
+step scp -q ${ssh_config[@]+"${ssh_config[@]}"} "$manifest" "${upload}$channel/$platform.json"
 
 echo "==> check what was published, as an app fetches it"
 published="$out/published"
