@@ -11,7 +11,7 @@ use panel_helper::secrets;
 use url::Url;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{DocId, InstallationId, WorkspaceId};
-use yapp_protocol::agents::{AgentDto, LinkAgentRequest, MakeAgentRequest};
+use yapp_protocol::agents::{AgentDto, AgentMay, LinkAgentRequest, MakeAgentRequest};
 
 #[derive(Subcommand)]
 pub enum AgentCmd {
@@ -40,11 +40,15 @@ pub enum AgentCmd {
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
-    /// Let your agent read a page, and what's in it.
+    /// Let your agent read a page, and what's in it. Say it again with or without --write to
+    /// change that.
     LetIn {
         agent: String,
         /// Its title, its id, or a link that ends in its id.
         page: String,
+        /// Let it change what the page says too, as far as you may.
+        #[arg(long)]
+        write: bool,
         /// Where they are, if you're in more than one with such an agent.
         #[arg(long)]
         workspace: Option<String>,
@@ -62,6 +66,8 @@ pub enum AgentCmd {
 
 /// What it may do. Where, its owner says.
 const SCOPES: [&str; 3] = ["docs:read", "messages:read", "messages:write"];
+/// And on a server that knows of it.
+const WRITES: &str = "docs:write";
 
 /// Do `cmd` as `c`, signed in to `server`. What was done, to print; never a token or a code.
 pub async fn run(c: &ClientHandle, server: &Url, cmd: &AgentCmd) -> Result<String> {
@@ -86,14 +92,30 @@ pub async fn run(c: &ClientHandle, server: &Url, cmd: &AgentCmd) -> Result<Strin
         AgentCmd::LetIn {
             agent,
             page,
+            write,
             workspace,
         } => {
+            if *write && !c.server_agents_write() {
+                bail!(
+                    "this server is too old for agents that write: whoever runs it has to update \
+                     it. Without --write your agent can read the page"
+                );
+            }
             let (agent, page) = both(c, agent, page, workspace.as_deref()).await?;
-            c.let_agent_in(agent.bot.id, page.id).await?;
-            Ok(format!(
-                "{} reads {page} now, and what's in it",
-                agent.bot.display_name
-            ))
+            let name = &agent.bot.display_name;
+            if *write && !agent.scopes.iter().any(|s| s == WRITES) {
+                bail!(
+                    "{name} was made before agents could write, and can't get that right later. \
+                     Nothing was changed. Make a new one in a folder of its own, and let that in: \
+                     yapp-cli agent new \"{name} 2\" <workspace> --dir <folder>"
+                );
+            }
+            let (may, does) = match write {
+                true => (AgentMay::Write, "reads and changes"),
+                false => (AgentMay::Read, "reads"),
+            };
+            c.let_agent_in(agent.bot.id, page.id, may).await?;
+            Ok(format!("{name} {does} {page} now, and what's in it"))
         }
         AgentCmd::TakeOut {
             agent,
@@ -116,11 +138,13 @@ async fn new(
     let place = workspace_named(c, workspace)?;
     // Before anything is made: a bot's token that's here would be lost.
     let folder = folder_for(dir, None)?;
+    let writes = c.server_agents_write().then_some(WRITES);
+    let scopes: Vec<&str> = SCOPES.into_iter().chain(writes).collect();
     let made = with_password(async |password, code| {
         let request = MakeAgentRequest {
             name: name.to_owned(),
             computer_label: label.map(str::to_owned),
-            scopes: SCOPES.map(str::to_owned).to_vec(),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
             password,
             code,
         };

@@ -316,6 +316,7 @@ fn golden_error() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -328,6 +329,7 @@ fn golden_error() {
                 limit: Some(RateLimitKind::Calls),
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -519,7 +521,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS),
+        Some(&yapp_protocol::version::AGENTS_WRITE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -554,6 +556,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
     assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_WRITE, "agents.write.v1");
 }
 
 #[test]
@@ -595,6 +598,7 @@ fn golden_sessions_and_password_change() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -718,6 +722,7 @@ fn golden_invites_and_registration() {
                     limit: None,
                     user_id: None,
                     problems: Vec::new(),
+                    near: Vec::new(),
                 },
             },
         );
@@ -931,6 +936,7 @@ fn workspace_management_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -1776,6 +1782,7 @@ fn camera_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -1925,6 +1932,7 @@ fn voice_host_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -2692,6 +2700,7 @@ fn poll_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -2915,6 +2924,7 @@ fn report_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -3389,6 +3399,7 @@ fn golden_welcome() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -3623,6 +3634,7 @@ fn dm_safety_types_are_frozen() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -3946,6 +3958,7 @@ fn friends_types_are_frozen() {
                     limit: None,
                     user_id: None,
                     problems: Vec::new(),
+                    near: Vec::new(),
                 },
             },
         );
@@ -4062,8 +4075,8 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
-        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES,
+        LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4077,6 +4090,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     );
     assert!(named.contains(&DOCS_COMMENTS), "and comments on them");
     assert!(named.contains(&AGENTS), "`yapp-cli agent` makes them");
+    assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
@@ -4550,6 +4564,7 @@ fn golden_passkeys() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -5414,6 +5429,7 @@ fn aside_types() {
                 limit: None,
                 user_id: Some(mira),
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );

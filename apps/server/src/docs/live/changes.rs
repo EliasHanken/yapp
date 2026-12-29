@@ -1,0 +1,127 @@
+//! What an agent changes in a page (`agents.write.v1`, docs/plans/2026-12-29-agents-server.md, "Changing a
+//! page"). It names words, and they're looked for in the page as it is when it's this change's turn:
+//!
+//! - **Nobody is overwritten unseen.** What was typed since the agent read the page stays, or was in
+//!   the very words it named: then they aren't there any more, and nothing is changed.
+//! - **Who may** is asked in the turn, in the transaction that stores it: the agent and its token are
+//!   there, it was let in to write, and its owner may change the page now. Whoever takes one of the
+//!   first three away waits for it, so nothing lands after they were answered.
+//! - **A version before.** What others typed becomes one first, and the one from before the agent's
+//!   first change of a day stays for a week ([`versions::keep_before`]).
+
+use sqlx::PgConnection;
+use yapp_domain::{DocChangeError, DocId, InstallationId, UserId, change_doc, nearest};
+use yapp_protocol::agents::ChangeDocRequest;
+use yapp_protocol::docs_live::DocEditedDto;
+
+use super::{Held, refused_edit, store};
+use crate::app::AppState;
+use crate::apps::live::installation_live;
+use crate::docs::tree::View;
+use crate::docs::versions;
+use crate::error::AppError;
+
+/// An agent that writes.
+pub(crate) struct Writer {
+    pub(crate) bot: UserId,
+    /// What a task it takes is marked with.
+    pub(crate) username: String,
+    pub(crate) installation: InstallationId,
+}
+
+pub(super) enum Changed {
+    /// The page's edit with the changes in it.
+    Done(u64),
+    /// Nothing was changed; and what the page says.
+    Refused(DocChangeError, String),
+}
+
+/// Why nothing was changed, with what comes nearest in `text` to words that aren't there.
+pub(super) fn refusal(why: DocChangeError, text: &str) -> AppError {
+    let message = why.to_string();
+    match why {
+        DocChangeError::Words { words, .. } => AppError::WordsChanged {
+            message,
+            near: nearest(text, &words),
+        },
+        DocChangeError::Taken { .. } => AppError::TaskTaken(message),
+        DocChangeError::HowMany | DocChangeError::Unclear { .. } | DocChangeError::Edit(_) => {
+            AppError::InvalidRequest(message)
+        }
+    }
+}
+
+/// Hold what lets `writer` write until `tx` ends: taking its token, uninstalling it, taking it out
+/// of a page and letting it only read wait for that.
+async fn hold(tx: &mut PgConnection, writer: &Writer) -> Result<(), AppError> {
+    let there: Option<i32> = sqlx::query_scalar(concat!(
+        "SELECT 1 FROM app_installations i JOIN apps a ON a.id = i.app_id \
+         JOIN bot_tokens t ON t.installation_id = i.id WHERE i.id = $1 AND ",
+        installation_live!(),
+        " FOR SHARE OF i, t"
+    ))
+    .bind(writer.installation.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    there.ok_or(AppError::AppDisabled)?;
+    sqlx::query("SELECT 1 FROM agent_places WHERE bot_id = $1 ORDER BY doc_id FOR SHARE")
+        .bind(writer.bot.as_uuid())
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// Make the changes `req` names in `doc`, when it's its turn.
+pub(super) async fn change_held(
+    state: &AppState,
+    writer: &Writer,
+    doc: DocId,
+    req: &ChangeDocRequest,
+    held: &mut Held,
+) -> Result<Changed, AppError> {
+    let mut tx = state.pool.begin().await?;
+    hold(&mut tx, writer).await?;
+    let view = View::at(&mut tx, writer.bot, doc).await?;
+    view.agent_may_change(doc)?;
+    let live = held.live(state, &mut tx, doc).await?;
+    // Before the words are looked for: what it did itself has changed them.
+    if let Some((number, by)) = store::known_edit(&mut tx, doc, req.request_id).await? {
+        return match by == Some(writer.bot) {
+            true => Ok(Changed::Done(number)),
+            false => Err(refused_edit("another edit has this id")),
+        };
+    }
+    let edit = match change_doc(&live.text, &req.changes, &writer.username) {
+        Ok(edit) => edit,
+        Err(why) => return Ok(Changed::Refused(why, live.text.clone())),
+    };
+    if edit.is_empty() {
+        return Ok(Changed::Done(live.number));
+    }
+    if !edit.fits() {
+        return Err(refused_edit("this changes too much at once"));
+    }
+    let text = edit.apply_to_doc(&live.text).map_err(refused_edit)?;
+    let last = match live.edited_by {
+        Some(by) => Some(by),
+        None => store::last_by(&mut tx, doc).await?,
+    };
+    let first_today = !versions::kept_before_today(&mut tx, doc, writer.bot).await?;
+    if first_today || last != Some(writer.bot) {
+        live.version_of_what_was_typed(&mut tx, doc).await?;
+    }
+    if first_today {
+        versions::keep_before(&mut tx, doc, writer.bot).await?;
+    }
+    let edited = DocEditedDto {
+        number: live.number + 1,
+        id: req.request_id,
+        user_id: Some(writer.bot),
+        edit,
+    };
+    live.add(&mut tx, doc, edited.clone(), text).await?;
+    tx.commit().await?;
+    let number = edited.number;
+    state.hub.doc_edited(doc, edited, None);
+    Ok(Changed::Done(number))
+}

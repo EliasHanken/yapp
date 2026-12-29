@@ -1062,6 +1062,7 @@ impl ClientHandle {
             server_doc_trees: Default::default(),
             server_doc_access: Default::default(),
             server_agents: Default::default(),
+            server_agents_write: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
             server_two_factor: Default::default(),

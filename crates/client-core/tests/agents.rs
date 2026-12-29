@@ -66,11 +66,14 @@ async fn an_agent_is_made_and_let_into_a_page_by_its_owner_alone(pool: PgPool) {
     assert!(made.agent.places.is_empty(), "nowhere until it's let in");
     assert_eq!(bob.agents(ws).await.unwrap().len(), 1);
 
-    let refused = bob.let_agent_in(atlas, page).await;
+    let refused = bob.let_agent_in(atlas, page, AgentMay::Read).await;
     assert!(refused.is_err(), "it's alice's: {refused:?}");
     assert!(alice.doc_access(page).await.unwrap().agents.is_empty());
 
-    let agent = alice.let_agent_in(atlas, page).await.unwrap();
+    let agent = alice
+        .let_agent_in(atlas, page, AgentMay::Read)
+        .await
+        .unwrap();
     assert_eq!(agent.places.len(), 1);
     let seen = &bob.agents(ws).await.unwrap()[0];
     assert_eq!(seen.places.len(), 1, "who sees the page sees who reads it");
