@@ -537,7 +537,7 @@ pub async fn bot_post(
 /// `PATCH /v1/bot/channels/{id}/messages/{message}`.
 pub async fn bot_edit(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path((channel, message)): Path<(String, String)>,
     body: Result<Json<BotEditRequest>, JsonRejection>,
 ) -> Result<Json<BotMessageDto>, AppError> {
@@ -547,6 +547,17 @@ pub async fn bot_edit(
     api::edit(&state, &bot, channel, message, req)
         .await
         .map(Json)
+}
+
+/// `POST /v1/bot/channels/{id}/typing`: an agent is at work on an answer. For agents alone.
+pub async fn bot_typing(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    api::typing(&state, &bot, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /v1/bot/channels/{id}/messages/{message}`.

@@ -118,6 +118,23 @@ async fn a_second_share_starts_and_stops_without_the_first(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_app_in_only_the_second_share_counts_as_seen(pool: PgPool) {
+    let two = in_a_call(pool).await;
+    two.alice.share_screen(SCREEN).await.unwrap();
+    assert_eq!(two.alice.app_in_your_shares(), Some(AppInShare::LeftOut));
+    two.alice.set_hides_app_in_shares(false);
+    two.on_alice.shares_show_us.store(true, Ordering::SeqCst);
+    (two.alice.start_share(ShareSlot::Second, SCREEN))
+        .await
+        .unwrap();
+    let of = ShareSlot::BOTH.map(|slot| two.alice.app_in_share(slot));
+    assert_eq!(of, [Some(AppInShare::LeftOut), Some(AppInShare::Seen)]);
+    assert_eq!(two.alice.app_in_your_shares(), Some(AppInShare::Seen));
+    two.alice.stop_share(ShareSlot::Second).await;
+    assert_eq!(two.alice.app_in_your_shares(), Some(AppInShare::LeftOut));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn watching_one_of_two_shares_fetches_and_names_you_for_that_one_only(pool: PgPool) {
     let two = in_a_call(pool).await;
     let (first, second) = (two.hers(ShareSlot::First), two.hers(ShareSlot::Second));

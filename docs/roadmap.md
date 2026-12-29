@@ -28,14 +28,14 @@ one's look.
 | **Games** | Approved [web games](plans/2026-12-24-web-games.md) inside YAPP on a Mac with macOS 27, and in a window of their own on older ones ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
-**Released:** app 0.0.11, Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.11.md)), and server 0.0.13
+**Released:** app 0.0.12, pages one can drag in Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)), and server 0.0.13
 on 2026-12-29, both as pre-releases. What was tried on which system is in the
 [README](../README.md#what-works-where).
 
 ## Now
 
-**0.0.12** is a small one ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)): pages one can drag, a sidebar
-one can hide, and the people you wrote with last at the bottom left (taken out again after it).
+**0.0.13** is a small one again ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.13.md)): two screens or windows
+shared at once, whether others see YAPP in a share, and Docs for the community you're in.
 
 Then, in this order (founder 2026-12-29):
 

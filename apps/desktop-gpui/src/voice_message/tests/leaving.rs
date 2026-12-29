@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::settings::SettingsEvent;
+use crate::updates::{AFTER_A_CALL, RestartPress, testing};
 
 #[gpui::test]
 fn quitting_asks_first(cx: &mut TestAppContext) {
@@ -47,7 +48,7 @@ fn every_way_to_quit_asks(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     answer_no(&mut o, "closing the window");
     o.update(|s, window, cx| s.toggle_settings(window, cx));
-    from_settings(&mut o, SettingsEvent::RestartToUpdate);
+    from_settings(&mut o, SettingsEvent::Restart(RestartPress::Now));
     answer_no(&mut o, "restarting to update");
 }
 
@@ -108,4 +109,51 @@ fn signing_out_ends_the_upload(cx: &mut TestAppContext) {
         .block_on(async { tokio::time::timeout(Duration::from_secs(5), upload).await })
         .expect("it ended");
     assert!(ended.is_err_and(|e| e.is_cancelled()));
+}
+
+/// Nobody is there to ask when the call ends, so a restart that waited for it doesn't come.
+#[gpui::test]
+fn a_restart_that_comes_by_itself_loses_none(cx: &mut TestAppContext) {
+    cx.update(testing::start);
+    let mut o = open(cx, true);
+    let press =
+        |o: &mut Opened<'_>, press| o.update(|s, window, cx| s.restart_pressed(press, window, cx));
+    o.cx.update(|_, cx| testing::say(testing::ready("1.4.0"), cx));
+    // A call that's only on its way, as the microphone is needed here.
+    let call_starts = |o: &mut Opened<'_>, more: bool| {
+        o.update(|s, _, cx| {
+            s.voice_jobs = usize::from(more);
+            s.restart_may_wait(cx);
+        })
+    };
+    call_starts(&mut o, true);
+    press(&mut o, RestartPress::WhenCallEnds);
+    o.recorded();
+    call_starts(&mut o, false);
+    o.cx.executor().advance_clock(AFTER_A_CALL);
+    o.cx.run_until_parked();
+    let why = "YAPP didn't restart: your voice message isn't sent yet.";
+    assert!(a11y_tree::tree(o.cx).has("Alert", why));
+    assert_eq!(o.now(), Now::Ready);
+    // Pressed, it asks.
+    press(&mut o, RestartPress::Now);
+    assert!(o.question());
+}
+
+/// The answer was about what was there then.
+#[gpui::test]
+fn one_begun_while_the_drafts_are_saved_holds_the_restart(cx: &mut TestAppContext) {
+    cx.update(testing::start);
+    let mut o = open(cx, true);
+    o.cx.update(|_, cx| testing::say(testing::ready("1.4.0"), cx));
+    // Both in one go: the drafts are saved only after it.
+    o.update(|s, window, cx| {
+        s.restart_pressed(RestartPress::Now, window, cx);
+        s.toggle_voice_message(window, cx);
+    });
+    o.wait_until("the restart held back", |o| {
+        let why = "YAPP didn't restart: your voice message isn't sent yet.";
+        a11y_tree::tree(o.cx).has("Alert", why)
+    });
+    assert_eq!(o.now(), Now::Recording);
 }

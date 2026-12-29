@@ -227,7 +227,7 @@ impl Shell {
             return self.close_modal(window, cx);
         }
         let (entries, tz, now) = (
-            self.channel_entries(),
+            self.entries_across(),
             self.tz.clone(),
             crate::local_time::now(),
         );
