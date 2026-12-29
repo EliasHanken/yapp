@@ -156,7 +156,10 @@ impl View {
         let item = self.item(doc.id);
         DocSummaryDto {
             closed: item.is_ok_and(|item| item.seen_by.is_some()),
-            may_change: Some(self.may_change(Some(doc.id)).is_ok()),
+            may_change: Some(match self.is_agent() {
+                true => self.agent_may_change(doc.id).is_ok(),
+                false => self.may_change(Some(doc.id)).is_ok(),
+            }),
             may_delete: Some(self.may_delete_it(doc.id).is_ok()),
             ..doc
         }
@@ -475,6 +478,7 @@ pub async fn move_to(
     let seen = live::Seen::after(state, &mut tx, view.workspace, changed).await?;
     tx.commit().await?;
     seen.take_hold(state);
+    mentions::tell_who_sees_others(state, &view, &view.whole(doc)).await;
     Ok(())
 }
 
@@ -521,12 +525,11 @@ pub async fn delete(
         let action = AuditAction::DocDeleted;
         record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
     }
-    let mentioned = mentions::told_in(&mut tx, view.workspace, &ids).await?;
     bin::put_in(&mut tx, actor, (&view, doc), &ids).await?;
     let seen = live::Seen::after(state, &mut tx, view.workspace, moved_up).await?;
     tx.commit().await?;
     seen.take_hold(state);
-    mentions::announce(state, &mentioned);
+    mentions::tell_who_sees_others(state, &view, &view.whole(doc)).await;
     Ok(())
 }
 

@@ -6,6 +6,8 @@
 //!   open connection, as soon as the owner may do less. When they leave, or are removed, banned or
 //!   deleted, it's uninstalled with them ([`remove_of`]).
 //! - **Of the docs** it sees the pages it was let into, while its owner does ([`crate::docs::agents`]).
+//!   It changes what they say where it was let in to write and its owner may
+//!   ([`crate::docs::live::change`]).
 //! - **In channels** it's like any other bot for now, but for private ones: nobody adds it there
 //!   ([`ensure_none`]).
 //! - **What it said** it may change, where it said it, as with "Working" that turns into "Done".
@@ -22,10 +24,13 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{DocId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters};
+use yapp_domain::{
+    DocId, InstallationId, Power, UserId, WorkspaceId, check_changes, has_hidden_characters,
+};
 use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, COMPUTER_LABEL_CHARS,
-    LetAgentInRequest, LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
+    ChangeDocRequest, ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
+    MakeAgentRequest,
 };
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::LinkCodeDto;
@@ -40,6 +45,7 @@ use crate::apps::making::{self, manifest};
 use crate::apps::registry::{self, Origin};
 use crate::apps::{api, installs};
 use crate::docs::agents::{self, Agent};
+use crate::docs::live::{self, Writer};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::standing;
@@ -47,7 +53,12 @@ use crate::two_factor::SignInCode;
 
 /// What an agent may ask for. The rest is for bots people start things with: commands, widgets,
 /// a game's program.
-const SCOPES: [Scope; 3] = [Scope::DocsRead, Scope::MessagesRead, Scope::MessagesWrite];
+const SCOPES: [Scope; 4] = [
+    Scope::DocsRead,
+    Scope::DocsWrite,
+    Scope::MessagesRead,
+    Scope::MessagesWrite,
+];
 /// The last part of its app's id, where its name has no letters for one.
 const NAMELESS: &str = "agent";
 
@@ -194,6 +205,9 @@ fn scopes(asked: &[String]) -> Result<Vec<Scope>, AppError> {
     let may = |name: &String| SCOPES.into_iter().find(|s| s.as_str() == name);
     let scopes: Option<BTreeSet<Scope>> = asked.iter().map(may).collect();
     match scopes {
+        Some(s) if s.contains(&Scope::DocsWrite) && !s.contains(&Scope::DocsRead) => Err(
+            AppError::InvalidRequest("scopes: docs:write needs docs:read".into()),
+        ),
         Some(scopes) if !scopes.is_empty() => Ok(scopes.into_iter().collect()),
         _ => Err(AppError::InvalidRequest(format!(
             "scopes: one or more of {}",
@@ -266,6 +280,7 @@ struct AgentRow {
     connected: bool,
     heard_at: Option<OffsetDateTime>,
     computer_label: Option<String>,
+    scopes: Vec<String>,
 }
 
 /// The agents of `workspace`, or `only` that one, oldest first, as `viewer`, who is in it, may see
@@ -284,8 +299,9 @@ async fn read(
          o.display_name AS owner_name, o.avatar_id AS owner_avatar, i.enabled, ",
         installation_live!(),
         " AND coalesce(i.heard_at > now() - interval '2 minutes', false) AS connected, \
-         i.heard_at, g.computer_label \
+         i.heard_at, g.computer_label, v.scopes \
          FROM agents g JOIN app_installations i ON i.id = g.installation_id \
+         JOIN app_versions v ON v.id = i.version_id \
          JOIN apps a ON a.id = i.app_id JOIN users b ON b.id = g.bot_id \
          JOIN users o ON o.id = g.owner_id \
          WHERE i.workspace_id = $1 AND ($2::uuid IS NULL OR g.bot_id = $2) \
@@ -311,6 +327,7 @@ async fn read(
         off: !r.enabled,
         computer_label: (r.computer_label).filter(|_| r.owner_id == viewer.as_uuid()),
         places: places.remove(&r.bot_id).unwrap_or_default(),
+        scopes: r.scopes,
     };
     Ok(rows.into_iter().map(agent).collect())
 }
@@ -337,16 +354,18 @@ async fn find(conn: &mut PgConnection, actor: UserId, bot: UserId) -> Result<Age
     })
 }
 
-/// `PUT /v1/agents/{bot}/places`: its owner, `actor`, lets `bot` read a page.
+/// `PUT /v1/agents/{bot}/places`: its owner, `actor`, lets `bot` read a page, or change it too.
 async fn let_in(
     state: &AppState,
     actor: UserId,
     bot: UserId,
     req: &LetAgentInRequest,
 ) -> Result<AgentDto, AppError> {
-    if req.may != AgentMay::Read {
-        return Err(AppError::InvalidRequest("may: read".into()));
-    }
+    let writes = match req.may {
+        AgentMay::Read => false,
+        AgentMay::Write => true,
+        AgentMay::Unknown => return Err(AppError::InvalidRequest("may: read or write".into())),
+    };
     let mut tx = state.pool.begin().await?;
     let agent = find(&mut tx, actor, bot).await?;
     if agent.owner != actor {
@@ -354,8 +373,15 @@ async fn let_in(
     }
     standing::take_turn(&mut tx, actor, agent.workspace, Power::ManageApps).await?;
     ensure_ai_tools(&mut tx, agent.workspace).await?;
-    agents::let_in(&mut tx, &agent, req.doc_id).await?;
+    agents::let_in(&mut tx, &agent, req.doc_id, writes).await?;
     let now = dto(&mut tx, actor, (agent.workspace, bot)).await?;
+    // Said rather than let in to read alone, which would look the same until it writes.
+    if writes && !now.scopes.iter().any(|s| s == Scope::DocsWrite.as_str()) {
+        return Err(AppError::Conflict(
+            "this agent was made without the right to write in docs, and can't get it later: make \
+             a new one, and let that in",
+        ));
+    }
     tx.commit().await?;
     Ok(now)
 }
@@ -383,10 +409,20 @@ pub(super) async fn ensure_may_run(
     owner: UserId,
     workspace: WorkspaceId,
 ) -> Result<(), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    ensure_may_run_on(state, &mut conn, owner, workspace).await
+}
+
+/// [`ensure_may_run`], asked on `conn`: in a transaction of its caller's. It locks nothing.
+pub(crate) async fn ensure_may_run_on(
+    state: &AppState,
+    conn: &mut PgConnection,
+    owner: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
     if !state.config.agents() {
         return Err(AppError::AppDisabled);
     }
-    let mut conn = state.pool.acquire().await?;
     let on: Option<bool> =
         sqlx::query_scalar("SELECT ai_tools_enabled FROM workspaces WHERE id = $1")
             .bind(workspace.as_uuid())
@@ -395,7 +431,7 @@ pub(super) async fn ensure_may_run(
     if on != Some(true) {
         return Err(AppError::AppDisabled);
     }
-    let owner = Developer::read(&mut conn, owner, false).await?;
+    let owner = Developer::read(&mut *conn, owner, false).await?;
     // Asked for, and waiting: signing in takes it back.
     let leaving: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = $1)")
@@ -405,7 +441,7 @@ pub(super) async fn ensure_may_run(
     if owner.barred || leaving {
         return Err(AppError::AppDisabled);
     }
-    match standing::ensure_may(&mut conn, owner.id, workspace, Power::ManageApps).await {
+    match standing::ensure_may(&mut *conn, owner.id, workspace, Power::ManageApps).await {
         Ok(_) => Ok(()),
         Err(e @ AppError::Internal(_)) => Err(e),
         Err(_) => Err(AppError::AppDisabled),
@@ -451,10 +487,10 @@ pub(crate) async fn remove_of(
     Ok(())
 }
 
-/// The bot API's order for the agents' own routes: its limits, its scope, then that it's an agent.
+/// The bot API's order for the agents' own routes: its limits, that it's an agent, then its scope.
 /// To any other bot there are no docs.
-fn reads_docs(state: &AppState, bot: &BotPrincipal) -> Result<(), AppError> {
-    api::count(state, bot, Use::Read)?;
+fn ensure_docs(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), AppError> {
+    api::count(state, bot, what)?;
     if bot.owner.is_none() {
         return Err(AppError::NotFound);
     }
@@ -463,7 +499,7 @@ fn reads_docs(state: &AppState, bot: &BotPrincipal) -> Result<(), AppError> {
 
 /// `GET /v1/bot/docs`.
 async fn docs(state: &AppState, bot: &BotPrincipal) -> Result<AgentDocsResponse, AppError> {
-    reads_docs(state, bot)?;
+    ensure_docs(state, bot, Use::Read)?;
     agents::list(state, bot.user.id, bot.workspace).await
 }
 
@@ -473,6 +509,32 @@ async fn page(
     bot: &BotPrincipal,
     doc: DocId,
 ) -> Result<AgentDocResponse, AppError> {
-    reads_docs(state, bot)?;
+    ensure_docs(state, bot, Use::Read)?;
     agents::page(state, bot.user.id, doc).await
+}
+
+/// `POST /v1/bot/docs/{id}/edits`: one more change, whatever becomes of it.
+async fn change(
+    state: &AppState,
+    bot: &BotPrincipal,
+    doc: DocId,
+    req: &ChangeDocRequest,
+) -> Result<ChangedDocResponse, AppError> {
+    let checked = check_changes(&req.changes);
+    let puts = checked.as_ref().map_or(0, |bytes| *bytes);
+    let puts = u32::try_from(puts).unwrap_or(u32::MAX);
+    ensure_docs(state, bot, Use::DocChange(puts))?;
+    api::require(bot, Scope::DocsWrite)?;
+    checked.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let owner = bot.owner.as_ref().ok_or(AppError::NotFound)?.id;
+    let writer = Writer {
+        bot: bot.user.id,
+        username: bot.user.username.clone(),
+        installation: bot.installation,
+        workspace: bot.workspace,
+        owner,
+        token: bot.token.clone(),
+    };
+    let number = live::change(state, &writer, doc, req).await?;
+    Ok(ChangedDocResponse { number })
 }
