@@ -34,6 +34,8 @@ pub(crate) enum MenuPlace {
     Window,
     /// The sidebar row of the one-to-one conversation with them.
     Conversation(ChannelId),
+    /// Their face in the rail, for the one-to-one conversation with them.
+    Face(ChannelId),
     /// Their row among your friends, in the sidebar.
     Friend(UserId),
     /// Their row among the people in a voice room, in the sidebar.
@@ -53,6 +55,7 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
+            MenuPlace::Face(_) => Some(Part::Rail),
             MenuPlace::Conversation(_)
             | MenuPlace::Friend(_)
             | MenuPlace::VoiceList(_)
@@ -287,11 +290,18 @@ impl Shell {
             ..
         } = target;
         match action {
+            PersonAction::KeepHere(keep) => {
+                if let MenuPlace::Face(channel) = place {
+                    self.keep_face(channel, keep, cx)
+                }
+            }
             PersonAction::ViewProfile => {
                 let at = at.unwrap_or_default();
                 self.open_profile_card(user, Opener::Author, at, window, cx)
             }
-            PersonAction::Message => self.open_conversation_with(user.id, cx),
+            PersonAction::Message => self.leave_settings_then(window, cx, move |this, _, cx| {
+                this.open_conversation_with(user.id, cx)
+            }),
             PersonAction::Call => self.call_person(&user, cx),
             PersonAction::Tile(tile) => self.tile_does(TileId::Person(user.id), tile, window, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
@@ -299,7 +309,11 @@ impl Shell {
             PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
             PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
-            PersonAction::Mention => self.mention(&user, window, cx),
+            PersonAction::Mention => {
+                self.leave_settings_then(window, cx, move |this, window, cx| {
+                    this.mention(&user, window, cx)
+                })
+            }
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
@@ -432,6 +446,9 @@ impl Shell {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
+            Some(MenuPlace::Face(id)) => {
+                !self.faces.shows(id) || !self.directs.iter().any(|d| d.id == id)
+            }
             Some(MenuPlace::Friend(user)) => {
                 !self.friends_in_sidebar().iter().any(|f| f.id == user)
             }
@@ -595,6 +612,10 @@ impl Shell {
             let kept_out = self.kept_out_of(user.id, target.place).is_some();
             actions = with_channel(actions, kept_out);
         }
+        if let MenuPlace::Face(channel) = target.place {
+            let keep = PersonAction::KeepHere(!self.keeps_face(channel));
+            actions.insert(0, keep);
+        }
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let rooms = guest.map(|guest| self.rooms_for(user.id, guest.room));
         let places = Places {
@@ -603,6 +624,9 @@ impl Shell {
             rooms: rooms.unwrap_or_default(),
         };
         let mut menu = person_menu(user, &actions, &places);
+        if let MenuPlace::Face(_) = target.place {
+            menu = menu.headed(self.theme.colors.muted);
+        }
         if let Some(line) = self.heard_by(user.id).map(|by| by.words(None)) {
             menu = menu.separator().note(line, self.theme.colors.muted);
         }
@@ -611,7 +635,10 @@ impl Shell {
             menu = menu.separator().note(line, self.theme.colors.muted);
         }
         let edge = match place {
-            MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,
+            MenuPlace::Author(..)
+            | MenuPlace::ThreadAuthor
+            | MenuPlace::Stage(_)
+            | MenuPlace::Face(_) => Edge::Left,
             _ => Edge::Right,
         };
         self.person_menu.render_along(

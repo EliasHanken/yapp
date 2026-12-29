@@ -94,6 +94,7 @@ mod emoji_picker;
 mod ended_unseen;
 mod errors;
 mod escape;
+mod faces;
 mod file_dialog;
 mod file_menu;
 mod files_said;

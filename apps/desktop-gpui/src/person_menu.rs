@@ -38,9 +38,15 @@ use crate::stage::{TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
+/// A face in the rail keeps its spot, or no longer: a person's or a group's.
+pub(crate) const KEEP_HERE: (Icon, &str) = (Icon::Pin, "Keep here");
+pub(crate) const KEEP_NO_LONGER: (Icon, &str) = (Icon::Unpin, "Don't keep here");
+
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonAction {
+    /// Their face in the rail keeps its spot, or (`false`) no longer (`faces.rs`).
+    KeepHere(bool),
     /// Open their profile card.
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
@@ -328,6 +334,8 @@ pub fn person_menu(
 /// The menu's groups; a line goes between two.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
+    /// Their face in the rail.
+    Face,
     Talking,
     Everyday,
     /// Only for you: how you hear them.
@@ -341,6 +349,7 @@ enum Group {
 
 fn group(action: PersonAction) -> Group {
     match action {
+        PersonAction::KeepHere(_) => Group::Face,
         PersonAction::Listen(_)
         | PersonAction::AnotherSound
         | PersonAction::StopSound
@@ -373,6 +382,8 @@ fn group(action: PersonAction) -> Group {
 
 fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
+        PersonAction::KeepHere(true) => KEEP_HERE,
+        PersonAction::KeepHere(false) => KEEP_NO_LONGER,
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
