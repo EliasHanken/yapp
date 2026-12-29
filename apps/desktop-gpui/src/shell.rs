@@ -333,8 +333,9 @@ pub struct Shell {
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
     list_error: Option<String>,
-    /// Message jumped to from search, highlighted until the next click.
-    pub(crate) highlighted: Option<i64>,
+    /// The message you were brought to, marked for a moment, and how many there were.
+    pub(crate) found: Option<crate::small_moves::Found>,
+    pub(crate) times_found: usize,
     /// Messages from people you blocked that you chose to see anyway (local ids).
     pub(crate) shown_anyway: HashSet<i64>,
     /// Text selected by mouse, possibly across several messages.
@@ -804,7 +805,8 @@ impl Shell {
             channel: None,
             list: None,
             list_error: None,
-            highlighted: None,
+            found: None,
+            times_found: 0,
             shown_anyway: HashSet::new(),
             text_selection: None,
             composer: crate::composer::ComposerState::new(composer),
@@ -1642,7 +1644,7 @@ impl Shell {
         self.channel = Some(channel);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-        self.highlighted = None;
+        self.found = None;
         self.loading_older = false;
         match crate::views::take_or_open(
             &mut self.views,
@@ -1891,7 +1893,7 @@ impl Shell {
                 .is_some_and(|c| c.replying_to().is_some()),
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
-            Layer::Highlight => self.highlighted.is_some(),
+            Layer::Highlight => self.found.is_some(),
             Layer::TryingOut => self.trying_out.is_some(),
             Layer::AnswerCard => {
                 self.composer.input.read(cx).text().is_empty() && self.has_answer_cards()
@@ -1904,7 +1906,7 @@ impl Shell {
     }
 
     pub(crate) fn clear_highlight(&mut self) {
-        self.highlighted = None;
+        self.found = None;
     }
 
     /// You close the open modal: at once, unless it asks about something first.
@@ -2789,7 +2791,7 @@ impl Shell {
         self.catching_up.opened_for_one();
     }
 
-    /// Scroll to the cached message `local_id` and highlight it.
+    /// Scroll to the cached message `local_id` and mark it.
     pub(crate) fn reveal_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         // In the open thread if it's a reply there, else in the channel.
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
@@ -2798,17 +2800,17 @@ impl Shell {
             Some(_) => self.end_picture_alone(),
             None => self.bring_chat_for_one(cx),
         }
-        self.scroll_to_row(local_id);
+        self.scroll_to_row(local_id, cx);
     }
 
-    /// Scroll to the cached message `local_id` where it's shown, and highlight it.
-    fn scroll_to_row(&mut self, local_id: i64) {
+    /// Scroll to the cached message `local_id` where it's shown, and mark it.
+    fn scroll_to_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
         let mut lists = (self.thread.iter().map(|t| &t.list)).chain(&self.list);
         let found = lists.find_map(|list| Some((list, at(list)?)));
         if let Some((list, ix)) = found {
             crate::list_scroll::reveal(&list.state, ix);
-            self.highlighted = Some(local_id);
+            self.mark_found(local_id, cx);
         }
     }
 
@@ -2845,7 +2847,7 @@ impl Shell {
                         // The chat came back when you asked. A thread you opened over it
                         // since stays: you may be writing there.
                         if s.thread.is_some() && !s.chat_in_sight() {
-                            s.scroll_to_row(local_id);
+                            s.scroll_to_row(local_id, cx);
                         } else {
                             s.reveal_row(local_id, cx);
                         }
@@ -2886,7 +2888,7 @@ impl Shell {
         match (event, &mut self.text_selection) {
             (SelectEvent::Start(offset), _) => {
                 self.text_selection = Some(TextSelection::start(TextPoint { row, offset }));
-                self.highlighted = None;
+                self.found = None;
             }
             (SelectEvent::Select(range), _) => {
                 self.text_selection = Some(TextSelection::range(row, range));
