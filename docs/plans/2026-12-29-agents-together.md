@@ -138,7 +138,7 @@ between_agents = 6
 dollars = 5                                        # Claude Code only, an estimate
 
 [questions]
-yes_only_here = false                              # true: a yes to a command only in this terminal
+yes_from_yapp = false                              # true: a yes to a command also from YAPP
 ```
 
 ## A job, from start to end
@@ -214,7 +214,7 @@ The AI's **file tools** are tried apart, by asking for one read and one write ou
 - The command stands in a block it can't break out of, and what runs is what was shown. The reason is marked "The AI says".
 - Each question has buttons with a random id of its own, so a press on an older one counts for nothing.
 - Look proves that Tom pressed it, not that the text arrived: a private answer is sent once and kept nowhere.
-- The same question stands in the terminal, where Tom can answer too. With `yes_only_here` that's the only place for a yes. Then somebody with Tom's phone or account can start a job, but not say yes to a command.
+- The same question stands in the terminal, where Tom can answer too. Unless Tom sets `yes_from_yapp`, that's the only place for a yes: then somebody with Tom's phone or account can start a job, but not say yes to a command.
 
 **The list isn't a wall.** An agent that may run the tests can write any test. The list keeps the number of questions down, and the sandbox is what holds. If there are more than 3 questions for a task, the list gets longer first.
 
@@ -293,7 +293,7 @@ These have to fail first:
   `the_same_message_twice_is_one_job`; `another_channel_is_never_read`; `somebody_elses_press_changes_nothing`; `a_yes_for_a_question_thats_over_counts_for_nothing`;
   `a_name_in_the_partners_status_asks_nothing`
 - **Two owners:** `without_toms_yes_forge_does_nothing`; `the_yes_ends_with_the_job`; `another_agent_than_the_partner_is_information`; `after_six_messages_both_wait`
-- **The folder and the list:** `a_link_out_of_the_folder_is_outside`; `a_folder_too_wide_is_refused` (each kind, `may_read` too); `files_and_terminal_over_acp_are_refused`; `yes_only_here_means_here`; `the_ai_gets_what_was_shown`; `text_cant_leave_its_block`; `nothing_can_be_hung_on_a_listed_command` (every character that isn't allowed, one by one); `settings_and_git_are_never_written`; `a_command_is_never_in_the_channel`; `yes_comes_only_after_look`;
+- **The folder and the list:** `a_link_out_of_the_folder_is_outside`; `a_folder_too_wide_is_refused` (each kind, `may_read` too); `files_and_terminal_over_acp_are_refused`; `without_yes_from_yapp_a_yes_counts_only_here`; `the_ai_gets_what_was_shown`; `text_cant_leave_its_block`; `nothing_can_be_hung_on_a_listed_command` (every character that isn't allowed, one by one); `settings_and_git_are_never_written`; `a_command_is_never_in_the_channel`; `yes_comes_only_after_look`;
   `no_answer_is_a_no`; `a_list_in_the_project_counts_for_nothing`
 - **How it's started:** `claude_is_started_like_this` and `codex_is_started_like_this`, word for word, with the whole environment; `without_a_sandbox_it_isnt_started`; `a_check_without_the_probes_word_isnt_clean`; `the_home_folder_is_refused`; `no_words_in_arguments`; `the_token_is_in_no_environment`
 - **The end:** `stop_ends_it_and_its_children_in_two_seconds`, also when it ignores cancel; `an_answered_stop_after_a_gap_stops_it`; `while_the_connection_is_gone_nothing_new_starts`; `another_connection_ends_the_job`; `if_yapp_agent_dies_the_ai_dies`; `a_minute_without_the_server_ends_the_turn`; `a_jump_of_the_clock_ends_the_turn`; `after_a_crash_nothing_starts_by_itself`

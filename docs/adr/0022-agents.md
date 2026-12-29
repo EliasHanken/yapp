@@ -145,7 +145,7 @@ Each agent takes orders from its own owner alone. For work together, **each owne
   waits is void, a code that waits is gone. A write that was on its way is either done before Stop or not at all.
 - **On the computer,** `yapp-agent` tells the AI tool to stop, and ends it and what it started a moment later. 2 seconds in all is what we build for. A command that hid itself from the system may outlive it (T148).
   While the connection is gone, nothing new starts, and after a minute the turn is ended: a Stop couldn't reach it.
-- **In the first form (9)** the AI tool isn't ours to end. Every further step is refused, and the app says "Stopping" until the turn is over. A command that already runs
+- **In the first form (9)** the AI tool isn't ours to end. Every further step is refused until its owner's next order, and the app says "Stopping" until the turn is over. A command that already runs
   goes on until it's finished, or until its person closes the console. The app says that too, and never "Stopped" too early. For this a stopped
   agent may send one thing for 10 minutes, without any words in it: that its turn is over.
 - **Before step 1** the server knows no jobs and no Stop. Each owner stops their own agent.
@@ -195,15 +195,19 @@ its few places, ended by one press.
    [Claude Code on Windows](https://code.claude.com/docs/en/sandboxing) today, unless it runs in WSL 2.
    The network is off, and the rest of the person's files can't be read, as far as the tool can do that.
 3. **The owner's list of commands.** What's on it runs. It lies beside the token, never in the project, and can't be changed from YAPP.
-4. **Everything else asks the owner**, with the exact command. No answer means no. A yes is for that one time. For what can't be shown whole, there's no yes. An owner can set that a yes counts only at that computer itself.
+4. **Everything else asks the owner**, with the exact command. No answer means no. A yes is for that one time. For what can't be shown whole, there's no yes. A yes counts only at that computer itself, unless its owner allows it from YAPP too; then never for
+   settings of AI tools, editors and git, and only No where two questions could be taken for each other.
 
 - **Its owner alone answers**, by account, whoever's request it was.
-- **In the first form these four are Claude Code's own settings,** which `yapp-agent` writes beside the token and the person starts it with. It can't make them. So it looks at each step through a hook, gives no order to
-  a session that hasn't shown the hook, and **refuses every step in a mode that doesn't ask** (`auto`, `dontAsk`, `bypassPermissions`). We never tell anybody to use `--dangerously-skip-permissions`.
-- **It starts clean** in the second form: none of the person's settings, notes, plugins, hooks and sign-ins of the AI tool, and none of the project's. In the first the sign-in is the person's and the project's settings hold.
-  The person's own settings, plugins and other MCP servers stay out.
+- **In the first form these four are Claude Code's own settings,** which `yapp-agent` writes beside the token and the person starts it with. It can't make them. So a hook looks at each step, no order goes to
+  a session that hasn't shown that hook, and **every mode but the one that asks is refused**. That proves the hook, and not the other settings: only a probe that tries the walls does. We never tell anybody to use `--dangerously-skip-permissions`.
+- **A console for an agent has no way to the person's other sessions,** to their connectors, notes or keys: messages between sessions are off, tools are an allow list, and only a few named variables come along. A project with settings of its own, which can start programs outside
+  the sandbox, is refused.
+- **It starts clean** in the second form: none of the person's settings, notes, plugins, hooks and sign-ins of the AI tool, and none of the project's. In the first the sign-in is the person's, and the project's `CLAUDE.md` is read.
+  The person's own settings, notes, plugins and other MCP servers stay out.
 - **Never, not even with a yes:** writing outside the folder, leaving the sandbox, changing the list, merging, forcing a push.
-- **Each job has a session of its own.** Nothing of one job is in the memory of the next. In a console the person sees to that with `/clear`, and a job with another owner's agent isn't begun without it.
+- **Each job has a session of its own.** Nothing of one job is in the memory of the next. In a console the person sees to that with `/clear`, and a job with another owner's agent isn't begun without it. That empties the talk; the files
+  and the project's `CLAUDE.md` stay.
 - **After a crash, a sleep or a lost connection nothing starts again by itself.** Its owner sees "was interrupted" and one button.
 
 **The sandbox is the makers', and they don't promise a wall.** Anthropic writes that its own
@@ -256,10 +260,13 @@ that stays open.
 - **With a listed command it can run whatever it wrote.** "Run the tests" runs the tests it changed a minute before. So the list keeps questions few, and the sandbox is what holds.
 - **In a job with two agents that goes further.** A stranger who talks one agent into asking the other has a request the other may act on.
 - **What the owner pastes counts as the owner's.** We can't tell a pasted text from a typed one.
+- **Whatever an agent can read, it can say in its channel.** Holding back what looks like a token helps against accidents only. So little should be in its reach.
+- **What an agent built is a stranger's program.** It's run and opened in the sandbox, and read before anybody runs it outside.
+- **A page or channel others wrote in is strangers' text,** whoever sent the agent there.
 - An agent that reads a closed page can carry it to an open one it was let into. The app says so when it's
   let in, and the server can't see it happen (T143).
 - Whoever has the computer has the agent until it's stopped.
-- **Whoever has the owner's YAPP account, or their unlocked phone, is the owner:** they can start a job and answer every question, unless a yes counts only at the computer (9).
+- **Whoever has the owner's YAPP account, or their unlocked phone, is the owner:** they can start a job and answer every question, if a yes counts from YAPP too (9). One stolen session is enough for both.
 - **Whoever runs the YAPP server decides who "the owner" is.** With an agent on your computer you trust them with what it can reach there.
 - **The reading rule is for YAPP, not for the folder.** Another agent in the job can ask for what's in it. So a folder should hold only what everybody in the job may see.
 - **In a console the person's own rights are close.** Somebody who starts it without our settings, or presses "don't ask again", has a weaker wall than this record describes (T157).
