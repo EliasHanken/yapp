@@ -187,6 +187,18 @@ fn a_restore_someone_was_before_opens_no_other_pages_history(cx: &mut TestAppCon
     assert_eq!(f.texts()[0], "newer");
 }
 
+#[gpui::test]
+fn a_restore_someone_was_before_is_said_where_you_went(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_the_first();
+    f.meanwhile("newer");
+    f.slow();
+    f.click("docs-restore");
+    f.goes_to(0);
+    f.answers();
+    f.is_told("House rules isn’t restored: someone saved it meanwhile.");
+}
+
 /// House rules, open, with who sees it over it: closed to all but Raiders, and not saved.
 fn closing_rules(cx: &mut TestAppContext) -> Fx<'_> {
     let mut f = gamers(cx, true);
@@ -339,17 +351,16 @@ fn a_list_that_fails_once_the_connection_is_back_is_asked_for_again(cx: &mut Tes
         (kept.broken, kept.slow_lists) = (true, Some(Default::default()));
     }
     f.click("open-docs");
-    // Of both workspaces.
-    f.did(|kept| kept.lists_asked == before + 2);
+    f.did(|kept| kept.lists_asked == before + 1);
     f.kept.lock().unwrap().broken = false;
     f.meanwhile("new");
     f.shell(|s, _, cx| s.docs_changed(cx));
     f.kept.lock().unwrap().slow_lists = None;
     f.sees("TreeItem", "House rules. Tom, just now");
-    f.did(|kept| kept.lists_asked == before + 4);
+    f.did(|kept| kept.lists_asked == before + 2);
     crate::form::testing::run_jobs(&f.o.rt, f.o.cx);
     assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
-    assert_eq!(f.kept.lock().unwrap().lists_asked, before + 4, "once each");
+    assert_eq!(f.kept.lock().unwrap().lists_asked, before + 2, "once more");
 }
 
 #[gpui::test]

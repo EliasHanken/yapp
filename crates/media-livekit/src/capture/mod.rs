@@ -236,11 +236,15 @@ pub enum CaptureError {
     Failed(String),
 }
 
+/// The most frames a second of a window or screen, unless told [`FrameOut::at_most`] fewer.
+const MOST_FPS: u32 = 60;
+
 /// Where a capture sends its frames: the share's video track. Cheap to clone.
 #[derive(Clone)]
 pub struct FrameOut {
     source: NativeVideoSource,
     size: FrameSize,
+    fps: u32,
     ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
     own_windows: Option<Arc<OwnWindows>>,
@@ -264,11 +268,17 @@ impl FrameOut {
         FrameOut {
             source,
             size,
+            fps: MOST_FPS,
             ended: Arc::new(ended),
             said_ended: Arc::new(AtomicBool::new(false)),
             own_windows: None,
             preview: Preview::default(),
         }
+    }
+
+    /// No more than `fps` frames a second are of use, so no more need be captured.
+    pub(crate) fn at_most(self, fps: u32) -> Self {
+        FrameOut { fps, ..self }
     }
 
     /// Frames are offered to `preview` too, to draw your own share in the app.
@@ -306,6 +316,11 @@ impl FrameOut {
     /// The largest picture to send; a capture scales its frames to fit.
     pub fn size(&self) -> FrameSize {
         self.size
+    }
+
+    /// The most frames a second to capture.
+    pub fn fps(&self) -> u32 {
+        self.fps
     }
 
     /// Send one frame, captured now.

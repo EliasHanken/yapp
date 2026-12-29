@@ -1,4 +1,4 @@
-//! The bridge against stand-in servers: framing and caps, notifications, the transport's
+//! The bridge against stand-in servers: caps, notifications, the transport's
 //! headers, event streams, the errors it answers with, redirects, plain HTTP, and the
 //! token never shown. The end-to-end run against the real server is in tests/mcp.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -16,8 +16,8 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use url::Url;
+use yapp_mcp_lines::MAX_LINE_BYTES;
 
-use super::framing::{self, Line};
 use super::relay::{Bridge, MAX_ANSWER_BYTES, mirrored};
 use super::token::McpToken;
 use super::{endpoint, serve, sse};
@@ -137,53 +137,13 @@ fn bridge_error(answer: &Value) -> (String, String) {
 }
 
 #[tokio::test]
-async fn lines_are_split_on_newlines_whatever_the_reads() {
-    // Two bytes a read, so lines and `\r\n`s straddle reads.
-    let input: &[u8] = b"one\r\ntwo\n\nlast without a newline";
-    let mut reader = tokio::io::BufReader::with_capacity(2, input);
-    let mut got = Vec::new();
-    while let Some(line) = framing::next_line(&mut reader, 64).await.unwrap() {
-        got.push(line);
-    }
-    let message = |s: &str| Line::Message(s.as_bytes().to_vec());
-    assert_eq!(
-        got,
-        [
-            message("one"),
-            message("two"),
-            message(""),
-            message("last without a newline")
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_line_past_the_cap_is_dropped_whole_and_the_next_is_read() {
-    let input: &[u8] = b"0123456789\nok\n";
-    let mut reader = tokio::io::BufReader::with_capacity(3, input);
-    assert_eq!(
-        framing::next_line(&mut reader, 4).await.unwrap(),
-        Some(Line::TooLong)
-    );
-    assert_eq!(
-        framing::next_line(&mut reader, 4).await.unwrap(),
-        Some(Line::Message(b"ok".to_vec()))
-    );
-    assert_eq!(framing::next_line(&mut reader, 4).await.unwrap(), None);
-}
-
-#[tokio::test]
 async fn a_line_over_64_kib_gets_an_error_with_a_null_id_and_the_bridge_goes_on() {
-    assert_eq!(
-        framing::MAX_LINE_BYTES,
-        64 * 1024,
-        "the server's own request cap"
-    );
+    assert_eq!(MAX_LINE_BYTES, 64 * 1024, "the server's own request cap");
     let (addr, seen) = server(echo).await;
     let mut bridge = bridge_to(addr);
     let huge = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"x","params":{{"p":"{}"}}}}"#,
-        "a".repeat(framing::MAX_LINE_BYTES)
+        "a".repeat(MAX_LINE_BYTES)
     );
     let (out, diag) = run(&mut bridge, &lines(&[huge, request(2, "ping")])).await;
     assert_eq!(out.len(), 2);
