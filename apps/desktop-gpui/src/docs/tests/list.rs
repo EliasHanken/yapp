@@ -7,7 +7,7 @@ use time::{Duration, OffsetDateTime};
 
 use super::{Fx, RULES, gamers, with_raids};
 use crate::a11y_tree;
-use crate::shell_fixture::person;
+use crate::shell_fixture::{TIGHT, person};
 
 impl Fx<'_> {
     /// `title` was changed by `who`, so long ago.
@@ -258,7 +258,7 @@ fn two_hundred_pages_draw_only_whats_in_sight(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_list_keeps_the_name_who_is_there_and_when(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
-    let wide = px(crate::NARROWEST_WINDOW);
+    let wide = px(TIGHT);
     f.o.cx.simulate_resize(size(wide, px(500.0)));
     f.o.lay_sidebar_over();
     f.at_docs();
