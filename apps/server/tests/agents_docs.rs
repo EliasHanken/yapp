@@ -19,16 +19,17 @@ use agent_support::{Agents, Linked, config, ok, refused};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::comes_true;
+use support::{Ctx, comes_true};
 use uuid::Uuid;
 use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_VERSIONS_A_DAY, UserId};
 use yapp_protocol::agents::{AgentDocResponse, ChangedDocResponse, MadeAgentResponse};
 use yapp_protocol::docs::{DocDto, DocVersionsResponse};
 use yapp_protocol::docs_live::{DocEditedDto, DocEditsResponse, OpenDocResponse};
 use yapp_protocol::http::{AuditAction, AuditLogResponse, ErrorBody, ErrorCode};
-use yapp_protocol::making::TradeCodeResponse;
+use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
+use yapp_server::testing::server_pool_of;
 
 impl Agents {
     /// A page that says `text`, made by Alice.
@@ -756,10 +757,16 @@ async fn nothing_lands_after_it_was_taken_out(pool: PgPool) {
 #[sqlx::test]
 async fn a_change_is_asked_again_when_its_turn_comes(pool: PgPool) {
     let a = Agents::new(pool).await;
-    let agent = a.linked(&a.bob, "Atlas").await;
     a.bob_is_staff(&["manage_apps"]).await;
-    for way in ["read", "managers"] {
+    for (way, says) in [
+        ("read", "forbidden"),
+        ("managers", "forbidden"),
+        ("linked anew", "unauthorized"),
+        ("no AI tools", "app_disabled"),
+        ("no apps", "app_disabled"),
+    ] {
         let doc = a.plan("Plan").await;
+        let agent = a.linked(&a.bob, &format!("Atlas {way}")).await;
         a.let_in_to_write(&a.bob, &agent, doc).await;
         let on = a.open(&a.alice, doc, None).await.number;
         // Alice's next letter waits for the database, and the agent for her.
@@ -769,21 +776,96 @@ async fn a_change_is_asked_again_when_its_turn_comes(pool: PgPool) {
             .await
             .unwrap();
         let late = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            a.c.someone_waits().await;
             a.change(&agent, doc, append("late")).await
         };
         let ends = async {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            a.c.someone_waits().await;
+            // It was let through by now, and waits behind her.
+            tokio::time::sleep(Duration::from_millis(500)).await;
             match way {
                 "read" => drop(a.let_in(&a.bob, &agent, doc).await),
-                _ => a.c.for_managers(doc).await,
+                "managers" => a.c.for_managers(doc).await,
+                "linked anew" => {
+                    let code = a.code_for(&a.bob, agent.bot(), support::PW).await;
+                    let code: LinkCodeDto = ok(code).await;
+                    let _: TradeCodeResponse = ok(a.trade(&code.code).await).await;
+                }
+                "no AI tools" => a.ai_tools(false).await,
+                _ => {
+                    let none = "UPDATE workspace_roles SET switches = '{}' WHERE name = 'Staff'";
+                    sqlx::query(none).execute(&a.c.pool).await.unwrap();
+                }
             }
             tx.rollback().await.unwrap();
         };
         let edit = DocEdit::replacing(4, 0, "!");
         let (_, late, ()) = tokio::join!(a.types_on(&a.alice, doc, on, &edit), late, ends);
-        refused(late, StatusCode::FORBIDDEN, "forbidden").await;
+        let (status, code, ..) = error(late).await;
+        let code = serde_json::to_value(code).unwrap();
+        assert_eq!(code, json!(says), "{way}");
+        let is = match says {
+            "unauthorized" => StatusCode::UNAUTHORIZED,
+            _ => StatusCode::FORBIDDEN,
+        };
+        assert_eq!(status, is, "{way}");
         assert_eq!(a.text(doc).await, "Plan!", "{way}");
+        a.ai_tools(true).await;
+    }
+}
+
+/// Whoever changes their password while their agent writes waits for it, and it for nobody who
+/// waits: what's typed last in the page is theirs, or of somebody whose own agent writes elsewhere
+/// at that moment and who changes their password, too.
+#[sqlx::test]
+async fn an_agent_that_writes_never_stops_a_new_password(pool: PgPool) {
+    // Four wait for the database at once, while others look.
+    let pool = server_pool_of(&pool, 12);
+    let a = Agents::on(Ctx::on_pool(pool, config()).await).await;
+    for (n, each_others) in [false, true].into_iter().enumerate() {
+        let (_, cy) = a.c.joined(&format!("cy{n}"), a.ws(), "admin").await;
+        let (_, di) = a.c.joined(&format!("di{n}"), a.ws(), "admin").await;
+        let mut writes = Vec::new();
+        for (owner, other) in [(&cy, &di), (&di, &cy)] {
+            let doc = a.plan("Plan").await;
+            let agent = a.linked(owner, "Atlas").await;
+            a.let_in_to_write(owner, &agent, doc).await;
+            let types = if each_others { other } else { owner };
+            a.types(types, doc, &DocEdit::replacing(4, 0, "!")).await;
+            writes.push((agent, doc));
+        }
+        // Both have what they need of the agent, and wait to make a version of what was typed.
+        let mut held = a.c.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE workspace_doc_versions IN EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let new_password = async |token| {
+            a.c.so_many_wait(2).await;
+            let body =
+                json!({ "current_password": support::PW, "new_password": "another long one" });
+            a.c.post_json(token, "/v1/account/password", &body).await
+        };
+        let go = async {
+            a.c.so_many_wait(4).await;
+            held.rollback().await.unwrap();
+        };
+        let (cys, dis, one, other, ()) = tokio::join!(
+            a.change(&writes[0].0, writes[0].1, append("x")),
+            a.change(&writes[1].0, writes[1].1, append("x")),
+            new_password(&cy),
+            new_password(&di),
+            go,
+        );
+        for r in [one, other] {
+            assert_eq!(r.status(), StatusCode::NO_CONTENT, "{each_others}");
+        }
+        for (r, (agent, doc)) in [cys, dis].into_iter().zip(&writes) {
+            assert_eq!(r.status(), StatusCode::OK, "{each_others}");
+            assert_eq!(a.text(*doc).await, "Plan!\nx");
+            let r = a.change(agent, *doc, append("late")).await;
+            refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+        }
     }
 }
 

@@ -69,7 +69,10 @@ impl Agents {
     }
 
     pub async fn with(pool: PgPool, config: Config) -> Agents {
-        let c = Ctx::with_config(pool, config).await;
+        Agents::on(Ctx::with_config(pool, config).await).await
+    }
+
+    pub async fn on(c: Ctx) -> Agents {
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
         let a = Agents { c, alice, bob };
         a.role(a.c.s.bob, "admin").await;

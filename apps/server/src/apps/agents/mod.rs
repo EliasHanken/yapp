@@ -406,10 +406,20 @@ pub(super) async fn ensure_may_run(
     owner: UserId,
     workspace: WorkspaceId,
 ) -> Result<(), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    ensure_may_run_on(state, &mut conn, owner, workspace).await
+}
+
+/// [`ensure_may_run`], asked on `conn`: in a transaction of its caller's. It locks nothing.
+pub(crate) async fn ensure_may_run_on(
+    state: &AppState,
+    conn: &mut PgConnection,
+    owner: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
     if !state.config.agents() {
         return Err(AppError::AppDisabled);
     }
-    let mut conn = state.pool.acquire().await?;
     let on: Option<bool> =
         sqlx::query_scalar("SELECT ai_tools_enabled FROM workspaces WHERE id = $1")
             .bind(workspace.as_uuid())
@@ -418,7 +428,7 @@ pub(super) async fn ensure_may_run(
     if on != Some(true) {
         return Err(AppError::AppDisabled);
     }
-    let owner = Developer::read(&mut conn, owner, false).await?;
+    let owner = Developer::read(&mut *conn, owner, false).await?;
     // Asked for, and waiting: signing in takes it back.
     let leaving: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = $1)")
@@ -428,7 +438,7 @@ pub(super) async fn ensure_may_run(
     if owner.barred || leaving {
         return Err(AppError::AppDisabled);
     }
-    match standing::ensure_may(&mut conn, owner.id, workspace, Power::ManageApps).await {
+    match standing::ensure_may(&mut *conn, owner.id, workspace, Power::ManageApps).await {
         Ok(_) => Ok(()),
         Err(e @ AppError::Internal(_)) => Err(e),
         Err(_) => Err(AppError::AppDisabled),
@@ -513,10 +523,14 @@ async fn change(
     ensure_docs(state, bot, Use::DocChange(puts))?;
     api::require(bot, Scope::DocsWrite)?;
     checked.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+    let owner = bot.owner.as_ref().ok_or(AppError::NotFound)?.id;
     let writer = Writer {
         bot: bot.user.id,
         username: bot.user.username.clone(),
         installation: bot.installation,
+        workspace: bot.workspace,
+        owner,
+        token: bot.token.clone(),
     };
     let number = live::change(state, &writer, doc, req).await?;
     Ok(ChangedDocResponse { number })
