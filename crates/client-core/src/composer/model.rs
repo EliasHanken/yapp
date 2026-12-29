@@ -312,6 +312,11 @@ impl Drafts {
         self.by_timeline.get(&timeline)
     }
 
+    /// Whether one of them has files.
+    pub fn any_attached(&self) -> bool {
+        (self.by_timeline.values()).any(|draft| !draft.attachments.is_empty())
+    }
+
     /// Every draft in `channel` and its threads, taken out.
     pub fn take_in(&mut self, channel: ChannelId) -> Vec<(Timeline, Draft)> {
         (self.by_timeline)

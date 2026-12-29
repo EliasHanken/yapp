@@ -31,7 +31,7 @@ pub(crate) struct Opened<'a> {
     pub cache: Cache,
     /// Where its requests go.
     origin: String,
-    dir: tempfile::TempDir,
+    pub dir: tempfile::TempDir,
 }
 
 impl Opened<'_> {
@@ -213,6 +213,38 @@ where
     window_of(cx, rt, client.expect("a client"), origin, dir)
 }
 
+/// The shell over a client that's really signed in, at a server on this computer that answers
+/// with `answer` ([`serve`]): signing out deletes what it keeps here. Its account's folder too.
+pub(crate) fn open_signed_in<A>(
+    cx: &mut TestAppContext,
+    answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+) -> (Opened<'_>, std::path::PathBuf)
+where
+    A: Future<Output = (u16, Vec<u8>)> + Send + 'static,
+{
+    cx.update(crate::keys::bind_keys);
+    let rt = tokio::runtime::Builder::new_current_thread();
+    let rt = { rt }.enable_all().build().expect("a runtime");
+    let dir = tempfile::tempdir().expect("a folder");
+    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+    let listener = listener.expect("a port");
+    let origin = format!("http://{}", listener.local_addr().expect("its address"));
+    rt.spawn(serve(listener, answer));
+    let server = origin.parse().expect("an address");
+    let kept = yapp_client_core::paths::instance_dir(dir.path(), &server);
+    std::fs::create_dir_all(&kept).expect("made");
+    std::fs::write(kept.join("session.token"), SIGNED_IN).expect("written");
+    let config = yapp_client_core::ClientConfig::new(server, dir.path().into());
+    let client = rt.block_on(ClientHandle::restore(config));
+    let client = client.expect("opened").expect("signed in");
+    (window_of(cx, rt, client, origin, dir), kept)
+}
+
+/// A session as it's saved, and as the server answers signing in: Ida's.
+pub(crate) const SIGNED_IN: &str = r#"{"token":"made-up","expires_at":"2099-01-01T00:00:00Z",
+    "user":{"id":"01890a5d-ac96-774b-bcce-b302099a8057","username":"ida",
+            "display_name":"Ida"}}"#;
+
 fn window_of(
     cx: &mut TestAppContext,
     rt: tokio::runtime::Runtime,
@@ -284,6 +316,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     WorkspaceDto {
         id,

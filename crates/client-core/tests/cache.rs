@@ -95,6 +95,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     cache
         .upsert_directory(
@@ -701,6 +702,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     f.cache
         .upsert_directory(
@@ -760,6 +762,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -1642,6 +1645,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1835,6 +1839,9 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of,
     };
     let (at, later) = (
