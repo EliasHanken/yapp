@@ -188,12 +188,12 @@ mod tests {
         let (here, there) = (ChannelId::new(), ChannelId::new());
         let t0 = Instant::now();
         let mut clock = RingClock::default();
-        assert_eq!(clock.rung_for(here, t0), None, unseen);
+        assert_eq!(clock.rung_for(here, t0), None);
         clock.started(here, t0);
         assert_eq!(
             clock.rung_for(here, t0 + Duration::from_secs(3)),
             Some(Duration::from_secs(3))
         );
-        assert_eq!(clock.rung_for(there, t0), None, unseen);
+        assert_eq!(clock.rung_for(there, t0), None);
     }
 }
