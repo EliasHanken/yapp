@@ -280,9 +280,11 @@ async fn a_reconnect_of_the_sharers_brings_it_back_to_who_listens_alone() {
         comes_to_send(&bo, &[ONLY_SOUND]).await;
         // Whoever opens a share of his doesn't get it.
         heard.you.set_share_volume(&who, ShareVolume::FULL);
-        heard.you.watch(&who, ShareFrames::new(|_| {}));
+        heard
+            .you
+            .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
         heard.nothing_comes("unasked, after his reconnect").await;
-        heard.you.unwatch(&who);
+        heard.you.unwatch(&who, ShareSlot::First);
         heard.listens_to(Some(&who));
         heard.shares.comes_to_hear(PLAYS, DRAWN_AT).await;
         heard.listens_to(None);
@@ -354,7 +356,9 @@ async fn a_screens_sound_and_a_programs_take_each_others_place() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = name_of(&bo);
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     for _ in 0..2 {
         said_of_sound(&mut said, ShareSoundState::On).await;
         comes_to_send(&bo, &["screen_audio"]).await;
@@ -400,18 +404,24 @@ async fn a_screen_share_comes_and_goes_beside_it() {
         assert_eq!(sounds_sent(&bo), [ONLY_SOUND], "{when}");
         heard.shares.comes_to_hear(PLAYS, DRAWN_AT).await;
     };
-    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     goes_on("a share began").await;
     // Its sound isn't on.
     bo.share_sound(false);
     goes_on("its sound was turned off").await;
-    bo.share(ShareTarget::Screen(2)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(2))
+        .await
+        .unwrap();
     goes_on("another took its place").await;
-    bo.stop_sharing().await;
+    bo.stop_sharing(ShareSlot::First).await;
     goes_on("it was stopped").await;
 
     // Lost in a reconnect, it's the share alone that is over.
-    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+        .await
+        .unwrap();
     let me = bo.room.local_participant();
     for (sid, publication) in me.track_publications() {
         if publication.source() == TrackSource::Screenshare {
@@ -420,7 +430,7 @@ async fn a_screen_share_comes_and_goes_beside_it() {
     }
     let how = SimulateScenario::FullReconnect;
     bo.room.simulate_scenario(how).await.unwrap();
-    let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(_))) {} };
+    let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(..))) {} };
     tokio::time::timeout(T, ended).await.expect("said");
     comes_to_send(&bo, &[ONLY_SOUND]).await;
     goes_on("it was lost").await;

@@ -305,7 +305,7 @@ fn behind_what_covers_the_window_nothing_is_read_until_it_closes(cx: &mut TestAp
 #[gpui::test]
 fn behind_a_thread_in_its_place_nothing_is_read_until_it_closes(cx: &mut TestAppContext) {
     let (mut o, channel, mira) = open_read_to(cx, MANY);
-    o.cx.simulate_resize(size(px(720.0), px(800.0)));
+    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(800.0)));
     o.shell(|s, window, cx| {
         let row = s.list.as_mut().and_then(|l| l.row(0)).expect("a message");
         s.open_thread(&row, window, cx);

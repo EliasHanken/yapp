@@ -83,6 +83,11 @@ struct Held {
 }
 
 impl ChannelList {
+    /// The menu of a section closes.
+    pub(crate) fn dismiss_menu(&mut self) {
+        self.menu.dismiss();
+    }
+
     pub(crate) fn new(client: &ClientHandle, cx: &mut App) -> Self {
         ChannelList {
             held: HashMap::new(),
@@ -336,7 +341,10 @@ impl Shell {
         }
 
         let mut rows = list.keys.rows.iter();
-        let Some((&on, _)) = rows.find(|(_, keys)| keys.is_focused(window)) else {
+        let on = rows.find(|(_, keys)| keys.is_focused(window));
+        let on = on.map(|(channel, _)| *channel);
+        self.keys_are_on(on, cx);
+        let Some(on) = on else {
             return;
         };
         let blocks = self.channel_blocks();

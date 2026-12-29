@@ -185,7 +185,10 @@ fn it_stands_in_the_channel_with_the_chat_beside_it(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.you_sit();
     t.begins();
-    assert_eq!(t.bar(), ["Pop out", "Only the picture", "Leave Chess"]);
+    assert_eq!(
+        t.bar(),
+        ["Pop out", "Only the picture", "More", "Leave Chess"]
+    );
     let (game, chat, bar) = (t.at("large-game"), t.at("chat-beside"), t.at("game-bar"));
     let title = t.at("channel-title");
     assert_eq!(game.right(), chat.left(), "side by side");
@@ -285,7 +288,7 @@ fn enter_or_a_click_gives_it_the_keys_and_escape_takes_them_back(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_dialog_over_it_takes_the_keys_and_gives_them_back(cx: &mut TestAppContext) {
+fn after_a_dialog_the_keys_are_on_its_place(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.begins();
     let middle = t.at("game-area").center();
@@ -295,7 +298,12 @@ fn a_dialog_over_it_takes_the_keys_and_gives_them_back(cx: &mut TestAppContext) 
     assert!(!shows(&mut t.o, "keys-to-game"));
     t.o.press("escape");
     t.o.cx.run_until_parked();
-    assert!(shows(&mut t.o, "keys-to-game"), "as they were");
+    // It may have closed by itself while you typed: the rest isn't for the game.
+    assert!(t.keys_on_its_place() && !shows(&mut t.o, "keys-to-game"));
+    t.write("e4");
+    assert_eq!(t.written(), "");
+    t.o.press("enter");
+    assert!(shows(&mut t.o, "keys-to-game"), "you gave them again");
     // Going elsewhere ends it.
     t.goes_to(t.general);
     t.goes_to(t.chess);
@@ -310,7 +318,10 @@ fn only_the_picture_keeps_our_bar_over_it(cx: &mut TestAppContext) {
     t.o.press("enter");
     let all = Bounds::new(Default::default(), size(px(1200.0), px(800.0)));
     assert_eq!(t.at("large-game"), all);
-    assert_eq!(t.bar(), ["Pop out", "Show everything", "Leave Chess"]);
+    assert_eq!(
+        t.bar(),
+        ["Pop out", "Show everything", "More", "Leave Chess"]
+    );
     assert!(
         !shows(&mut t.o, "full-screen-bar"),
         "it would lie on the game"
@@ -367,7 +378,7 @@ fn it_and_a_share_are_large_in_turn(cx: &mut TestAppContext) {
     let theirs = t.at("share-tile").center();
     press(&mut t.o, theirs, 1);
     assert!(!t.large(), "put away");
-    assert_eq!(t.o.shell(|s, _, _| s.enlarged_share), Some(ada));
+    assert_eq!(t.o.shell(|s, _, _| s.enlarged_share), Some(ada.into()));
     let tile = t.at("game-tile").center();
     press(&mut t.o, tile, 1);
     assert!(t.large() && shows(&mut t.o, "share-tile"));
@@ -398,7 +409,7 @@ fn its_tile_opens_by_keyboard_and_has_its_menu(cx: &mut TestAppContext) {
 fn a_large_share_in_your_call_stays_so_while_you_play_elsewhere(cx: &mut TestAppContext) {
     let mut t = table(cx);
     let ada = t.in_a_call();
-    t.o.shell(move |s, _, cx| s.enlarge_share(Some(ada), cx));
+    t.o.shell(move |s, _, cx| s.enlarge_share(Some(ada.into()), cx));
     t.goes_to(t.chess);
     t.begins();
     t.o.press("escape");
@@ -454,7 +465,7 @@ fn that_it_stopped_is_said_in_its_place_with_a_way_on(cx: &mut TestAppContext) {
     t.goes(GameNow::Stopped(GameStop::Stuck));
     assert!(t.has("Status", "Stopped, as it didn't answer any more"));
     assert!(!shows(&mut t.o, "game-stand-in"));
-    assert_eq!(t.bar(), ["Only the picture", "Close Chess"]);
+    assert_eq!(t.bar(), ["Only the picture", "More", "Close Chess"]);
     assert!(t.o.shell(|s, _, _| s.toasts.showing().is_none()));
     t.o.tab_to("Play Chess again");
     t.o.press("enter");
@@ -598,9 +609,30 @@ fn another_game_takes_the_place(cx: &mut TestAppContext) {
     assert!(t.has("Region", "Lantern, the game") && !t.has("Region", "Chess, the game"));
 }
 
-/// As it is for everyone now.
+/// Escape closes the menu of its bar, and not the game with it.
 #[gpui::test]
-fn without_the_switch_a_game_has_its_own_window(cx: &mut TestAppContext) {
+fn the_menu_of_its_bar_closes_alone(cx: &mut TestAppContext) {
+    let mut t = table(cx);
+    t.begins();
+    t.clicks_it();
+    let more = t.at("game-more").center();
+    press(&mut t.o, more, 1);
+    assert!(t.has("MenuItem", "Put away"));
+    assert!(!t.has("MenuItem", "Let it know me…"), "it has no program");
+    t.o.press("escape");
+    assert!(!t.has("MenuItem", "Put away"));
+    assert!(t.large() && !t.o.shell(|s, _, _| s.game_inside.hears()));
+    // At the bottom of the smallest window all of it is seen.
+    t.o.press("cmd-shift-f");
+    t.o.cx.simulate_resize(size(px(560.0), px(400.0)));
+    t.o.cx.run_until_parked();
+    let (more, leave) = (t.at("game-more"), t.at("game-leave"));
+    assert!(more.right() <= leave.left() && leave.right() <= px(560.0));
+}
+
+/// As on Windows, and on a macOS where nobody has seen one inside.
+#[gpui::test]
+fn where_none_can_be_inside_a_game_has_its_own_window(cx: &mut TestAppContext) {
     let mut t = table(cx);
     t.you_sit();
     t.o.shell(|_, _, cx| crate::games::pretend_not_inside(cx));
@@ -774,9 +806,10 @@ fn a_game_thats_refused_leaves_yours_where_it_is(cx: &mut TestAppContext) {
     assert!(t.large() && t.has("Region", "Chess, the game"));
 }
 
-/// The sounds, a card, the search and a menu have your keys only meanwhile.
+/// After the sounds, a card, the search or a menu you're where the game is, and it hears
+/// nothing until you give it your keys again.
 #[gpui::test]
-fn what_lay_over_it_gives_the_keys_back_to_the_game(cx: &mut TestAppContext) {
+fn what_lay_over_it_leaves_the_keys_on_its_place(cx: &mut TestAppContext) {
     let mut t = table(cx);
     let lounge = t.lounge;
     t.in_a_call();
@@ -808,7 +841,8 @@ fn what_lay_over_it_gives_the_keys_back_to_the_game(cx: &mut TestAppContext) {
         t.o.cx.run_until_parked();
         assert!(!shows(&mut t.o, "keys-to-game"), "{what} has them");
         t.o.press("escape");
-        assert!(shows(&mut t.o, "keys-to-game"), "after the {what}");
+        assert!(!shows(&mut t.o, "keys-to-game"), "after the {what}");
+        assert!(t.keys_on_its_place(), "after the {what}");
         t.write("e4");
         assert_eq!(t.written(), "", "{what}");
     }
@@ -854,6 +888,7 @@ fn only_escape_and_command_stay_ours_while_it_has_the_keys(cx: &mut TestAppConte
     t.o.press(if ctrl_is_ours { "ctrl-k" } else { "cmd-k" });
     assert!(t.o.shell(|s, _, _| s.has_modal()));
     t.o.press("escape");
+    t.clicks_it();
     // With only the picture too.
     let large = if ctrl_is_ours {
         "ctrl-shift-f"

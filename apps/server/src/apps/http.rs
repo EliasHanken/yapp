@@ -37,7 +37,7 @@ use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
 use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
-use crate::apps::bot::{self, BotPrincipal};
+use crate::apps::bot::{self, AgentOrBot, BotPrincipal};
 use crate::apps::limits::Use;
 use crate::apps::panels::{Place, Whose};
 use crate::apps::{
@@ -53,8 +53,21 @@ impl FromRequestParts<AppState> for BotPrincipal {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let AgentOrBot(bot) = AgentOrBot::from_request_parts(parts, state).await?;
+        match bot.owner {
+            None => Ok(bot),
+            // It exists for other bots, and a route's name is no secret.
+            Some(_) => Err(AppError::Forbidden),
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for AgentOrBot {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
-        let bot = bot::authenticate(&state.pool, token).await?;
+        let bot = bot::authenticate_any(state, token).await?;
         // Who it is, for [`log_refusals`] around the handler.
         if let Some(slot) = parts.extensions.get::<CallerSlot>() {
             let _ = slot.0.set(Caller {
@@ -63,7 +76,7 @@ impl FromRequestParts<AppState> for BotPrincipal {
                 workspace: bot.workspace,
             });
         }
-        Ok(bot)
+        Ok(AgentOrBot(bot))
     }
 }
 
@@ -469,7 +482,7 @@ pub async fn set_webhook(
 /// `GET /v1/bot/me`: the bot, by its token.
 pub async fn bot_me(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
 ) -> Result<Json<BotSelfDto>, AppError> {
     api::me(&state, &bot).map(Json)
 }
@@ -497,7 +510,7 @@ pub async fn bot_readers(
 /// `GET /v1/bot/channels/{id}/messages`.
 pub async fn bot_history(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path(channel): Path<String>,
     query: Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<BotHistoryResponse>, AppError> {
@@ -511,7 +524,7 @@ pub async fn bot_history(
 /// `POST /v1/bot/channels/{id}/messages`.
 pub async fn bot_post(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path(channel): Path<String>,
     body: Result<Json<BotPostRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<BotMessageDto>), AppError> {

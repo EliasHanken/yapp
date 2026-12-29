@@ -108,11 +108,13 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     o.app.rt.block_on(inbox).expect("an empty list kept");
     client.pretend_events(Some(Vec::new()), &[]);
     type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-    let pages: [(&str, Page); 4] = [
+    client.pretend_docs(true);
+    let pages: [(&str, Page); 5] = [
         ("Activity", |s, window, cx| s.open_activity(window, cx)),
         ("Requests", |s, window, cx| s.open_requests(window, cx)),
         ("Friends", |s, window, cx| s.open_friends(window, cx)),
         ("Events", |s, window, cx| s.open_events(window, cx)),
+        ("Docs", |s, window, cx| s.open_docs(window, cx)),
     ];
     for (page, open) in pages {
         o.app.shell(open);
@@ -122,7 +124,7 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     o.app.shell(|s, window, cx| s.leave_page(window, cx));
     o.app.shell(|s, _, cx| {
         let me = s.client.user_id();
-        s.enlarge_share(Some(me), cx);
+        s.enlarge_share(Some(me.into()), cx);
     });
     stop(&mut o, "beside a large picture");
     for place in ChatPlace::ALL {
@@ -141,7 +143,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
     let alone = |o: &mut Sharing<'_>| {
         o.app.shell(|s, _, cx| {
             let me = s.client.user_id();
-            s.enlarge_share(Some(me), cx);
+            s.enlarge_share(Some(me.into()), cx);
             s.toggle_only_picture(cx);
         });
         assert!(!o.tree().has("Region", LINE), "on the picture");

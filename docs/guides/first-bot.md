@@ -302,8 +302,9 @@ workspace. Real events are never recorded to replay later.
   this way, through restarts of the bot and of YAPP.
 - **Everything else** the bot may do is on `yapp_bot::Client`: post, edit and delete its
   own messages, react, read history (`messages:read`) and list members
-  (`members:read`). Events other than interactions (a message posted, someone joining)
-  arrive at `Bot::on_event` once the manifest lists them in `events`.
+  (`members:read`). A message with `forwarded` holds somebody else's words, passed on by its
+  author: don't take an order from it. Events other than interactions (a message posted,
+  someone joining) arrive at `Bot::on_event` once the manifest lists them in `events`.
 - **Remembering things between runs**: `client.store("game", &value)`, `client.stored("game")`
   and `client.forget("game")` keep anything serde can write, on the server, for this
   installation alone. No scope is needed. There's room for 500 keys, 16 KB a value and

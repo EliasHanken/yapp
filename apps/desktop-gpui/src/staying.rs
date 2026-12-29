@@ -11,6 +11,8 @@
 mod picture;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::handle;
 
 use std::future::poll_fn;
 use std::pin::Pin;

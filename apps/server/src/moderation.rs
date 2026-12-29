@@ -8,7 +8,7 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, Level, Power, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
@@ -108,6 +108,15 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::PanelLinesClosed => "panel_lines_closed",
         AuditAction::GamesEnabled => "games_enabled",
         AuditAction::GamesDisabled => "games_disabled",
+        AuditAction::DocAdded => "doc_added",
+        AuditAction::DocChanged => "doc_changed",
+        AuditAction::DocDeleted => "doc_deleted",
+        AuditAction::DocMoved => "doc_moved",
+        AuditAction::DocAccessChanged => "doc_access_changed",
+        AuditAction::DocRestored => "doc_restored",
+        AuditAction::AgentAdded => "agent_added",
+        AuditAction::AgentLetIn => "agent_let_in",
+        AuditAction::AgentTakenOut => "agent_taken_out",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -213,6 +222,30 @@ pub(crate) async fn record_move(
     let moved = AuditAction::VoiceMoved;
     let (actor, target, rooms) = (Some(actor), Some(target), &[from, to]);
     insert(db, workspace, actor, moved, target, detail, rooms).await
+}
+
+/// [`record`] something done to `doc`: only those who see the doc, admins and the owner see it in
+/// the log ([`audit_log`]).
+pub(crate) async fn record_doc(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    action: AuditAction,
+    detail: &str,
+    doc: DocId,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO audit_log (workspace_id, actor_id, action, detail, doc_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(workspace.as_uuid())
+    .bind(actor.as_uuid())
+    .bind(action_name(action))
+    .bind(detail)
+    .bind(doc.as_uuid())
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// What an entry calls `channel`: `#name`, or that it's a private room, whose name is for
@@ -487,6 +520,7 @@ pub async fn audit_log(
     let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
     let mut conn = pool.acquire().await?;
     let standing = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
+    let docs = crate::docs::access::seen_by(&mut conn, actor, workspace).await?;
     let actions: Vec<&str> = filter.actions.iter().map(|a| action_name(*a)).collect();
     type Row = (
         i64,
@@ -534,7 +568,8 @@ pub async fn audit_log(
         ")) AND (l.to_channel_id IS NULL \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.to_channel_id AND ",
         crate::authz::readable_predicate!("$9"),
-        ")) ORDER BY l.id DESC LIMIT $3"
+        ")) AND ($10 OR l.doc_id IS NULL OR l.doc_id = ANY($12)) \
+         ORDER BY l.id DESC LIMIT $3"
     ))
     .bind(workspace.as_uuid())
     .bind(filter.before)
@@ -559,6 +594,8 @@ pub async fn audit_log(
     // for those who manage channels, who see all sections, and a channel's move into one,
     // which they may not see happen, for those who can read it.
     .bind(standing.who().may(Power::ManageChannels))
+    // Whose title an entry about a doc says is for those who see the doc.
+    .bind(docs)
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

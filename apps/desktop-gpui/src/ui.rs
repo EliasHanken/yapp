@@ -11,10 +11,13 @@
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
 //! - `choice`: one of a few small things to pick, with a ring round the chosen one.
+//! - `closed_up`: names in a line, with no gap after one that is cut.
 //! - `day_grid`: a month to pick a day in, by the keys too.
 //! - [`grid`]: things to pick from in rows or columns, walked with the arrows.
+//! - `list`: one line for each thing, in columns, with groups, a tree, and what's done on hover.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
+//! - `scrollbar`: whatever scrolls up and down, with its bar.
 //! - `scroll_keys`: the arrows and Page Up and Page Down, for words that scroll.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
@@ -36,6 +39,7 @@ pub mod button;
 pub(crate) mod card_parts;
 pub mod check_box;
 pub(crate) mod choice;
+pub(crate) mod closed_up;
 pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;
@@ -45,6 +49,7 @@ pub mod icon_button;
 pub(crate) mod in_view;
 pub mod keycap;
 pub(crate) mod keys_to;
+pub(crate) mod list;
 pub mod load_failed;
 pub mod look;
 pub mod menu;
@@ -56,6 +61,7 @@ pub mod qr_code;
 pub mod row;
 pub mod save_bar;
 pub(crate) mod scroll_keys;
+pub(crate) mod scrollbar;
 pub mod section_label;
 pub mod shortcut;
 pub mod steady;

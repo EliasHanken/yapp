@@ -19,11 +19,12 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::room_row::all_of;
 use crate::shell::{CloseTopmost, Shell};
-use crate::stage::{TileAction, TileId, named};
+use crate::stage::{Brings, MenuOf, TileAction, TileId, named};
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::icon_button::IconButton;
 use crate::ui::keycap::keycap;
+use crate::ui::menu::{Edge, Opener};
 use crate::ui::problem::alert;
 
 /// The line under the game keeps its height, whatever it says.
@@ -37,12 +38,12 @@ const RING: f32 = 2.0;
 const CLOSE_BY: f32 = 3.0;
 
 /// How it goes with it, in its place, while there's no picture of it.
-fn in_its_place(now: GameNow, picture: bool) -> Option<String> {
+fn in_its_place(name: &str, now: GameNow, picture: bool) -> Option<String> {
     match now {
         GameNow::Fetching => Some("Getting it…".to_owned()),
-        GameNow::Opening => Some("Opening…".to_owned()),
+        GameNow::Opening => Some(format!("Opening {name}…")),
         // From its own window back into YAPP.
-        GameNow::Open if !picture => Some("Opening…".to_owned()),
+        GameNow::Open if !picture => Some(format!("Opening {name}…")),
         GameNow::Stopped(stop) => Some(why(stop)),
         GameNow::Closed => Some("It closed".to_owned()),
         GameNow::Open => None,
@@ -101,7 +102,7 @@ impl Shell {
         let brings = self.brings(TileId::Game(self.client.user_id()))?;
         let now = self.client.game_now(place.game);
         let no_picture = !self.has_a_picture(place.game, cx);
-        let says = in_its_place(now, !no_picture);
+        let says = in_its_place(&brings.name, now, !no_picture);
         let c = self.theme.colors;
         let name = SharedString::from(brings.name.clone());
         let players = self.players_at(place);
@@ -124,7 +125,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .child(self.render_game_bar(&name, &players, now, cx))
+            .child(self.render_game_bar(&brings, &name, &players, now, cx))
             .child(match says {
                 Some(says) => self.render_no_game(place, &name, says, now, cx),
                 None => self.render_game_area(&name, cx).into_any_element(),
@@ -178,6 +179,7 @@ impl Shell {
 
     fn render_game_bar(
         &mut self,
+        brings: &Brings,
         name: &SharedString,
         players: &[UserDto],
         now: GameNow,
@@ -255,6 +257,7 @@ impl Shell {
             .children(microphone)
             .children(out)
             .child(only)
+            .child(self.render_game_more(brings, cx))
             .child(
                 secondary_button("game-leave", leave, &t)
                     .debug_selector(|| "game-leave".into())
@@ -262,6 +265,26 @@ impl Shell {
                     .flex_none()
                     .on_click(cx.listener(|this, _, window, cx| this.leave_your_game(window, cx))),
             )
+    }
+
+    /// More, which opens its menu under itself: also what has no button here.
+    fn render_game_more(&self, brings: &Brings, cx: &mut Context<Self>) -> Div {
+        let of = MenuOf::tile(brings);
+        let by_it = self.tile_menu.opener() == Some(Opener::Button);
+        let menu = by_it.then(|| self.render_tile_menu_along(Edge::Right, brings, cx));
+        div()
+            .debug_selector(|| "game-more".into())
+            .flex_none()
+            .relative()
+            .child(
+                IconButton::new("game-more", Icon::More, "More")
+                    .build(&self.theme)
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        this.tile_menu.button_clicked(of.clone(), click, window, cx);
+                        cx.notify();
+                    })),
+            )
+            .children(menu.flatten())
     }
 
     /// The game's own place. A click or Enter on it gives the game your keys.

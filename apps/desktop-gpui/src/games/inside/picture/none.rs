@@ -8,7 +8,17 @@ use yapp_client_core::game_inside::Press;
 
 use super::super::hands::Struck;
 
-pub(in crate::games) fn can_be() -> bool {
+/// Set in a test, as if this were a Mac where it can.
+#[cfg(test)]
+pub(in crate::games) struct CanBe;
+
+#[cfg(test)]
+impl gpui::Global for CanBe {}
+
+pub(in crate::games) fn can_be(_cx: &App) -> bool {
+    #[cfg(test)]
+    return _cx.has_global::<CanBe>();
+    #[cfg(not(test))]
     false
 }
 

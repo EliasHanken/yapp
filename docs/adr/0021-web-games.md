@@ -1,6 +1,7 @@
 # ADR-0021: Web games run in a program of their own
 
 - Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
+  since 2026-12-28 it does for everybody on macOS 27;
   points 8 and 9 added 2026-12-27, from the plan for networked games the founder approved on 2026-12-25;
   "When a system gets games" proposed 2026-12-26, accepted 2026-12-28 with games on Windows (founder)
 - Date: 2026-12-24
@@ -21,7 +22,8 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    own process never loads, parses or runs a page, and never links `wry`. **It may show the picture that program
    makes**, in a place YAPP chooses and frames, and hand it the keys and the pointer meant for that place. Of the page,
    only its picture comes back: no text, no address and no command. Where that isn't tried and safe, the game has a
-   window of its own.
+   window of its own. Since 2026-12-28 releases do it on macOS 27, where it was tried. On macOS 15 and 26 a game keeps its
+   own window until somebody has looked there, and so it does on Windows and Linux.
 
    **For games only, never for anything private,** such as a page with a sign-in. The picture is handed over by a
    number macOS gives it, and any program the same person runs can show the picture if it learns that number. So the
@@ -178,7 +180,7 @@ change without anybody having thought of it.
 - **The picture in the app** hangs on calls Apple doesn't document: for the picture itself, and for refusing the page
   every list, calendar and hint that would stand outside its place. One that's gone is noticed and the game gets its own
   window, but a macOS can also leave the place empty without an error, and neither program can see that. So a game is
-  inside only on versions where somebody has looked (`SEEN_ON` in `apps/game-window/src/locks/mac/inside.rs`; so far
-  macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window. So does
+  inside only on versions where somebody has looked (`SEEN_ON` in `crates/web-game/src/link/inside.rs`, which both
+  programs ask; so far macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window. So does
   a game with a `<select>`, a date or a colour to pick, as those open nothing in the app.
 - **Revisit when** a wall fails on a new system, Apple removes a switch, or live sites are built.
