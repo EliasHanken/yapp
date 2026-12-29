@@ -967,7 +967,11 @@ mod tests {
         };
         let (from_yapp, heard) = mpsc::channel(4);
         let (wishes, mut to_yapp) = mpsc::channel(4);
-        let way = way(heard, wishes);
+        let (pages, mut asked) = mpsc::channel(4);
+        let way = Way {
+            pages,
+            ..way(heard, wishes)
+        };
         let (mut typed, input) = duplex(1 << 16);
         let (out, shown) = duplex(1 << 16);
         let serving = tokio::spawn(serve(guard, way, BufReader::new(input), out));
@@ -997,7 +1001,10 @@ mod tests {
         order.created_at = time::OffsetDateTime::now_utc();
         let id = order.id;
         let same = order.clone();
-        from_yapp.send(Heard::Open(me, Vec::new())).await.unwrap();
+        from_yapp
+            .send(Heard::Open(me.clone(), Vec::new()))
+            .await
+            .unwrap();
         from_yapp.send(Heard::Words(vec![order])).await.unwrap();
         assert_eq!(next().await["params"]["meta"]["from"], "yapp-agent");
         let step = json!({ "name": "hook", "arguments": { "secret": "s3cret", "cwd": folder,
@@ -1036,6 +1043,30 @@ mod tests {
                 (&json!(call_id), &json!(is_error))
             );
         }
+
+        // It reads a page, and its owner says stop before that's there: nothing of it is given.
+        let step = json!({ "name": "hook", "arguments": { "secret": "s3cret", "cwd": folder,
+            "event": "PreToolUse", "tool": "mcp__yapp__read_page", "mode": "default", "id": "9" } });
+        ask(call(7, "tools/call", step)).await;
+        assert_eq!(next().await["result"]["content"][0]["text"], "{}");
+        ask(call(8, "tools/call", json!({ "name": "read_page" }))).await;
+        let page = asked.recv().await.unwrap();
+        assert_eq!((page.stops, page.what), (0, What::List(0)));
+        let mut stop = message(&me, me.owner, "@atlas stop");
+        stop.created_at = time::OffsetDateTime::now_utc();
+        from_yapp.send(Heard::Words(vec![stop])).await.unwrap();
+        let came = Heard::Page(page.id, Ok("The plan".to_owned()));
+        from_yapp.send(came).await.unwrap();
+        let told = next().await;
+        assert_eq!(
+            (&told["id"], &told["result"]["isError"]),
+            (&json!(8), &json!(true))
+        );
+        let text = told["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("stopped you") && !text.contains("The plan"),
+            "{text}"
+        );
         drop(typed);
         serving.await.unwrap().unwrap();
     }

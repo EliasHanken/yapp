@@ -7,7 +7,7 @@ Docs that you let it into. **It's in no release yet.** The design is
 rows T142 to T161 of the [threat model](../security/threat-model.md).
 
 You need a Mac, Linux or WSL 2, Claude Code 2.1.341 or newer with your own plan, and an agent on
-your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-part)).
+your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-parts)).
 
 ## Set it up
 

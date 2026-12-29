@@ -480,6 +480,7 @@ mod tests {
     #[tokio::test]
     async fn a_change_whose_answer_got_lost_stays_the_same_request() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        const NO: &str = "{\"error\":{\"code\":\"forbidden\",\"message\":\"no\"}}";
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", server.local_addr().unwrap());
         let (saw, mut requests) = mpsc::unbounded_channel();
@@ -496,10 +497,16 @@ mod tests {
                 }
                 let id = all.split("\"request_id\":\"").nth(1).unwrap();
                 saw.send(id.split('"').next().unwrap().to_owned()).unwrap();
-                if n > TRIES {
-                    let answer = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 12\r\n\r\n{\"number\":1}";
-                    stream.write_all(answer.as_bytes()).await.unwrap();
-                }
+                let (status, body) = match n.cmp(&(TRIES + 1)) {
+                    std::cmp::Ordering::Less => continue,
+                    std::cmp::Ordering::Equal => ("403 Forbidden", NO),
+                    std::cmp::Ordering::Greater => ("200 OK", "{\"number\":1}"),
+                };
+                let length = body.len();
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n{body}"
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
             }
         });
         let token = yapp_bot::BotToken::new("yapp_b_test-token").unwrap();
@@ -508,9 +515,12 @@ mod tests {
         let more = |text: &str| vec![DocChange::Append { text: text.into() }];
         let why = change(&client, page, more("x"), &mut lost, || true).await;
         assert!(why.unwrap_err().contains("may be in the page or not"));
-        // Also when nothing goes any more, nobody may say that it isn't there.
-        let why = change(&client, page, more("x"), &mut lost, || false).await;
-        assert!(why.unwrap_err().contains("may be in the page or not"));
+        // Also when nothing goes any more, or it's refused by now, it may be there from before.
+        for goes_on in [false, true] {
+            let why = change(&client, page, more("x"), &mut lost, || goes_on).await;
+            let why = why.unwrap_err();
+            assert!(why.contains("may be in the page or not"), "{why}");
+        }
         change(&client, page, more("x"), &mut lost, || true)
             .await
             .unwrap();
@@ -521,9 +531,9 @@ mod tests {
         while let Ok(id) = requests.try_recv() {
             ids.push(id);
         }
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 6);
         assert!(
-            ids[..4].iter().all(|id| *id == ids[0]) && ids[4] != ids[0],
+            ids[..5].iter().all(|id| *id == ids[0]) && ids[5] != ids[0],
             "{ids:?}"
         );
     }
