@@ -28,9 +28,8 @@ do the same.
 
 ## For the next step
 
-Running a community gets the same frame. What fills the window is in `paged/fills.rs`: a view says so with `Paged::fills`,
-and gets the way back, the wide list, the call's place and the line over the page. What puts such a page away and asks first
-is in `settings_page.rs`, and knows only your settings so far.
+Running a community has the same frame since: [its plan](2026-12-29-running-a-community-as-a-page.md). What fills the window is in
+`paged/fills.rs`; what puts such a page away and asks first is in `full_page.rs`, and is the same for both.
 
 ## Not in it
 

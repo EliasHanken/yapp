@@ -77,10 +77,11 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
   meanwhile: the room, the microphone and Leave (`sidebar.rs`).
-- Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
-  (168 in a window under 760), with the way back on top and your call at its foot; the page is
-  a column of at most 640 in the middle, under a 20 px title (`paged/fills.rs`). What shows a
-  lot gets a page like this; a dialog is for one question or one small form.
+- Your settings and running a community fill the window beside the rail. The list is where the
+  sidebar is, as wide (168 in a window under 760), with the way back on top and your call at
+  its foot; the page is a column of at most 640 in the middle, under a 20 px title
+  (`paged/fills.rs`). What shows a lot gets a page like this; a dialog is for one question or
+  one small form.
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
