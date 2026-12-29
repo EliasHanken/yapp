@@ -53,7 +53,8 @@ mod undo_tests;
 mod word_tests;
 
 use crate::text_layout::{
-    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
+    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, code_quads, lay_out, runs_for,
+    selection_quads,
 };
 use crate::text_model::{
     BULLET, Mask, line_for_offset, line_starts, normalize_pasted, whole, word_range,
@@ -62,7 +63,7 @@ use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
 use self::history::{Change, History, How, Selected, Through};
-use crate::rich_text::{RichColors, styled_runs, underlined};
+use crate::rich_text::{RichColors, code_ranges, styled_runs, underlined};
 use crate::ui::in_view::has_keys_at;
 
 actions!(
@@ -1243,7 +1244,7 @@ struct PrepaintState {
     content_height: Pixels,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
-    /// The code blocks' boxes, behind their rows.
+    /// The code blocks' boxes, behind their rows, and those behind code among words.
     blocks: Vec<PaintQuad>,
     /// The ghost after the text, shaped, and where it starts in content coordinates.
     ghost: Option<(gpui::ShapedLine, Point<Pixels>)>,
@@ -1385,12 +1386,21 @@ impl Element for TextElement {
                 (format::code_blocks(&input.content).into_iter())
                     .map(|b| {
                         let rows = input.shown(b.range.start)..input.shown(b.range.end);
-                        (rows, rich.code_fill)
+                        (rows, rich.block_fill)
                     })
                     .collect()
             }
             _ => Vec::new(),
         };
+
+        let code = (input.formatting)
+            .filter(|_| !input.content.is_empty() && !input.masked)
+            .map(|rich| {
+                (
+                    code_ranges(&format::segments(&input.content)),
+                    rich.code_fill,
+                )
+            });
 
         let cursor_pos = layout.position_for(cursor);
         let caret = Bounds::new(cursor_pos, size(px(CARET), line_height));
@@ -1415,9 +1425,12 @@ impl Element for TextElement {
             window.request_autoscroll(caret + origin);
         }
 
-        let blocks = (block_rows.into_iter())
+        let mut blocks: Vec<_> = (block_rows.into_iter())
             .map(|(rows, fill)| block_quad(&layout, rows, origin, bounds.size.width, fill))
             .collect();
+        if let Some((code, fill)) = code {
+            blocks.extend(code_quads(&layout, code, origin, fill));
+        }
         let (selections, cursor) = if selected_range.is_empty() {
             let quad = fill(
                 Bounds::new(origin + caret.origin, caret.size),
@@ -1807,7 +1820,9 @@ mod tests {
             text: gpui::black(),
             marker: gpui::black(),
             link: gpui::black(),
-            code_fill: gpui::black(),
+            code: gpui::black(),
+            code_fill: gpui::red(),
+            block_fill: gpui::blue(),
         }
     }
 
@@ -1890,6 +1905,29 @@ mod tests {
         });
         cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
         (input, cx)
+    }
+
+    /// While it's written code has its fill, and a block its box, as in the message.
+    #[gpui::test]
+    fn code_has_its_fill_while_it_is_written(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "run `ls -l` now");
+        let boxes = |cx: &mut gpui::VisualTestContext, color: Hsla| {
+            cx.run_until_parked();
+            let quads = cx.update(|window, _| window.painted_quads());
+            let quads = quads.iter();
+            let boxes = quads.filter(|quad| quad.background.as_solid() == Some(color));
+            let mut boxes: Vec<_> = boxes.map(|quad| quad.bounds).collect();
+            // One with round corners is drawn in several pieces.
+            boxes.dedup();
+            boxes.len()
+        };
+        assert_eq!(boxes(cx, rich().code_fill), 1);
+        assert_eq!(boxes(cx, rich().block_fill), 0);
+        input.update(cx, |i, cx| i.set_text("```\nls\n```", cx));
+        assert_eq!(boxes(cx, rich().code_fill), 0);
+        assert_eq!(boxes(cx, rich().block_fill), 1);
+        input.update(cx, |i, cx| i.set_text("run ls", cx));
+        assert_eq!(boxes(cx, rich().code_fill), 0);
     }
 
     #[gpui::test]
