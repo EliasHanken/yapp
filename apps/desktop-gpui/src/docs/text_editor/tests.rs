@@ -17,6 +17,7 @@ use yapp_domain::DocCommentId;
 
 use super::text::Height;
 use super::*;
+use crate::mention_pills::{Named, PillColors};
 use crate::ui::in_view::follow;
 
 /// A page that scrolls, with something over the text, as in Docs.
@@ -989,6 +990,45 @@ fn open_named<'a>(
     });
     o.settle();
     (o, pressed)
+}
+
+/// At any width a name, code and what's selected have one box each, over their letters: none is
+/// left at the end of the row above.
+#[gpui::test]
+fn a_name_that_wraps_leaves_nothing_on_the_row_above(cx: &mut TestAppContext) {
+    let (mut o, _) = open_named(cx, "Thermos is washed, list is done. @me how many `apples`");
+    let fill = PillColors::of(Named::You, &Theme::load(true)).fill;
+    let (selection, code) = o.editor.read_with(o.cx, |e, _| {
+        let (colors, rich) = e.colors();
+        (colors.selection, rich.code_fill)
+    });
+    let mut tops = std::collections::HashSet::new();
+    o.press("home");
+    for width in (120..460).step_by(5) {
+        o.cx.simulate_resize(size(px(width as f32), px(500.)));
+        // Selected too, which has a colour of its own.
+        o.editor.update(o.cx, |e, cx| {
+            e.select(Place::new(0, 33), false, cx);
+            e.select(Place::new(0, 36), true, cx);
+        });
+        o.settle();
+        let boxes = |o: &mut Opened, color| -> Vec<gpui::Bounds<gpui::ScaledPixels>> {
+            let quads = o.cx.update(|window, _| window.painted_quads());
+            let quads = quads
+                .iter()
+                .filter(|q| q.background.as_solid() == Some(color));
+            let mut boxes: Vec<_> = quads.map(|q| q.bounds).collect();
+            // One with round corners is drawn in several pieces.
+            boxes.dedup();
+            boxes
+        };
+        let pills = boxes(&mut o, fill);
+        assert_eq!(pills.len(), 1, "{width}: {pills:?}");
+        assert_eq!(boxes(&mut o, selection).len(), 1, "{width}");
+        assert_eq!(boxes(&mut o, code).len(), 1, "{width}");
+        tops.insert(pills[0].top().as_f32() as i32);
+    }
+    assert!(tops.len() > 2, "on several rows: {tops:?}");
 }
 
 #[gpui::test]
