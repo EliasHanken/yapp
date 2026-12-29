@@ -193,6 +193,8 @@ fn it_fits_with_a_call_in_the_smallest_window(cx: &mut TestAppContext) {
     o.join(lounge);
     let window = size(px(crate::NARROWEST_WINDOW), px(400.0));
     o.cx.simulate_resize(window);
+    // In the sidebar, over the page.
+    o.lay_sidebar_over();
     o.cx.run_until_parked();
     // The call's buttons are in your bar.
     let [notice, call, you] = ["update-notice", "live-call", "user-bar"].map(|what| {
