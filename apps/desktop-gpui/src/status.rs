@@ -11,6 +11,7 @@ use gpui::{
 use yapp_domain::{Presence, Status};
 
 use crate::theme::Theme;
+use crate::ui::avatar::Badge;
 
 /// The colour of `status`: online is the success green.
 pub fn color(status: Status, t: &Theme) -> Hsla {
@@ -103,10 +104,22 @@ pub fn with_status(
     ring: Hsla,
     t: &Theme,
 ) -> AnyElement {
+    let badge = crate::ui::avatar::badge_for(size);
+    with_badge(avatar, size, status, badge, ring, t)
+}
+
+/// The same with a badge of another size, where more than that is on the picture.
+pub(crate) fn with_badge(
+    avatar: AnyElement,
+    size: f32,
+    status: Status,
+    Badge { dot, ring: border }: Badge,
+    ring: Hsla,
+    t: &Theme,
+) -> AnyElement {
     if status == Status::Unknown {
         return avatar;
     }
-    let crate::ui::avatar::Badge { dot, ring: border } = crate::ui::avatar::badge_for(size);
     div()
         .flex_none()
         .relative()

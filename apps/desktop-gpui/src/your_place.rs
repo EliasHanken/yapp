@@ -28,6 +28,7 @@ use crate::rail::{AROUND, ringed};
 use crate::shell::Shell;
 use crate::status;
 use crate::theme::Theme;
+use crate::ui::avatar::Badge;
 use crate::ui::focus::reachable;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
@@ -42,6 +43,12 @@ actions!(yapp_your_place, [OpenYourPlace]);
 
 /// How many more of your conversations All messages shows at a time.
 const MORE: usize = 50;
+
+/// Your status on your picture in the rail, which has the number too.
+const SMALL: Badge = Badge {
+    dot: 10.0,
+    ring: 2.0,
+};
 
 pub(crate) struct YourPlace {
     /// It has the sidebar.
@@ -287,18 +294,22 @@ impl Shell {
         words.extend((number > 0).then(|| format!("{number} waiting for you")));
         let name = format!("{}, {}", me.display_name, words.join(", "));
         let picture = self.render_avatar(&me, size, cx);
-        let picture = status::with_status(picture, size, shown, c.rail, &t);
+        let picture = status::with_badge(picture, size, shown, SMALL, c.rail, &t);
         let count = badge(number).map(|number| {
             pill::count(number, pill::Count::Mentions, &t)
                 .debug_selector(|| "your-number".into())
+                .min_w(px(20.0))
+                .px(px(4.0))
+                .line_height(px(16.0))
                 .border_2()
                 .border_color(c.rail)
                 .absolute()
-                .top(px(-4.0))
-                .right(px(-6.0))
+                // Over the corner, as far out as the rail goes: not over your face.
+                .top(px(-5.0))
+                .right(px(-7.0))
         });
         let beside = self.your_card_from(false);
-        ringed(div().id("your-picture"), size, self.yours.open, &t)
+        let picture = ringed(div().id("your-picture"), size, self.yours.open, &t)
             .debug_selector(|| "your-picture".into())
             .role(Role::Button)
             .aria_label(said("Your place", self.yours.open, Some(name)))
@@ -322,6 +333,11 @@ impl Shell {
                 let me = this.client.user();
                 this.toggle_card_under_your_name(me, beside, None, window, cx);
             }))
+            .child(picture);
+        // Beside it, or the ring would go over the number.
+        div()
+            .flex_none()
+            .relative()
             .child(picture)
             .children(count)
             .into_any_element()

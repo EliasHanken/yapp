@@ -250,7 +250,21 @@ fn the_picture_says_who_you_are_and_how_much_waits(cx: &mut TestAppContext) {
         you(&mut o),
         format!("Your place, {name}, offline, 2 waiting for you")
     );
-    assert!(drawn(&mut o, "your-number"));
+    // Also a long one is over the corner, not over your face or the letter on it.
+    for many in [2, 120] {
+        o.shell(|s, _, cx| {
+            s.activity.number = many;
+            cx.notify();
+        });
+        let (number, picture) = (at(&mut o, "your-number"), at(&mut o, "your-picture"));
+        assert!(number.bottom() <= picture.center().y - px(7.0), "{many}");
+        assert!(number.top() < picture.top(), "{many}");
+        assert!(
+            number.right() <= px(58.0),
+            "{many}: its edge may go, not its red"
+        );
+    }
+    o.shell(|s, _, _| s.activity.number = 2);
     o.press(THERE);
     assert!(you(&mut o).starts_with("Your place, open, "));
     let tree = a11y_tree::tree(o.cx);
@@ -405,11 +419,8 @@ fn one_you_pin_stays_near_the_top_also_after_a_restart(cx: &mut TestAppContext) 
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
     assert_eq!(listed(&mut o)[..3], ["P5, pinned", "P0", "P1"]);
-    assert_eq!(
-        o.shell(|s, _, _| s.client.pinned_conversations()),
-        [directs[5]]
-    );
 
+    // It's written meanwhile, and by the time the app is closed.
     o.restart();
     o.cx.simulate_resize(size(px(1200.0), px(900.0)));
     assert!(
