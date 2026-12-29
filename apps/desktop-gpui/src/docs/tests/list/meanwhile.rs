@@ -256,20 +256,16 @@ fn each_page_says_which_it_is_of_how_many(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_keys_make_nothing_in_another_workspace_unasked(cx: &mut TestAppContext) {
+fn where_you_only_read_the_keys_make_nothing_elsewhere_either(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
-    let work = f.shell(|s, _, _| s.workspaces[0].id);
-    {
-        let mut kept = f.kept.lock().unwrap();
-        kept.add(work, "Handbook", RULES);
-        kept.only_read = Some(work);
-    }
+    // In Work they could.
+    f.kept.lock().unwrap().only_read = Some(f.ws);
     f.at_docs();
     f.keys("home cmd-n");
-    f.is_told("You can’t make pages in Work.");
+    f.is_told("You can’t make pages in Gamers.");
     assert!(f.has("Heading", "Docs"), "{:#?}", f.named());
     f.keys("cmd-shift-n");
-    f.is_told("You can’t make folders in Work.");
+    f.is_told("You can’t make folders in Gamers.");
     assert!(a11y_tree::tree(f.o.cx).with_role("Dialog").is_empty());
 }
 

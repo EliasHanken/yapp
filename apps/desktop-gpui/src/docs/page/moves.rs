@@ -11,6 +11,9 @@ use super::super::moving::{self, Cant, Going, Target};
 use super::{DocsAsk, DocsPage, Place};
 use crate::remote::Remote;
 
+/// Why nothing can be taken back in a community you've left.
+pub(crate) const NOT_IN_IT: &str = "you’re not in its community any more";
+
 /// A move that was made, for Undo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Moved {
@@ -21,6 +24,17 @@ pub(crate) struct Moved {
     into: Option<DocId>,
     /// The closed places it was in: only those they're for saw it.
     closed: HashSet<DocId>,
+}
+
+impl Moved {
+    fn isnt_back(&self) -> String {
+        format!("{} isn’t moved back", self.title)
+    }
+
+    /// Why it can't be taken back once you've left its community, and with it its page here.
+    pub(crate) fn is_out_of_reach(&self) -> String {
+        format!("{}: {NOT_IN_IT}.", self.isnt_back())
+    }
 }
 
 impl DocsPage {
@@ -109,18 +123,19 @@ impl DocsPage {
             Some(undo) => DocsAsk::Moved(words.into(), undo),
             None => DocsAsk::Say(words.into()),
         };
-        self.put(&doc, to.into, said, cx);
+        let not = format!("{} isn’t moved", doc.title);
+        self.put(&doc, to.into, (not, said), cx);
     }
 
-    /// Have `doc` put into `to`, show it there and then say `said`.
+    /// Have `doc` put into `to`, show it there and then say `said`, or else that it's `not` done.
     fn put(
         &mut self,
         doc: &DocSummaryDto,
         to: Option<DocId>,
-        said: DocsAsk,
+        (not, said): (String, DocsAsk),
         cx: &mut Context<Self>,
     ) {
-        if self.is_asking(&format!("{} isn’t moved", doc.title), cx) {
+        if self.is_asking(&not, cx) {
             return;
         }
         let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
@@ -129,9 +144,9 @@ impl DocsPage {
         let over = to.and_then(|to| self.find(to));
         let over = over.map_or(Vec::new(), |to| self.way_to(to));
         let way: Vec<DocId> = over.iter().map(|d| d.id).chain(to).collect();
-        self.carry_out(job, cx, move |this, (), cx| {
+        self.carry_out(not, job, cx, move |this, (), cx| {
             this.opened.extend(way);
-            this.cursor = Some(id);
+            this.go_on(id);
             this.reload(workspace, cx);
             cx.emit(said);
         });
@@ -163,13 +178,14 @@ impl DocsPage {
 
     /// Take a move back, if that's still possible, and say why if it isn't.
     pub(crate) fn undo_move(&mut self, moved: Moved, cx: &mut Context<Self>) {
-        if self.is_asking(&format!("{} isn’t moved back", moved.title), cx) {
+        let not = moved.isnt_back();
+        if self.is_asking(&not, cx) {
             return;
         }
         // Somebody may have done something with it that isn't known here yet.
         let (client, workspace) = (self.client.clone(), moved.workspace);
         let job = (self.rt).spawn(async move { client.docs(workspace).await });
-        self.carry_out(job, cx, move |this, now, cx| {
+        self.carry_out(not, job, cx, move |this, now, cx| {
             match this.way_back(&moved, now) {
                 // It's for others there by now than it was.
                 Ok((doc, back)) if *back.closed() != moved.closed && !back.same_see_it() => {
@@ -177,14 +193,13 @@ impl DocsPage {
                 }
                 Ok((doc, back)) => {
                     let said = format!("Moved back to {}.", back.in_words());
-                    this.put(&doc, back.into, DocsAsk::Say(said.into()), cx);
+                    let said = DocsAsk::Say(said.into());
+                    this.put(&doc, back.into, (moved.isnt_back(), said), cx);
                 }
                 Err(why) => {
                     this.reload(workspace, cx);
-                    let title = &moved.title;
-                    cx.emit(DocsAsk::Say(
-                        format!("{title} isn’t moved back: {why}.").into(),
-                    ));
+                    let says = format!("{}: {why}.", moved.isnt_back());
+                    cx.emit(DocsAsk::Say(says.into()));
                 }
             };
         });
@@ -196,10 +211,10 @@ impl DocsPage {
         moved: &Moved,
         now: DocsResponse,
     ) -> Result<(DocSummaryDto, Target), &'static str> {
-        let place = (self.places.iter_mut()).find(|p| p.id == moved.workspace);
-        place.ok_or("you’re not in its workspace any more")?.docs = Remote::Loaded(now);
+        let place = (self.place.as_mut()).filter(|p| p.id == moved.workspace);
+        place.ok_or(NOT_IN_IT)?.docs = Remote::Loaded(now);
         let place = self.place(moved.workspace);
-        let place = place.ok_or("you’re not in its workspace any more")?;
+        let place = place.ok_or(NOT_IN_IT)?;
         let find = |id: DocId| place.docs().iter().find(|d| d.id == id);
         let doc = find(moved.doc).ok_or("it’s deleted, or you can’t see it any more")?;
         if doc.parent != moved.into {
@@ -217,7 +232,7 @@ impl DocsPage {
             Err(Cant::Itself) => return Err("where it was is inside it now"),
             Err(Cant::TooDeep) => return Err("it’s too deep there now"),
             Err(Cant::WhoSees) => return Err("you can’t change who sees it"),
-            Err(Cant::Change | Cant::OutOf(_)) => return Err("you can’t put it there any more"),
+            Err(Cant::Change) => return Err("you can’t put it there any more"),
         }
         Ok((
             doc.clone(),
