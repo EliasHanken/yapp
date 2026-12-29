@@ -20,14 +20,11 @@ mod view;
 mod who;
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    actions,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -281,8 +278,8 @@ pub(crate) struct DocsPage {
     scope: FocusHandle,
     /// The list, also of versions.
     rows: FocusHandle,
-    /// Where the version the keys are on is drawn: its menu opens there.
-    version_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The list had them at its last draw.
+    list_had_keys: bool,
     /// The text, which scrolls with the keys.
     reading: FocusHandle,
     back: FocusHandle,
@@ -350,7 +347,7 @@ impl DocsPage {
             went_wrong: None,
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
-            version_at: Rc::default(),
+            list_had_keys: false,
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             refocus: false,
@@ -560,6 +557,7 @@ impl DocsPage {
             self.load_places(cx);
         } else if let Some(workspace) = self.in_history() {
             self.reload(workspace, cx);
+            self.ask_again_for_versions(cx);
         }
     }
 
@@ -839,6 +837,14 @@ impl DocsPage {
         places.any(|p| p.id == workspace && p.may_write())
     }
 
+    /// As the list is drawn: whether Tab or another key brought the keys to it since the last time.
+    /// Then where they are is to be in sight.
+    fn list_got_keys(&mut self, window: &Window) -> bool {
+        let has_keys = self.rows.is_focused(window);
+        let had_keys = std::mem::replace(&mut self.list_had_keys, has_keys);
+        has_keys && !had_keys && window.last_input_was_keyboard()
+    }
+
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
         if self.inside.is_some() {
             self.step_in_history(to);
@@ -847,6 +853,7 @@ impl DocsPage {
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
                 self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
+                self.bring_into_sight();
             }
         }
         cx.notify();

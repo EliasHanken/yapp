@@ -1,5 +1,6 @@
 //! Where you were when you left, on this device: the workspace, each one's channel,
-//! whether the details panel was open and whether you hid the sidebar. Kept with the device's other preferences.
+//! whether the details panel was open, whether you hid the sidebar, and who has a face in the
+//! rail. Kept with the device's other preferences.
 //!
 //! The app opens only onto channels, never a conversation, so it doesn't show someone's
 //! direct messages with others around. The last few places you were, conversations too,
@@ -18,6 +19,25 @@ const KEY: &str = "left_at";
 /// How many places are remembered.
 const PLACES: usize = 8;
 
+/// A conversation with a spot among the faces in the rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Face {
+    pub channel: ChannelId,
+    /// You chose Keep here: nobody new takes the spot.
+    #[serde(default)]
+    pub kept: bool,
+}
+
+impl Face {
+    /// `channel`'s, for as long as nobody new needs the spot.
+    pub fn of(channel: ChannelId) -> Self {
+        Face {
+            channel,
+            kept: false,
+        }
+    }
+}
+
 /// Where you left the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +49,8 @@ pub struct LeftAt {
     pub details_open: bool,
     /// You hid the sidebar. A window too small for it changes nothing here.
     pub sidebar_hidden: bool,
+    /// Who has a face in the rail, from the bottom up.
+    pub faces: Vec<Face>,
     /// The channels and conversations you had open last, newest first.
     been: Vec<ChannelId>,
 }
@@ -40,6 +62,7 @@ impl Default for LeftAt {
             channels: BTreeMap::new(),
             details_open: true,
             sidebar_hidden: false,
+            faces: Vec::new(),
             been: Vec::new(),
         }
     }

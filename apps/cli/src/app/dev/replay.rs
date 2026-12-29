@@ -341,6 +341,7 @@ mod tests {
                 version: "0.2.0".into(),
                 scopes: vec!["commands".into()],
                 features: Vec::new(),
+                owner: None,
             },
             me,
         }

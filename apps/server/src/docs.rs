@@ -18,6 +18,7 @@
 //!   doesn't exist.
 
 pub(crate) mod access;
+pub(crate) mod agents;
 pub(crate) mod bin;
 pub(crate) mod comments;
 pub mod live;

@@ -4,6 +4,7 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+mod agents;
 pub mod ai_tokens;
 mod alone;
 mod api;
@@ -53,7 +54,7 @@ mod kept_files;
 mod kept_here;
 pub mod known_servers;
 mod landing;
-mod left_at;
+pub mod left_at;
 pub mod link_cards;
 pub mod live_docs;
 pub mod live_lines;

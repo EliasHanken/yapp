@@ -44,7 +44,7 @@ pub async fn upgrade(
 ) -> Result<Response, AppError> {
     let token = bot::bearer(&headers).ok_or(AppError::Unauthorized)?;
     let token = token.to_owned();
-    let bot = bot::authenticate(&state.pool, &token).await?;
+    let bot = bot::authenticate(&state, &token).await?;
     count(&state, &bot, Use::Read)?;
     require(&bot, Scope::Games)?;
     let whose = programs::whose(&state.pool, &bot).await?;
