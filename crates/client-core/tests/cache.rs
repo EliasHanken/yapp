@@ -2079,3 +2079,38 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     cache.upsert_directory(list, vec![]).await.unwrap();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
 }
+
+/// The server lists conversations by when they were begun; who talked last is known here.
+#[tokio::test]
+async fn conversations_are_known_by_who_talked_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+    let ann = user("ann");
+    let [quiet, silent, loud] = [ChannelId::new(), ChannelId::new(), ChannelId::new()];
+    let direct = |id| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "members": [ann], "latest_seq": 0,
+        }))
+        .unwrap()
+    };
+    let directs = vec![direct(quiet), direct(silent), direct(loud)];
+    cache.upsert_directory(Vec::new(), directs).await.unwrap();
+    let mut early = msg(quiet, 1, &ann, "hello");
+    let late = msg(loud, 1, &ann, "hello");
+    early.created_at = late.created_at - time::Duration::hours(1);
+    cache.apply_messages(vec![late, early]).await.unwrap();
+    assert_eq!(cache.directs_lately().unwrap(), [loud, quiet, silent]);
+    assert!(cache.holds_directs().unwrap());
+
+    // The server has two more there than came so far.
+    cache
+        .apply_messages(vec![msg(quiet, 3, &ann, "and?")])
+        .await
+        .unwrap();
+    assert!(!cache.holds_directs().unwrap());
+    cache
+        .apply_messages(vec![msg(quiet, 2, &ann, "you?")])
+        .await
+        .unwrap();
+    assert!(cache.holds_directs().unwrap());
+}

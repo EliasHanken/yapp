@@ -5,7 +5,7 @@
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
-//! [`branches`], how it's all drawn in [`view`].
+//! [`branches`], moving one in [`moves`], how it's all drawn in [`view`].
 //!
 //! On a server with `docs.live.v1` a page is open for typing together instead ([`Together`]):
 //! there's no Edit, and going elsewhere closes it, as others see who's there.
@@ -13,20 +13,18 @@
 mod branches;
 mod copies;
 mod history;
+mod moves;
 mod overview;
 mod text_menu;
 mod view;
 mod who;
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    actions,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Pixels, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -37,6 +35,7 @@ use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use self::copies::Seeing;
 use self::history::History;
+pub(crate) use self::moves::Moved;
 pub(crate) use self::overview::FIND_CONTEXT;
 use self::overview::{Overview, Shows};
 use self::text_menu::TextSpot;
@@ -101,6 +100,8 @@ pub(crate) enum DocsAsk {
     Access(AccessTarget),
     /// Ask which of these it goes to, then [`DocsPage::move_to`].
     Move(Box<DocSummaryDto>, Vec<Target>),
+    /// Others see it there than now: ask first, then [`DocsPage::move_to`].
+    MoveSeen(Box<DocSummaryDto>, Target),
     /// Ask for a name, then [`DocsPage::named`].
     Name(Naming),
     /// Ask first, then [`DocsPage::discard_copy`].
@@ -112,6 +113,8 @@ pub(crate) enum DocsAsk {
     Say(SharedString),
     /// Say that a doc of a workspace is deleted, with Undo: [`DocsPage::undo_delete`].
     Deleted(SharedString, DocId, WorkspaceId),
+    /// Say that a doc is moved, with Undo: [`DocsPage::undo_move`].
+    Moved(SharedString, Moved),
 }
 
 impl EventEmitter<DocsAsk> for DocsPage {}
@@ -158,6 +161,12 @@ impl Place {
     /// You manage it. `None` on a server from before every member wrote there.
     fn manages(&self) -> Option<bool> {
         self.docs.loaded()?.may_set_access
+    }
+
+    /// Its name, and that everyone writes at its top: the same servers that say who manages it let
+    /// them.
+    fn top(&self) -> (&str, bool) {
+        (&self.name, self.manages().is_some())
     }
 
     fn may_write(&self) -> bool {
@@ -269,8 +278,8 @@ pub(crate) struct DocsPage {
     scope: FocusHandle,
     /// The list, also of versions.
     rows: FocusHandle,
-    /// Where the version the keys are on is drawn: its menu opens there.
-    version_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The list had them at its last draw.
+    list_had_keys: bool,
     /// The text, which scrolls with the keys.
     reading: FocusHandle,
     back: FocusHandle,
@@ -338,7 +347,7 @@ impl DocsPage {
             went_wrong: None,
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
-            version_at: Rc::default(),
+            list_had_keys: false,
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             refocus: false,
@@ -548,6 +557,7 @@ impl DocsPage {
             self.load_places(cx);
         } else if let Some(workspace) = self.in_history() {
             self.reload(workspace, cx);
+            self.ask_again_for_versions(cx);
         }
     }
 
@@ -827,6 +837,14 @@ impl DocsPage {
         places.any(|p| p.id == workspace && p.may_write())
     }
 
+    /// As the list is drawn: whether Tab or another key brought the keys to it since the last time.
+    /// Then where they are is to be in sight.
+    fn list_got_keys(&mut self, window: &Window) -> bool {
+        let has_keys = self.rows.is_focused(window);
+        let had_keys = std::mem::replace(&mut self.list_had_keys, has_keys);
+        has_keys && !had_keys && window.last_input_was_keyboard()
+    }
+
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
         if self.inside.is_some() {
             self.step_in_history(to);
@@ -835,6 +853,7 @@ impl DocsPage {
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
                 self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
+                self.bring_into_sight();
             }
         }
         cx.notify();
@@ -1022,6 +1041,10 @@ impl DocsPage {
 
     /// Back a step. Says whether there was one.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.carries() {
+            self.put_back(window, cx);
+            return true;
+        }
         if let Some((editor, _)) = &self.writing {
             let editor = editor.read(cx);
             match editor.has_unsaved(cx) {

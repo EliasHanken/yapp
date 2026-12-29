@@ -32,6 +32,9 @@ fn the_mouse_goes_to_a_point_or_to_what_the_code_named() {
         Ok(Step::Click(Press::Right, at.clone()))
     );
     assert_eq!(one("move 12 34.5"), Ok(Step::Move(at)));
+    let row = At::Selector("doc-Raids".into());
+    assert_eq!(one("hold @doc-Raids"), Ok(Step::Hold(row)));
+    assert_eq!(one("let-go"), Ok(Step::LetGo));
     let tab = At::Selector("panel-tab-1".into());
     assert_eq!(
         one("double-click @panel-tab-1"),
@@ -57,6 +60,9 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             out: false,
             folded: false,
             chip: false,
+            held: false,
+            alone: false,
+            second: false,
             watched: false,
             theirs: false,
             plays: false,
@@ -74,6 +80,9 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         out: true,
         folded: false,
         chip: false,
+        held: false,
+        alone: false,
+        second: false,
         watched: false,
         theirs: false,
         plays: false,

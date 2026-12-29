@@ -206,6 +206,8 @@ impl Shell {
 
     /// Show the requests page in the main area, or bring it back to its list.
     pub(crate) fn open_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.chose();
+        cx.notify();
         if let Some(open) = &self.requests {
             open.page.update(cx, |p, cx| p.back(cx));
             return;

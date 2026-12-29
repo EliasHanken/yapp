@@ -282,6 +282,9 @@ fn the_card_opens_beside_the_sidebar(cx: &mut TestAppContext) {
     let (mut o, _) = lounge_and_focus(cx, vec![None; 3], 1);
     for (wide, high) in [(1200.0, 800.0), (crate::NARROWEST_WINDOW, 440.0)] {
         o.cx.simulate_resize(size(px(wide), px(high)));
+        if wide < crate::sidebar::BESIDE_FROM {
+            o.lay_sidebar_over();
+        }
         for room in ["lounge", "focus"] {
             let at = format!("{room} in {wide} × {high}");
             let on_it = on_row(&mut o, room);

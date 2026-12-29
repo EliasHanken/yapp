@@ -28,14 +28,14 @@ one's look.
 | **Games** | Approved [web games](plans/2026-12-24-web-games.md) inside YAPP on a Mac with macOS 27, and in a window of their own on older ones ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
-**Released:** app 0.0.10 ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.10.md)) on 2026-12-28 and server 0.0.12
+**Released:** app 0.0.11, Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.11.md)), and server 0.0.13
 on 2026-12-29, both as pre-releases. What was tried on which system is in the
 [README](../README.md#what-works-where).
 
 ## Now
 
-**0.0.11** is Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.11.md)): pages a community writes together,
-with comments, @names and a history.
+**0.0.12** is a small one ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)): pages one can drag, a sidebar
+one can hide, and the people you wrote with last at the bottom left.
 
 Then, in this order (founder 2026-12-29):
 
@@ -45,7 +45,7 @@ Then, in this order (founder 2026-12-29):
    Rules first, then a week's trial with two computers
 4. **Chess against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)), then **a block world with friends** ([#760](https://github.com/EliasHanken/yapp/issues/760))
 
-Small releases now come about twice a week, with whatever is ready.
+Small releases come on any day, with whatever is ready.
 
 Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
 shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).
