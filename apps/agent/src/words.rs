@@ -46,13 +46,15 @@ pub enum Word {
 }
 
 /// Whether `text` tells the agent to stop: it begins with that word, but for the agent's name.
+/// "Stopp" is the same in Norwegian.
 /// `Some(true)` if it says nothing else. "Stop using tabs" is a wish while nothing runs.
 pub fn says_stop(text: &str, me: &Me) -> Option<bool> {
     let mut words = text.split_whitespace().filter(|word| !me.is_named_in(word));
     let sign = |c: char| !c.is_alphanumeric();
     let first = words.next()?.trim_matches(sign);
-    first
-        .eq_ignore_ascii_case("stop")
+    ["stop", "stopp"]
+        .iter()
+        .any(|stop| first.eq_ignore_ascii_case(stop))
         .then(|| words.next().is_none())
 }
 
@@ -123,6 +125,9 @@ pub(crate) mod tests {
             ("@atlas stop", Some(true)),
             ("@Atlas-bot, STOP!", Some(true)),
             ("stop.", Some(true)),
+            ("@atlas Stopp!", Some(true)),
+            ("@atlas stopp nå", Some(false)),
+            ("@atlas stoppp", None),
             ("Stop @atlas", Some(true)),
             ("@atlas stop that now", Some(false)),
             ("@atlas stop using tabs", Some(false)),

@@ -66,6 +66,10 @@ const NOT_RIGHT: &str = "I don't take this on: my console isn't set up right. It
     what's wrong at the next step. Close it and start it again.";
 const LOST_YAPP: &str = "YAPP can't be reached, so your person couldn't stop you. Wait half a \
     minute and try this step again. If it's refused again, end here.";
+/// Said by a `yapp-agent` that Claude Code started again, before it has a way to YAPP.
+pub const AWAY: &str = "The part of this console that hears YAPP was started again and has no way \
+    there yet, so your person couldn't stop you. Wait half a minute and try this step again. If \
+    it's refused again, end here: your person can close this console and start it again.";
 const UNREAD: &str = "I couldn't read that once more before I began, so I leave it. Write it \
     again if you want it.";
 const NO_HOOK: &str = "Our hook isn't there, so I don't take anything on. Close the console, \
@@ -141,6 +145,8 @@ struct Turn {
 
 /// The owner said stop. It holds until an order of theirs goes in after it.
 struct Stop {
+    /// The message that said it, if we heard it ourselves.
+    by: Option<MessageId>,
     since: Instant,
     /// Nothing runs any more, as far as we can tell.
     over: bool,
@@ -202,6 +208,8 @@ pub struct Channel {
     turn: Option<Turn>,
     steps: Steps,
     stop: Option<Stop>,
+    /// Claude Code started us again while its console goes on: what runs may be from YAPP.
+    again: bool,
     boards: Vec<Board>,
     /// When it was last shown as typing.
     typed: Option<Instant>,
@@ -231,12 +239,8 @@ impl Channel {
             open: None,
             turn: None,
             steps: Steps::default(),
-            stop: stopped.then_some(Stop {
-                since: now,
-                over: true,
-                refused: false,
-                dropped: 0,
-            }),
+            stop: stopped.then(|| Stop::from_before(now)),
+            again: false,
             boards: Vec::new(),
             typed: None,
             alive: now,
@@ -244,6 +248,33 @@ impl Channel {
             told_strangers: None,
             secrets,
         }
+    }
+
+    /// Claude Code started us again while its console goes on, and the last we heard was the
+    /// message `read`. A Stop that came since then counts, whatever was written after it: orders
+    /// from that time aren't taken.
+    pub fn started_again(
+        &mut self,
+        before: &[BotMessageDto],
+        read: Option<Seq>,
+        now: Instant,
+    ) -> Vec<Do> {
+        self.again = true;
+        let is_stop = |one: &&BotMessageDto| {
+            let word = self.weigh(one);
+            one.seq > read && can_stop(word) && says_stop(&one.body, &self.me).is_some()
+        };
+        let stop = before.iter().filter(is_stop).max_by_key(|one| one.seq);
+        let then = match stop.map(|one| one.id) {
+            Some(id) => self.stops(id, now),
+            // There may have been one among those that we don't see any more.
+            None if misses_some(before, read) && self.stop.is_none() => {
+                self.stop = Some(Stop::from_before(now));
+                vec![Do::Stopped(true)]
+            }
+            None => Vec::new(),
+        };
+        self.and_shown(then, now)
     }
 
     /// Claude Code is ready to hear.
@@ -272,8 +303,7 @@ impl Channel {
         }
         let say = |text: &str| vec![Do::Say(id, text.to_owned())];
         let word = self.weigh(message);
-        // An old one stops as well: it may have come late, and nobody means less by it.
-        if matches!(word, Word::Order | Word::Old)
+        if can_stop(word)
             && let Some(alone) = says_stop(&message.body, &self.me)
             && (alone || self.is_busy())
         {
@@ -335,7 +365,7 @@ impl Channel {
     /// Something runs or waits that a Stop would end.
     fn is_busy(&self) -> bool {
         let waits = !self.waiting.is_empty() || self.looking.is_some();
-        waits || self.turn.is_some() || self.open.is_some()
+        waits || self.turn.is_some() || self.open.is_some() || self.again
     }
 
     /// The AI is in a turn, or was a moment ago.
@@ -365,13 +395,14 @@ impl Channel {
             self.given.insert(open.id, true);
         }
         self.stop = Some(Stop {
+            by: Some(id),
             since,
             over: false,
             refused: false,
             dropped,
         });
         // One that went in may begin any moment, and is refused then.
-        if self.turn.is_none() && self.open.is_none() {
+        if self.turn.is_none() && self.open.is_none() && !self.again {
             self.has_stopped();
         }
         vec![Do::Stopped(true)]
@@ -383,10 +414,17 @@ impl Channel {
         let first = !std::mem::replace(&mut stop.over, true);
         let dropped = dropped(stop.dropped);
         self.turn = None;
+        self.again = false;
         self.steps.all_over();
         self.close("**Stopped**");
         if !first {
             return;
+        }
+        // What went in may still lie in Claude Code's queue, and would run once the Stop is over.
+        // A new hello comes after it, and no order goes in before that.
+        if self.hook == Hook::There {
+            self.hook = Hook::NotAsked;
+            self.hello_seen = false;
         }
         let text = format!(
             "**Stopped.** No step of mine goes on, also none for what's typed in my console, until \
@@ -476,6 +514,9 @@ impl Channel {
             Ok(Some(message)) => match self.weigh(message) {
                 Word::Order if right => return self.give(message, now),
                 Word::Order => vec![Do::Say(id, NOT_RIGHT.to_owned())],
+                Word::Changed if says_stop(&message.body, &self.me).is_some() => {
+                    return self.stops(id, now);
+                }
                 left => self.leave(id, left),
             },
         };
@@ -488,6 +529,7 @@ impl Channel {
         self.given.insert(order.id, false);
         self.steps = Steps::default();
         self.turn = None;
+        self.again = false;
         self.open = Some(Open {
             id: order.id,
             since: now,
@@ -524,7 +566,8 @@ impl Channel {
             let then = self.go_on(now);
             return (May::End(self.stopped()), self.and_shown(then, now));
         }
-        let from_yapp = self.open.is_some() || self.turn.as_ref().is_some_and(|t| t.from_yapp);
+        let turn = self.turn.as_ref();
+        let from_yapp = self.is_from_yapp() || turn.is_some_and(|turn| turn.from_yapp);
         if from_yapp && now.duration_since(self.alive) >= LOST {
             self.works(now);
             return (May::Wait(LOST_YAPP.to_owned()), Vec::new());
@@ -544,6 +587,16 @@ impl Channel {
         self.stop.is_some()
     }
 
+    /// The message with the Stop that holds.
+    pub fn stopped_by(&self) -> Option<MessageId> {
+        self.stop.as_ref()?.by
+    }
+
+    /// Whether what begins now counts as a job from YAPP.
+    fn is_from_yapp(&self) -> bool {
+        self.open.is_some() || self.again
+    }
+
     /// There's a sign of life from the AI.
     pub fn works(&mut self, now: Instant) {
         if self.turn.is_none()
@@ -551,7 +604,7 @@ impl Channel {
         {
             open.began = true;
         }
-        let from_yapp = self.open.is_some();
+        let from_yapp = self.is_from_yapp();
         let turn = self.turn.get_or_insert(Turn {
             last: now,
             from_yapp,
@@ -576,6 +629,7 @@ impl Channel {
             Tells::TurnBegan => {
                 self.steps.all_over();
                 self.turn = None;
+                self.again = false;
                 self.works(now);
             }
             Tells::About(id, path) => self.steps.is_about(id, path, &self.secrets),
@@ -672,6 +726,7 @@ impl Channel {
     fn ends(&mut self, how: End) {
         self.steps.all_over();
         let was_on = self.turn.take().is_some();
+        self.again = false;
         // One that went in and isn't begun yet comes in the next turn. This was the one before.
         let Some(open) = &self.open else { return };
         if !(open.began && was_on) && how != End::Closed {
@@ -948,6 +1003,32 @@ impl Channel {
             }
         }
     }
+}
+
+impl Stop {
+    /// It holds from before, and nothing runs any more as far as we can tell.
+    fn from_before(now: Instant) -> Stop {
+        Stop {
+            by: None,
+            since: now,
+            over: true,
+            refused: false,
+            dropped: 0,
+        }
+    }
+}
+
+/// Whether "stop" counts in a message that's this. An old one may have come late, and a changed
+/// one says it now: nobody means less by either.
+fn can_stop(word: Word) -> bool {
+    matches!(word, Word::Order | Word::Old | Word::Changed)
+}
+
+/// Whether there's a gap between the message `read` and those in `before`.
+fn misses_some(before: &[BotMessageDto], read: Option<Seq>) -> bool {
+    let oldest = before.iter().filter_map(|one| one.seq).min();
+    read.zip(oldest)
+        .is_some_and(|(read, oldest)| oldest.get() > read.get() + 1)
 }
 
 /// Why nothing goes on, and how it does again, for an agent that's called `name`.

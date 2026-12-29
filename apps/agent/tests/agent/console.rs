@@ -424,3 +424,27 @@ fn a_new_start_ends_a_stop() {
     let mut console = Console::open(&home, &atlas, &shop, "2.1.358");
     console.step("Read", "default").unwrap();
 }
+
+/// Claude Code started us again, maybe in the middle of a job from YAPP, and YAPP isn't there: a
+/// Stop couldn't come through.
+#[test]
+fn after_a_restart_no_step_goes_on_before_yapp_is_there() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    assert!(home.prepare(&atlas).status.success());
+    let shop = home.shop();
+    let mut console = Console::open(&home, &atlas, &shop, NOW);
+    console.step("Read", "default").unwrap();
+    drop(console);
+    let mut console = Console::open(&home, &atlas, &shop, NOW);
+    let why = console.step("Read", "default").unwrap_err();
+    assert!(
+        why.contains("started again") && why.contains("close this console"),
+        "{why}"
+    );
+    drop(console);
+    // Whoever starts it by hand sits there.
+    assert!(home.prepare(&atlas).status.success());
+    let mut console = Console::open(&home, &atlas, &shop, NOW);
+    console.step("Read", "default").unwrap();
+}

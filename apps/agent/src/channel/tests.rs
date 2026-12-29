@@ -633,7 +633,14 @@ fn stop_lasts_until_the_owners_next_order() {
     stops(&mut channel, &me, MessageId::new(), now);
     let next = said(&me, me.owner, "@atlas do this instead");
     assert!(answered(&channel.heard(&next, true, now), &next).contains("once I've stopped"));
-    refused(&step(&mut channel, "1", "Read", now));
+    let (may, then) = channel.wants_to("1", "Read", now);
+    refused(&may);
+    assert!(
+        then.iter().any(|one| matches!(one, Do::Push(_))),
+        "{then:?}"
+    );
+    let then = hello(&mut channel, now);
+    assert_eq!(then, [Do::Look(next.id, next.seq.unwrap())]);
     // It goes in only once the turn is over, and the Stop holds up to then.
     let stranger = said(&me, UserId::new(), "@atlas go on");
     channel.heard(&stranger, true, now);
@@ -681,7 +688,7 @@ fn who_can_stop_it() {
     let sentence = said(&me, me.owner, "@atlas stop using tabs");
     for (message, right, holds) in [
         (&passed_on, true, false),
-        (&changed, true, false),
+        (&changed, true, true),
         (&theirs, true, false),
         (&old, true, true),
         (&good, false, true),
@@ -696,6 +703,11 @@ fn who_can_stop_it() {
     // While nothing runs, that's a wish.
     let mut idle = greeted(&me);
     takes(&mut idle, &sentence, now);
+    // Changed since it was sent, it's as good, and stops nothing while that's a wish.
+    let mut wish = sentence.clone();
+    wish.edited_at = Some(wish.created_at);
+    let mut idle = greeted(&me);
+    assert!(answered(&idle.heard(&wish, true, now), &wish).contains("was changed"));
     let mut idle = greeted(&me);
     let text = stops(&mut idle, &me, MessageId::new(), now);
     assert!(text.starts_with("**Stopped.**"));
@@ -814,4 +826,178 @@ fn it_shows_as_typing_until_the_answer() {
     let (mut stopped, _) = at_work(&me, now);
     stops(&mut stopped, &me, MessageId::new(), now);
     assert!(!stopped.types(now));
+}
+
+/// Nothing of these goes before the AI.
+fn nothing_goes_in(done: &[Do]) {
+    let goes_in = |one: &Do| matches!(one, Do::Look(..) | Do::Push(_));
+    assert!(!done.iter().any(goes_in), "{done:?}");
+}
+
+/// An order went in and lies in Claude Code's queue, behind something it's busy with. The Stop
+/// for it holds until the AI said hello after it, so the next order doesn't let it through.
+#[test]
+fn a_stopped_order_that_never_began_doesnt_run_with_the_next() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = greeted(&me);
+    takes(&mut channel, &said(&me, me.owner, "@atlas look"), now);
+    let there = MessageId::new();
+    assert!(stops(&mut channel, &me, there, now).starts_with("**Stopping.**"));
+    let later = now + SILENT;
+    let mut done = channel.tick(later);
+    let text = shows(&mut channel, &done.split_off(done.len() - 1), there, later);
+    assert!(text.starts_with("**Stopped.**"), "{text}");
+    let next = said(&me, me.owner, "@atlas do this instead");
+    let then = channel.heard(&next, true, later);
+    assert_eq!(pushed(&then)["meta"], json!({ "from": "yapp-agent" }));
+    // Now the first one's turn comes, after all.
+    tells(&mut channel, Tells::TurnBegan, later);
+    refused(&step(&mut channel, "1", "Bash", later));
+    nothing_goes_in(&ends(&mut channel, End::Done, later));
+    tells(&mut channel, Tells::TurnBegan, later);
+    let then = hello(&mut channel, later);
+    assert_eq!(then, [Do::Look(next.id, next.seq.unwrap())]);
+    let then = channel.looked(next.id, Ok(Some(&next)), true, later);
+    assert!(matches!(&then[..], [Do::Stopped(false), Do::Push(_)]));
+}
+
+/// The same where a typed turn came between, which looks as if the order had begun.
+#[test]
+fn a_typed_turn_doesnt_let_a_stopped_order_through() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = greeted(&me);
+    takes(&mut channel, &said(&me, me.owner, "@atlas look"), now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    stops(&mut channel, &me, MessageId::new(), now);
+    refused(&step(&mut channel, "1", "Read", now));
+    let next = said(&me, me.owner, "@atlas do this instead");
+    let then = channel.heard(&next, true, now);
+    assert_eq!(pushed(&then)["meta"], json!({ "from": "yapp-agent" }));
+    refused(&step(&mut channel, "2", "Read", now));
+}
+
+/// It may be at work still, however long we heard nothing of it.
+#[test]
+fn nothing_goes_in_while_it_stops() {
+    let me = me();
+    let now = Instant::now();
+    let next = said(&me, me.owner, "@atlas do this instead");
+    // A command that somebody typed runs for long.
+    let mut typed = greeted(&me);
+    tells(&mut typed, Tells::TurnBegan, now);
+    step(&mut typed, "1", "Bash", now);
+    let later = now + GIVEN_UP;
+    // It answered, and no hook told of the end.
+    let (mut answered, order) = at_work(&me, now);
+    answered.posted(MessageId::new(), Some(order.id), now);
+    let quiet = now + QUIET;
+    answered.tick(quiet);
+    for (mut channel, now) in [(typed, later), (answered, quiet)] {
+        let text = stops(&mut channel, &me, MessageId::new(), now);
+        assert!(text.starts_with("**Stopping.**"), "{text}");
+        nothing_goes_in(&channel.heard(&next, true, now));
+        nothing_goes_in(&channel.tick(now));
+        nothing_goes_in(&channel.tick(now + QUICK));
+    }
+}
+
+/// Claude Code started us again in the middle of a job, and its owner wrote meanwhile.
+#[test]
+fn a_stop_from_the_time_between_counts() {
+    let me = me();
+    let now = Instant::now();
+    let at = |seq: i64, by, body: &str| BotMessageDto {
+        seq: Some(Seq::try_from(seq).unwrap()),
+        ..said(&me, by, body)
+    };
+    let read = Seq::try_from(4).ok();
+    let job = at(4, me.owner, "@atlas look");
+    let stop = at(5, me.owner, "@atlas stop");
+    let next = at(6, me.owner, "@atlas do this instead");
+    let theirs = at(5, UserId::new(), "@atlas stop");
+    let mut passed_on = stop.clone();
+    passed_on.forwarded = true;
+    let stopped_before = at(3, me.owner, "@atlas stop");
+    for (before, read, holds) in [
+        (vec![&job, &stop], read, true),
+        // Neither was heard, so what runs is still the job before.
+        (vec![&job, &stop, &next], read, true),
+        (vec![&stop, &job], None, true),
+        (vec![&job, &theirs], read, false),
+        (vec![&job, &passed_on], read, false),
+        // That one was heard at its time.
+        (vec![&stopped_before, &job], read, false),
+        // Between the two there may have been one.
+        (vec![&next], read, true),
+    ] {
+        let before: Vec<_> = before.into_iter().cloned().collect();
+        let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
+        let then = channel.started_again(&before, read, now);
+        assert_eq!(channel.is_stopped(), holds, "{before:?}");
+        assert_eq!(then.first() == Some(&Do::Stopped(true)), holds);
+        channel.ready(now);
+        match (holds, step(&mut channel, "1", "Read", now)) {
+            (true, may) => drop(refused(&may).to_owned()),
+            (false, may) => assert_eq!(may, May::GoOn),
+        }
+    }
+    // It's answered, and what runs may take a moment.
+    let before = [job, stop];
+    let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
+    let then = channel.started_again(&before, read, now);
+    let text = shows(&mut channel, &then[1..], MessageId::new(), now);
+    assert!(text.starts_with("**Stopping.**"), "{text}");
+    let then = channel.tick(now + SILENT);
+    let text = shows(&mut channel, &then, MessageId::new(), now + SILENT);
+    assert!(text.starts_with("**Stopped.**"), "{text}");
+}
+
+/// What runs when we're started again may be from YAPP, until its turn is over.
+#[test]
+fn after_a_restart_what_runs_counts_as_from_yapp() {
+    let me = me();
+    let now = Instant::now();
+    let late = now + 2 * LOST;
+    let again = || {
+        let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
+        assert_eq!(channel.started_again(&[], None, now), []);
+        channel.ready(now);
+        channel
+    };
+    let mut channel = again();
+    assert_eq!(step(&mut channel, "1", "Read", now), May::GoOn);
+    assert!(matches!(
+        step(&mut channel, "2", "Read", late),
+        May::Wait(_)
+    ));
+    assert!(matches!(
+        step(&mut again(), "1", "Read", late),
+        May::Wait(_)
+    ));
+    // What's typed from then on isn't.
+    for over in [Tells::TurnEnded(End::Done), Tells::TurnBegan] {
+        let mut channel = again();
+        tells(&mut channel, over, late);
+        assert_eq!(step(&mut channel, "1", "Read", late), May::GoOn);
+    }
+    // An order needn't wait for something that may not be there.
+    let order = said(&me, me.owner, "@atlas look");
+    pushed(&again().heard(&order, true, now));
+}
+
+/// The order that's next was changed to "stop" before it went in.
+#[test]
+fn an_order_that_became_a_stop_is_one() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = greeted(&me);
+    let mut order = said(&me, me.owner, "@atlas look");
+    channel.heard(&order, true, now);
+    order.body = "@atlas stop".into();
+    order.edited_at = Some(order.created_at);
+    let then = channel.looked(order.id, Ok(Some(&order)), true, now);
+    assert_eq!(then[0], Do::Stopped(true));
+    assert!(channel.is_stopped());
 }

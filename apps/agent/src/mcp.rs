@@ -6,6 +6,7 @@
 //! command or address.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use yapp_bot::types::BotMessageDto;
 use yapp_bot::{BotToken, Client};
-use yapp_domain::MessageId;
+use yapp_domain::{MessageId, Seq};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::board::Show;
@@ -36,6 +37,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// How long what was said last may take to go out once the console closed.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 32;
+const UNKEPT: &str = "This Stop holds now, but I couldn't keep it on the computer. If a part of my \
+    console is started again, it may be forgotten: close the console to be sure.";
 
 /// Serve the agent in `own` on this process's stdin and stdout, until the console closes.
 pub async fn run(own: PathBuf) -> Result<ExitCode> {
@@ -134,13 +137,40 @@ impl Way {
         self.own.as_ref().is_some_and(there)
     }
 
-    fn keep(&self, stopped: bool) {
-        let Some(own) = &self.own else { return };
-        // It holds here either way. This is for the next one, should Claude Code start us again.
-        let _ = match stopped {
+    /// It holds here either way. This is for the next one, should Claude Code start us again.
+    fn keep(&self, stopped: bool) -> Result<()> {
+        let Some(own) = &self.own else { return Ok(()) };
+        match stopped {
             true => own.put(&own.stopped(), "", Kind::Kept),
-            false => std::fs::remove_file(own.stopped()).map_err(Into::into),
+            false => Ok(std::fs::remove_file(own.stopped())?),
+        }
+    }
+
+    /// Whether another `yapp-agent` was in this console before us, and how far it read.
+    fn begins(&self) -> (bool, Option<Seq>) {
+        let Some(own) = &self.own else {
+            return (false, None);
         };
+        match std::fs::read_to_string(own.read_up_to()) {
+            // If that can't be kept, the next one can't tell either. So nobody's sure.
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                (own.put(&own.read_up_to(), "", Kind::Kept).is_err(), None)
+            }
+            Err(_) => (true, None),
+            Ok(read) => {
+                let read = read.trim().parse().ok();
+                (true, read.and_then(|read: i64| Seq::try_from(read).ok()))
+            }
+        }
+    }
+
+    /// `page` was heard, and what came of it is kept.
+    fn has_read(&self, page: &[BotMessageDto]) {
+        let newest = page.iter().filter_map(|message| message.seq).max();
+        if let (Some(own), Some(newest)) = (&self.own, newest) {
+            // With an older one there, a Stop is only taken twice.
+            let _ = own.put(&own.read_up_to(), &newest.get().to_string(), Kind::Kept);
+        }
     }
 }
 
@@ -212,12 +242,18 @@ struct Console {
     posts: u64,
     /// Its person said stop to the `yapp-agent` before this one.
     stopped: bool,
+    /// There was one before this, in the same console, and how far it read the channel.
+    again: bool,
+    read: Option<Seq>,
 }
 
 impl Console {
     fn new(guard: Guard, way: Way) -> Console {
+        let (again, read) = way.begins();
         Console {
             guard,
+            again,
+            read,
             stopped: way.is_stopped(),
             way,
             channel: None,
@@ -294,7 +330,14 @@ impl Console {
         let tells = match word("event") {
             _ if !self.guard.is_the_hook(asked) => None,
             "UserPromptSubmit" => Some(Tells::TurnBegan),
-            FILE => Some(Tells::About(word("id"), word("file"))),
+            FILE => {
+                // What lies elsewhere isn't named: that alone could tell something.
+                let ours = folder::holds(&self.guard.folder, Path::new(word("file")));
+                Some(Tells::About(
+                    word("id"),
+                    if ours { word("file") } else { "" },
+                ))
+            }
             "PostToolUse" => Some(Tells::Ended(word("id"), true)),
             "PostToolUseFailure" => Some(Tells::Ended(word("id"), false)),
             ASKS => Some(Tells::Asks(word("tool"))),
@@ -360,6 +403,9 @@ impl Console {
                 };
                 (verdict, then)
             }
+            None if self.again && verdict == Verdict::GoesOn => {
+                (Verdict::No(channel::AWAY.to_owned()), Vec::new())
+            }
             None => (verdict, Vec::new()),
         }
     }
@@ -403,8 +449,16 @@ impl Console {
         match heard {
             Heard::Open(me, before) => {
                 let secrets = self.way.secrets.clone();
-                self.channel = Some(Channel::new(me, &before, secrets, self.stopped));
-                self.open()
+                let mut channel = Channel::new(me, &before, secrets, self.stopped);
+                let then = match self.again {
+                    true => channel.started_again(&before, self.read, now),
+                    false => Vec::new(),
+                };
+                self.channel = Some(channel);
+                let mut out = self.all(then);
+                self.way.has_read(&before);
+                out.extend(self.open());
+                out
             }
             Heard::Words(words) => {
                 let right = self.is_right();
@@ -414,7 +468,10 @@ impl Console {
                 channel.is_alive(now);
                 let heard = words.iter().map(|word| channel.heard(word, right, now));
                 let then = heard.collect::<Vec<_>>().concat();
-                self.all(then)
+                // A Stop is kept before it counts as read, and nothing goes in before both.
+                let out = self.all(then);
+                self.way.has_read(&words);
+                out
             }
             Heard::Looked(id, looked) => self.looked(id, &looked),
             Heard::Posted(post, posted) => {
@@ -531,7 +588,17 @@ impl Console {
                     };
                     out.extend(self.post(said, at, text));
                 }
-                Do::Stopped(stopped) => self.way.keep(stopped),
+                Do::Stopped(stopped) => {
+                    let by = self.channel.as_ref().and_then(Channel::stopped_by);
+                    if let (Err(why), true, Some(by)) = (self.way.keep(stopped), stopped, by) {
+                        let said = Said {
+                            call: None,
+                            answers: Some(by),
+                            shows: false,
+                        };
+                        out.extend(self.post(said, None, format!("{UNKEPT} ({why:#})")));
+                    }
+                }
                 Do::Look(id, seq) => {
                     if self.way.wishes.try_send(Wish::Look(id, seq)).is_err() {
                         let why = "too much waits to be sent already".to_owned();

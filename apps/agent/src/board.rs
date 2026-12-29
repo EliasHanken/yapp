@@ -7,6 +7,10 @@ use yapp_domain::MessageId;
 
 /// How often one changes, at most, unless it's the end of it.
 const EVERY: Duration = Duration::from_secs(3);
+/// How often one changes that has done so for [`LONG`]. A day's messages would be used up in a few
+/// hours otherwise.
+const SLOW: Duration = Duration::from_secs(15);
+const LONG: Duration = Duration::from_secs(5 * 60);
 /// How often it's tried when it doesn't get there.
 const TRIES: u8 = 3;
 
@@ -18,6 +22,8 @@ pub struct Board {
     text: String,
     /// What was sent last, and when.
     sent: Option<(String, Instant)>,
+    /// When it was sent first.
+    since: Option<Instant>,
     on_its_way: bool,
     /// It says the last it has to say.
     last: bool,
@@ -41,6 +47,7 @@ impl Board {
             at: None,
             text: String::new(),
             sent: None,
+            since: None,
             on_its_way: false,
             last: false,
             must,
@@ -66,7 +73,12 @@ impl Board {
         if self.on_its_way || self.text.is_empty() || self.sent.as_ref().is_some_and(same) {
             return None;
         }
-        let lately = |(_, sent): &(String, Instant)| now.duration_since(*sent) < EVERY;
+        let since = *self.since.get_or_insert(now);
+        let every = match now.duration_since(since) < LONG {
+            true => EVERY,
+            false => SLOW,
+        };
+        let lately = |(_, sent): &(String, Instant)| now.duration_since(*sent) < every;
         let waits = !self.last || self.failed > 0;
         if waits && self.sent.as_ref().is_some_and(lately) {
             return None;
@@ -113,6 +125,25 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_that_goes_on_for_long_changes_less_often() {
+        let (now, there) = (Instant::now(), MessageId::new());
+        let mut board = Board::new(MessageId::new(), false);
+        let mut sent = 0;
+        for second in 0..3600 {
+            board.says(format!("{second}"));
+            if board.next(now + Duration::from_secs(second)).is_some() {
+                sent += 1;
+                board.came(Some(there));
+            }
+        }
+        // 100 in the first five minutes, and 4 a minute from then on.
+        assert_eq!(sent, 100 + 55 * 4);
+        // The end of it doesn't wait.
+        board.ends("done".into());
+        assert!(board.next(now + Duration::from_secs(3600)).is_some());
+    }
 
     #[test]
     fn it_changes_every_few_seconds_and_ends_at_once() {

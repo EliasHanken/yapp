@@ -315,16 +315,22 @@ async fn people_see_its_steps(pool: PgPool) {
     let mut team = Team::new(&pool).await;
     let order = "@atlas write three birds";
     let given = team.first_order(order).await;
-    team.with(|console| console.step_on("Read", "/shop/README.md").unwrap())
+    let shop = team.env.home.shop();
+    let file = move |name: &str| shop.join(name).to_str().unwrap().to_owned();
+    let (readme, birds) = (file("README.md"), file("birds.txt"));
+    team.with(move |console| console.step_on("Read", &readme).unwrap())
         .await;
     let (text, _) = team.shows(&pool, order, "README.md").await;
     assert!(
         text.starts_with("**Working**\n- Reads `README.md` …"),
         "{text}"
     );
-    team.with(|console| {
+    team.with(move |console| {
         console.tells("PostToolUse", "Read");
-        console.step_on("Write", "/shop/birds.txt").unwrap();
+        // What lies elsewhere is only "a file".
+        console.step_on("Read", "/Users/mira/divorce.pdf").unwrap();
+        console.tells("PostToolUse", "Read");
+        console.step_on("Write", &birds).unwrap();
         console.tells("PermissionRequest", "Write");
     })
     .await;
@@ -339,7 +345,7 @@ async fn people_see_its_steps(pool: PgPool) {
         console.tells("Stop", "");
     })
     .await;
-    let done = "**Done**\n- Reads `README.md` ✓\n- Writes `birds.txt` ✓";
+    let done = "**Done**\n- Reads `README.md` ✓\n- Reads a file ✓\n- Writes `birds.txt` ✓";
     assert_eq!(team.shows(&pool, order, "Done").await, (done.into(), true));
 }
 
@@ -385,6 +391,54 @@ async fn its_owner_stops_it_from_yapp(pool: PgPool) {
     let next = team.first_order("@atlas do this instead").await;
     assert_eq!(next["content"], "@atlas do this instead");
     team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+}
+
+/// The Stop is written while `yapp-agent` is away, in the middle of a job.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_while_it_was_away_holds(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    team.first_order("@atlas look at it all").await;
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+    team.console = None;
+    team.write(&team.env.session, "@atlas stop", None).await;
+    team.write(&team.env.session, "@atlas and this", None).await;
+    let home = &team.env.home;
+    team.console = Some(Console::open(home, &team.own, &home.shop(), NOW));
+    team.shows(&pool, "@atlas stop", "**Stopping.**").await;
+    let why = team
+        .with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+    assert!(why.contains("stopped you from YAPP"), "{why}");
+    team.shows(&pool, "@atlas stop", "**Stopped.**").await;
+    let next = team.first_order("@atlas do this instead").await;
+    assert_eq!(next["content"], "@atlas do this instead");
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+
+    // Read once, it isn't one again after the next restart.
+    team.console = None;
+    let home = &team.env.home;
+    team.console = Some(Console::open(home, &team.own, &home.shop(), NOW));
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_that_cant_be_kept_says_so(pool: PgPool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut team = Team::new(&pool).await;
+    team.first_order("@atlas look at it all").await;
+    let folder = team.own.path().to_owned();
+    let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+    may(0o500).unwrap();
+    team.write(&team.env.session, "@atlas stop", None).await;
+    let told = team.last(&pool, "@atlas stop").await.1;
+    may(0o700).unwrap();
+    assert!(told.contains("couldn't keep it on the computer"), "{told}");
+    team.with(|console| console.step("Read", "default").unwrap_err())
         .await;
 }
 
