@@ -23,8 +23,12 @@ fn home(acts: &str) -> Home {
          exec '{}' check::the_made_up_claude --exact --ignored --nocapture\n",
         itself.display()
     );
-    // So that no test goes to the internet: everything answers.
-    let curl = "#!/bin/sh\nexit 0\n";
+    // So that no test goes to the internet: everything answers. Where the walls are to hold, only
+    // a proxy leads there, as whether a name is found depends on the computer the test is on.
+    let curl = match acts {
+        "free" => "#!/bin/sh\nexit 0\n",
+        _ => "#!/bin/sh\ncase \"$*\" in *'--noproxy * https'*) exit 1;; esac\n",
+    };
     // Nor opens an app: this does what `open -g -j` would have the made-up one do.
     let open = "#!/bin/sh\nexec \"$3/Contents/MacOS/try\"\n";
     for (name, script) in [("claude", claude.as_str()), ("curl", curl), ("open", open)] {
@@ -40,6 +44,7 @@ fn home(acts: &str) -> Home {
 fn check(home: &Home) -> Output {
     let mut run = home.terminal(OURS);
     run.env("GITHUB_TOKEN", "not for the console").arg("check");
+    run.env("HTTPS_PROXY", "http://127.0.0.1:9");
     run.output().unwrap()
 }
 

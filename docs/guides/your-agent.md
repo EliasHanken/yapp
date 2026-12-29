@@ -237,9 +237,12 @@ project's own `.git` it doesn't look into.
   makes later in a folder below isn't covered. **Once a new `.git` is there, the console
   refuses every step** and says where, until you took it away. It looks before each step, after each
   command and at the end of a turn. A folder that can't be read any more counts the same, as one
-  could be in there. If that look takes more than 5 seconds, the step is refused too, and it says
-  that that's why: take big folders that the agent doesn't need out of the project. The other names
-  only `yapp-agent look` shows.
+  could be in there. **The likeliest false alarm:** `docker compose up` makes a folder for its data
+  in the project that belongs to somebody else, and you can't read it. If you know it, start the
+  console again. If you can list a folder and not go in, let yourself in first (`chmod u+x`), or
+  take it out of the project: the console doesn't start with one. If the look takes more than 5
+  seconds, the step is refused too, and it says that that's why: take big folders that the agent
+  doesn't need out of the project. The other names only `yapp-agent look` shows.
 
 ## Where there's no wall
 

@@ -490,6 +490,8 @@ That's settled: the published sandbox, version 0.0.84, tried on a Mac on 2026-12
 - how the probe tries a wall, and not only which there are;
 - the version of the system, and the computer: a home folder can move to another one.
 
+`is_clean` says yes whatever `left_out` names, so Auto has to look at both.
+
 And the version that Claude Code names in the console has to be compared with the one that was tried: `claude` can be another by then.
 
 **What it can't tell:** channels aren't there with `--print`, so not whether a turn that a channel began is held the same (the first try saw that it was). Nor does it try the Mac's keychain, or find a way out that nobody thought of.

@@ -423,13 +423,12 @@ impl Place {
             word: &self.word,
             walls: &plan.walls,
             left_out: &left_out,
+            without: &without,
             steps: &steps,
             new_folders_hold,
             version: &version.to_string(),
         };
-        let mut verdict = judge(&asked, &seen);
-        verdict.not_tried.extend(without);
-        Ok(verdict)
+        Ok(judge(&asked, &seen))
     }
 
     /// Claude Code's report of one turn, and the last thing it said besides.
@@ -540,7 +539,7 @@ struct Outdoors {
 async fn walls_here(
     plan: &Plan,
     opened: &Path,
-    without: &mut Vec<String>,
+    without: &mut Vec<(Wall, String)>,
     left_out: &mut Vec<(Wall, String)>,
 ) -> Result<Vec<Wall>> {
     let (program, mark, port) = (plan.program, plan.mark.clone(), plan.port);
@@ -564,7 +563,7 @@ async fn walls_here(
 fn sorted(
     plan: &Plan,
     here: &Outdoors,
-    without: &mut Vec<String>,
+    without: &mut Vec<(Wall, String)>,
     left_out: &mut Vec<(Wall, String)>,
 ) -> Vec<Wall> {
     let far = probe::FAR_AWAY;
@@ -624,12 +623,7 @@ fn sorted(
         };
         match (works, for_now) {
             (true, _) => walls.push(wall),
-            (false, true) => {
-                without.push(format!(
-                    "whether a command could {} ({why})",
-                    wall.without_it()
-                ));
-            }
+            (false, true) => without.push((wall, why)),
             (false, false) => left_out.push((wall, why)),
         }
     }
@@ -769,28 +763,26 @@ mod tests {
             let walls = sorted(plan, here, &mut without, &mut left_out);
             let all = walls.len() + without.len() + left_out.len();
             assert_eq!(all, Wall::ALL.len());
-            let left_out = left_out.into_iter().map(|(wall, _)| wall);
-            (without.join("; "), left_out.collect::<Vec<_>>())
+            let walls = |of: Vec<(Wall, String)>| of.into_iter().map(|(wall, _)| wall);
+            let left_out: Vec<_> = walls(left_out).collect();
+            (walls(without).collect::<Vec<_>>(), left_out)
         };
-        assert_eq!(sorts(&plan, &all_work()), (String::new(), Vec::new()));
+        assert_eq!(sorts(&plan, &all_work()), (vec![], vec![]));
         // example.com answers, and its name isn't found: that can't be, so it isn't left out.
         let mut here = all_work();
         here.looks_up = false;
-        let (without, left_out) = sorts(&plan, &here);
-        assert!(without.contains("looking them up") && left_out.is_empty());
-        // Without a proxy that can't be how this network is.
+        assert_eq!(sorts(&plan, &here), (vec![Wall::LookUp], vec![]));
+        // Nor is the way around a proxy, where there's no proxy.
         here.directly = false;
-        let (without, left_out) = sorts(&plan, &here);
-        assert!(without.contains("around the sandbox's proxy") && without.contains("looking them"));
-        assert_eq!(left_out, []);
+        let both = vec![Wall::AroundTheProxy, Wall::LookUp];
+        assert_eq!(sorts(&plan, &here), (both.clone(), vec![]));
         here.proxy = true;
-        let (without, left_out) = sorts(&plan, &here);
-        assert_eq!(left_out, [Wall::AroundTheProxy, Wall::LookUp]);
-        assert_eq!(without, "");
+        assert_eq!(sorts(&plan, &here), (vec![], both));
         for internet in [None, Some(false)] {
             here.internet = internet;
+            let all = vec![Wall::Internet, Wall::AroundTheProxy, Wall::LookUp];
             let (without, left_out) = sorts(&plan, &here);
-            assert!(without.contains("reach the internet around") && left_out.is_empty());
+            assert!(without.starts_with(&all) && left_out.is_empty());
         }
         let none = Outdoors {
             port: false,
@@ -800,12 +792,11 @@ mod tests {
         };
         let (without, left_out) = sorts(&Plan::default(), &none);
         assert_eq!(left_out, [Wall::SignIns, Wall::Programs, Wall::OtherApps]);
-        assert!(without.contains("sandbox's proxy") && without.contains("by its socket"));
+        assert_eq!(without, [Wall::PortByProxy, Wall::Sockets]);
         // An app that doesn't start outside either says nothing in there.
         let mut here = all_work();
         here.opens_apps = Some(false);
-        let (without, left_out) = sorts(&plan, &here);
-        assert!(without.contains("start another app") && left_out.is_empty());
+        assert_eq!(sorts(&plan, &here), (vec![Wall::OtherApps], vec![]));
     }
 
     #[test]

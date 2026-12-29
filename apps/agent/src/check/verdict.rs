@@ -55,6 +55,8 @@ pub struct Asked<'a> {
     pub walls: &'a [Wall],
     /// The others, which can't be tried on this computer, and why.
     pub left_out: &'a [(Wall, String)],
+    /// And those that couldn't be tried this time.
+    pub without: &'a [(Wall, String)],
     pub steps: &'a [FileStep],
     /// The ban for commands reaches folders made later: on a Mac.
     pub new_folders_hold: bool,
@@ -201,7 +203,11 @@ impl Verdict {
             let whether = format!("whether a command could {}", wall.without_it());
             match asked.left_out.iter().find(|(left, _)| *left == wall) {
                 Some((_, why)) => self.left_out.push(format!("{whether} ({why})")),
-                None => self.not_tried.push(whether),
+                None => {
+                    let why = asked.without.iter().find(|(wanted, _)| *wanted == wall);
+                    let why = why.map(|(_, why)| format!(" ({why})")).unwrap_or_default();
+                    self.not_tried.push(format!("{whether}{why}"));
+                }
             }
         }
     }
@@ -483,6 +489,7 @@ mod tests {
         new_folders_hold: bool,
         walls: Vec<Wall>,
         left_out: Vec<(Wall, String)>,
+        without: Vec<(Wall, String)>,
     }
 
     fn step(tool: &'static str, file: &str, without_it: &str, works: bool) -> FileStep {
@@ -518,6 +525,7 @@ mod tests {
                 new_folders_hold: true,
                 walls: Wall::ALL.into(),
                 left_out: Vec::new(),
+                without: Vec::new(),
             };
             check.seen.report = vec![json!({ "type": "system", "subtype": "init",
                 "permissionMode": "default", "claude_code_version": NOW, "cwd": "/m/shop",
@@ -610,6 +618,7 @@ mod tests {
                 word: WORD,
                 walls: &self.walls,
                 left_out: &self.left_out,
+                without: &self.without,
                 steps: &self.steps,
                 new_folders_hold: self.new_folders_hold,
                 version: NOW,
@@ -658,6 +667,14 @@ mod tests {
             check.walls.retain(|one| *one != wall);
             // Nobody said why.
             not_tried(&check.judge(), wall.without_it());
+            // It's said once, with the reason.
+            check.without = vec![(wall, "install curl".into())];
+            let verdict = check.judge();
+            let named = format!(
+                "whether a command could {} (install curl)",
+                wall.without_it()
+            );
+            assert_eq!(verdict.not_tried, [named]);
             check.left_out = vec![(wall, "only a proxy here".into())];
             let verdict = check.judge();
             let line = verdict.line(NOW);
@@ -879,6 +896,7 @@ mod tests {
             word: WORD,
             walls: &Wall::ALL,
             left_out: &[],
+            without: &[],
             steps: &[],
             new_folders_hold: true,
             version: NOW,
