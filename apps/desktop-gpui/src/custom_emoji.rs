@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Img, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{ChannelId, Tone, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
 
 use crate::mention_pills;
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::tone;
 
@@ -189,6 +190,7 @@ impl Shell {
             true => tone::lone_emoji(tone),
             false => t.size.body * 1.35,
         };
+        let sized = |picture: Img| picture.size(px(size));
         let rows = lines.into_iter().enumerate().map(|(row, line)| {
             let parts = line
                 .into_iter()
@@ -196,13 +198,12 @@ impl Shell {
                 .flat_map(|(col, piece)| match piece {
                     Piece::Emoji(name) => {
                         let label = SharedString::from(format!(":{name}:"));
-                        // An id lets an animated emoji play (GPUI keeps its frame there).
                         let id = SharedString::from(format!("emoji-{row}-{col}"));
                         let element = match set.image(name) {
                             Some(path) if tone == Tone::Focus => {
-                                img(path).size(px(size)).into_any_element()
+                                sized(img(path)).into_any_element()
                             }
-                            Some(path) => img(path).id(id).size(px(size)).into_any_element(),
+                            Some(path) => moving_picture(id, path, sized).into_any_element(),
                             None => div().child(label).into_any_element(),
                         };
                         vec![element]
