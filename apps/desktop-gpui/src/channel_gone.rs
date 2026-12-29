@@ -226,7 +226,7 @@ impl Shell {
             }
             self.leave_place(cx);
             self.text_selection = None;
-            self.highlighted = None;
+            self.found = None;
             self.forum = None;
             self.list = None;
             self.channel = None;

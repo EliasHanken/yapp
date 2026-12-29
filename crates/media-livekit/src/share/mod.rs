@@ -318,6 +318,7 @@ async fn publish(
         },
         ended,
     )
+    .at_most(encoding.max_fps as u32)
     .with_preview(preview)
     .with_own_windows(started.shows_this_app, shows_us);
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.

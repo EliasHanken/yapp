@@ -199,7 +199,7 @@ fn it_goes_to_the_message_of_a_picture_far_up(cx: &mut TestAppContext) {
     let id = messages[1].id;
     let shown = o.shell(|s, _, _| {
         let held = s.client.message(id).unwrap().expect("held");
-        s.highlighted == Some(held.local_id)
+        s.found_row() == Some(held.local_id)
     });
     assert!(shown, "lit where it is");
 }
