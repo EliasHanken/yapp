@@ -11,7 +11,7 @@ use yapp_client_core::format::{Rendered, Segment, Style, page_rendered};
 use super::markdown::{self, Kind};
 use super::table::Side;
 use crate::rich_text::Edit;
-use crate::selectable_text::links_in;
+use crate::selectable_text::{Link, links_in};
 
 /// The page's name over it, where it's read as one of its blocks: larger than any heading in it.
 pub(super) const TITLE: Kind = Kind::Heading(0);
@@ -54,8 +54,8 @@ pub(super) struct Words {
 impl Words {
     /// The link that the byte `at` is in: all its words, and its address.
     pub(super) fn link_at(&self, at: usize) -> Option<(SharedString, SharedString)> {
-        let is_here = |(range, _): &(Range<usize>, _)| range.contains(&at);
-        let (range, address) = links_in(&self.segments).into_iter().find(is_here)?;
+        let is_here = |link: &Link| link.range.contains(&at);
+        let Link { range, address, .. } = links_in(&self.segments).into_iter().find(is_here)?;
         Some((self.text[range].to_owned().into(), address))
     }
 

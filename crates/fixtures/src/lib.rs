@@ -487,6 +487,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
                 slow_mode_s: 0,
                 room: None,
                 access: Default::default(),
+                repository: None,
             });
         }
         workspaces.push(WorkspaceDto {

@@ -207,6 +207,7 @@ pub(crate) async fn insert_channel(
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     Ok((channel, can_see))
 }
