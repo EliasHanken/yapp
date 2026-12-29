@@ -43,6 +43,14 @@ impl Team {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 
+    /// Claude Code starts `yapp-agent` anew, with the console still open.
+    async fn again(&mut self) {
+        self.console = None;
+        let home = &self.env.home;
+        self.console = Some(Console::open(home, &self.own, &home.shop(), NOW));
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+
     /// Do it with the console, while the server goes on.
     async fn with<T: Send + 'static>(
         &mut self,
@@ -78,7 +86,8 @@ impl Team {
         for _ in 0..200 {
             let last: (String, String, String, Option<String>) = sqlx::query_as(
                 "SELECT m.id::text, u.username, m.body, m.reply_to::text FROM messages m \
-                 JOIN users u ON u.id = m.author_id ORDER BY m.id DESC LIMIT 1",
+                 JOIN users u ON u.id = m.author_id WHERE m.body NOT LIKE '**%' \
+                 ORDER BY m.id DESC LIMIT 1",
             )
             .fetch_one(pool)
             .await
@@ -92,6 +101,34 @@ impl Team {
         panic!("nobody answered");
     }
 
+    /// The message about the work on `order`, or about a Stop, once it has `part` in it, and
+    /// whether it changed since it came.
+    async fn shows(&self, pool: &PgPool, order: &str, part: &str) -> (String, bool) {
+        let mut last = Vec::new();
+        for _ in 0..200 {
+            last = sqlx::query_as(
+                "SELECT m.body, m.edited_at IS NOT NULL FROM messages m \
+                 JOIN messages o ON o.id = m.reply_to WHERE o.body = $1 AND m.body LIKE '**%'",
+            )
+            .bind(order)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            assert!(
+                last.len() < 2,
+                "one message, not one for each step: {last:?}"
+            );
+            if last
+                .first()
+                .is_some_and(|(text, _): &(String, bool)| text.contains(part))
+            {
+                return last.remove(0);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("it never said {part}: {last:?}");
+    }
+
     /// The first order, with the hello before it. What the AI is given.
     async fn first_order(&mut self, body: &str) -> Value {
         self.write(&self.env.session, body, None).await;
@@ -99,6 +136,7 @@ impl Team {
             let hello = console.push();
             assert_eq!(hello["meta"], json!({ "from": "yapp-agent" }));
             console.use_ours("hello", &json!({})).unwrap();
+            console.tells("Stop", "");
             console.push()
         })
         .await
@@ -119,8 +157,11 @@ async fn you_write_to_it_and_your_console_answers(pool: PgPool) {
     assert_eq!(given["meta"]["from"], "owner");
     let id = given["meta"]["message_id"].as_str().unwrap().to_owned();
     let answer = json!({ "message_id": id, "text": "A little shop." });
-    team.with(move |console| console.use_ours("reply", &answer).unwrap())
-        .await;
+    team.with(move |console| {
+        console.use_ours("reply", &answer).unwrap();
+        console.tells("Stop", "");
+    })
+    .await;
     let (its, text, reply_to) = team.last(&pool, order).await;
     assert_eq!((&*text, reply_to), ("A little shop.", Some(id)));
 
@@ -177,6 +218,7 @@ async fn an_order_that_was_taken_back_while_it_waited_isnt_done(pool: PgPool) {
     let next = team
         .with(move |console| {
             console.use_ours("reply", &answer).unwrap();
+            console.tells("Stop", "");
             console.push()
         })
         .await;
@@ -273,4 +315,165 @@ async fn a_console_without_the_walls_gets_no_order(pool: PgPool) {
     }
     let (_, told, _) = team.last(&pool, "@atlas look").await;
     assert!(told.contains("isn't set up right"), "{told}");
+}
+
+/// One message changes with the steps. They're a kind and a name, and nothing of what's in them.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn people_see_its_steps(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let order = "@atlas write three birds";
+    let given = team.first_order(order).await;
+    let shop = team.env.home.shop();
+    let file = move |name: &str| shop.join(name).to_str().unwrap().to_owned();
+    let (readme, birds) = (file("README.md"), file("birds.txt"));
+    team.with(move |console| console.step_on("Read", &readme).unwrap())
+        .await;
+    let (text, _) = team.shows(&pool, order, "README.md").await;
+    assert!(
+        text.starts_with("**Working**\n- Reads `README.md` …"),
+        "{text}"
+    );
+    team.with(move |console| {
+        console.tells("PostToolUse", "Read");
+        // What lies elsewhere is only "a file".
+        console.step_on("Read", "/Users/mira/divorce.pdf").unwrap();
+        console.tells("PostToolUse", "Read");
+        console.step_on("Write", &birds).unwrap();
+        console.tells("PermissionRequest", "Write");
+    })
+    .await;
+    // The question is a message of its own, at once.
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("a yes to write `birds.txt`"), "{told}");
+    let id = given["meta"]["message_id"].clone();
+    team.with(move |console| {
+        console.tells("PostToolUse", "Write");
+        let answer = json!({ "message_id": id, "text": "Three birds." });
+        console.use_ours("reply", &answer).unwrap();
+        console.tells("Stop", "");
+    })
+    .await;
+    let done = "**Done**\n- Reads `README.md` ✓\n- Reads a file ✓\n- Writes `birds.txt` ✓";
+    assert_eq!(team.shows(&pool, order, "Done").await, (done.into(), true));
+}
+
+/// In YAPP its owner says stop, and nothing goes on, also after `yapp-agent` was started anew.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn its_owner_stops_it_from_yapp(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let order = "@atlas look at it all";
+    team.first_order(order).await;
+    team.with(|console| {
+        console.step("Bash", "default").unwrap();
+        console.tells("PostToolUse", "Bash");
+    })
+    .await;
+    team.shows(&pool, order, "Working").await;
+    let bob = team.env.sign_in("bob").await;
+    team.write(&bob, "@atlas stop!", None).await;
+    team.write(&team.env.session, "@atlas and then this", None)
+        .await;
+    team.write(&team.env.session, "@atlas stop", None).await;
+    let (text, _) = team.shows(&pool, "@atlas stop", "**Stopping.**").await;
+    assert!(
+        text.contains("One message that waited is dropped"),
+        "{text}"
+    );
+    let why = team
+        .with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+    assert!(
+        why.contains("write @atlas-bot in YAPP with what to do next"),
+        "{why}"
+    );
+    team.shows(&pool, "@atlas stop", "**Stopped.**").await;
+    team.shows(&pool, order, "**Stopped**").await;
+
+    // Claude Code starts it anew, with the console still open.
+    team.again().await;
+    team.with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+    let next = team.first_order("@atlas do this instead").await;
+    assert_eq!(next["content"], "@atlas do this instead");
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+}
+
+/// The Stop is written while `yapp-agent` is away, in the middle of a job.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_while_it_was_away_holds(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    team.first_order("@atlas look at it all").await;
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+    team.console = None;
+    team.write(&team.env.session, "@atlas stop", None).await;
+    team.write(&team.env.session, "@atlas and this", None).await;
+    let home = &team.env.home;
+    team.console = Some(Console::open(home, &team.own, &home.shop(), NOW));
+    team.shows(&pool, "@atlas stop", "**Stopping.**").await;
+    let why = team
+        .with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+    assert!(why.contains("stopped you from YAPP"), "{why}");
+    team.shows(&pool, "@atlas stop", "**Stopped.**").await;
+    let next = team.first_order("@atlas do this instead").await;
+    assert_eq!(next["content"], "@atlas do this instead");
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+}
+
+/// A Stop that's over stays over when `yapp-agent` is started again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_that_was_heard_isnt_one_again(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    team.write(&team.env.session, "@atlas stop", None).await;
+    team.shows(&pool, "@atlas stop", "**Stopped.**").await;
+    // A start by hand ends it.
+    team.console = None;
+    team.open().await;
+    team.again().await;
+    team.with(|console| {
+        console.step("Read", "default").unwrap();
+        console.tells("PostToolUse", "Read");
+    })
+    .await;
+
+    // And so does an order.
+    team.write(&team.env.session, "@atlas stop!", None).await;
+    team.shows(&pool, "@atlas stop!", "**Stopping.**").await;
+    team.with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+    team.first_order("@atlas do this instead").await;
+    team.again().await;
+    team.with(|console| console.step("Read", "default").unwrap())
+        .await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_that_cant_be_kept_says_so(pool: PgPool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut team = Team::new(&pool).await;
+    team.first_order("@atlas look at it all").await;
+    let folder = team.own.path().to_owned();
+    let may = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+    may(0o500).unwrap();
+    team.write(&team.env.session, "@atlas stop", None).await;
+    let told = team.last(&pool, "@atlas stop").await.1;
+    may(0o700).unwrap();
+    assert!(told.contains("couldn't keep it on the computer"), "{told}");
+    team.with(|console| console.step("Read", "default").unwrap_err())
+        .await;
+}
+
+/// Pressed Shift+Tab, and gone. The channel hears why nothing happens.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_console_in_another_mode_says_so_in_the_channel(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let order = "@atlas say hi";
+    team.first_order(order).await;
+    team.with(|console| console.step("Read", "acceptEdits").unwrap_err())
+        .await;
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("in another mode"), "{told}");
 }
