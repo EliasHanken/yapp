@@ -3,25 +3,29 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::routing::{delete, get, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use yapp_domain::{DocId, UserId, WorkspaceId};
 use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, LetAgentInRequest,
-    MadeAgentResponse, MakeAgentRequest,
+    LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
 };
 
+use yapp_protocol::making::LinkCodeDto;
+
+use super::NewAgent;
 use crate::app::AppState;
 use crate::apps::bot::AgentOrBot;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::finish::to_the_end;
-use crate::http::{json_error, parse_id};
+use crate::http::{json_error, parse_id, password_change_key};
 
 /// For people.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspaces/{id}/agents", get(list).post(make))
+        .route("/v1/agents/{bot}/link", post(link))
         .route("/v1/agents/{bot}/places", put(let_in))
         .route("/v1/agents/{bot}/places/docs/{doc}", delete(take_out))
 }
@@ -51,11 +55,42 @@ async fn make(
 ) -> Result<Json<MadeAgentResponse>, AppError> {
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
+    let new = NewAgent::read(req)?;
     let actor = session.user.id;
     state.limit_change(actor)?;
-    to_the_end(async move { super::make(&state, actor, workspace, &req).await })
+    limit_password(&state, &session)?;
+    to_the_end(async move { super::make(&state, actor, workspace, new).await })
         .await
         .map(Json)
+}
+
+async fn link(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(bot): Path<String>,
+    body: Result<Json<LinkAgentRequest>, JsonRejection>,
+) -> Result<Json<LinkCodeDto>, AppError> {
+    let bot = parse_id::<UserId>(&bot)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    limit_password(&state, &session)?;
+    to_the_end(async move { super::link(&state, actor, bot, &req).await })
+        .await
+        .map(Json)
+}
+
+/// A guess at the password, counted with those at changing it: a stolen session can't try them
+/// here either.
+fn limit_password(state: &AppState, session: &AuthedSession) -> Result<(), AppError> {
+    let key = password_change_key(session);
+    state.login_limiter.check(&key).map_err(|r| {
+        let retry_after_s = r.0;
+        AppError::RateLimited {
+            retry_after_s,
+            limit: None,
+        }
+    })
 }
 
 async fn let_in(

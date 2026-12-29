@@ -170,32 +170,46 @@ async fn new_code(
     installation: InstallationId,
 ) -> Result<LinkCodeDto, AppError> {
     let mut tx = state.pool.begin().await?;
-    ensure_made_by(&mut tx, actor, installation).await?;
-    let maker = Developer::lock(&mut tx, actor).await?;
-    if maker.barred {
-        return Err(AppError::Forbidden);
+    if ensure_made_by(&mut tx, actor, installation).await? {
+        return Err(AppError::Conflict(
+            "a code for an agent asks for your password: make it with the agent",
+        ));
     }
-    installs::may_have_token(&mut tx, actor, installation).await?;
-    let code = code_for(&mut tx, &state.config.two_factor_key, &maker, installation).await?;
+    let code = code_of(&mut tx, &state.config.two_factor_key, actor, installation).await?;
     tx.commit().await?;
     Ok(code)
 }
 
-/// `NotFound` unless the server made `installation`'s app for `person`.
+/// A new code for `installation`, which is `maker`'s, as long as they may still have its token.
+pub(super) async fn code_of(
+    tx: &mut PgConnection,
+    key: &Key,
+    maker: UserId,
+    installation: InstallationId,
+) -> Result<LinkCodeDto, AppError> {
+    let maker = Developer::lock(&mut *tx, maker).await?;
+    if maker.barred {
+        return Err(AppError::Forbidden);
+    }
+    installs::may_have_token(&mut *tx, maker.id, installation).await?;
+    code_for(tx, key, &maker, installation).await
+}
+
+/// `NotFound` unless the server made `installation`'s app for `person`. Whether it's an agent.
 async fn ensure_made_by(
     conn: &mut PgConnection,
     person: UserId,
     installation: InstallationId,
-) -> Result<(), AppError> {
-    let found: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM app_installations i JOIN apps a ON a.id = i.app_id \
+) -> Result<bool, AppError> {
+    let found: Option<bool> = sqlx::query_scalar(
+        "SELECT a.agent FROM app_installations i JOIN apps a ON a.id = i.app_id \
          WHERE i.id = $1 AND a.made AND a.developer_id = $2",
     )
     .bind(installation.as_uuid())
     .bind(person.as_uuid())
     .fetch_optional(conn)
     .await?;
-    found.map(drop).ok_or(AppError::NotFound)
+    found.ok_or(AppError::NotFound)
 }
 
 /// `GET /v1/installations/{id}/link`: how linking a computer is going, for the app's maker. The

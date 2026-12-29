@@ -1,6 +1,8 @@
 {
+  "code": "123456",
   "computer_label": "The one in the attic",
   "name": "Claude",
+  "password": "correct horse battery staple",
   "scopes": [
     "docs:read",
     "messages:write"

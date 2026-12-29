@@ -93,10 +93,12 @@ async fn an_agent_reads_the_one_page_it_was_let_into(pool: PgPool) {
     let login = json!({ "username": "alice", "password": PW });
     let login = json_of(with(http.post(format!("{base}/v1/sessions")), &login)).await;
     let alice = login["token"].as_str().unwrap();
+    let mut twice = String::new();
     for title in ["Checkout", "Salaries", "Twice", "Twice"] {
         let docs = format!("{base}/v1/workspaces/{}/docs", s.ws_a);
         let page = json!({ "title": title, "text": format!("In {title}") });
-        json_of(with(http.post(docs).bearer_auth(alice), &page)).await;
+        let made = json_of(with(http.post(docs).bearer_auth(alice), &page)).await;
+        twice = made["id"].as_str().unwrap().to_owned();
     }
 
     let made = cli
@@ -127,13 +129,40 @@ async fn an_agent_reads_the_one_page_it_was_let_into(pool: PgPool) {
     assert_eq!(reads().await, ["Checkout"]);
 
     for (args, why) in [
-        (["atlas", "Twice"], "more than one page"),
+        (["atlas", "Twice"], "say which by its id"),
         (["atlas", "Nowhere"], "no page called"),
         (["forge", "Checkout"], "no agent called"),
     ] {
         let (worked, said) = cli.run(&["agent", "let-in", args[0], args[1]]).await;
         assert!(!worked && said.contains(why), "{args:?}: {said}");
     }
+    // One of two with the same title, by its id; and out again, by a link.
+    cli.ok(&["agent", "let-in", "atlas", &twice]).await;
+    assert_eq!(reads().await, ["Checkout", "Twice"]);
+    cli.ok(&[
+        "agent",
+        "take-out",
+        "atlas",
+        &format!("https://example.org/{twice}"),
+    ])
+    .await;
     cli.ok(&["agent", "take-out", "@Atlas", "Checkout"]).await;
     assert!(reads().await.is_empty());
+
+    // Linked anew, in its own folder alone: the token before is no good.
+    let (worked, said) = cli.run(&["agent", "link", "atlas"]).await;
+    assert!(worked, "a folder of nobody's: {said}");
+    let here = std::fs::read_to_string(dir.path().join(".yapp/bot-token")).unwrap();
+    let old = http.get(format!("{base}/v1/bot/me")).bearer_auth(token);
+    assert_eq!(old.send().await.unwrap().status(), 401);
+    let new = http
+        .get(format!("{base}/v1/bot/me"))
+        .bearer_auth(here.trim());
+    assert_eq!(new.send().await.unwrap().status(), 200);
+    cli.ok(&["agent", "link", "atlas", "--dir", "atlas"]).await;
+    assert_ne!(std::fs::read_to_string(&kept).unwrap().trim(), token);
+    cli.ok(&["agent", "new", "Forge", "Workspace A", "--dir", "forge"])
+        .await;
+    let (worked, said) = cli.run(&["agent", "link", "forge", "--dir", "atlas"]).await;
+    assert!(!worked && said.contains("another bot's"), "{said}");
 }

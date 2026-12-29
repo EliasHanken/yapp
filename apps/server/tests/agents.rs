@@ -21,17 +21,18 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use uuid::Uuid;
-use yapp_domain::{DocId, UserId, WorkspaceId};
+use yapp_domain::{DocId, UserId, Username, WorkspaceId};
 use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, MadeAgentResponse,
 };
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
-use yapp_protocol::http::{AuditAction, AuditLogResponse};
-use yapp_protocol::making::TradeCodeResponse;
+use yapp_protocol::http::{AuditAction, AuditLogResponse, LoginResponse};
+use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
 use yapp_server::apps::limits::Budget;
+use yapp_server::two_factor;
 
 /// Alice owns the workspace, bob is an admin there; its AI tools are on.
 struct Agents {
@@ -69,6 +70,7 @@ fn config() -> Config {
         },
         link_codes_per_ip: (1_000, Duration::from_secs(60)),
         changes: (1_000, Duration::from_secs(60)),
+        login_attempts: (1_000, Duration::from_secs(60)),
         // Deleted accounts are emptied soon after their time.
         account_every: Duration::from_millis(100),
         ..Config::default()
@@ -116,7 +118,11 @@ impl Agents {
         ask.send().await.unwrap()
     }
 
-    async fn make(&self, token: &str, body: Value) -> Response {
+    /// With the right password, unless `body` has one.
+    async fn make(&self, token: &str, mut body: Value) -> Response {
+        if body.get("password").is_none() {
+            body["password"] = json!(support::PW);
+        }
         let path = format!("/v1/workspaces/{}/agents", self.ws());
         self.c.post_json(token, &path, &body).await
     }
@@ -127,6 +133,13 @@ impl Agents {
             .make(token, json!({ "name": name, "scopes": scopes }))
             .await;
         ok(r).await
+    }
+
+    /// Ask for another code for `bot`.
+    async fn code_for(&self, token: &str, bot: UserId, password: &str) -> Response {
+        let path = format!("/v1/agents/{bot}/link");
+        let body = json!({ "password": password });
+        self.c.post_json(token, &path, &body).await
     }
 
     async fn trade(&self, code: &str) -> Response {
@@ -451,6 +464,148 @@ async fn an_agents_app_is_nobodys_to_change(pool: PgPool) {
     assert_eq!(a.c.bot_me(&agent.token).await.status(), StatusCode::OK);
 }
 
+/// A stolen session makes none, nor a code for one that's there: both go on without it.
+#[sqlx::test]
+async fn an_agent_asks_for_its_owners_password_and_code(pool: PgPool) {
+    let few = Config {
+        login_attempts: (8, Duration::from_secs(600)),
+        ..config()
+    };
+    let a = Agents::with(pool, few).await;
+    let body = json!({ "name": "Claude", "scopes": ["docs:read"], "password": "a guess" });
+    let r = a.make(&a.bob, body.clone()).await;
+    refused(r, StatusCode::FORBIDDEN, "wrong_password").await;
+    assert!(a.list(&a.bob).await.is_empty());
+
+    let agent = a.made(&a.bob, "Claude").await.agent.bot.id;
+    let on = "INSERT INTO two_factor (user_id, secret_ct, nonce, enabled_at) \
+              VALUES ($1, '\\x00', decode(repeat('00', 24), 'hex'), now())";
+    let on = sqlx::query(on).bind(a.c.s.bob.as_uuid());
+    on.execute(&a.c.pool).await.unwrap();
+    let mut right = body.clone();
+    right["password"] = json!(support::PW);
+    let r = a.make(&a.bob, right).await;
+    refused(r, StatusCode::UNAUTHORIZED, "two_factor_required").await;
+    let r = a.code_for(&a.bob, agent, support::PW).await;
+    refused(r, StatusCode::UNAUTHORIZED, "two_factor_required").await;
+    assert_eq!(a.list(&a.bob).await.len(), 1);
+
+    // A guess counts with those at changing the password.
+    let mut last = StatusCode::OK;
+    for _ in 0..8 {
+        last = a.make(&a.bob, body.clone()).await.status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let r = a.code_for(&a.bob, agent, support::PW).await;
+    refused(r, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+}
+
+/// How someone, or whoever helps them, takes their account back.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    NewPassword,
+    RecoveryCode,
+    /// `yapp-server admin two-factor-off`.
+    Operator,
+}
+
+/// Cy takes the account back by `way`: no computer has their agents now, nor does a code that
+/// wasn't used yet link one. The agents and their places stay, for Cy to link anew.
+async fn agents_lose_their_computers(a: &Agents, way: Way) {
+    let page = a.c.page(&a.alice, a.ws(), "Plan", None).await;
+    let (cy, token) = a.c.joined("cy", a.ws(), "admin").await;
+    let agent = a.linked(&token, "Claude").await;
+    a.let_in(&token, &agent, page).await;
+    let unused = a.made(&token, "Forge").await;
+    let others = a.linked(&a.bob, "Atlas").await;
+    let mut open = bot_ws::gateway(&a.c, &agent.token).await;
+
+    let new = "another long password";
+    let password = match way {
+        Way::NewPassword => {
+            let body = json!({ "current_password": support::PW, "new_password": new });
+            let r = a.c.post_json(&token, "/v1/account/password", &body).await;
+            assert_eq!(r.status(), StatusCode::NO_CONTENT);
+            new
+        }
+        Way::RecoveryCode => {
+            let ask = a.c.http.post(a.c.url("/v1/account/recovery-codes"));
+            let ask = ask
+                .bearer_auth(&token)
+                .header("yapp-features", "onboarding.v1");
+            let body = json!({ "password": support::PW });
+            let codes: Value = ok(ask.json(&body).send().await.unwrap()).await;
+            let path = "/v1/account/recovery-codes/confirm";
+            let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
+            let ask = ask.header("yapp-features", "onboarding.v1");
+            let r = ask.json(&json!({ "batch": codes["batch"] })).send().await;
+            assert!(r.unwrap().status().is_success());
+            let body = json!({
+                "username": "cy", "recovery_code": codes["recovery_codes"][0],
+                "new_password": new,
+            });
+            let ask = a.c.http.post(a.c.url("/v1/account/recover")).json(&body);
+            let _: Value = ok(ask.send().await.unwrap()).await;
+            new
+        }
+        Way::Operator => {
+            let cy = Username::parse("cy").unwrap();
+            let off = two_factor::turn_off_by_operator(&a.c.pool, &cy).await;
+            assert!(off.unwrap().is_some());
+            support::PW
+        }
+    };
+    assert_eq!(
+        bot_ws::closed_with(&mut open).await,
+        close::REVOKED,
+        "{way:?}"
+    );
+    let r = a.c.bot_me(&agent.token).await;
+    refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let r = a.trade(&unused.link.code).await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    assert_eq!(a.c.bot_me(&others.token).await.status(), StatusCode::OK);
+
+    let token = match way {
+        Way::Operator => token,
+        _ => {
+            let body = json!({ "username": "cy", "password": password });
+            let ask = a.c.http.post(a.c.url("/v1/sessions")).json(&body);
+            let session: LoginResponse = ok(ask.send().await.unwrap()).await;
+            session.token
+        }
+    };
+    let seen = a.seen(&token, agent.bot()).await;
+    assert_eq!((seen.owner.id, seen.places.len()), (cy, 1));
+    let link: LinkCodeDto = ok(a.code_for(&token, agent.bot(), password).await).await;
+    let traded: TradeCodeResponse = ok(a.trade(&link.code).await).await;
+    let anew = Linked {
+        dto: seen,
+        token: traded.token,
+    };
+    assert_eq!(a.pages(&anew, &[page]).await, ["Plan"]);
+}
+
+#[sqlx::test]
+async fn a_new_password_takes_your_agents_their_computers(pool: PgPool) {
+    agents_lose_their_computers(&Agents::new(pool).await, Way::NewPassword).await;
+}
+
+#[sqlx::test]
+async fn a_recovery_code_takes_your_agents_their_computers(pool: PgPool) {
+    agents_lose_their_computers(&Agents::new(pool).await, Way::RecoveryCode).await;
+}
+
+#[sqlx::test]
+async fn the_operators_reset_takes_your_agents_their_computers(pool: PgPool) {
+    // Another process does it, so an open connection hears of it at its next poll.
+    let polls = Config {
+        delivery: DeliveryConfig::default(),
+        ..config()
+    };
+    agents_lose_their_computers(&Agents::with(pool, polls).await, Way::Operator).await;
+}
+
 #[sqlx::test]
 async fn only_its_owner_links_a_computer(pool: PgPool) {
     let a = Agents::new(pool).await;
@@ -461,9 +616,15 @@ async fn only_its_owner_links_a_computer(pool: PgPool) {
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     let r = a.c.get(&a.alice, &path).await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    // Nor does bob by the door for other apps, which asks for no password.
     let r = a.c.post_json(&a.bob, &path, &json!({})).await;
-    let link: Value = ok(r).await;
-    let traded = a.trade(link["code"].as_str().unwrap()).await;
+    refused(r, StatusCode::CONFLICT, "conflict").await;
+    let r = a.code_for(&a.alice, agent.bot(), support::PW).await;
+    refused(r, StatusCode::FORBIDDEN, "forbidden").await;
+    let r = a.code_for(&a.bob, agent.bot(), "not my password").await;
+    refused(r, StatusCode::FORBIDDEN, "wrong_password").await;
+    let link: LinkCodeDto = ok(a.code_for(&a.bob, agent.bot(), support::PW).await).await;
+    let traded = a.trade(&link.code).await;
     let traded: TradeCodeResponse = ok(traded).await;
     // The computer before it is no longer linked.
     let r = a.c.bot_me(&agent.token).await;
@@ -780,6 +941,25 @@ async fn a_removed_agent_leaves_no_place_open(pool: PgPool) {
     assert_eq!(n, 0);
     let r = a.place(Method::PUT, &a.bob, agent.bot(), page).await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
+}
+
+/// It goes while it's let in: it isn't there, and nothing went wrong.
+#[sqlx::test]
+async fn letting_in_an_agent_that_goes_meanwhile_finds_none(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let page = a.c.page(&a.alice, a.ws(), "Plan", None).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let mut going = a.c.pool.begin().await.unwrap();
+    let gone = sqlx::query("DELETE FROM app_installations WHERE id = $1");
+    let gone = gone.bind(agent.dto.installation_id.as_uuid());
+    gone.execute(&mut *going).await.unwrap();
+    let goes = async {
+        a.c.someone_waits().await;
+        going.commit().await.unwrap();
+    };
+    let (r, ()) = tokio::join!(a.place(Method::PUT, &a.bob, agent.bot(), page), goes);
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    assert!(a.log(AuditAction::AgentLetIn).await.is_empty());
 }
 
 /// An app marked as an agent, whose row is gone, isn't another kind of bot now.

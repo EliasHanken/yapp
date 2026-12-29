@@ -20,6 +20,7 @@ use yapp_protocol::http::AuditAction;
 use super::tree::View;
 use super::{doc, docs, read, record_doc};
 use crate::app::AppState;
+use crate::db::not_found_if_gone;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
@@ -72,7 +73,9 @@ pub(crate) async fn let_in(
     .bind(doc.as_uuid())
     .bind(agent.owner.as_uuid())
     .execute(&mut *tx)
-    .await?;
+    .await
+    // The agent may be going meanwhile.
+    .map_err(not_found_if_gone)?;
     if let_in.rows_affected() == 1 {
         let action = AuditAction::AgentLetIn;
         agent.record(tx, agent.owner, action, doc).await?;

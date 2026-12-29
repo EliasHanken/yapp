@@ -6,11 +6,14 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{DocId, UserId, WorkspaceId};
 use yapp_protocol::agents::{
-    AgentDto, AgentMay, AgentsResponse, LetAgentInRequest, MadeAgentResponse, MakeAgentRequest,
+    AgentDto, AgentMay, AgentsResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
+    MakeAgentRequest,
 };
+use yapp_protocol::making::LinkCodeDto;
 
 use crate::client::ClientHandle;
 use crate::error::ClientError;
+use crate::two_factor::{checked_code, password_error};
 
 impl ClientHandle {
     /// Whether the server has agents (`agents.v1`), as of the last connection; false until
@@ -19,16 +22,30 @@ impl ClientHandle {
         self.shared.server_agents.load(Ordering::Relaxed)
     }
 
-    /// Make an agent of yours in `workspace`. The answer has the code that links its computer.
+    /// Make an agent of yours in `workspace`, with your password in `request`, and your two-step
+    /// code if the account has that ([`ClientError::TwoFactorRequired`] without). The answer has
+    /// the code that links its computer.
     pub async fn make_agent(
         &self,
         workspace: WorkspaceId,
-        request: &MakeAgentRequest,
+        mut request: MakeAgentRequest,
     ) -> Result<MadeAgentResponse, ClientError> {
+        request.code = request.code.as_deref().map(checked_code).transpose()?;
         let path = format!("/v1/workspaces/{workspace}/agents");
-        Ok((self.shared.api)
-            .ask_json(Method::POST, &path, request)
-            .await?)
+        let made = self.shared.api.ask_json(Method::POST, &path, &request);
+        made.await.map_err(password_error)
+    }
+
+    /// A new code that links a computer to `agent`, which is yours: as [`Self::make_agent`].
+    pub async fn new_agent_code(
+        &self,
+        agent: UserId,
+        mut request: LinkAgentRequest,
+    ) -> Result<LinkCodeDto, ClientError> {
+        request.code = request.code.as_deref().map(checked_code).transpose()?;
+        let path = format!("/v1/agents/{agent}/link");
+        let code = self.shared.api.ask_json(Method::POST, &path, &request);
+        code.await.map_err(password_error)
     }
 
     /// The agents in `workspace`, whoever's they are, oldest first.

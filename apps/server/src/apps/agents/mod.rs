@@ -22,10 +22,12 @@ use yapp_app_manifest::Scope;
 use yapp_domain::{DocId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters};
 use yapp_protocol::agents::{
     AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, COMPUTER_LABEL_CHARS,
-    LetAgentInRequest, MadeAgentResponse, MakeAgentRequest,
+    LetAgentInRequest, LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
 };
 use yapp_protocol::http::AuditAction;
+use yapp_protocol::making::LinkCodeDto;
 
+use crate::account;
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::developers::Developer;
@@ -38,6 +40,7 @@ use crate::docs::agents::{self, Agent};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::standing;
+use crate::two_factor::SignInCode;
 
 /// What an agent may ask for. The rest is for bots people start things with: commands, widgets,
 /// a game's program.
@@ -45,28 +48,61 @@ const SCOPES: [Scope; 3] = [Scope::DocsRead, Scope::MessagesRead, Scope::Message
 /// The last part of its app's id, where its name has no letters for one.
 const NAMELESS: &str = "agent";
 
+/// An agent asked for, its own fields read before any password is tried.
+struct NewAgent {
+    name: String,
+    scopes: Vec<Scope>,
+    label: Option<String>,
+    password: String,
+    code: Option<String>,
+}
+
+impl NewAgent {
+    fn read(req: MakeAgentRequest) -> Result<NewAgent, AppError> {
+        Ok(NewAgent {
+            scopes: scopes(&req.scopes)?,
+            label: req.computer_label.as_deref().map(label).transpose()?,
+            name: req.name,
+            password: req.password,
+            code: req.code,
+        })
+    }
+}
+
 /// `POST /v1/workspaces/{id}/agents`: an agent of `actor`'s own, let in nowhere yet, and the code
-/// that links its computer.
+/// that links its computer. It goes on without them, so their password is asked for, and the
+/// caller counted that.
 async fn make(
     state: &AppState,
     actor: UserId,
     workspace: WorkspaceId,
-    req: &MakeAgentRequest,
+    new: NewAgent,
 ) -> Result<MadeAgentResponse, AppError> {
-    let scopes = scopes(&req.scopes)?;
-    let label = req.computer_label.as_deref().map(label).transpose()?;
+    let NewAgent {
+        name,
+        scopes,
+        label,
+        password,
+        code,
+    } = new;
     let config = &state.config;
+    let checked = account::check_password(&state.pool, actor, &password).await?;
     let mut tx = state.pool.begin().await?;
     // The workspace before the person, as wherever someone is moderated.
     standing::take_turn(&mut tx, actor, workspace, Power::ManageApps).await?;
     ensure_ai_tools(&mut tx, workspace).await?;
+    let code = SignInCode {
+        key: &config.two_factor_key,
+        code: code.as_deref(),
+    };
+    checked.lock_with_code(&mut tx, code).await?;
     let owner = Developer::lock(&mut tx, actor).await?;
     if !owner.may_register(config.app_registration) {
         return Err(AppError::Forbidden);
     }
     // Their account may have been deleted while this waited for it.
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
-    let name = manifest::name(&req.name, &owner, &config.official_bots)?;
+    let name = manifest::name(&name, &owner, &config.official_bots)?;
     registry::ensure_room(&mut tx, &owner).await?;
     let ids = manifest::ids(&name, NAMELESS, &owner, &config.official_bots);
     let write = |id: &str| manifest::write_agent(id, &name, &scopes);
@@ -96,6 +132,58 @@ async fn make(
     tracing::info!(%app, owner = %actor, "agent made");
     state.members_changed(workspace);
     Ok(MadeAgentResponse { agent, link })
+}
+
+/// `POST /v1/agents/{bot}/link`: a new code for `bot`, `actor`'s own, whose password is asked for
+/// and counted as in [`make`].
+async fn link(
+    state: &AppState,
+    actor: UserId,
+    bot: UserId,
+    req: &LinkAgentRequest,
+) -> Result<LinkCodeDto, AppError> {
+    let config = &state.config;
+    let agent = find(&mut *state.pool.acquire().await?, actor, bot).await?;
+    if agent.owner != actor {
+        return Err(AppError::Forbidden);
+    }
+    let checked = account::check_password(&state.pool, actor, &req.password).await?;
+    let mut tx = state.pool.begin().await?;
+    let code = SignInCode {
+        key: &config.two_factor_key,
+        code: req.code.as_deref(),
+    };
+    checked.lock_with_code(&mut tx, code).await?;
+    let installation: Option<Uuid> =
+        sqlx::query_scalar("SELECT installation_id FROM agents WHERE bot_id = $1")
+            .bind(bot.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let installation = InstallationId::from_uuid(installation.ok_or(AppError::NotFound)?);
+    let code = making::code_of(&mut tx, &config.two_factor_key, actor, installation).await?;
+    tx.commit().await?;
+    Ok(code)
+}
+
+/// `owner`'s password changed, or they lost it: whoever had it may have made an agent, or linked
+/// a computer to one. So no computer has any of them now, and no code links one. The agents stay,
+/// and where they were let in, and their owner links them anew. The caller has `owner`'s row
+/// locked, which making a code and using one wait for, and has the connections looked at once it's
+/// committed ([`super::gateway::BotGateways::agents_look_again`]).
+pub(crate) async fn unlink_all_of(tx: &mut PgConnection, owner: UserId) -> Result<u64, AppError> {
+    let mut tokens = 0;
+    for gone in [
+        "DELETE FROM app_link_codes c USING agents g \
+         WHERE g.installation_id = c.installation_id AND g.owner_id = $1",
+        "DELETE FROM app_linked_computers l USING agents g \
+         WHERE g.installation_id = l.installation_id AND g.owner_id = $1",
+        "DELETE FROM bot_tokens t USING agents g \
+         WHERE g.installation_id = t.installation_id AND g.owner_id = $1",
+    ] {
+        let gone = sqlx::query(gone).bind(owner.as_uuid());
+        tokens = gone.execute(&mut *tx).await?.rows_affected();
+    }
+    Ok(tokens)
 }
 
 /// The scopes asked for, each one an agent may have.

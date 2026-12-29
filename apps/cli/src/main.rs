@@ -299,22 +299,32 @@ async fn login(cli: &Cli, username: &str, password: &str) -> Result<ClientHandle
     let code = std::env::var("YAPP_CODE").ok();
     match ClientHandle::login(config(cli)?, username, password, code.as_deref()).await {
         Err(ClientError::TwoFactorRequired) if code.is_none() => {
-            let code = rpassword::prompt_password("two-step code: ")
-                .map_err(|e| anyhow!("this account uses two-step sign-in: set YAPP_CODE ({e})"))?;
+            let code = ask_code()?;
             Ok(ClientHandle::login(config(cli)?, username, password, Some(&code)).await?)
         }
         other => Ok(other?),
     }
 }
 
+/// Your password, from `YAPP_PASSWORD` or asked for.
+fn password() -> Result<String> {
+    match std::env::var("YAPP_PASSWORD") {
+        Ok(p) => Ok(p),
+        Err(_) => Ok(rpassword::prompt_password("password: ")?),
+    }
+}
+
+/// The two-step code, asked for.
+fn ask_code() -> Result<String> {
+    rpassword::prompt_password("two-step code: ")
+        .map_err(|e| anyhow!("this account uses two-step sign-in: set YAPP_CODE ({e})"))
+}
+
 async fn run(cli: Cli) -> Result<ExitCode> {
     let wait = Duration::from_secs(cli.wait_s);
     match &cli.cmd {
         Cmd::Login { username } => {
-            let password = match std::env::var("YAPP_PASSWORD") {
-                Ok(p) => p,
-                Err(_) => rpassword::prompt_password("password: ")?,
-            };
+            let password = password()?;
             say_if_moved(&cli);
             let c = login(&cli, username, &password).await?;
             let synced = wait_synced(&c, wait).await?;

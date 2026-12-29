@@ -8,7 +8,7 @@ mod support;
 use sqlx::PgPool;
 use support::{Env, eventually, server_config};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_protocol::agents::{AgentMay, MakeAgentRequest};
+use yapp_protocol::agents::{AgentMay, LinkAgentRequest, MakeAgentRequest};
 use yapp_server::app::Config;
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -35,8 +35,32 @@ async fn an_agent_is_made_and_let_into_a_page_by_its_owner_alone(pool: PgPool) {
         name: "Atlas".into(),
         computer_label: None,
         scopes: vec!["docs:read".into()],
+        password: "not my password".into(),
+        code: None,
     };
-    let made = alice.make_agent(ws, &atlas).await.unwrap();
+    let refused = alice.make_agent(ws, atlas.clone()).await;
+    assert!(
+        matches!(refused, Err(ClientError::WrongPassword)),
+        "{refused:?}"
+    );
+    let password = support::PW.to_owned();
+    let atlas = MakeAgentRequest {
+        password: password.clone(),
+        ..atlas
+    };
+    let made = alice.make_agent(ws, atlas).await.unwrap();
+    let request = LinkAgentRequest {
+        password,
+        code: None,
+    };
+    let agent = made.agent.bot.id;
+    let again = alice.new_agent_code(agent, request.clone()).await.unwrap();
+    assert_ne!(again.code, made.link.code);
+    let refused = bob.new_agent_code(agent, request).await;
+    assert!(
+        matches!(refused, Err(ClientError::Forbidden)),
+        "{refused:?}"
+    );
     let atlas = made.agent.bot.id;
     assert_eq!(made.agent.owner.id, alice.user().id);
     assert!(made.agent.places.is_empty(), "nowhere until it's let in");

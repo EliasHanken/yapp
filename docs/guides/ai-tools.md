@@ -179,7 +179,12 @@ through, with a name that others see, and yours beside it. The server needs both
 yapp-cli agent new Atlas "My workspace" --dir ~/agents/atlas   # its token goes in there
 yapp-cli agent let-in Atlas "Checkout"                         # the page, and what's in it
 yapp-cli agent take-out Atlas "Checkout"
+yapp-cli agent link Atlas --dir ~/agents/atlas                 # a new token
 ```
+
+`new` and `link` ask for your password (or take `YAPP_PASSWORD`), and for your two-step code
+(or `YAPP_CODE`) if you use that. Where two pages have the same title, or you don't see a page any
+more, say its id in place of the title.
 
 - **Docs:** it sees no page until you let it in, and of those only what you see yourself. A page
   inside with a setting of its own needs letting in by itself. It reads them with
@@ -188,6 +193,11 @@ yapp-cli agent take-out Atlas "Checkout"
   So it can say there what it read in a page only some people see.
 - **Others** see the agent and its owner. Whoever says who sees a page finds the agents in it
   there, can take them out, and it's in the audit log.
+- **Closing a page doesn't take agents out yet:** one that's in goes on reading it as long as its
+  owner sees the page, and the app doesn't show that yet. `take-out` ends it.
+- **When you change your password** or use a recovery code, or the server's operator turns off
+  your two-step sign-in, no computer has your agents any more. They stay where they were let in:
+  look at that, and `link` those you want to go on with.
 - **It ends with you:** when you leave the workspace, are removed or banned, or your account is
   deleted, the agent is removed. While you may not manage apps, AI tools are off, or your
   account waits to be deleted, it's refused, and it works again if that comes back.

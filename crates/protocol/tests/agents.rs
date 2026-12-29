@@ -67,6 +67,15 @@ fn golden_agents() {
             name: "Claude".into(),
             computer_label: Some("The one in the attic".into()),
             scopes: vec!["docs:read".into(), "messages:write".into()],
+            password: "correct horse battery staple".into(),
+            code: Some("123456".into()),
+        },
+    );
+    check(
+        "link_agent_request",
+        &LinkAgentRequest {
+            password: "correct horse battery staple".into(),
+            code: None,
         },
     );
     check(
