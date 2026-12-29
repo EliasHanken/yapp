@@ -5,8 +5,7 @@ use std::time::Duration;
 use gpui::{Modifiers, TestAppContext};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
-use yapp_protocol::http::UserDto;
-use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::http::{UserDto, VoiceStateDto, WorkspaceDto};
 
 use super::tests::{lists, person};
 use crate::a11y_tree;
@@ -40,6 +39,16 @@ fn open_with<'a, const N: usize>(
     cx: &'a mut TestAppContext,
     rooms: &[&str; N],
 ) -> (Opened<'a>, [ChannelId; N], [UserDto; 3]) {
+    let (o, home, people) = open_home(cx, rooms);
+    let rooms = std::array::from_fn(|ix| home.channels[ix + 1].id);
+    (o, rooms, people)
+}
+
+/// The same, with the workspace as the server had it.
+fn open_home<'a>(
+    cx: &'a mut TestAppContext,
+    rooms: &[&str],
+) -> (Opened<'a>, WorkspaceDto, [UserDto; 3]) {
     let people = ["Mira", "Tom", "Ida"].map(person);
     let names: Vec<&str> = ["general"].iter().chain(rooms).copied().collect();
     let mut home = workspace("Home", Role::Member, &names);
@@ -47,19 +56,18 @@ fn open_with<'a, const N: usize>(
         room.medium = ChannelMedium::Voice;
     }
     let general = home.channels[0].id;
-    let rooms = std::array::from_fn(|ix| home.channels[ix + 1].id);
     // Having written something, they're known by name.
     let said = (people.iter().zip(1..))
         .map(|(who, n)| message(general, n, who, "hello"))
         .collect();
-    let mut o = shell_fixture::open(cx, vec![home], said);
+    let mut o = shell_fixture::open(cx, vec![home.clone()], said);
     let friends = lists(&[&people[0], &people[1]]);
     o.shell(|s, window, cx| {
         s.client.pretend_friends(friends.clone());
         s.show_friends(true, friends, cx);
         s.open_friends(window, cx);
     });
-    (o, rooms, people)
+    (o, home, people)
 }
 
 fn in_voice(o: &mut Opened<'_>, seats: Vec<VoiceStateDto>) {
@@ -69,6 +77,12 @@ fn in_voice(o: &mut Opened<'_>, seats: Vec<VoiceStateDto>) {
         s.client.pretend_voice(seats);
         s.on_event(Some(ClientEvent::VoiceChanged), cx);
     });
+}
+
+fn click(o: &mut Opened<'_>, what: &'static str) {
+    let at = o.cx.debug_bounds(what).expect(what).center();
+    o.cx.simulate_click(at, Modifiers::none());
+    o.cx.run_until_parked();
 }
 
 fn labels(o: &mut Opened<'_>, role: &str) -> Vec<String> {
@@ -139,6 +153,77 @@ fn joining_is_never_an_accident(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     o.cx.simulate_click(button.center(), Modifiers::none());
     assert_eq!(asked(&mut o), [(lounge, false)]);
+}
+
+/// A search, All or your settings had the cards' place: back again, Join is new there.
+#[gpui::test]
+fn join_is_new_again_after_something_else_had_its_place(cx: &mut TestAppContext) {
+    type Do = fn(&mut Opened<'_>);
+    let covers: [(&str, Do, Do); 3] = [
+        (
+            "a search",
+            |o| {
+                o.tab_to("Find a friend by name");
+                o.cx.simulate_input("m");
+                o.cx.run_until_parked();
+            },
+            |o| o.press("escape"),
+        ),
+        (
+            "All",
+            |o| click(o, "friends-tab-all"),
+            |o| click(o, "friends-tab-online"),
+        ),
+        (
+            "the settings",
+            |o| o.shell(|s, window, cx| s.toggle_settings(window, cx)),
+            |o| o.press("escape"),
+        ),
+    ];
+    let (mut o, lounge, [_, tom, _]) = open(cx);
+    in_voice(&mut o, vec![seat(&tom, lounge)]);
+    for (what, cover, uncover) in covers {
+        o.cx.executor().advance_clock(Duration::from_secs(1));
+        o.cx.run_until_parked();
+        let button = o.cx.debug_bounds("friends-join-0").expect("Join");
+        cover(&mut o);
+        assert!(o.cx.debug_bounds("friends-join-0").is_none(), "{what}");
+        uncover(&mut o);
+        let back = o.cx.debug_bounds("friends-join-0");
+        assert_eq!(back, Some(button), "back after {what}");
+        o.cx.simulate_click(button.center(), Modifiers::none());
+        assert_eq!(asked(&mut o), [], "just after {what}");
+    }
+}
+
+/// Taken out of a private room, you don't go on seeing who's in it; nor is it called what it
+/// was, or left out once you may see it.
+#[gpui::test]
+fn a_rooms_card_follows_what_you_see_of_it(cx: &mut TestAppContext) {
+    let (mut o, mut home, [mira, tom, _]) = open_home(cx, &["lounge", "secret"]);
+    let [lounge, secret] = [1, 2].map(|n| home.channels[n].id);
+    in_voice(&mut o, vec![seat(&tom, secret), seat(&mira, lounge)]);
+    let cards = |o: &mut Opened<'_>| -> Vec<String> {
+        let mut said = on_page(o, "ListItem");
+        said.retain(|label| label.contains("Home: "));
+        said
+    };
+    let now = |o: &mut Opened<'_>, home: &WorkspaceDto| {
+        let kept = o.cache.upsert_directory(vec![home.clone()], Vec::new());
+        o.rt.block_on(kept).expect("kept");
+        o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+        o.cx.run_until_parked();
+    };
+    assert_eq!(cards(&mut o), ["lounge, Home: Mira", "secret, Home: Tom"]);
+    let gone = home.channels.remove(2);
+    now(&mut o, &home);
+    assert_eq!(cards(&mut o), ["lounge, Home: Mira"]);
+    home.channels[1].name = "sofa".into();
+    now(&mut o, &home);
+    assert_eq!(cards(&mut o), ["sofa, Home: Mira"]);
+    home.channels.push(gone);
+    now(&mut o, &home);
+    assert_eq!(cards(&mut o), ["sofa, Home: Mira", "secret, Home: Tom"]);
 }
 
 /// The room is read off the card, so it's that room or none.

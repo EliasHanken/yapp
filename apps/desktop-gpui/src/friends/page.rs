@@ -195,6 +195,12 @@ impl FriendsPage {
         cx.notify();
     }
 
+    /// Something else has the page's place: once the rooms are drawn again, Join turns up anew
+    /// where you may be about to press something else.
+    pub(crate) fn rooms_out_of_sight(&mut self) {
+        self.joins.clear();
+    }
+
     pub(crate) fn set_message_requests(&mut self, waiting: usize, cx: &mut Context<Self>) {
         self.message_requests = waiting;
         cx.notify();
@@ -221,7 +227,7 @@ impl FriendsPage {
     fn back_to_top(&mut self) {
         self.scroll.set_offset(Default::default());
         for list in &mut self.people {
-            list.grid.begin();
+            list.begin();
         }
     }
 
@@ -774,6 +780,9 @@ impl FriendsPage {
         if self.lists.friends.is_empty() {
             return self.render_nobody(cx);
         }
+        if self.is_finding() || self.tab == Tab::All {
+            self.rooms_out_of_sight();
+        }
         let n = self.people[HERE].shown.len();
         let mut sections: Vec<AnyElement> = Vec::new();
         if self.is_finding() {
@@ -1163,6 +1172,17 @@ mod tests {
         press(&mut o, "escape");
         assert_eq!(labels(&a11y_tree::tree(o.cx), "List"), ["Online · 2"]);
         assert_eq!(on(&mut o), "Find a friend by name");
+    }
+
+    #[gpui::test]
+    fn other_names_found_are_gone_through_from_the_first(cx: &mut TestAppContext) {
+        let mut o = many(cx, 20, 2);
+        go_to(&mut o, "Find a friend by name");
+        o.cx.simulate_input("a15");
+        o.cx.run_until_parked();
+        press(&mut o, "backspace");
+        press(&mut o, "backspace");
+        assert_eq!(press(&mut o, "down"), "A00", "whom Enter would write to");
     }
 
     #[gpui::test]

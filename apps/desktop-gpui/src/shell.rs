@@ -1480,6 +1480,8 @@ impl Shell {
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
+                // The rooms your friends are in too: which you see, their names, and Join.
+                self.friends_moved(cx);
                 // Where you may make events and join their voice channels, too.
                 self.show_events(cx);
                 self.docs_changed(cx);

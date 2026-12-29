@@ -26,6 +26,8 @@ pub(super) enum Has {
 pub(super) struct People {
     pub grid: Grid,
     pub shown: Vec<UserDto>,
+    /// Others are about to be shown, from the first.
+    anew: bool,
     /// The buttons of the row the keys are on, one per [`Does`].
     buttons: [FocusHandle; 3],
 }
@@ -35,6 +37,7 @@ impl People {
         People {
             grid: Grid::new(scroll, cx),
             shown: Vec::new(),
+            anew: false,
             buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
@@ -60,9 +63,16 @@ impl People {
         self.shown.iter().position(|shown| shown.id == user)
     }
 
+    /// Whoever is shown next, begin at the first of them: not at the one it was on.
+    pub fn begin(&mut self) {
+        self.grid.begin();
+        self.anew = true;
+    }
+
     /// Show `people`, still on the one it was on.
     fn show(&mut self, people: Vec<UserDto>) {
-        let lit = self.lit().map(|user| user.id);
+        let anew = std::mem::take(&mut self.anew);
+        let lit = self.lit().filter(|_| !anew).map(|user| user.id);
         self.shown = people;
         self.grid.holds(self.shown.len());
         if let Some(at) = lit.and_then(|lit| self.place_of(lit)) {

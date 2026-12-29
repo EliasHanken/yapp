@@ -57,6 +57,9 @@ impl Shell {
         if let Some(settings) = self.settings_page() {
             let (to, call) = (self.under_the_settings(), self.sections.call.clone());
             settings.update(cx, |settings, cx| settings.leads_back(to, call.into(), cx));
+            if let Some(open) = &self.friends {
+                open.page.update(cx, |page, _| page.rooms_out_of_sight());
+            }
         }
     }
 
