@@ -124,6 +124,22 @@ pub async fn history(
     })
 }
 
+/// Show an agent as typing, as a person is. Any other bot has no use for it: it answers at once,
+/// or says that it takes longer.
+pub async fn typing(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    // It writes nothing, so it takes none of what its messages may use.
+    count(state, bot, Use::Read)?;
+    if bot.owner.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    require(bot, Scope::MessagesWrite)?;
+    crate::typing::started(state, bot.user.id, channel).await
+}
+
 /// Post a plain-text message, maybe with buttons, a select, a note and a card.
 pub async fn post(
     state: &AppState,

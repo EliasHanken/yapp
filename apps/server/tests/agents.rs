@@ -30,6 +30,7 @@ use yapp_protocol::agents::{
 use yapp_protocol::bot::BotMessageDto;
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, CreateChannelResponse, LoginResponse};
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
@@ -1118,7 +1119,13 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     // The last one is a message of its own that it changes.
     assert_eq!(
         let_through,
-        ["GET me", "GET messages", "POST messages", "PATCH messages"]
+        [
+            "GET me",
+            "POST typing",
+            "GET messages",
+            "POST messages",
+            "PATCH messages"
+        ]
     );
     let games = a.c.url("/v1/bot/games").replace("http", "ws");
     let mut games =
@@ -1197,6 +1204,38 @@ async fn an_agents_change_takes_what_its_message_takes(pool: PgPool) {
     with.execute(&a.c.pool).await.unwrap();
     let r = a.change(&agent, here, id, "Done").await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// People see that it's at work, as they do of each other, and only where it may write.
+#[sqlx::test]
+async fn an_agent_is_shown_typing(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let (here, private) = (a.c.s.a_general, a.c.s.a_private);
+    let mut alices = a.c.gateway_with(&a.alice, &["typing.v1"]).await;
+    let typing = |token: String, channel: ChannelId| {
+        let path = format!("/v1/bot/channels/{channel}/typing");
+        let a = &a;
+        async move { a.ask(Method::POST, &token, &path, None).await }
+    };
+    let r = typing(agent.token.clone(), here).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let who = support::next_matching(&mut alices, "typing.started", |f| match f {
+        ServerFrame::TypingStarted {
+            channel_id,
+            user_id,
+        } => Some((channel_id, user_id)),
+        _ => None,
+    });
+    assert_eq!(who.await, (here, agent.bot()));
+
+    let r = typing(agent.token.clone(), private).await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    // Whoever may not write there isn't at work on an answer either.
+    let sql = "UPDATE app_versions SET scopes = '{messages:read}'";
+    sqlx::query(sql).execute(&a.c.pool).await.unwrap();
+    let r = typing(agent.token.clone(), here).await;
+    refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
 }
 
 /// It changes a message every few seconds, so a name that turns up in it calls nobody. When it's
