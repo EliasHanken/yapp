@@ -5,7 +5,7 @@
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
-//! [`branches`], how it's all drawn in [`view`].
+//! [`branches`], moving one in [`moves`], how it's all drawn in [`view`].
 //!
 //! On a server with `docs.live.v1` a page is open for typing together instead ([`Together`]):
 //! there's no Edit, and going elsewhere closes it, as others see who's there.
@@ -13,6 +13,7 @@
 mod branches;
 mod copies;
 mod history;
+mod moves;
 mod overview;
 mod text_menu;
 mod view;
@@ -34,6 +35,7 @@ use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
 use self::copies::Seeing;
 use self::history::History;
+pub(crate) use self::moves::Moved;
 pub(crate) use self::overview::FIND_CONTEXT;
 use self::overview::{Overview, Shows};
 use self::text_menu::TextSpot;
@@ -98,6 +100,8 @@ pub(crate) enum DocsAsk {
     Access(AccessTarget),
     /// Ask which of these it goes to, then [`DocsPage::move_to`].
     Move(Box<DocSummaryDto>, Vec<Target>),
+    /// Others see it there than now: ask first, then [`DocsPage::move_to`].
+    MoveSeen(Box<DocSummaryDto>, Target),
     /// Ask for a name, then [`DocsPage::named`].
     Name(Naming),
     /// Ask first, then [`DocsPage::discard_copy`].
@@ -109,6 +113,8 @@ pub(crate) enum DocsAsk {
     Say(SharedString),
     /// Say that a doc of a workspace is deleted, with Undo: [`DocsPage::undo_delete`].
     Deleted(SharedString, DocId, WorkspaceId),
+    /// Say that a doc is moved, with Undo: [`DocsPage::undo_move`].
+    Moved(SharedString, Moved),
 }
 
 impl EventEmitter<DocsAsk> for DocsPage {}
@@ -155,6 +161,12 @@ impl Place {
     /// You manage it. `None` on a server from before every member wrote there.
     fn manages(&self) -> Option<bool> {
         self.docs.loaded()?.may_set_access
+    }
+
+    /// Its name, and that everyone writes at its top: the same servers that say who manages it let
+    /// them.
+    fn top(&self) -> (&str, bool) {
+        (&self.name, self.manages().is_some())
     }
 
     fn may_write(&self) -> bool {
@@ -1029,6 +1041,10 @@ impl DocsPage {
 
     /// Back a step. Says whether there was one.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.carries() {
+            self.put_back(window, cx);
+            return true;
+        }
         if let Some((editor, _)) = &self.writing {
             let editor = editor.read(cx);
             match editor.has_unsaved(cx) {

@@ -125,7 +125,7 @@ fn a_thread_makes_room_for_what_you_go_to(cx: &mut TestAppContext) {
         (ChatPlace::Beside, 1200.0),
         (ChatPlace::Away, 1200.0),
         // Under the call there's room for one of the two.
-        (ChatPlace::Below, 720.0),
+        (ChatPlace::Below, crate::NARROWEST_WINDOW),
     ];
     for (place, width) in places {
         resize(&mut o, width, 800.0);
@@ -156,7 +156,10 @@ fn what_arrives_late_closes_no_thread(cx: &mut TestAppContext) {
     // Not the shell's: its jobs wait until the message is here.
     let fetched = tokio::runtime::Builder::new_current_thread().build();
     let fetched = fetched.expect("a runtime");
-    for (n, (place, width)) in (2..).zip([(ChatPlace::Beside, 1200.0), (ChatPlace::Below, 720.0)]) {
+    for (n, (place, width)) in (2..).zip([
+        (ChatPlace::Beside, 1200.0),
+        (ChatPlace::Below, crate::NARROWEST_WINDOW),
+    ]) {
         resize(&mut o, width, 800.0);
         put(&mut o, place);
         for (n, then_a_thread) in [(n * 2, false), (n * 2 + 1, true)] {

@@ -126,7 +126,10 @@ fn an_enlarged_camera_stops_it_unless_the_chat_is_beside(cx: &mut TestAppContext
         o.length() > so_far + Duration::from_millis(200)
     });
     assert_eq!(o.now(), Now::Recording);
-    o.cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(800.0)));
+    o.cx.simulate_resize(gpui::size(
+        gpui::px(crate::NARROWEST_WINDOW),
+        gpui::px(800.0),
+    ));
     stops(&mut o, "an enlarged camera");
 }
 
@@ -138,7 +141,10 @@ fn a_thread_over_the_chat_stops_it(cx: &mut TestAppContext) {
     let said = crate::shell_fixture::message(o.channel, 1, &ann, "Shall we?");
     let (root, cache) = (said.id, o.client.cache_for_tests());
     (o.rt.block_on(cache.apply_messages(vec![said]))).expect("kept");
-    o.cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(800.0)));
+    o.cx.simulate_resize(gpui::size(
+        gpui::px(crate::NARROWEST_WINDOW),
+        gpui::px(800.0),
+    ));
     o.record();
     o.update(|s, window, cx| {
         let root = s.client.message(root).expect("read").expect("kept");
@@ -155,7 +161,10 @@ fn one_in_a_thread_that_closes_is_kept(cx: &mut TestAppContext) {
     let said = crate::shell_fixture::message(o.channel, 1, &ann, "Shall we?");
     let (channel, root, cache) = (o.channel, said.id, o.client.cache_for_tests());
     (o.rt.block_on(cache.apply_messages(vec![said]))).expect("kept");
-    o.cx.simulate_resize(gpui::size(gpui::px(720.0), gpui::px(800.0)));
+    o.cx.simulate_resize(gpui::size(
+        gpui::px(crate::NARROWEST_WINDOW),
+        gpui::px(800.0),
+    ));
     let open_it = move |s: &mut Shell, window: &mut gpui::Window, cx: &mut Context<Shell>| {
         let root = s.client.message(root).expect("read").expect("kept");
         s.open_thread(&root, window, cx);
