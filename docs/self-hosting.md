@@ -39,7 +39,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.11>
+version=<the newest, such as 0.0.13>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -185,11 +185,19 @@ Before you turn it on:
   that's newer than it is. On the setup in `deployment/hetzner` that's `rollback.sh --restore`,
   which brings back the backup from just before the update: what was written since is only in the
   copy it keeps aside. Elsewhere, back up the database and the data folder before you update.
+- **Every member may make pages and folders, and write in those at the top**, unless someone who manages
+  the workspace says otherwise on a page or folder ("Who can see and change it"). Pages that were there
+  before the update stay with those who manage the workspace. Each member makes at most 50, and deletes
+  only their own; those who manage the workspace delete any, and restore them for 30 days. Only they move
+  a page out of a folder that's for some people only, or somebody else's page into one. There's no
+  switch yet for a whole workspace. A page's history keeps who wrote what.
 - **A workspace's owner and admins see and change every page**, also one that's only for some
   people. The app says so where that's set. Tell people who come from private channels, which work
   differently.
 - **Pages have no word filter, and nobody can report a page or a comment yet.** The word filter does
-  read comments. Until then, whoever may change a page takes bad words out by hand.
+  read comments. Until then, whoever may change a page takes bad words out by
+  hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
+  as everywhere.
 - **Someone's own data:** the export of an account has the pages they wrote in and their comments, as
   far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
   with an account leaves pages and comments. They stay under "Deleted account", as messages do that
@@ -707,6 +715,9 @@ and without it the server runs without them.
 From server 0.0.11, chess comes with the server. If YAPP's own bots already run, there's nothing more to set up: an admin of a
 community adds Chess under From YAPP. If they don't, set them up first. If you don't want chess,
 [section 6](#6-the-first-account) says how to remove it.
+
+Server 0.0.12 brings [Docs](#docs), which is off until you turn it on. The app shows it from 0.0.11.
+From server 0.0.13 every member may write in Docs. Pages that were there before stay with those who manage the workspace.
 
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:

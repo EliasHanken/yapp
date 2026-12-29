@@ -7,6 +7,8 @@
 mod peace;
 #[path = "support/mod.rs"]
 mod support;
+#[path = "support/tree.rs"]
+mod tree;
 
 use std::time::Duration;
 
@@ -70,7 +72,8 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
         c.docs(&alice, ws).await,
         DocsResponse {
             docs: vec![],
-            may_write: true
+            may_write: true,
+            may_set_access: Some(true),
         }
     );
 
@@ -85,7 +88,10 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
     let bring = c.made(&alice, ws, "bring", "").await;
 
     let listed = c.docs(&bob, ws).await;
-    assert!(!listed.may_write, "a member reads");
+    assert_eq!(
+        (listed.may_write, listed.may_set_access),
+        (true, Some(false))
+    );
     let titles: Vec<_> = listed.docs.iter().map(|d| d.title.as_str()).collect();
     assert_eq!(titles, ["bring", "Rules"], "by title, whatever its case");
 
@@ -98,9 +104,9 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
         (saved.summary.version, saved.text.as_str()),
         (2, "- Be kind")
     );
-    // Bob gets what Alice does, but that he may change it.
+    // Bob gets what Alice does, but that he may delete it.
     let as_bob = |mut doc: DocDto| {
-        assert_eq!(doc.summary.may_change.replace(false), Some(true));
+        assert_eq!(doc.summary.may_delete.replace(false), Some(true));
         doc
     };
     let read = c.get(&bob, &format!("/v1/docs/{id}")).await;
@@ -140,7 +146,7 @@ async fn a_doc_is_made_changed_read_and_deleted(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_member_reads_and_a_stranger_learns_nothing(pool: PgPool) {
+async fn a_member_reads_what_managers_write_and_a_stranger_learns_nothing(pool: PgPool) {
     let c = Ctx::with_docs(pool).await;
     let (alice, bob, carol) = (
         c.login("alice").await,
@@ -149,7 +155,8 @@ async fn a_member_reads_and_a_stranger_learns_nothing(pool: PgPool) {
     );
     let ws = c.s.ws_a;
     let id = c.made(&alice, ws, "Rules", "Be kind").await.summary.id;
-    let new = json!({ "title": "Mine", "text": "" });
+    c.for_managers(id).await;
+    let new = json!({ "title": "Mine", "text": "", "parent": id });
     let change = json!({ "title": "Mine", "text": "", "version": 1 });
     let one = format!("/v1/docs/{id}");
 
@@ -251,13 +258,11 @@ async fn docs_have_limits(pool: PgPool) {
     // One more if it began just before the clock's next five minutes.
     assert!(kept.len() <= 3, "{kept:?}");
 
-    // Two at once, with room for one.
+    // Two at once, with room for one: by somebody who doesn't manage the workspace.
+    let bob = c.login("bob").await;
     fill(&c.pool, ws, c.s.alice, MAX_DOCS - 2).await;
     let new = json!({ "title": "One more" });
-    let (a, b) = tokio::join!(
-        c.new_doc(&alice, ws, new.clone()),
-        c.new_doc(&alice, ws, new)
-    );
+    let (a, b) = tokio::join!(c.new_doc(&bob, ws, new.clone()), c.new_doc(&bob, ws, new));
     let mut answers = [a.status(), b.status()];
     answers.sort();
     assert_eq!(answers, [StatusCode::CREATED, StatusCode::BAD_REQUEST]);

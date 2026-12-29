@@ -44,6 +44,7 @@ mod docs_access;
 mod docs_account;
 mod docs_comments;
 mod docs_crowd;
+mod docs_everyone;
 mod docs_live;
 mod docs_tree;
 mod editing;

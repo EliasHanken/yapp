@@ -158,6 +158,7 @@ fn at(from: usize, to: usize) -> Option<DocSelection> {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_comment_stays_on_its_words_as_the_page_is_edited(pool: PgPool) {
     let mut f = Fx::new(pool, "Bring bread and jam").await;
+    f.c.for_managers(f.doc).await;
     f.about(&f.bob, (0, 6, 11), "Which one?").await;
     let thread = f.threads(&f.alice).await.remove(0);
     assert_eq!((thread.at, thread.words.as_str()), (at(6, 11), "bread"));

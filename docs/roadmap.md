@@ -1,6 +1,6 @@
 # Roadmap
 
-What YAPP is getting, in order. Updated 2026-12-27.
+What YAPP is getting, in order. Updated 2026-12-29.
 
 This file is the truth for **what comes and why**. Who is on what is in the
 [issues](https://github.com/EliasHanken/yapp/issues), how each feature should work in
@@ -23,30 +23,36 @@ one's look.
 | **Voice** | Rooms and calls, noise suppression, everyone equally loud, a volume for each person, temporary rooms, screen sharing with its sound (Mac and Windows), camera with blur, terminal sharing, tiles that fill the window, a friend's tile over your game (Mac), [talking aside](plans/2026-12-22-side-talk.md) to a few people, a soundboard, tiles you put where you want them, the sound of a single program (from a Mac), what's shared getting quieter while people talk, a bell on a voice room, calls that go on while the server restarts |
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules, events, who can see a channel, sections, a community's own icon, colour, banner and name |
+| **Docs** | Pages a community [writes together](plans/2026-12-27-docs.md), live, with comments, @names, pictures and a history, and a say over who sees and changes each one |
 | **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, official bots, [panels](plans/2026-12-23-app-panels.md): a page on a tab beside a channel's chat that a bot or a small program of your own keeps, with charts, logs that come live and "Copy for your AI" |
-| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own on a Mac ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
+| **Games** | Approved [web games](plans/2026-12-24-web-games.md) inside YAPP on a Mac with macOS 27, and in a window of their own on older ones ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
-**Released:** app 0.0.9 ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.9.md)) and server 0.0.10, both on
-2026-12-27 and both as pre-releases. What was tried on which system is in the
+**Released:** app 0.0.10 ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.10.md)) on 2026-12-28 and server 0.0.12
+on 2026-12-29, both as pre-releases. What was tried on which system is in the
 [README](../README.md#what-works-where).
 
 ## Now
 
-**0.0.10** is all on `main` and gets its last tries by hand ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.10.md)):
+**0.0.11** is Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.11.md)): pages a community writes together,
+with comments, @names and a history.
 
-- **[Chess](plans/2026-12-26-chess.md)** ([#790](https://github.com/EliasHanken/yapp/issues/790)) between two people, on a Mac. It comes with the
-  server, and its bot keeps the clocks and the rules. Ratings, computers to play against and watching come later
-- **A game asks before it knows you again** ([#699](https://github.com/EliasHanken/yapp/issues/699)), and its own program can join its table ([#698](https://github.com/EliasHanken/yapp/issues/698))
-- **What you've seen before opens at once** ([#835](https://github.com/EliasHanken/yapp/issues/835)): profiles, roles and pictures. Pages used less often follow
-- **Games inside YAPP** on a Mac ([#804](https://github.com/EliasHanken/yapp/issues/804)), behind a Developer switch in 0.0.10. In the update after it they're on for everybody on macOS 27, and on 15 and 26 once somebody tried it there
+Then, in this order (founder 2026-12-29):
+
+1. **A new look for Docs, and one list style for the whole app** ([#942](https://github.com/EliasHanken/yapp/issues/942)): the overview and the history first
+2. **Your own place** ([#941](https://github.com/EliasHanken/yapp/issues/941)): what waits for you, apart from each community, and settings as pages ([#944](https://github.com/EliasHanken/yapp/issues/944))
+3. **Agents that work together** ([#943](https://github.com/EliasHanken/yapp/issues/943)): @ one or more in a channel, and they plan and write on a page in Docs.
+   Rules first, then a week's trial with two computers
+4. **Chess against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)), then **a block world with friends** ([#760](https://github.com/EliasHanken/yapp/issues/760))
+
+Small releases now come about twice a week, with whatever is ready.
 
 Still to be heard and seen by hand from 0.0.9: a program's sound in a whole call with a friend on Windows ([#714](https://github.com/EliasHanken/yapp/issues/714)), and what's
 shared getting quieter while people talk ([#710](https://github.com/EliasHanken/yapp/issues/710)).
 
 ## The road to 0.1
 
-By release, agreed on 2026-12-26. **Each release has one theme**, more in 0.0.10, and fixes go into whichever release is next,
+By theme, agreed on 2026-12-26; what comes next is under [Now](#now). Fixes go into whichever release is next,
 whatever its theme. Each theme has its epics on GitHub with their tasks, and each release is a
 [milestone](https://github.com/EliasHanken/yapp/milestones). No dates: a version comes when it's ready.
 
@@ -69,16 +75,16 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 | [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699) | **A game's own program joins its table**, and one question before a game knows who you are | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#835](https://github.com/EliasHanken/yapp/issues/835) | **What you've seen before opens at once**, without a flash of the default | In the issue |
 
-What's left of these is in 0.0.11.
+What's left of these comes with the games below.
 
-### 0.0.11: the music bot and more games
+### After Docs, your own place and agents: the music bot and more games
 
 | | What people get | Plan |
 |---|---|---|
 | [#770](https://github.com/EliasHanken/yapp/issues/770) | **Bots that can speak in voice rooms**, and never listen: music from files, radio, game sounds, spoken notices | The design is its first task ([#740](https://github.com/EliasHanken/yapp/issues/740)) |
 | [#841](https://github.com/EliasHanken/yapp/issues/841), [#703](https://github.com/EliasHanken/yapp/issues/703), [#709](https://github.com/EliasHanken/yapp/issues/709) | **More to play**: five computers to play chess against, Pong for two, and games with friends on Windows | [Chess](plans/2026-12-26-chess.md), [Networked games](plans/2026-12-25-networked-games.md) |
 | [#791](https://github.com/EliasHanken/yapp/issues/791) | **Made by YAPP**: a shelf with a few bots of our own, none of them on until somebody adds it | In the issue |
-| [#837](https://github.com/EliasHanken/yapp/issues/837), [#838](https://github.com/EliasHanken/yapp/issues/838), [#839](https://github.com/EliasHanken/yapp/issues/839), [#840](https://github.com/EliasHanken/yapp/issues/840) | **More that feels instant**: channels and profiles are fetched before you click, a test keeps it fast, a soft preview until a picture is there, and what you do shows at once | In the issues |
+| [#839](https://github.com/EliasHanken/yapp/issues/839), [#840](https://github.com/EliasHanken/yapp/issues/840) | **More that feels instant**: a soft preview until a picture is there, and what you do shows at once | In the issues |
 | [#847](https://github.com/EliasHanken/yapp/issues/847) | **A way back in without recovery codes**: whoever runs the server can make one for you, and you're told | In the issue |
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
@@ -86,7 +92,7 @@ What's left of these is in 0.0.11.
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 
-### 0.0.12: ready for strangers
+### Later: ready for strangers
 
 [#771](https://github.com/EliasHanken/yapp/issues/771): easy hosting for others, help on the first day, pictures and a short video on GitHub, a signed Windows
 installer (its price first), one page for running a community ([#167](https://github.com/EliasHanken/yapp/issues/167)), and the last steps of the beta ([#463](https://github.com/EliasHanken/yapp/issues/463)).
@@ -98,7 +104,7 @@ Also **many made-up people in the test lab** ([#747](https://github.com/EliasHan
 ### 0.1: the first public version
 
 - [#772](https://github.com/EliasHanken/yapp/issues/772): **bots that stay on**, on machines their makers run. YAPP hosts none of it.
-- [#773](https://github.com/EliasHanken/yapp/issues/773): **a small phone companion**, if we decide on it after 0.0.12: notifications, read and reply, join by voice.
+- [#773](https://github.com/EliasHanken/yapp/issues/773): **a small phone companion**, if we decide on it after that: notifications, read and reply, join by voice.
 
 ### Beside the road
 
@@ -119,7 +125,7 @@ founder's go.
 
 | | What |
 |---|---|
-| **A block world with friends** | Built with what 0.0.11 brings ([#760](https://github.com/EliasHanken/yapp/issues/760), slice 7 of [networked games](plans/2026-12-25-networked-games.md)) |
+| **A block world with friends** | Built with what the networked games bring ([#760](https://github.com/EliasHanken/yapp/issues/760), slice 7 of [networked games](plans/2026-12-25-networked-games.md)) |
 | **The game box (Play)** | Games in a sandbox ([plan](plans/2026-12-18-play.md), [#514](https://github.com/EliasHanken/yapp/issues/514)). It ends after its first slice once Pong works as a web page ([why](plans/2026-12-25-networked-games.md#11-one-road-not-two-the-play-box)) |
 | **Can wait** | Your events in Google and Apple Calendar ([#465](https://github.com/EliasHanken/yapp/issues/465)), better shares for [games](plans/2026-12-22-game-share.md) ([#473](https://github.com/EliasHanken/yapp/issues/473)), guests in a [meeting](#meetings-and-two-calls-at-once-2026-12-23) ([#478](https://github.com/EliasHanken/yapp/issues/478)), two calls at once ([#490](https://github.com/EliasHanken/yapp/issues/490)) |
 | **After those** | The full calendar with meetings ([#761](https://github.com/EliasHanken/yapp/issues/761)), ["Clip that"](plans/2026-12-22-clips.md) ([#469](https://github.com/EliasHanken/yapp/issues/469)), and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md) ([#474](https://github.com/EliasHanken/yapp/issues/474)) |
@@ -155,7 +161,7 @@ The stages come from [AGENT.md](../AGENT.md) §13. What each one brought is in
 | Beta | Strangers can join and stay | Built; the last steps are above |
 | M4 | Events, then the calendar | Events done; the calendar later |
 | M5 | Studio | Later |
-| M6 | Play | Web games: on `main` for the Mac, off on Windows until their walls have held there, Linux in 0.0.11. The game box: later, before encryption |
+| M6 | Play | Web games: on `main` for the Mac, off on Windows until their walls have held there, Linux later ([#792](https://github.com/EliasHanken/yapp/issues/792)). The game box: later, before encryption |
 | M7, M8 | Library, workflows | Later |
 | M9 | AI | Only the parts people build with |
 

@@ -7,11 +7,13 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Entity, MouseDownEvent, Pixels, Point, Window, point, px,
 };
 use yapp_domain::{DocEdit, DocId, Stays, WorkspaceId};
+use yapp_protocol::http::UserDto;
 
 use super::super::adding::TakesPictures as _;
 use super::super::cells::{self, TableDo};
 use super::super::marks::{self, Markup};
 use super::super::nameable::Nameable;
+use super::super::person::{Someone, Wants};
 use super::super::reader::{ReadSpot, Reader};
 use super::super::text_editor::TextEditor;
 use super::super::under::Under;
@@ -19,6 +21,7 @@ use super::{DocsAsk, DocsPage, Inside, Part};
 use crate::file_menu::FileAction;
 use crate::icons::Icon;
 use crate::keys;
+use crate::profile_card::mentioned;
 use crate::remote::Remote;
 use crate::text_input::{Copy, Cut, Paste};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
@@ -273,7 +276,7 @@ impl DocsPage {
     }
 
     /// Do `what` with what's read, if that's what is shown.
-    fn with_reader<R>(
+    pub(super) fn with_reader<R>(
         &mut self,
         cx: &mut Context<Self>,
         what: impl FnOnce(&mut Reader) -> Option<R>,
@@ -288,8 +291,9 @@ impl DocsPage {
         if let Some(live) = inside.live().cloned() {
             return live.update(cx, |live, _| what(live.reader()?));
         }
-        match &mut inside.text {
-            Remote::Loaded(text) if !matches!(inside.part, Part::History) => what(&mut text.reader),
+        match (&mut inside.part, &mut inside.text) {
+            (Part::History(history), _) => what(history.reader_mut()?),
+            (Part::Newest, Remote::Loaded(text)) => what(&mut text.reader),
             _ => None,
         }
     }
@@ -303,9 +307,10 @@ impl DocsPage {
             return Some(editor.read(cx).shown_text(cx));
         }
         let inside = self.inside.as_ref()?;
-        let text = match inside.live() {
-            Some(live) => live.read(cx).text(cx)?,
-            None => inside.text.loaded()?.doc.text.clone(),
+        let text = match (&inside.part, inside.live()) {
+            (Part::History(history), _) => history.text()?.to_owned(),
+            (_, Some(live)) => live.read(cx).text(cx)?,
+            (_, None) => inside.text.loaded()?.doc.text.clone(),
         };
         Some((text, Some(inside.about.id)))
     }
@@ -379,6 +384,14 @@ impl DocsPage {
         })
     }
 
+    /// Whose name was pressed with the right button: they have a menu of their own. What's
+    /// selected is text, whoever it names.
+    fn whose_name(&self, spot: &TextSpot) -> Option<UserDto> {
+        let name = spot.under.name.as_ref();
+        let name = name.filter(|_| spot.is_someone && !spot.has_selection)?;
+        self.client.known_user_named(mentioned(name))
+    }
+
     /// The right button went down in the page: its text has a menu there.
     pub(super) fn right_clicked(
         &mut self,
@@ -397,9 +410,24 @@ impl DocsPage {
             }
             (None, None) => None,
         };
+        if let Some(user) = spot.as_ref().and_then(|spot| self.whose_name(spot)) {
+            let at = press.position;
+            self.behind_name = spot.map(|spot| (spot, at));
+            let wants = Wants::MenuInText(at);
+            cx.emit(DocsAsk::Someone(Someone { user, wants }));
+            return cx.stop_propagation();
+        }
         if let Some(spot) = spot {
             self.text_menu.right_clicked(spot, press, window, cx);
             cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// "Text…" in the menu of whose name was pressed: the text's own, where that was.
+    pub(crate) fn show_text_behind_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((spot, at)) = self.behind_name.take() {
+            self.text_menu.open_at(spot, at, window, cx);
             cx.notify();
         }
     }

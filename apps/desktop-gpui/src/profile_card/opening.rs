@@ -217,6 +217,18 @@ impl Shell {
         };
         // A mention acts as the mouse goes down on it, so that's where the pointer is.
         let pressed = Some(window.mouse_position());
+        self.toggle_card_under(user, at, pressed, window, cx);
+    }
+
+    /// `user`'s card, below `at`, unless the press at `pressed` just closed it.
+    pub(crate) fn toggle_card_under(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        pressed: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !(self.profile_card.closed_by).closed_it(pressed, &user.id) {
             self.open_profile_card(user, Opener::Mention, at, window, cx);
         }
