@@ -53,15 +53,27 @@ const NO_LEAVING: &str = "Cd";
 /// What's never written, at any depth: it steers tools later, outside the sandbox. Of `.git`
 /// nothing at all: whoever writes any of it can have the person's next `git status` start a
 /// program. So the agent doesn't commit.
-const NO_FOLDERS: [&str; 7] = [
-    ".git", ".github", ".claude", ".codex", ".agents", ".vscode", ".idea",
+const NO_FOLDERS: [&str; 12] = [
+    ".git",
+    ".github",
+    ".claude",
+    ".codex",
+    ".agents",
+    ".vscode",
+    ".idea",
+    ".cursor",
+    ".zed",
+    ".gemini",
+    ".windsurf",
+    ".husky",
 ];
-const NO_FILES: [&str; 5] = [
+const NO_FILES: [&str; 6] = [
     ".gitmodules",
     ".mcp.json",
     "CLAUDE.md",
     "CLAUDE.local.md",
     "AGENTS.md",
+    "GEMINI.md",
 ];
 
 /// Files in the project that commonly hold secrets, at any depth. What the agent can't read it
@@ -353,7 +365,18 @@ mod tests {
         let edits = strings(&settings["permissions"]["deny"]);
         let writes = strings(&settings["sandbox"]["filesystem"]["denyWrite"]);
         for folder in [
-            ".git", ".github", ".claude", ".codex", ".agents", ".vscode", ".idea",
+            ".git",
+            ".github",
+            ".claude",
+            ".codex",
+            ".agents",
+            ".vscode",
+            ".idea",
+            ".cursor",
+            ".zed",
+            ".gemini",
+            ".windsurf",
+            ".husky",
         ] {
             for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
                 // What's in it, and the entry itself: a file, a link or another folder there
@@ -374,6 +397,7 @@ mod tests {
             "CLAUDE.md",
             "CLAUDE.local.md",
             "AGENTS.md",
+            "GEMINI.md",
         ] {
             for at in [SHOP.to_owned(), format!("{SHOP}/**")] {
                 let (edit, write) = (format!("Edit(/{at}/{file})"), format!("{at}/{file}"));
