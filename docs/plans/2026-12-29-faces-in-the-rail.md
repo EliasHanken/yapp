@@ -1,7 +1,9 @@
 # The people you talk with, in the rail
 
-**Status: the direction is approved in [#941](https://github.com/EliasHanken/yapp/issues/941)** (section 2, step 5 of "your
-own place"). Nothing leaves the sidebar here. No server change.
+**Status: taken out again.** It was in 0.0.12 only ([#958](https://github.com/EliasHanken/yapp/pull/958)): the founder saw
+the faces in use and didn't like them there. Direct messages and friends are in the sidebar, as before. What follows is
+how it was. The direction was approved in [#941](https://github.com/EliasHanken/yapp/issues/941) (section 2, step 5 of
+"your own place").
 
 ## What people get
 

@@ -139,12 +139,14 @@ impl Sharer {
         }
     }
 
-    /// Share `target` into `room`, in place of what is shared now. Runs to the end even
+    /// Share `target` into `room`, a whole screen without this app if `hide_app`, in place
+    /// of what is shared now. Runs to the end even
     /// if the caller stops waiting, so a stop that follows finds it finished.
     pub(crate) fn share(
         &self,
         room: Arc<Room>,
         target: ShareTarget,
+        hide_app: bool,
     ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
         let slot = self.slot;
         let (now, screens, events, shares, preview, sent) = (
@@ -189,7 +191,7 @@ impl Sharer {
                 &room,
                 &sent,
                 screens,
-                (slot, target),
+                (slot, target, hide_app),
                 preview,
                 (ended, shows_us),
                 wanted,
@@ -264,7 +266,7 @@ async fn publish(
     room: &Arc<Room>,
     sent: &SentShare,
     screens: Arc<dyn ScreenSource>,
-    (slot, target): (ShareSlot, ShareTarget),
+    (slot, target, hide_app): (ShareSlot, ShareTarget, bool),
     preview: Preview,
     (ended, shows_us): (
         impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
@@ -275,10 +277,11 @@ async fn publish(
     // Finding a window asks the window server: not on an async worker.
     let wanted = Arc::new(wanted);
     let still_wanted = wanted.clone();
-    let opened = tokio::task::spawn_blocking(move || screens.open(target, &*still_wanted))
-        .await
-        .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
-        .map_err(capture_error)?;
+    let opened =
+        tokio::task::spawn_blocking(move || screens.open(target, hide_app, &*still_wanted))
+            .await
+            .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
+            .map_err(capture_error)?;
     // The system picker may have been open for minutes.
     if !wanted() {
         return Err(capture_error(CaptureError::Cancelled));
@@ -287,6 +290,7 @@ async fn publish(
     let sound = opened.sound().filter(|_| sent.sound.is_some());
     let started = ShareStarted {
         shows_this_app: opened.shows_this_app(),
+        leaves_app_out: opened.leaves_app_out(),
         may_show_new_windows: opened.may_show_new_windows(),
         sound: sound.as_ref().map(|sound| sound.of.clone()),
     };

@@ -1,0 +1,28 @@
+//! `yapp-agent`: a person's own Claude Code, joined to YAPP as their agent
+//! (docs/plans/2026-12-29-agents-console.md, ADR-0022). The person opens it themselves and
+//! signs in with their own plan. We write the settings it's started with, and look at each of
+//! its steps.
+//!
+//! What's here: [`setup`], what a [`start`] does each time, and the [`guard`] behind the tool
+//! that Claude Code's hook calls ([`mcp`]). What's said in YAPP comes in over [`yapp`],
+//! [`words`] says whose of it is an order, and the [`channel`] brings those to the AI and its
+//! answers back, with a [`board`] that shows its [`steps`] and holds it back after a Stop.
+//!
+//! **What holds is Claude Code's own sandbox and settings.** The guard proves only itself.
+
+pub mod board;
+pub mod channel;
+pub mod claude;
+pub mod config;
+pub mod folder;
+pub mod guard;
+pub mod list;
+pub mod mcp;
+pub mod own;
+pub mod settings;
+pub mod setup;
+pub mod start;
+pub mod steps;
+pub mod tokens;
+pub mod words;
+pub mod yapp;

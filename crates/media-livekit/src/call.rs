@@ -580,9 +580,10 @@ impl Call for LiveKitCall {
         &self,
         slot: ShareSlot,
         target: ShareTarget,
+        hide_app: bool,
     ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let room = self.room.clone();
-        let sharing = self.sharers[slot.index()].share(room, target);
+        let sharing = self.sharers[slot.index()].share(room, target, hide_app);
         Box::pin(sharing)
     }
 

@@ -249,7 +249,6 @@ pub struct Shell {
     /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
     pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
     pub(crate) rail: crate::rail::Rail,
-    pub(crate) faces: crate::faces::Faces,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -764,7 +763,6 @@ impl Shell {
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: Default::default(),
-            faces: crate::faces::Faces::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
@@ -1161,9 +1159,6 @@ impl Shell {
             Some(ClientEvent::MessagesChanged { channel_id }) => {
                 let unread_before = self.unread_of(channel_id);
                 self.refresh_unread(channel_id);
-                if self.directs.iter().any(|d| d.id == channel_id) {
-                    self.read_who_talked_lately();
-                }
                 self.message_sound(channel_id, unread_before);
                 self.notify_messages(channel_id, cx);
                 if self.channel == Some(channel_id) {
@@ -1222,7 +1217,6 @@ impl Shell {
             // Whose messages are hidden is read while rendering. An open card shows less, or
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
-                self.look_who_may_have_a_face();
                 self.card_may_have_changed(None, cx);
                 // A share of theirs you had open has closed.
                 self.forget_unwatched_videos(cx);
@@ -1401,6 +1395,8 @@ impl Shell {
                 self.your_sound_changed();
                 self.hearing_changed(cx);
                 self.restart_may_wait(cx);
+                // Settings' Sharing page says whether YAPP is in it.
+                self.redraw_modal(cx);
             }
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
@@ -1566,7 +1562,6 @@ impl Shell {
                 self.workspaces = ws;
                 self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
-                self.read_who_talked_lately();
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
                 let there: HashSet<_> = self.known_channels().collect();
@@ -1836,13 +1831,29 @@ impl Shell {
     pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
-            if let Some(channel) = self.channel_left_in(index) {
-                self.select_channel(channel, cx);
+            match self.channel_left_in(index) {
+                Some(channel) => self.select_channel(channel, cx),
+                // Without a channel to show there, the other one's docs still go.
+                None => self.close_docs(cx),
             }
             // Now you want to see the channels there.
             self.sidebar.stays();
             self.load_roles_in_voice(cx);
         }
+    }
+
+    /// Be in `workspace`, with its channel under the page that's open.
+    pub(crate) fn be_in_workspace(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let index = self.workspaces.iter().position(|w| w.id == workspace);
+        let Some(index) = index.filter(|index| *index != self.ws_ix) else {
+            return;
+        };
+        self.ws_ix = index;
+        if let Some(channel) = self.channel_left_in(index) {
+            self.show_channel(channel, cx);
+        }
+        self.load_roles_in_voice(cx);
+        cx.notify();
     }
 
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2656,12 +2667,26 @@ impl Shell {
             .collect()
     }
 
+    /// The same for a list from all of them: once you're in more than one community, a channel's
+    /// label says which it's in, too ("#general, Acme").
+    pub(crate) fn entries_across(&self) -> Vec<ChannelEntry> {
+        let mut entries = self.channel_entries();
+        if self.workspaces.len() > 1 {
+            for entry in &mut entries {
+                if matches!(entry.kind, EntryKind::Channel(_)) {
+                    entry.label = format!("{}, {}", entry.label, entry.context);
+                }
+            }
+        }
+        entries
+    }
+
     /// The list of messages that mention you, read off the UI thread.
     pub(crate) fn open_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Mentions) {
             return self.close_modal(window, cx);
         }
-        let (client, entries, tz) = (self.client.clone(), self.channel_entries(), self.tz.clone());
+        let (client, entries, tz) = (self.client.clone(), self.entries_across(), self.tz.clone());
         let job = self.rt.spawn_blocking(move || {
             client.mentions(message_panel::MENTIONS_LIMIT).map(|found| {
                 found
@@ -3043,7 +3068,7 @@ impl Shell {
                                 }),
                             )
                             .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                                this.channel_keyed(channel, Place::Sidebar, window, cx)
+                                this.channel_keyed(channel, window, cx)
                             }))
                             .child(row)
                             .children(self.render_room_join(channel, cx))
@@ -3447,7 +3472,7 @@ impl Shell {
                     }))
                     .children(self.render_person_menu(MenuPlace::Conversation(channel), cx))
             })
-            .map(|row| self.with_group_menu(row, channel, Place::Sidebar, cx))
+            .map(|row| self.with_group_menu(row, channel, cx))
     }
 
     /// The open channel's name, or a conversation's people. A channel's heading puts
@@ -3752,7 +3777,6 @@ impl Render for Shell {
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
         self.settle_sidebar(window, cx);
-        self.settle_faces(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
@@ -4251,7 +4275,6 @@ impl Render for Shell {
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
         .children(self.render_lost_call(cx))
-        .child(self.watch_pointer_on_rail(cx))
         .child(self.watch_first_clicks(cx))
     }
 }

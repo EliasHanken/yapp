@@ -54,7 +54,7 @@ mod kept_files;
 mod kept_here;
 pub mod known_servers;
 mod landing;
-pub mod left_at;
+mod left_at;
 pub mod link_cards;
 pub mod live_docs;
 pub mod live_lines;
