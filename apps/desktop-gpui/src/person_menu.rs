@@ -38,9 +38,15 @@ use crate::stage::{TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
+/// A face in the rail keeps its spot, or no longer: a person's or a group's.
+pub(crate) const KEEP_HERE: (Icon, &str) = (Icon::Pin, "Keep here");
+pub(crate) const KEEP_NO_LONGER: (Icon, &str) = (Icon::Unpin, "Don't keep here");
+
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonAction {
+    /// Their face in the rail keeps its spot, or (`false`) no longer (`faces.rs`).
+    KeepHere(bool),
     /// Open their profile card.
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
@@ -56,6 +62,8 @@ pub enum PersonAction {
     Mention,
     /// Put their username on the clipboard.
     CopyUsername,
+    /// Their name stands in a text that has a menu too (`docs/person.rs`): open that.
+    TheText,
     /// Add them as a friend, or answer, take back or end a request or friendship.
     Friend(FriendAction),
     Block,
@@ -216,6 +224,14 @@ pub fn everyday_actions(
     actions
 }
 
+/// `actions` over their name in a text, whose own menu is a step from there.
+pub fn with_text(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
+    let copy = |a: &PersonAction| *a == PersonAction::CopyUsername;
+    let at = actions.iter().position(copy).map_or(0, |at| at + 1);
+    actions.insert(at, PersonAction::TheText);
+    actions
+}
+
 /// What a profile card's More button offers for `user`: the everyday actions the card has
 /// no button of its own for (it already shows their profile, Message, Call, Join and the one
 /// friend action it shows for where you stand, [`FriendAction::on_card`]).
@@ -318,6 +334,8 @@ pub fn person_menu(
 /// The menu's groups; a line goes between two.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
+    /// Their face in the rail.
+    Face,
     Talking,
     Everyday,
     /// Only for you: how you hear them.
@@ -331,6 +349,7 @@ enum Group {
 
 fn group(action: PersonAction) -> Group {
     match action {
+        PersonAction::KeepHere(_) => Group::Face,
         PersonAction::Listen(_)
         | PersonAction::AnotherSound
         | PersonAction::StopSound
@@ -363,6 +382,8 @@ fn group(action: PersonAction) -> Group {
 
 fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
+        PersonAction::KeepHere(true) => KEEP_HERE,
+        PersonAction::KeepHere(false) => KEEP_NO_LONGER,
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
@@ -384,6 +405,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         }
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
+        PersonAction::TheText => (Icon::File, "Text…"),
         PersonAction::Friend(friend) => (friend.icon(), friend.label()),
         PersonAction::Block => (Icon::Block, "Block"),
         PersonAction::Unblock => (Icon::Unblock, "Unblock"),

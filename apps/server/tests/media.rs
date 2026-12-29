@@ -39,6 +39,8 @@ struct Recording {
     present: Mutex<Vec<Occupant>>,
     /// Of those present, who publishes a camera.
     cameras: Mutex<Vec<Occupant>>,
+    /// The screens they share, one for each track.
+    screens: Mutex<Vec<(Occupant, MediaSource)>>,
     /// Who publishes something that isn't what it says it is.
     misnamed: Mutex<Vec<Occupant>>,
     /// Taking these out fails.
@@ -74,16 +76,19 @@ impl MediaBackend for Recording {
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
         Box::pin(async move {
             let cameras = self.cameras.lock().unwrap();
+            let screens = self.screens.lock().unwrap();
             let misnamed = self.misnamed.lock().unwrap();
             let present = self.present.lock().unwrap();
             let present = present.iter().map(|who| {
                 let camera = cameras.contains(who).then_some(MediaSource::Camera);
+                let screens = screens.iter().filter(|(of, _)| of == who);
+                let screens = screens.map(|(_, source)| *source);
                 let misnamed = misnamed.contains(who).then_some(MediaSource::Unknown);
                 Present {
                     who: who.clone(),
                     connection: Connection(who.identity.clone()),
                     may_send: None,
-                    sends: camera.into_iter().chain(misnamed).collect(),
+                    sends: camera.into_iter().chain(screens).chain(misnamed).collect(),
                 }
             });
             Ok(present.collect())
@@ -399,6 +404,72 @@ async fn a_camera_published_without_saying_so_is_taken_out(pool: PgPool) {
         !backend.evicted().contains(&bob_in),
         "an announced one stays"
     );
+}
+
+/// One track for each share that's on, whichever of the two it is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_nobody_was_told_of_is_taken_out(pool: PgPool) {
+    use MediaSource::{ScreenShare, SecondScreen};
+    let backend = Arc::new(Recording::default());
+    let config = Config {
+        media_reconcile: Duration::from_secs(3600),
+        ..with_backend(&backend)
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let _alice_ws = connect(&c, &alice).await;
+    let alice_in = Occupant::of(c.s.alice, room);
+    // What is said to be on, what is sent, and whether that's in order.
+    for (said, sent, fine) in [
+        (vec!["share"], vec![ScreenShare], true),
+        (
+            vec!["share", "second-share"],
+            vec![ScreenShare, SecondScreen],
+            true,
+        ),
+        (vec!["share", "second-share"], vec![], true),
+        (vec![], vec![ScreenShare], false),
+        (vec!["share"], vec![SecondScreen], false),
+        (vec!["share"], vec![ScreenShare, SecondScreen], false),
+        (
+            vec!["share", "second-share"],
+            vec![ScreenShare, SecondScreen, SecondScreen],
+            false,
+        ),
+        (vec!["share"], vec![ScreenShare, ScreenShare], false),
+    ] {
+        // Sitting down again starts without a share.
+        c.join(&alice, room).await;
+        for share in &said {
+            let on = c.http.put(c.url(&format!("/v1/voice/{share}")));
+            let on = on.header("yapp-features", "voice.v1, share.v1, share.second.v1");
+            let on = on
+                .bearer_auth(&alice)
+                .json(&serde_json::json!({ "kind": "screen" }));
+            assert_eq!(on.send().await.unwrap().status(), StatusCode::NO_CONTENT);
+        }
+        backend.evicted.lock().unwrap().clear();
+        *backend.present.lock().unwrap() = vec![alice_in.clone()];
+        *backend.screens.lock().unwrap() = sent
+            .iter()
+            .map(|source| (alice_in.clone(), *source))
+            .collect();
+        let mut suspects = Suspects::default();
+        for check in 1..=2 {
+            let hub = &c.srv.state().hub;
+            reconcile(backend.as_ref(), hub, &mut suspects)
+                .await
+                .unwrap();
+            let out = !backend.evicted().is_empty();
+            // Once may be a moment's gap.
+            assert_eq!(
+                out,
+                check == 2 && !fine,
+                "{said:?}, {sent:?}, check {check}"
+            );
+        }
+    }
 }
 
 /// Even with every right there is.

@@ -13,7 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, Places, Talk, card_more_actions, everyday_actions, mention_text, person_menu,
-    with_aside, with_channel,
+    with_aside, with_channel, with_text,
 };
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
@@ -34,6 +34,8 @@ pub(crate) enum MenuPlace {
     Window,
     /// The sidebar row of the one-to-one conversation with them.
     Conversation(ChannelId),
+    /// Their face in the rail, for the one-to-one conversation with them.
+    Face(ChannelId),
     /// Their row among your friends, in the sidebar.
     Friend(UserId),
     /// Their row among the people in a voice room, in the sidebar.
@@ -53,6 +55,7 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
+            MenuPlace::Face(_) => Some(Part::Rail),
             MenuPlace::Conversation(_)
             | MenuPlace::Friend(_)
             | MenuPlace::VoiceList(_)
@@ -71,6 +74,8 @@ pub(crate) struct PersonMenuTarget {
     pub place: MenuPlace,
     /// Opened from their profile card's More: it offers what the card has no button for.
     pub from_card: bool,
+    /// Opened over their name in a page's text: it has the text's own menu in it.
+    pub over_text: bool,
     /// The voice room to join them in, if there was one as the menu opened: joining opens
     /// your microphone, so it never turns up under the pointer later.
     pub join: Option<ChannelId>,
@@ -84,6 +89,7 @@ impl PersonMenuTarget {
             user,
             place,
             from_card: false,
+            over_text: false,
             join: None,
             workspace: None,
         }
@@ -141,6 +147,23 @@ impl Shell {
     ) {
         self.look_again_for_menu(user.id, cx);
         let target = self.menu_of(user, MenuPlace::Window);
+        self.person_menu.open_at(target, at, window, cx);
+        cx.notify();
+    }
+
+    /// The same over their name in a page's text.
+    pub(crate) fn open_person_menu_over_text(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = PersonMenuTarget {
+            over_text: true,
+            ..self.menu_of(user, MenuPlace::Window)
+        };
         self.person_menu.open_at(target, at, window, cx);
         cx.notify();
     }
@@ -267,6 +290,11 @@ impl Shell {
             ..
         } = target;
         match action {
+            PersonAction::KeepHere(keep) => {
+                if let MenuPlace::Face(channel) = place {
+                    self.keep_face(channel, keep, cx)
+                }
+            }
             PersonAction::ViewProfile => {
                 let at = at.unwrap_or_default();
                 self.open_profile_card(user, Opener::Author, at, window, cx)
@@ -282,6 +310,11 @@ impl Shell {
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
+            }
+            PersonAction::TheText => {
+                if let Some(page) = self.docs_page().cloned() {
+                    page.update(cx, |p, cx| p.show_text_behind_name(window, cx));
+                }
             }
             PersonAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             PersonAction::Block => self.ask_to_block(&user, window, cx),
@@ -407,6 +440,9 @@ impl Shell {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
+            Some(MenuPlace::Face(id)) => {
+                !self.faces.shows(id) || !self.directs.iter().any(|d| d.id == id)
+            }
             Some(MenuPlace::Friend(user)) => {
                 !self.friends_in_sidebar().iter().any(|f| f.id == user)
             }
@@ -518,6 +554,9 @@ impl Shell {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend, talk),
         };
+        if target.over_text {
+            actions = with_text(actions);
+        }
         if self.offers_volume(target) {
             let [volume, mute] = volume_actions(self.client.person_volume(user.id));
             actions.push(volume);
@@ -529,7 +568,7 @@ impl Shell {
         }
         let volume = self.client.share_volume(user.id);
         let quieter = self.client.quieter_shares();
-        let watched = self.client.watched_shares().contains(&user.id);
+        let watched = self.client.watched_shares().contains(&user.id.into());
         let sharer = self.sharers().into_iter().find(|s| s.user == user.id);
         match sharer {
             Some(sharer) => {
@@ -567,6 +606,10 @@ impl Shell {
             let kept_out = self.kept_out_of(user.id, target.place).is_some();
             actions = with_channel(actions, kept_out);
         }
+        if let MenuPlace::Face(channel) = target.place {
+            let keep = PersonAction::KeepHere(!self.keeps_face(channel));
+            actions.insert(0, keep);
+        }
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let rooms = guest.map(|guest| self.rooms_for(user.id, guest.room));
         let places = Places {
@@ -575,6 +618,9 @@ impl Shell {
             rooms: rooms.unwrap_or_default(),
         };
         let mut menu = person_menu(user, &actions, &places);
+        if let MenuPlace::Face(_) = target.place {
+            menu = menu.headed(self.theme.colors.muted);
+        }
         if let Some(line) = self.heard_by(user.id).map(|by| by.words(None)) {
             menu = menu.separator().note(line, self.theme.colors.muted);
         }
@@ -583,7 +629,10 @@ impl Shell {
             menu = menu.separator().note(line, self.theme.colors.muted);
         }
         let edge = match place {
-            MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,
+            MenuPlace::Author(..)
+            | MenuPlace::ThreadAuthor
+            | MenuPlace::Stage(_)
+            | MenuPlace::Face(_) => Edge::Left,
             _ => Edge::Right,
         };
         self.person_menu.render_along(

@@ -66,7 +66,7 @@ impl InCall<'_> {
         let ada = self.ada;
         self.o.shell(|s, _, cx| {
             s.client.pretend_share_frame(ada, frame());
-            s.share_frame_came(ada, cx);
+            s.share_frame_came(ada.into(), cx);
             s.client.share_frame(ada).is_none()
         })
     }
@@ -167,7 +167,7 @@ fn the_screen_you_watched_is_a_small_picture_that_costs_little(cx: &mut TestAppC
 fn a_short_window_folds_the_card_to_its_faces(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
     call.picture();
-    call.o.cx.simulate_resize(size(px(720.0), px(520.0)));
+    call.o.cx.simulate_resize(size(px(760.0), px(520.0)));
     call.o.cx.run_until_parked();
     assert!(call.shows("live-call") && !call.shows("live-call-picture"));
     call.o.shell(|s, _, _| s.call_card_pictured = None);

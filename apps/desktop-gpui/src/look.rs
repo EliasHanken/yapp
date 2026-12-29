@@ -152,6 +152,11 @@ impl Looking<'_> {
                 let at = self.place(at)?;
                 self.hands.point_at(at);
             }
+            Step::Hold(at) => {
+                let at = self.place(at)?;
+                self.hands.hold(at);
+            }
+            Step::LetGo => hands.let_go()?,
             Step::Scroll(at, by) => {
                 hands.inside(*at)?;
                 hands.scroll(*at, *by);

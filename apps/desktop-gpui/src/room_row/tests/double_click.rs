@@ -473,3 +473,39 @@ fn a_slip_on_a_row_that_stays_is_no_click_of_a_double_click(cx: &mut TestAppCont
     slip(&mut o, at, at + point(px(1.0), px(0.0)), 2);
     assert_eq!(asked(&mut o), [(room, false)]);
 }
+
+/// The first click opens the room and the sidebar goes: the second is still the row's.
+#[gpui::test]
+fn from_over_the_page_it_joins_too(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None]);
+    o.cx.simulate_resize(gpui::size(gpui::px(600.0), gpui::px(700.0)));
+    o.lay_sidebar_over();
+    let at = on_row(&mut o, "lounge");
+    twice(&mut o, at);
+    assert_eq!(shown(&mut o), Some(room));
+    assert!(
+        o.cx.debug_bounds("channels").is_none(),
+        "gone with the first"
+    );
+    assert_eq!(asked(&mut o), [(room, false)]);
+    press(&mut o, at, 3);
+    assert!(asked(&mut o).is_empty(), "a third does nothing more");
+}
+
+/// What's under the row on the page isn't pressed by it, whatever the row was of.
+#[gpui::test]
+fn from_over_the_page_its_second_press_isnt_the_pages(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge(cx, vec![None]);
+    o.cx.simulate_resize(gpui::size(gpui::px(600.0), gpui::px(700.0)));
+    // Where the button is on the page, the sidebar has the workspace's name.
+    let button = o.cx.debug_bounds("sidebar-button").expect("away").center();
+    o.lay_sidebar_over();
+    let row = o.cx.debug_bounds("row-general").expect("a row").center();
+    let away = |o: &mut Opened<'_>| o.cx.debug_bounds("channels").is_none();
+    press(&mut o, row, 1);
+    assert!(away(&mut o));
+    press(&mut o, button, 2);
+    assert!(away(&mut o), "not pressed");
+    press(&mut o, button, 1);
+    assert!(!away(&mut o), "a new press is the page's");
+}
