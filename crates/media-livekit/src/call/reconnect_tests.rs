@@ -335,11 +335,11 @@ impl Video {
     pub(super) async fn start(self, call: &LiveKitCall) {
         match self {
             Video::Share => call
-                .share(ShareSlot::First, ShareTarget::Screen(1))
+                .share(ShareSlot::First, ShareTarget::Screen(1), true)
                 .await
                 .map(drop),
             Video::Second => call
-                .share(ShareSlot::Second, ShareTarget::Screen(1))
+                .share(ShareSlot::Second, ShareTarget::Screen(1), true)
                 .await
                 .map(drop),
             Video::Camera => call.start_camera(CameraSetup::default()).await,

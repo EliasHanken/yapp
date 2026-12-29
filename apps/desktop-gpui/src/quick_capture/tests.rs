@@ -479,6 +479,7 @@ fn while_a_screen_is_shared_that_may_show_it_the_card_keeps_places_to_itself(
     let sharing = |may_show_new_windows| {
         let started = ShareStarted {
             shows_this_app: false,
+            leaves_app_out: false,
             may_show_new_windows,
             sound: None,
         };

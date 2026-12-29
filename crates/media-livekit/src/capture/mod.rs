@@ -140,11 +140,13 @@ pub trait ScreenSource: Send + Sync + fmt::Debug {
     /// when the person starts a share: for [`ShareTarget::SystemPicker`] it shows the
     /// system's picker and waits for their choice, giving up with
     /// [`CaptureError::Cancelled`] once the share is no longer `wanted` (stopped, or the
-    /// call ended). May block (call it off the async workers). Must never bring up a
+    /// call ended). A whole screen is without this app's own windows if `hide_app`, where the
+    /// system can: what is opened says whether it is. May block (call it off the async workers). Must never bring up a
     /// permission prompt.
     fn open(
         &self,
         target: ShareTarget,
+        hide_app: bool,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError>;
 
@@ -178,9 +180,15 @@ pub trait OpenSource: Send {
     fn size(&self) -> FrameSize;
 
     /// Whether what it captures includes this app's own windows: a whole screen where
-    /// they can't be left out, or a window of this app. Drawn in the app, such a share
+    /// they aren't left out, or a window of this app. Drawn in the app, such a share
     /// would show itself, smaller and smaller, so the app doesn't draw it.
     fn shows_this_app(&self) -> bool;
+
+    /// Whether it's a whole screen that this app's own windows were asked to be left out
+    /// of, and can be here. Whether they are is [`Self::shows_this_app`]'s to say.
+    fn leaves_app_out(&self) -> bool {
+        false
+    }
 
     /// Whether a window this app opens during the share may be in it.
     fn may_show_new_windows(&self) -> bool {
@@ -440,6 +448,7 @@ impl ScreenSource for Unsupported {
     fn open(
         &self,
         _: ShareTarget,
+        _: bool,
         _: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Err(CaptureError::Failed(

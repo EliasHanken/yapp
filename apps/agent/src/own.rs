@@ -84,6 +84,17 @@ impl Own {
         self.0.join("start")
     }
 
+    /// There while its person's Stop holds, for a `yapp-agent` that Claude Code starts again.
+    pub fn stopped(&self) -> PathBuf {
+        self.0.join("stopped")
+    }
+
+    /// There once a `yapp-agent` ran in the console that's open, with how far it read the channel.
+    /// The next one that finds it was started again in the middle of something.
+    pub fn read_up_to(&self) -> PathBuf {
+        self.0.join("read")
+    }
+
     /// Make the folder, or make it private again.
     pub fn make(&self) -> Result<()> {
         create_private_dir(self.all())?;
