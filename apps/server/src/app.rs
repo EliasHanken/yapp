@@ -277,6 +277,14 @@ pub struct Config {
     pub passkey_code_life: Duration,
 }
 
+impl Config {
+    /// Whether workspaces may have agents ([`crate::apps::agents`]): they read docs, and go by the
+    /// workspace's switch for AI tools.
+    pub fn agents(&self) -> bool {
+        self.docs && self.mcp
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -739,7 +747,7 @@ impl AppState {
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
     /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
     /// program too ([`crate::games::programs::recheck`]), and before a panel's live lines
-    /// ([`crate::apps::panels::recheck_lines`]).
+    /// ([`crate::apps::panels::recheck_lines`]). Their agents are looked at too.
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
@@ -747,6 +755,7 @@ impl AppState {
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
         crate::docs::live::recheck(self, crate::docs::live::Whose::People(users)).await;
+        (self.bot_gateways).agents_look_again(|owner, _| users.contains(&owner));
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -904,6 +913,10 @@ pub fn router(state: AppState) -> Router {
     let (docs, doc_uploads) = match state.config.docs {
         true => (crate::docs::routes(), crate::docs::uploads()),
         false => (Router::new(), Router::new()),
+    };
+    let agents = match state.config.agents() {
+        true => crate::apps::agents::http::routes(),
+        false => Router::new(),
     };
     let api = Router::new()
         .route("/v1/sessions", post(http::login).get(http::list_sessions))
@@ -1612,6 +1625,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/ai-tools/tokens/{token}",
             delete(crate::ai_tokens::http::revoke_member_token),
         )
+        .merge(agents)
         .merge(bot_api(&state))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
@@ -1688,7 +1702,12 @@ pub fn router(state: AppState) -> Router {
 /// The bot API, by bot token: each request it refuses goes in its app's log, for the
 /// developer ([`apps::log_refusals`]).
 fn bot_api(state: &AppState) -> Router<AppState> {
+    let agents = match state.config.agents() {
+        true => crate::apps::agents::http::bot_routes(),
+        false => Router::new(),
+    };
     Router::new()
+        .merge(agents)
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/games", get(crate::games::program_line::upgrade))

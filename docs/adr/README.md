@@ -27,6 +27,7 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0018](0018-auto-updater.md) | The auto-updater: our own, signed manifest, rollback and freeze protection | accepted (2026-12-17) |
 | [0019](0019-play-runtime.md) | YAPP Play, the game runtime | accepted (founder, 2026-12-24) |
 | [0020](0020-personal-ai-tokens-and-mcp.md) | Personal AI tokens and the MCP server (the AI decision record, part 1) | accepted (founder, 2026-12-20) |
-| [0021](0021-web-games.md) | Web games run in a program of their own | accepted (founder, 2026-12-24) |
+| [0021](0021-web-games.md) | Web games, and designs in a page, run in a program of their own | accepted (founder, 2026-12-24), designs added 2026-12-29 |
+| [0022](0022-agents.md) | Agents, and what they may write (the AI decision record, part 2) | accepted (founder, 2026-12-28), changed 2026-12-29 |
 
 Template: [0000-template.md](0000-template.md).

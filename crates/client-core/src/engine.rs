@@ -18,12 +18,13 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
-    DOCS_COMMENTS, DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
-    GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
-    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
-    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    AGENTS, APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS,
+    DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
+    FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION,
+    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
+    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE,
+    TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME,
+    WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -179,7 +180,9 @@ pub(crate) struct Shared {
     pub(crate) server_doc_trees: std::sync::atomic::AtomicBool,
     /// Whether each says who sees and changes it (`docs.access.v1`).
     pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
-    /// Whether it has them live (`docs.live.v1`).
+    /// Whether it has agents (`agents.v1`).
+    pub(crate) server_agents: std::sync::atomic::AtomicBool,
+    /// Whether it has docs live (`docs.live.v1`).
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// And comments on them (`docs.comments.v1`).
     pub(crate) server_doc_comments: std::sync::atomic::AtomicBool,
@@ -719,6 +722,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_doc_access.store(
                 ready.features.iter().any(|f| f == DOCS_ACCESS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_agents.store(
+                ready.features.iter().any(|f| f == AGENTS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_doc_trees.store(

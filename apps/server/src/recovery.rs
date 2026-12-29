@@ -243,6 +243,8 @@ pub async fn recover(
     let id = UserId::from_uuid(user_id);
     // The lost-account path: whatever AI tokens were made, maybe by whoever took it, end.
     let ai_tokens_ended = crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
+    // And the agents they linked a computer to.
+    let agents_unlinked = crate::apps::agents::unlink_all_of(&mut tx, id).await?;
     let two_factor_turned_off = crate::two_factor::turn_off(&mut tx, id).await?;
     let passkeys_removed = crate::passkeys::remove_except(&mut tx, id, &[]).await?;
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
@@ -251,6 +253,7 @@ pub async fn recover(
         user = %id,
         sessions_ended = ended.len(),
         ai_tokens_ended,
+        agents_unlinked,
         two_factor_turned_off,
         passkeys_removed,
         by_operator,

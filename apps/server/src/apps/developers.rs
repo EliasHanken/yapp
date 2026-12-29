@@ -134,7 +134,11 @@ impl Developer {
         Self::read(db, id, true).await
     }
 
-    async fn read(db: &mut PgConnection, id: UserId, lock: bool) -> Result<Self, AppError> {
+    pub(super) async fn read(
+        db: &mut PgConnection,
+        id: UserId,
+        lock: bool,
+    ) -> Result<Self, AppError> {
         let sql = if lock {
             "SELECT username, instance_admin, apps_barred_at IS NOT NULL FROM users \
              WHERE id = $1 FOR NO KEY UPDATE"
