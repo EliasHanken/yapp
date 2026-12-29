@@ -146,6 +146,10 @@ If the app needs nothing of it, the app can go alone.
    - builds Windows and Linux, checks their size, and uploads them to the draft;
    - builds the Mac app **unsigned** and keeps it, with its symbols, as the run's artifact `macos-unsigned-<version>`;
    - writes each file's size and SHA-256 to its job's summary, and has GitHub attest them all.
+
+   It takes 30 to 65 minutes, by the machine GitHub gives the Mac build. Tried on 2026-12-29: the app is as big as one built
+   on the founder's Mac (80.3 MB). Thin LTO needs less memory and makes the app itself 88 MB instead of 75, so it stays fat.
+   With `trial` on, only the Mac app is built and nothing is drafted.
 3. **[Founder]** On your Mac, in the repository, on `main`:
 
    ```sh

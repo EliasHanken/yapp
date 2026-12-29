@@ -335,9 +335,10 @@ jobs:
     needs: draft
     if: ${{ !cancelled() && (needs.draft.result == 'success' || inputs.trial) }}
     # The one image with Xcode 27, on macOS 27. Standard runners are free for a public
-    # repository; it has 3 cores and 7 GB of memory.
+    # repository; it has 3 cores and 7 GB of memory. Fat LTO fits, with up to 2.5 GB swapped
+    # out: 32 minutes on one machine and 64 on another (2026-12-29).
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 120
     outputs:
       sums: ${{ steps.pack.outputs.sums }}
     env:
