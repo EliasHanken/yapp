@@ -61,7 +61,7 @@ impl General<'_> {
     fn said(&mut self) -> Option<(String, String)> {
         let tree = a11y_tree::tree(self.o.cx);
         let mut line = (tree.with_role("Label").into_iter())
-            .filter_map(|n| Some((n.live.clone()?, n.value.clone()?)));
+            .filter_map(|n| Some((n.live.clone()?, n.label.clone().or(n.value.clone())?)));
         let said = line.next();
         assert_eq!(line.next(), None, "one line at a time");
         said
