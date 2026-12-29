@@ -143,6 +143,43 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
 - The ring sound and OS notifications are the app's (later). The 30 s ring timeout and
   the rate limit are `Config` fields (`ring_timeout`, `calls_per_user`).
 
+## Ringing one person again (2026-12-29, #60)
+
+Someone who didn't answer could only be rung by hanging up and calling again, which ends the
+call for whoever is alone in it and rings everybody. `calls.again.v1` rings one person of the
+call that goes on: `POST /v1/channels/{id}/call/ring/{user_id}`.
+
+- **Who may.** Anyone in the call, not only whoever started it: they're all waiting. The ring
+  is from the one who asked, and it's a `call.ringing` like the first, with a time of its own,
+  for 30 s on every device of the person rung. So older apps ring too, and what keeps a ring
+  quiet for someone (Do Not Disturb, Focus) does so in their app as for any other. It ends as
+  any ring does, and when the one who asked leaves.
+- **What the others see.** `call.rung { channel_id, user_id }` goes to the people in the call,
+  as `call.declined` does: the tile says Ringing. Apps that don't know it show what they
+  showed.
+- **Peace in between.** Nobody is rung again until 10 s after a ring that nobody answered,
+  10 s after they left the call, and 5 minutes after they declined. This is the call's, so
+  several people can't take turns at it, and the server keeps it under the hub's lock;
+  `429` with the limit `rings` says how long. A decline answers the question, and "no answer"
+  may be a phone in another room, hence the difference. Whoever declined can still join while
+  the call goes on.
+- **It counts as starting a call** toward the same 5 in 5 minutes of whoever asks, so there's
+  no more ringing than before, only more to the point. A ring turned down costs nothing. When
+  the person rung picks up, the call's start is taken back as before and the rings aren't.
+- **Whoever may not be rung looks the same.** For someone with a block between them and the
+  one who asks, or whom the conversation still waits on (a message request), nothing rings,
+  and everything else happens: `204`, `call.rung`, the count and the peace after it. A ring a
+  block ends doesn't change how long they're left in peace, which would tell of it. Blocks are
+  read again before the ring sounds, as for a call's start.
+- **Not covered.** Hanging up and calling again is a new call and rings everyone at once, also
+  someone who declined, within the 5 in 5 minutes. *Look again* if people do that to get
+  round the 5 minutes: the peace would then have to outlive the call.
+- An older server isn't asked: the app offers it only with the feature.
+
+Considered: only the caller may ring again (the one still waiting is often not the one who
+started); ringing everyone who isn't there (it's one person you miss); telling the one who
+asks that it didn't ring (it would tell of a block).
+
 ## Calls outlive a restart (2026-12-22)
 
 The media server is its own process: when YAPP's server restarts, the call itself goes on.
