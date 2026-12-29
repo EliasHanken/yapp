@@ -159,7 +159,7 @@ pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
     let servers = settings::servers(ours, own.path())?;
     let gits = match below {
         Below::Anywhere => None,
-        Below::Each(_) => Some(folder::gits_below(&folder)?),
+        Below::Each(_) => Some(folder::gits_below(&folder, None)?),
     };
     let gits = serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
     // Whoever starts it sits here, so a Stop from before is over, and nothing runs yet.

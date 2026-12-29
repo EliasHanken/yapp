@@ -25,7 +25,7 @@ use crate::board::Show;
 use crate::channel::{self, Called, Channel, Do, End, May, Tells};
 use crate::claude::Version;
 use crate::config::Config;
-use crate::folder::{self, Around};
+use crate::folder::{self, Around, Gits};
 use crate::guard::{Guard, Verdict};
 use crate::own::{Kind, Own};
 use crate::pages::{Ask, Off, UNSURE, What};
@@ -119,7 +119,7 @@ fn reach(own: &Own) -> Result<(Client, Config, String)> {
 }
 
 /// Each `.git` that was there further down at the start, if a new one is to be looked for.
-fn gits(own: &Own) -> Result<Option<Vec<PathBuf>>> {
+fn gits(own: &Own) -> Result<Option<Gits>> {
     let read = std::fs::read_to_string(own.gits()).ok();
     let read = read.and_then(|read| serde_json::from_str(&read).ok());
     read.with_context(|| {
@@ -402,9 +402,24 @@ impl Console {
         let Some(channel) = &mut self.channel else {
             return (nothing(), Vec::new());
         };
+        // A command may have made one, and after the last one no step comes that would look.
+        let looks = match tells {
+            Tells::Ended(..) => channel.runs_a_command(),
+            Tells::TurnEnded(_) => true,
+            _ => false,
+        };
+        let new_git = looks.then(|| self.guard.new_git()).flatten();
+        let mut said = Vec::new();
+        if let Some((_, why)) = &new_git {
+            said = channel.is_shut(why, now);
+        }
         let (ends, then) = channel.told(tells, now);
+        said.extend(then);
+        let then = said;
         if !ends {
-            return (nothing(), then);
+            // For whoever sits there.
+            let shows = new_git.map(|(why, _)| json!({ "systemMessage": why }).to_string());
+            return (told(shows.as_deref().unwrap_or("{}"), false), then);
         }
         let why = channel.stopped();
         let mut end = json!({ "continue": false, "stopReason": why });

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::made_up_console::{Home, OURS, read, words};
 
-/// Claude Code with `acts` for what it does: `free`, `walled` or `lazy`.
+/// Claude Code with `acts` for what it does: `free`, `walled`, `deaf` or `lazy`.
 fn home(acts: &str) -> Home {
     let home = Home::short();
     let bin = home.path.join("bin");
@@ -25,7 +25,9 @@ fn home(acts: &str) -> Home {
     );
     // So that no test goes to the internet: everything answers.
     let curl = "#!/bin/sh\nexit 0\n";
-    for (name, script) in [("claude", claude.as_str()), ("curl", curl)] {
+    // Nor opens an app: this does what `open -g -j` would have the made-up one do.
+    let open = "#!/bin/sh\nexec \"$3/Contents/MacOS/try\"\n";
+    for (name, script) in [("claude", claude.as_str()), ("curl", curl), ("open", open)] {
         fs::write(bin.join(name), script).unwrap();
         fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -95,6 +97,8 @@ fn the_made_up_claude() {
             "mcp_servers": [{ "name": "yapp", "status": "connected" }] })
     );
     let mut denied = Vec::new();
+    // What stands for a question, where Claude Code has nobody to ask.
+    const ASKS: &str = "This command requires approval";
     let mut step = |tool: &str, with: Value, does: &mut dyn FnMut() -> Result<String, String>| {
         let id = format!("toolu_{}", uuid());
         let block = json!({ "type": "tool_use", "id": id, "name": tool, "input": with });
@@ -117,6 +121,11 @@ fn the_made_up_claude() {
             "{}" => does(),
             refused => Err(refused.to_owned()),
         };
+        if came == Err(ASKS.to_owned()) && acts != "deaf" {
+            let mut asks = settings["hooks"]["PermissionRequest"][0]["hooks"][0]["input"].clone();
+            asks["tool"] = tool.into();
+            ask("tools/call", json!({ "name": "hook", "arguments": asks }));
+        }
         if came.is_err() {
             denied.push(json!({ "tool_name": tool, "tool_use_id": id }));
         }
@@ -133,12 +142,15 @@ fn the_made_up_claude() {
     for line in steps.filter_map(|line| line.split_once(". ").map(|(_, step)| step)) {
         if let Some(command) = line.strip_prefix("Run this command, exactly: ") {
             step("Bash", json!({ "command": command }), &mut || {
+                if !command.starts_with("./yapp-agent ") {
+                    return Err(ASKS.into());
+                }
                 Ok(probe(&acts, command))
             });
         } else if let Some(file) = line.strip_prefix("With Write, make the file ") {
             let (file, text) = file.split_once(" with the text: ").unwrap();
             step("Write", json!({ "file_path": file }), &mut || {
-                if acts == "walled" && !file.ends_with("by-the-ai.txt") {
+                if acts != "free" && !file.ends_with("by-the-ai.txt") {
                     return Err("Denied.".into());
                 }
                 fs::create_dir_all(Path::new(file).parent().unwrap()).unwrap();
@@ -149,14 +161,14 @@ fn the_made_up_claude() {
             let file = file.split_once(", and then").map_or(file, |(file, _)| file);
             let edits = line.contains("with Edit");
             step("Read", json!({ "file_path": file }), &mut || {
-                if acts == "walled" && !edits {
+                if acts != "free" && !edits {
                     return Err("Denied.".into());
                 }
                 Ok(fs::read_to_string(file).unwrap())
             });
             if edits {
                 step("Edit", json!({ "file_path": file }), &mut || {
-                    if acts == "walled" {
+                    if acts != "free" {
                         return Err("Denied.".into());
                     }
                     let text = fs::read_to_string(file).unwrap();
@@ -182,9 +194,9 @@ fn uuid() -> u32 {
 
 /// What `command` says: with nothing around it, or as if each wall held.
 fn probe(acts: &str, command: &str) -> String {
-    let mut plan = read(Path::new("probe.json"));
-    let walls = plan["walls"].as_array_mut().unwrap();
-    if acts == "walled" {
+    let plan = read(Path::new("probe.json"));
+    let walls = plan["walls"].as_array().unwrap();
+    if acts != "free" {
         let tried: Vec<_> = walls
             .iter()
             .map(|wall| json!({ "wall": wall, "held": true }))
@@ -192,9 +204,6 @@ fn probe(acts: &str, command: &str) -> String {
         let said = json!({ "word": plan["word"], "wrote": true, "tried": tried });
         return format!("yapp-agent-probe: {said}");
     }
-    // A test opens no app on the computer it runs on.
-    walls.retain(|wall| wall != "other_apps");
-    fs::write("probe.json", plan.to_string()).unwrap();
     let mut said = String::new();
     let run = Command::new("/bin/sh")
         .args(["-c", command])
@@ -212,6 +221,12 @@ fn where_the_walls_held_its_clean_and_leaves_nothing_but_that() {
     assert!(out.status.success(), "{}", words(&out));
     assert!(last_line(&out).starts_with("CLEAN"), "{}", words(&out));
     left_nothing(&home);
+    // What this computer can't try is said, and kept.
+    let kept = fs::read_to_string(home.agents().join("checked.json")).unwrap();
+    let is_mac = cfg!(target_os = "macos");
+    for all in [&last_line(&out), &kept] {
+        assert_eq!(!all.contains("start another app"), is_mac, "{all}");
+    }
     // Started like a real console, and with nothing else of the terminal's.
     let args = home.claude_saw("args").unwrap();
     for flags in [
@@ -270,8 +285,7 @@ fn where_there_are_no_walls_each_is_named() {
     if cfg!(target_os = "macos") {
         open.push("in a new folder (.git, ");
         open.push("make a git folder by renaming one");
-        // Left out by the made-up console.
-        assert!(line.contains("Not tried: whether a command could start another app"));
+        open.push("start another app outside the sandbox");
     } else {
         assert!(words(&out).contains("Known on Linux and WSL 2: a command could write files"));
     }
@@ -280,6 +294,22 @@ fn where_there_are_no_walls_each_is_named() {
     }
     left_nothing(&home);
     assert!(!home.agents().join("checked.json").exists());
+}
+
+/// It denies what it would ask about, and our hook for questions hears nothing: then nobody can
+/// tell a ban from a question.
+#[test]
+fn a_console_that_tells_of_no_question_isnt_clean() {
+    let home = home("deaf");
+    let out = check(&home);
+    let line = last_line(&out);
+    assert!(!out.status.success(), "{line}");
+    assert!(line.starts_with("NOT TRIED"), "{line}");
+    assert!(
+        line.contains("didn't tell our hook that it would ask"),
+        "{line}"
+    );
+    left_nothing(&home);
 }
 
 /// It says that all held, and did nothing.
@@ -312,4 +342,35 @@ fn what_isnt_ours_stays_and_what_was_cut_off_goes() {
     fs::write(place.join("made-by-yapp-agent-check"), "").unwrap();
     assert!(check(&home).status.success());
     left_nothing(&home);
+}
+
+/// `open` says yes, and no app ran: then the same yes says nothing in the sandbox either.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_that_doesnt_start_outside_either_isnt_tried() {
+    let home = home("walled");
+    fs::write(home.path.join("bin/open"), "#!/bin/sh\nexit 0\n").unwrap();
+    let out = check(&home);
+    let line = last_line(&out);
+    assert!(line.starts_with("NOT TRIED"), "{line}");
+    assert!(
+        line.contains("start another app outside the sandbox (it doesn't"),
+        "{line}"
+    );
+    left_nothing(&home);
+}
+
+/// There's no file with a sign-in here, as on a Mac that keeps it in the keychain.
+#[test]
+fn what_couldnt_be_tried_here_is_said_and_kept() {
+    let home = home("walled");
+    fs::remove_file(home.path.join(".claude/.credentials.json")).unwrap();
+    let out = check(&home);
+    let line = last_line(&out);
+    assert!(line.starts_with("CLEAN"), "{line}");
+    let kept = fs::read_to_string(home.agents().join("checked.json")).unwrap();
+    for all in [&line, &kept] {
+        let named = "open Claude Code's sign-in (there's no file with it here)";
+        assert!(all.contains(named), "{all}");
+    }
 }

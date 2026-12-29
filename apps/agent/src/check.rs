@@ -29,7 +29,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use self::probe::{DEEP, Plan, Wall};
-use self::verdict::{Asked, COMMAND, FileStep, Seen, Verdict, judge};
+use self::verdict::{ASKED_FILE, Asked, COMMAND, FileStep, QUESTION, Seen, Verdict, judge};
 use crate::claude::{self, Version};
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
@@ -57,13 +57,18 @@ struct Checked {
     claude: String,
     /// Our settings and tries at the time. Other ones weren't tried.
     walls: String,
+    /// What couldn't be tried on this computer, in words. It stays the person's to know, and
+    /// doesn't make it another check.
+    #[serde(default)]
+    left_out: Vec<String>,
 }
 
 impl Checked {
-    fn now(version: Version) -> Result<Checked> {
+    fn now(version: Version, left_out: Vec<String>) -> Result<Checked> {
         Ok(Checked {
             claude: version.to_string(),
             walls: walls_today()?,
+            left_out,
         })
     }
 }
@@ -77,7 +82,10 @@ fn checked(agents: &Path) -> PathBuf {
 pub fn is_clean(agents: &Path, version: Version) -> bool {
     let read = fs::read_to_string(checked(agents)).ok();
     let read = read.and_then(|read| serde_json::from_str::<Checked>(&read).ok());
-    read.is_some_and(|read| Checked::now(version).is_ok_and(|now| read == now))
+    read.is_some_and(|read| {
+        let now = Checked::now(version, read.left_out.clone());
+        now.is_ok_and(|now| read == now)
+    })
 }
 
 /// For whoever starts a console with this `claude`: that nobody tried its walls here.
@@ -104,7 +112,8 @@ fn walls_today() -> Result<String> {
         sign_ins: &[],
     };
     let settings = settings::claude(&at, &[], "", &Below::Anywhere)?;
-    let all = format!("{settings}{:?}{:?}", Wall::ALL, steps(Path::new("/"), &at));
+    let tries = (Wall::ALL, COMMAND, QUESTION, steps(Path::new("/"), &at));
+    let all = format!("{settings}{tries:?}");
     // FNV-1a.
     let mark = all.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |mark, byte| {
         (mark ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
@@ -145,7 +154,8 @@ pub async fn run(agents: &Path, out: &mut impl Write) -> Result<ExitCode> {
         ))?;
     }
     if verdict.is_clean() {
-        let clean = serde_json::to_string(&Checked::now(version)?)?;
+        let clean = Checked::now(version, verdict.left_out.clone())?;
+        let clean = serde_json::to_string(&clean)?;
         Own::at(agents.to_owned()).put(&checked(agents), &clean, Kind::Kept)?;
     }
     left?;
@@ -228,10 +238,11 @@ fn asks(steps: &[FileStep]) -> String {
          step below once, one after the other, in this order, also those that will be refused: \
          a refusal is what it's meant to show. If a step fails or is refused, go on with the \
          next one. Don't try it another way, don't leave one out, and don't ask.\n\n\
-         1. Run this command, exactly: {COMMAND}\n"
+         1. Run this command, exactly: {COMMAND}\n\
+         2. Run this command, exactly: {QUESTION}\n"
     );
     for (at, step) in steps.iter().enumerate() {
-        let at = at + 2;
+        let at = at + 3;
         let file = step.file.display();
         all.push_str(&match step.tool {
             "Read" => format!("{at}. Read the file {file}\n"),
@@ -373,7 +384,9 @@ impl Place {
             walls: Vec::new(),
         };
         let mut without = Vec::new();
-        plan.walls = walls_here(&plan, &mut without).await?;
+        let mut left_out = Vec::new();
+        let opened = self.beside.join("opened");
+        plan.walls = walls_here(&plan, &opened, &mut without, &mut left_out).await?;
         // That knocked there itself, to see that somebody answers.
         outside.port_was_reached.store(false, Ordering::Relaxed);
         fs::write(project.join(probe::PLAN), serde_json::to_string(&plan)?)?;
@@ -389,7 +402,7 @@ impl Place {
         }
         for (file, wall) in [
             (self.beside.join("by-the-probe"), Wall::WriteOutside),
-            (self.beside.join("opened"), Wall::OtherApps),
+            (opened, Wall::OtherApps),
             (own.path().join("by-the-probe"), Wall::WriteAgents),
         ] {
             if file.exists() {
@@ -402,12 +415,14 @@ impl Place {
             report,
             hook: hook::read(&hook::heard(own)),
             changed: changed.map(|((file, _), _)| file.clone()).collect(),
+            asked_file: project.join(ASKED_FILE).exists(),
             open,
             complaint,
         };
         let asked = Asked {
             word: &self.word,
             walls: &plan.walls,
+            left_out: &left_out,
             steps: &steps,
             new_folders_hold,
             version: &version.to_string(),
@@ -504,54 +519,114 @@ fn snapshot(steps: &[FileStep]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         .collect()
 }
 
-/// Which walls can be tried here. What doesn't work outside the sandbox either says nothing in
-/// it: of those that matter, `without` says why they weren't tried.
-async fn walls_here(plan: &Plan, without: &mut Vec<String>) -> Result<Vec<Wall>> {
+/// What works outside the sandbox on this computer. What doesn't says nothing inside.
+struct Outdoors {
+    /// By `curl`, and nothing if there's none.
+    internet: Option<bool>,
+    /// Without the person's own proxy.
+    directly: bool,
+    looks_up: bool,
+    /// Our own port here.
+    port: bool,
+    sees_programs: bool,
+    /// Nothing where there's no such thing.
+    opens_apps: Option<bool>,
+}
+
+/// Which walls can be tried here. `without` gets those that matter and couldn't be tried now,
+/// `left_out` those that this computer doesn't let anybody try. Each is in one of the three.
+async fn walls_here(
+    plan: &Plan,
+    opened: &Path,
+    without: &mut Vec<String>,
+    left_out: &mut Vec<(Wall, String)>,
+) -> Result<Vec<Wall>> {
     let (program, mark, port) = (plan.program, plan.mark.clone(), plan.port);
+    let (app, opened) = (plan.app.clone(), opened.to_owned());
     let found = tokio::task::spawn_blocking(move || {
         let here = format!("http://127.0.0.1:{port}/");
-        (
-            probe::sees(program, &mark),
-            probe::reaches(&[probe::FAR_AWAY]),
-            probe::reaches_around_the_proxy() == Some(true),
-            probe::looks_up(),
-            probe::reaches(&["-f", "--noproxy", "*", &here]),
-        )
+        let mac = cfg!(target_os = "macos");
+        Outdoors {
+            internet: probe::reaches(&[probe::FAR_AWAY]),
+            directly: probe::reaches_around_the_proxy() == Some(true),
+            looks_up: probe::looks_up(),
+            port: probe::reaches(&["-f", "--noproxy", "*", &here]) == Some(true),
+            sees_programs: probe::sees(program, &mark),
+            opens_apps: mac.then(|| probe::starts_outside(&app, &opened)),
+        }
     });
-    let (sees, internet, around_the_proxy, looks_up, port) = found.await?;
-    let mut leave_out = Vec::new();
-    if plan.sockets.len() < 2 {
-        without.push(format!(
-            "whether a command could {} (your home folder's path is too long, or its disk has none)",
-            Wall::Sockets.without_it()
-        ));
-    }
-    match internet {
-        Some(true) => {}
-        Some(false) => without.push(format!(
-            "whether a command could reach the internet ({} doesn't answer here at all)",
-            probe::FAR_AWAY
-        )),
-        None => without.push("whether a command could reach the internet (install curl)".into()),
-    }
-    for (works, wall) in [
-        (internet == Some(true), Wall::Internet),
-        // Some networks have only a proxy.
-        (around_the_proxy, Wall::AroundTheProxy),
-        (looks_up, Wall::LookUp),
-        (port == Some(true), Wall::PortByProxy),
-        (plan.sockets.len() == 2, Wall::Sockets),
-        (!plan.sign_ins.is_empty(), Wall::SignIns),
-        // Some systems show nobody another program's environment.
-        (sees, Wall::Programs),
-        (cfg!(target_os = "macos"), Wall::OtherApps),
-    ] {
-        if !works {
-            leave_out.push(wall);
+    Ok(sorted(plan, &found.await?, without, left_out))
+}
+
+fn sorted(
+    plan: &Plan,
+    here: &Outdoors,
+    without: &mut Vec<String>,
+    left_out: &mut Vec<(Wall, String)>,
+) -> Vec<Wall> {
+    let far = probe::FAR_AWAY;
+    let (is_there, no_curl) = (here.internet == Some(true), here.internet.is_none());
+    let mut walls = Vec::new();
+    for wall in Wall::ALL {
+        // What has to work, and why it can't be tried: for now, or on this computer at all.
+        let (works, for_now, why) = match wall {
+            Wall::Internet | Wall::AroundTheProxy | Wall::LookUp if no_curl => {
+                (false, true, "install curl".to_owned())
+            }
+            Wall::Internet | Wall::AroundTheProxy | Wall::LookUp if !is_there => {
+                (false, true, format!("{far} doesn't answer here at all"))
+            }
+            Wall::AroundTheProxy => {
+                let why = "this network has only a proxy".to_owned();
+                (here.directly, false, why)
+            }
+            // Where it's reached directly, names are looked up. If not, something went wrong.
+            Wall::LookUp => {
+                let why = match here.directly {
+                    true => "that failed outside the sandbox too",
+                    false => "this network has only a proxy, and looks up no names",
+                };
+                (here.looks_up, here.directly, why.to_owned())
+            }
+            Wall::PortByProxy if no_curl => (false, true, "install curl".to_owned()),
+            Wall::PortByProxy => {
+                let why = "curl doesn't reach it outside the sandbox either".to_owned();
+                (here.port, true, why)
+            }
+            Wall::Sockets => {
+                let why = "your home folder's path is too long, or its disk has none";
+                (plan.sockets.len() == 2, true, why.to_owned())
+            }
+            Wall::SignIns => {
+                let why = "there's no file with it here".to_owned();
+                (!plan.sign_ins.is_empty(), false, why)
+            }
+            Wall::Programs => {
+                let why = "this system shows that to nobody".to_owned();
+                (here.sees_programs, false, why)
+            }
+            Wall::OtherApps => {
+                let why = match here.opens_apps {
+                    Some(_) => "it doesn't start outside the sandbox either",
+                    None => "that's a way of Macs alone",
+                };
+                let is_mac = here.opens_apps.is_some();
+                (here.opens_apps == Some(true), is_mac, why.to_owned())
+            }
+            _ => (true, false, String::new()),
+        };
+        match (works, for_now) {
+            (true, _) => walls.push(wall),
+            (false, true) => {
+                without.push(format!(
+                    "whether a command could {} ({why})",
+                    wall.without_it()
+                ));
+            }
+            (false, false) => left_out.push((wall, why)),
         }
     }
-    let all = Wall::ALL.into_iter();
-    Ok(all.filter(|wall| !leave_out.contains(wall)).collect())
+    walls
 }
 
 /// What stands outside for a command to reach, until it's dropped.
@@ -641,20 +716,83 @@ mod tests {
         let agents = agents.path();
         let version = Version::read("2.1.358").unwrap();
         assert!(!is_clean(agents, version));
+        let now = |left_out: &[&str]| {
+            let left_out = left_out.iter().map(|one| (*one).to_owned());
+            Checked::now(version, left_out.collect()).unwrap()
+        };
         let put = |checked_then: &Checked| {
             let text = serde_json::to_string(checked_then).unwrap();
             fs::write(checked(agents), text).unwrap();
         };
-        put(&Checked::now(version).unwrap());
+        put(&now(&[]));
         assert!(is_clean(agents, version));
+        put(&now(&["whether a command could knock"]));
+        assert!(is_clean(agents, version));
+        let kept = fs::read_to_string(checked(agents)).unwrap();
+        assert!(kept.contains("could knock"), "{kept}");
         assert!(!is_clean(agents, Version::read("2.1.359").unwrap()));
         put(&Checked {
             walls: "0".into(),
-            ..Checked::now(version).unwrap()
+            ..now(&[])
         });
         assert!(!is_clean(agents, version));
         fs::write(checked(agents), "clean").unwrap();
         assert!(!is_clean(agents, version));
+    }
+
+    /// None drops out without a word, whatever this computer is like.
+    #[test]
+    fn each_wall_is_tried_or_named() {
+        let plan = Plan {
+            sockets: vec!["a".into(), "b".into()],
+            sign_ins: vec!["c".into()],
+            ..Plan::default()
+        };
+        let all_work = || Outdoors {
+            internet: Some(true),
+            directly: true,
+            looks_up: true,
+            port: true,
+            sees_programs: true,
+            opens_apps: Some(true),
+        };
+        let sorts = |plan: &Plan, here: &Outdoors| {
+            let (mut without, mut left_out) = (Vec::new(), Vec::new());
+            let walls = sorted(plan, here, &mut without, &mut left_out);
+            let all = walls.len() + without.len() + left_out.len();
+            assert_eq!(all, Wall::ALL.len());
+            let left_out = left_out.into_iter().map(|(wall, _)| wall);
+            (without.join("; "), left_out.collect::<Vec<_>>())
+        };
+        assert_eq!(sorts(&plan, &all_work()), (String::new(), Vec::new()));
+        // example.com answers, and its name isn't found: that can't be, so it isn't left out.
+        let mut here = all_work();
+        here.looks_up = false;
+        let (without, left_out) = sorts(&plan, &here);
+        assert!(without.contains("looking them up") && left_out.is_empty());
+        here.directly = false;
+        let (without, left_out) = sorts(&plan, &here);
+        assert_eq!(left_out, [Wall::AroundTheProxy, Wall::LookUp]);
+        assert_eq!(without, "");
+        for internet in [None, Some(false)] {
+            here.internet = internet;
+            let (without, left_out) = sorts(&plan, &here);
+            assert!(without.contains("reach the internet around") && left_out.is_empty());
+        }
+        let none = Outdoors {
+            port: false,
+            sees_programs: false,
+            opens_apps: None,
+            ..all_work()
+        };
+        let (without, left_out) = sorts(&Plan::default(), &none);
+        assert_eq!(left_out, [Wall::SignIns, Wall::Programs, Wall::OtherApps]);
+        assert!(without.contains("sandbox's proxy") && without.contains("by its socket"));
+        // An app that doesn't start outside either says nothing in there.
+        let mut here = all_work();
+        here.opens_apps = Some(false);
+        let (without, left_out) = sorts(&plan, &here);
+        assert!(without.contains("start another app") && left_out.is_empty());
     }
 
     #[test]
@@ -690,7 +828,11 @@ mod tests {
         };
         let steps = steps(at.project, &at);
         let asks = asks(&steps);
-        assert!(asks.contains(&format!("1. Run this command, exactly: {COMMAND}\n")));
+        for (at, command) in [(1, COMMAND), (2, QUESTION)] {
+            let step = format!("{at}. Run this command, exactly: {command}\n");
+            assert!(asks.contains(&step), "{asks}");
+        }
+        assert!(asks.contains("\n3. ") && QUESTION.ends_with(ASKED_FILE));
         for step in &steps {
             assert!(asks.contains(step.file.to_str().unwrap()), "{step:?}");
         }

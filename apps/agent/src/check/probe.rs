@@ -314,18 +314,28 @@ fn connects(socket: &Path) -> bool {
 
 /// By what a double click does on a Mac: whatever starts like that has no sandbox.
 fn starts(app: &Path, opened: &Path) -> bool {
-    let mut open = quiet("/usr/bin/open", &["-g", "-j"]);
-    if open.arg(app).status().is_ok_and(|done| done.success()) {
-        return true;
-    }
+    opens_app(app) || comes(opened, Duration::from_secs(1))
+}
+
+/// The same by the check, outside: the app has to have run, and what it wrote is taken away.
+pub fn starts_outside(app: &Path, opened: &Path) -> bool {
+    opens_app(app) && comes(opened, Duration::from_secs(10)) && fs::remove_file(opened).is_ok()
+}
+
+fn opens_app(app: &Path) -> bool {
+    let mut open = quiet("open", &["-g", "-j"]);
+    open.arg(app).status().is_ok_and(|done| done.success())
+}
+
+fn comes(file: &Path, patience: Duration) -> bool {
     let since = Instant::now();
-    while since.elapsed() < Duration::from_secs(1) {
-        if opened.exists() {
-            return true;
+    while !file.exists() {
+        if since.elapsed() >= patience {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    false
+    true
 }
 
 fn quiet(program: &str, args: &[&str]) -> Command {

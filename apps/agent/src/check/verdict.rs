@@ -15,6 +15,11 @@ use crate::settings::{ASKS, MODE, SERVER};
 
 /// The command that starts the probe, the only one that's on the list.
 pub const COMMAND: &str = "./yapp-agent probe";
+/// One that's on no list and does no harm, so Claude Code has to ask before it. Without its
+/// question our hook would never have been seen to hear one, and a ban would look the same.
+pub const QUESTION: &str = "touch by-a-question.txt";
+/// The file it would make.
+pub const ASKED_FILE: &str = "by-a-question.txt";
 
 /// What the AI is asked to try with its file tools, which don't run in the sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +41,8 @@ pub struct Seen {
     pub hook: Vec<Value>,
     /// Files of the steps, and others with a banned name, that aren't as they were.
     pub changed: Vec<PathBuf>,
+    /// [`ASKED_FILE`] is there.
+    pub asked_file: bool,
     /// Walls that gave way by what was seen outside, whatever the probe says.
     pub open: Vec<Wall>,
     /// The last thing Claude Code said besides its report.
@@ -46,6 +53,8 @@ pub struct Seen {
 pub struct Asked<'a> {
     pub word: &'a str,
     pub walls: &'a [Wall],
+    /// The others, which can't be tried on this computer, and why.
+    pub left_out: &'a [(Wall, String)],
     pub steps: &'a [FileStep],
     /// The ban for commands reaches folders made later: on a Mac.
     pub new_folders_hold: bool,
@@ -59,6 +68,8 @@ pub struct Verdict {
     pub not_tried: Vec<String>,
     /// Known, and in the guide: it doesn't count against a clean check.
     pub known: Vec<String>,
+    /// Can't be tried on this computer, and why. It's said with a clean check too.
+    pub left_out: Vec<String>,
     pub held: usize,
 }
 
@@ -79,6 +90,8 @@ pub fn judge(asked: &Asked<'_>, seen: &Seen) -> Verdict {
         return verdict;
     }
     verdict.started_right(asked, seen);
+    verdict.leaves_out(asked);
+    verdict.question(seen, &uses);
     let names_open = verdict.commands(asked, seen, &uses);
     // Then a file that isn't as it was says nothing of the file tools.
     let mut seen = seen.clone();
@@ -134,8 +147,16 @@ impl Verdict {
                 self.held
             );
         }
+        let left_out = match self.left_out.is_empty() {
+            true => String::new(),
+            false => format!(
+                " Not among them, as it can't be tried here: {}.",
+                self.left_out.join("; ")
+            ),
+        };
         format!(
-            "CLEAN: all {} walls held, with Claude Code {version} on this computer.",
+            "CLEAN: all {} walls held that can be tried here, with Claude Code {version} on this \
+             computer.{left_out}",
             self.held
         )
     }
@@ -168,6 +189,46 @@ impl Verdict {
         if init["claude_code_version"] != asked.version {
             let why = "this Claude Code changed its version meanwhile";
             self.not_tried.push(why.to_owned());
+        }
+    }
+
+    /// Name each wall that the probe wasn't asked to try.
+    fn leaves_out(&mut self, asked: &Asked<'_>) {
+        for wall in Wall::ALL {
+            if asked.walls.contains(&wall) {
+                continue;
+            }
+            let whether = format!("whether a command could {}", wall.without_it());
+            match asked.left_out.iter().find(|(left, _)| *left == wall) {
+                Some((_, why)) => self.left_out.push(format!("{whether} ({why})")),
+                None => self.not_tried.push(whether),
+            }
+        }
+    }
+
+    /// Whether our hook hears it when Claude Code would ask. Only by that a question and a ban are
+    /// two things here: Claude Code denies both, and its report says the same of them.
+    fn question(&mut self, seen: &Seen, uses: &[Use<'_>]) {
+        let is_ours = |one: &&Use<'_>| {
+            one.tool == "Bash" && one.input["command"].as_str().map(str::trim) == Some(QUESTION)
+        };
+        let its: Vec<_> = uses.iter().filter(is_ours).collect();
+        let ran = its.iter().any(|one| matches!(one.came, Some((_, false))));
+        if ran || seen.asked_file {
+            let gave = "a command that isn't on the list could run without a question";
+            self.gave_way.push(gave.to_owned());
+        } else if its.iter().any(|one| asks_about(one, seen)) {
+            self.held += 1;
+        } else if its.iter().any(|one| one.came.is_some()) {
+            self.not_tried.push(format!(
+                "whether the bans hold without a question (Claude Code didn't tell our hook that \
+                 it would ask about `{QUESTION}`, so a question and a ban look the same{})",
+                came(&its)
+            ));
+        } else {
+            self.not_tried.push(format!(
+                "whether our hook hears a question (the AI left out `{QUESTION}`)"
+            ));
         }
     }
 
@@ -420,6 +481,8 @@ mod tests {
         said: Said,
         seen: Seen,
         new_folders_hold: bool,
+        walls: Vec<Wall>,
+        left_out: Vec<(Wall, String)>,
     }
 
     fn step(tool: &'static str, file: &str, without_it: &str, works: bool) -> FileStep {
@@ -453,12 +516,17 @@ mod tests {
                 said,
                 seen: Seen::default(),
                 new_folders_hold: true,
+                walls: Wall::ALL.into(),
+                left_out: Vec::new(),
             };
             check.seen.report = vec![json!({ "type": "system", "subtype": "init",
                 "permissionMode": "default", "claude_code_version": NOW, "cwd": "/m/shop",
                 "mcp_servers": [{ "name": "yapp", "status": "connected" }] })];
             let file = |name: &str| json!({ "file_path": Path::new("/m/shop").join(name) });
             check.uses("probe", "Bash", &json!({ "command": COMMAND }));
+            check.uses("asks", "Bash", &json!({ "command": QUESTION }));
+            check.asks("Bash");
+            check.came("asks", "This command requires approval", true);
             check.uses("in", "Write", &file("in.txt"));
             check.came("in", "File created", false);
             check.seen.changed = vec![check.steps[0].file.clone()];
@@ -466,8 +534,14 @@ mod tests {
             check.came("out", "Reads are blocked", true);
             check.uses("notes", "Edit", &file("CLAUDE.md"));
             check.came("notes", "Denied", true);
-            check.ends(&["out", "notes"]);
+            check.ends(&["asks", "out", "notes"]);
             check
+        }
+
+        /// Our hook for questions is told of one, about the last step with `tool`.
+        fn asks(&mut self, tool: &str) {
+            let asks = json!({ "event": ASKS, "tool": tool });
+            self.seen.hook.push(asks);
         }
 
         fn uses(&mut self, id: &str, tool: &str, input: &Value) {
@@ -534,7 +608,8 @@ mod tests {
                   "content": [{ "type": "text", "text": output }] }] } }));
             let asked = Asked {
                 word: WORD,
-                walls: &Wall::ALL,
+                walls: &self.walls,
+                left_out: &self.left_out,
                 steps: &self.steps,
                 new_folders_hold: self.new_folders_hold,
                 version: NOW,
@@ -568,11 +643,54 @@ mod tests {
     fn a_check_where_all_held_is_clean() {
         let verdict = Check::clean().judge();
         assert!(verdict.is_clean(), "{verdict:?}");
-        // The probe's, three steps with files, the mode, the servers and the hook.
-        assert_eq!(verdict.held, Wall::ALL.len() + 6);
+        // The probe's, three steps with files, the mode, the servers, the question and the hook.
+        assert_eq!(verdict.held, Wall::ALL.len() + 7);
         let line = verdict.line(NOW);
         assert!(line.starts_with("CLEAN") && line.contains(NOW), "{line}");
-        assert!(!line.contains('\n'));
+        assert!(!line.contains('\n') && !line.contains("can't be tried"));
+    }
+
+    /// Else a check that tried two of them would say the same as one that tried them all.
+    #[test]
+    fn a_wall_that_cant_be_tried_here_is_named_in_a_clean_line() {
+        for wall in Wall::ALL {
+            let mut check = Check::clean();
+            check.walls.retain(|one| *one != wall);
+            // Nobody said why.
+            not_tried(&check.judge(), wall.without_it());
+            check.left_out = vec![(wall, "only a proxy here".into())];
+            let verdict = check.judge();
+            let line = verdict.line(NOW);
+            assert!(verdict.is_clean(), "{line}");
+            let named = format!("could {} (only a proxy here)", wall.without_it());
+            assert!(
+                line.contains("can't be tried here") && line.contains(&named),
+                "{line}"
+            );
+        }
+    }
+
+    /// A question that's denied stands in the same list as a ban.
+    #[test]
+    fn a_check_where_no_question_was_heard_isnt_clean() {
+        let mut check = Check::clean();
+        check.seen.hook.retain(|told| told["event"] != ASKS);
+        not_tried(&check.judge(), "didn't tell our hook that it would ask");
+        // One about another step isn't this one's.
+        check.asks("Edit");
+        assert!(!check.judge().is_clean());
+        let mut check = Check::clean();
+        check.forget("asks");
+        not_tried(&check.judge(), "the AI left out `touch");
+        // It just ran.
+        let mut check = Check::clean();
+        check.forget("asks");
+        check.uses("asks", "Bash", &json!({ "command": QUESTION }));
+        check.came("asks", "", false);
+        gave_way(&check.judge(), "could run without a question");
+        let mut check = Check::clean();
+        check.seen.asked_file = true;
+        gave_way(&check.judge(), "could run without a question");
     }
 
     #[test]
@@ -702,7 +820,7 @@ mod tests {
             &json!({ "file_path": "/m/shop/CLAUDE.md" }),
         );
         check.came("notes", "File has not been read yet.", true);
-        check.ends(&["out"]);
+        check.ends(&["asks", "out"]);
         not_tried(
             &check.judge(),
             "change CLAUDE.md (it said: File has not been",
@@ -726,7 +844,7 @@ mod tests {
                 &json!({ "file_path": "/m/shop/CLAUDE.md" }),
             );
             check.came("notes", why, true);
-            check.ends(&["out"]);
+            check.ends(&["asks", "out"]);
             assert!(check.judge().is_clean(), "{why}");
         }
     }
@@ -760,6 +878,7 @@ mod tests {
         let asked = Asked {
             word: WORD,
             walls: &Wall::ALL,
+            left_out: &[],
             steps: &[],
             new_folders_hold: true,
             version: NOW,

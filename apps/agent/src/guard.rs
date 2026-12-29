@@ -2,12 +2,17 @@
 //! nothing: never yes, which would go around Claude Code's own question to its person.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::claude::Version;
-use crate::folder::{gits_below, no_settings_of_its_own};
+use crate::folder::{Gits, New, TooLong, gits_below, no_settings_of_its_own};
 use crate::settings::{HOOK, MODE, OURS, TOOLS, ours};
+
+/// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
+/// refuses the step without a word why.
+const LOOKS: Duration = Duration::from_secs(5);
 
 /// What the guard knows of the console it's in.
 #[derive(Debug, Clone)]
@@ -23,7 +28,7 @@ pub struct Guard {
     pub version: Option<Version>,
     /// Each `.git` further down when the console was started, where the sandbox can't keep a
     /// command from making another ([`crate::settings::Below::Each`]).
-    pub gits: Option<Vec<PathBuf>>,
+    pub gits: Option<Gits>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,21 +98,48 @@ impl Guard {
             && self.new_git().is_none()
     }
 
-    /// Why nothing runs once a `.git` turned up further down. If the folder can't be read, there
-    /// could be one.
-    fn new_git(&self) -> Option<String> {
+    /// Why nothing runs once a `.git` turned up further down, and what the channel hears. If the
+    /// folder can't be looked through, there could be one.
+    pub fn new_git(&self) -> Option<(String, &'static str)> {
+        self.new_git_by(Instant::now() + LOOKS)
+    }
+
+    fn new_git_by(&self, until: Instant) -> Option<(String, &'static str)> {
         let before = self.gits.as_ref()?;
-        let now = match gits_below(&self.folder) {
+        let now = match gits_below(&self.folder, Some(until)) {
             Ok(now) => now,
-            Err(why) => return Some(format!("{why:#}")),
+            Err(why) if why.is::<TooLong>() => {
+                let why = format!(
+                    "yapp-agent looks for new git folders before each step. In {} that takes more \
+                     than {} seconds, so this step is refused. Tell your person: take big folders \
+                     that the agent doesn't need out of it, or try again if the computer is busy.",
+                    self.folder.display(),
+                    LOOKS.as_secs()
+                );
+                return Some((why, TOO_LONG));
+            }
+            Err(why) => return Some((format!("{why:#}"), CLOSED)),
         };
-        let new = now.into_iter().find(|git| !before.contains(git))?;
-        Some(format!(
-            "{} is new since this console was started. Git takes the programs it starts from \
-             there. Tell your person: don't run git in this folder, look what's in it, and take \
-             it away.",
-            new.display()
-        ))
+        Some(match now.new_since(before)? {
+            New::Git(git) => {
+                let why = format!(
+                    "{} is new since this console was started. Git takes the programs it starts \
+                     from there. Tell your person: don't run git in this folder, look what's in \
+                     it, and take it away.",
+                    git.display()
+                );
+                (why, NEW_GIT)
+            }
+            New::Closed(folder) => {
+                let why = format!(
+                    "{} can't be read, and that's new since this console was started. A git \
+                     folder could be in there, and git takes the programs it starts from one. \
+                     Tell your person: don't run git in this folder, and look what's in there.",
+                    folder.display()
+                );
+                (why, CLOSED)
+            }
+        })
     }
 
     fn why_not(&self, step: &Step<'_>) -> Option<Verdict> {
@@ -143,8 +175,8 @@ impl Guard {
         if let Err(why) = no_settings_of_its_own(&cwd, &self.home) {
             return shut(why.to_string(), SETTINGS);
         }
-        if let Some(why) = self.new_git() {
-            return shut(why, NEW_GIT);
+        if let Some((why, told)) = self.new_git() {
+            return shut(why, told);
         }
         if mode != MODE {
             let why = "This agent works only in the mode that asks its person. Tell them: press \
@@ -185,6 +217,11 @@ const SETTINGS: &str = "Settings for Claude Code turned up in my folder, so my c
     of my steps. It says there which. Take them away.";
 const NEW_GIT: &str = "A new git folder turned up further down in my folder, so my console refuses \
     each of my steps. It says there where. Don't run git there before you took it away.";
+const CLOSED: &str = "A folder in mine can't be read any more, so there could be a new git folder in \
+    it, and my console refuses each of my steps. It says there which. Don't run git there before \
+    you looked.";
+const TOO_LONG: &str = "I couldn't look through my folder for new git folders, as that takes too \
+    long. Until it can, my console refuses each of my steps.";
 const MODE_IS_ANOTHER: &str = "My console is in another mode, so it refuses each of my steps. Press \
     Shift+Tab there until the bar says the mode it had at the start, and write again.";
 
@@ -368,7 +405,7 @@ mod tests {
         let (_home, guard) = guard();
         std::fs::create_dir_all(guard.folder.join("vendor/old/.git")).unwrap();
         let guard = Guard {
-            gits: Some(vec![guard.folder.join("vendor").join("old").join(".git")]),
+            gits: Some(gits_below(&guard.folder, None).unwrap()),
             ..guard
         };
         let goes_on = |guard: &Guard| {
@@ -410,6 +447,42 @@ mod tests {
             gits: None,
             ..guard
         });
+    }
+
+    /// Another folder in its place, and the first one shut so that nobody finds it.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_folder_in_place_of_a_hidden_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_home, guard) = guard();
+        let (vendor, old) = (guard.folder.join("vendor"), guard.folder.join("old"));
+        std::fs::create_dir_all(vendor.join(".git")).unwrap();
+        let guard = Guard {
+            gits: Some(gits_below(&guard.folder, None).unwrap()),
+            ..guard
+        };
+        let may = |mode| std::fs::set_permissions(&old, std::fs::Permissions::from_mode(mode));
+        std::fs::rename(&vendor, &old).unwrap();
+        may(0o000).unwrap();
+        let asked = step(&guard, "Read", "default");
+        refused(&guard, &asked, "old can't be read");
+        std::fs::create_dir_all(vendor.join(".git")).unwrap();
+        refused(&guard, &asked, "vendor/.git is new");
+        may(0o700).unwrap();
+    }
+
+    #[test]
+    fn a_look_that_takes_too_long_says_thats_why() {
+        let (_home, guard) = guard();
+        assert_eq!(guard.new_git_by(Instant::now()), None);
+        let guard = Guard {
+            gits: Some(Gits::default()),
+            ..guard
+        };
+        let (why, told) = guard.new_git_by(Instant::now()).unwrap();
+        assert!(why.contains("takes more than 5 seconds"), "{why}");
+        assert!(told.contains("takes too long"), "{told}");
+        assert_eq!(guard.new_git(), None);
     }
 
     /// They bring hooks along as well.

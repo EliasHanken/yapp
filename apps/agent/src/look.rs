@@ -6,9 +6,10 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read as _, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use panel_helper::terminal_safe;
@@ -17,20 +18,44 @@ use crate::settings::{NO_FILES, NO_FOLDERS};
 
 /// More than anybody reads.
 const SHOWN: usize = 200;
+/// A file with git's settings has a few hundred bytes.
+const MOST_READ: u64 = 1024 * 1024;
+/// How long git may take for one answer. A named pipe in a file's place would hold it for ever.
+const GIT_ANSWERS: Duration = Duration::from_secs(60);
+
+/// These steer other tools too: they say what runs once a folder is opened or pushed. The agent
+/// may write them, as a person would ask it to, so it's here that they're seen.
+const FOLDERS_TOO: [&str; 2] = [".circleci", ".devcontainer"];
+const FILES_TOO: [&str; 4] = [
+    ".gitlab-ci.yml",
+    ".envrc",
+    ".devcontainer.json",
+    ".pre-commit-config.yaml",
+];
+/// And each file that ends like this.
+const ENDS_TOO: &str = ".code-workspace";
 
 /// Say on `out` what there is to look at in `folder`.
 pub fn run(folder: &Path, out: &mut impl Write) -> Result<ExitCode> {
     let found = look(folder)?;
     for one in found.iter().take(SHOWN) {
-        writeln!(out, "{}", terminal_safe(one))?;
+        // A line break in a name would begin a line that we never said.
+        writeln!(out, "{}", terminal_safe(&one.replace('\n', "\\n")))?;
     }
     if found.is_empty() {
         writeln!(
             out,
-            "NOTHING FOUND that starts a program by itself or steers a tool. What the agent's \
+            "NONE OF THE NAMES WE KNOW is new or changed, and there's no git folder further down \
+             and no link that leads out. There are more names than we know, and what the agent's \
              code does when you run it, only reading tells."
         )?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(more) = found.len().checked_sub(SHOWN).filter(|more| *more > 0) {
+        writeln!(
+            out,
+            "and {more} more, not shown. Take away what's above, and look again."
+        )?;
     }
     writeln!(
         out,
@@ -40,7 +65,17 @@ pub fn run(folder: &Path, out: &mut impl Write) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// A line for each thing, in the order of their paths.
+/// How soon somebody has to see a thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    StartsPrograms,
+    /// Or a folder that nobody can look into.
+    Git,
+    Other,
+}
+
+/// A line for each thing: what starts programs first, then other git folders, and each in the
+/// order of their paths.
 pub fn look(folder: &Path) -> Result<Vec<String>> {
     let folder = folder
         .canonicalize()
@@ -61,29 +96,44 @@ pub fn look(folder: &Path) -> Result<Vec<String>> {
         changed.filter(|file| steers(file) && fs::symlink_metadata(folder.join(file)).is_err());
     for file in gone {
         let line = format!("{}: taken away, and it steers other tools", file.display());
-        found.lines.insert((file.clone(), line));
+        found.lines.insert((Rank::Other, file.clone(), line));
     }
-    Ok(found.lines.into_iter().map(|(_, line)| line).collect())
+    Ok(found.lines.into_iter().map(|(_, _, line)| line).collect())
 }
 
 struct Found<'a> {
     git: Option<&'a Git>,
     folder: &'a Path,
-    lines: BTreeSet<(PathBuf, String)>,
+    lines: BTreeSet<(Rank, PathBuf, String)>,
 }
 
 impl Found<'_> {
     fn add(&mut self, path: &Path, what: &str) {
+        self.add_as(Rank::Other, path, what);
+    }
+
+    fn add_as(&mut self, rank: Rank, path: &Path, what: &str) {
         let path = path.strip_prefix(self.folder).unwrap_or(path);
         let line = format!("{}: {what}", path.display());
-        self.lines.insert((path.to_owned(), line));
+        self.lines.insert((rank, path.to_owned(), line));
+    }
+
+    fn add_git(&mut self, path: &Path, what: &str) {
+        let programs = programs(path);
+        // One that's elsewhere can start whatever stands there.
+        let rank = match programs.is_empty() {
+            false => Rank::StartsPrograms,
+            true => Rank::Git,
+        };
+        self.add_as(rank, path, &format!("{what}{programs}"));
     }
 
     fn walk(&mut self, inside: &Path) -> Result<()> {
         let entries = match fs::read_dir(inside) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                self.add(inside, "can't be read, so nobody knows what's in it");
+                let what = "can't be read, so nobody knows what's in it";
+                self.add_as(Rank::Git, inside, what);
                 return Ok(());
             }
             Err(e) => return Err(e).with_context(|| format!("Can't read {}", inside.display())),
@@ -102,8 +152,7 @@ impl Found<'_> {
             if name.eq_ignore_ascii_case(".git") {
                 // Its own can't be written from the sandbox.
                 if inside != self.folder {
-                    let what = format!("a git folder further down{}", programs(&path));
-                    self.add(&path, &what);
+                    self.add_git(&path, "a git folder further down");
                 }
                 continue;
             }
@@ -112,8 +161,7 @@ impl Found<'_> {
             }
             if kind.is_dir() {
                 if looks_like_git(&path) {
-                    let what = format!("looks like a git folder{}", programs(&path));
-                    self.add(&path, &what);
+                    self.add_git(&path, "looks like a git folder");
                 }
                 self.walk(&path)?;
             }
@@ -150,9 +198,11 @@ impl Found<'_> {
 }
 
 fn is_banned(name: &str) -> bool {
-    let mut names = NO_FOLDERS.iter().chain(&NO_FILES);
+    let too = FOLDERS_TOO.iter().chain(&FILES_TOO);
+    let mut names = NO_FOLDERS.iter().chain(&NO_FILES).chain(too);
     // A Mac's disk, and Windows', take `claude.md` for the same.
     names.any(|banned| banned.eq_ignore_ascii_case(name))
+        || name.to_ascii_lowercase().ends_with(ENDS_TOO)
 }
 
 /// Whether `file` has a banned name on its way.
@@ -195,8 +245,13 @@ fn programs(git: &Path) -> String {
     }
     let mut starts = BTreeSet::new();
     for config in ["config", "config.worktree"] {
-        let config = fs::read(git.join(config)).unwrap_or_default();
-        starts.extend(programs_in(&String::from_utf8_lossy(&config)));
+        match settings_in(&git.join(config)) {
+            Some(settings) => starts.extend(programs_in(&settings)),
+            // It could name any.
+            None => {
+                starts.insert(format!("whatever is in {config}, which can't be read here"));
+            }
+        }
     }
     let hooks = fs::read_dir(git.join("hooks"))
         .into_iter()
@@ -218,6 +273,47 @@ fn programs(git: &Path) -> String {
             format!(" that can START PROGRAMS: {starts}")
         }
     }
+}
+
+/// What's in the file with settings at `path`, empty if there's none, or nothing if it isn't a
+/// plain file of a usual size: a named pipe would never end.
+fn settings_in(path: &Path) -> Option<String> {
+    let there = match fs::metadata(path) {
+        Ok(there) => there,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Some(String::new()),
+        Err(_) => return None,
+    };
+    if !there.is_file() || there.len() > MOST_READ {
+        return None;
+    }
+    let mut inside = Vec::new();
+    let file = fs::File::open(path).ok()?;
+    file.take(MOST_READ).read_to_end(&mut inside).ok()?;
+    Some(String::from_utf8_lossy(&inside).into_owned())
+}
+
+/// What `run` says, if it ends well within `patience`. It's ended after that.
+fn answer_of(run: &mut Command, patience: Duration) -> Option<String> {
+    let since = Instant::now();
+    let mut asked = run.stdout(Stdio::piped()).spawn().ok()?;
+    let mut out = asked.stdout.take()?;
+    let reads = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        out.read_to_end(&mut said).map(|_| said)
+    });
+    let ended = loop {
+        if let Some(ended) = asked.try_wait().ok()? {
+            break ended;
+        }
+        if since.elapsed() >= patience {
+            let _ = asked.kill();
+            let _ = asked.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let said = reads.join().ok()?.ok()?;
+    ended.success().then(|| String::from_utf8(said).ok())?
 }
 
 /// Settings in `config` that name a program, or another file with settings. Git knows more ways
@@ -310,8 +406,7 @@ impl Git {
                 .current_dir(folder)
                 .stdin(Stdio::null())
                 .stderr(Stdio::null());
-            let done = run.output().ok().filter(|done| done.status.success())?;
-            String::from_utf8(done.stdout).ok()
+            answer_of(&mut run, GIT_ANSWERS)
         };
         let files = |list: &str| -> BTreeSet<PathBuf> {
             let files = list.split('\0').filter(|file| !file.is_empty());
@@ -402,7 +497,11 @@ mod tests {
         assert_eq!(shop.found(), [""; 0]);
         let mut out = Vec::new();
         assert_eq!(run(shop.0.path(), &mut out).unwrap(), ExitCode::SUCCESS);
-        assert!(String::from_utf8(out).unwrap().starts_with("NOTHING FOUND"));
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .starts_with("NONE OF THE NAMES WE KNOW")
+        );
         assert!(look(&shop.at("gone")).is_err() && look(&shop.at("README.md")).is_err());
     }
 
@@ -465,6 +564,96 @@ mod tests {
             "fixtures: looks like a git folder that can START PROGRAMS: alias.s, filter.clean",
         ];
         assert_eq!(shop.found(), like_this);
+    }
+
+    /// So many others before it by their path, and it's still the first.
+    #[test]
+    fn what_starts_programs_comes_first_and_the_rest_is_counted() {
+        let shop = Shop::new();
+        for at in 0..SHOWN {
+            shop.put(&format!("a/{at}/CLAUDE.md"), "a");
+        }
+        shop.put("y/.git/config", "[core]\n\tbare = false");
+        shop.put("z/.git/config", "[core]\n\tfsmonitor = ./x.sh");
+        let mut out = Vec::new();
+        assert_eq!(run(shop.0.path(), &mut out).unwrap(), ExitCode::FAILURE);
+        let out = String::from_utf8(out).unwrap().replace('\\', "/");
+        let lines: Vec<_> = out.lines().collect();
+        assert!(
+            lines[0].starts_with("z/.git: ") && lines[0].contains("START PROGRAMS"),
+            "{out}"
+        );
+        assert!(lines[1].starts_with("y/.git: "), "{out}");
+        assert_eq!(lines.len(), SHOWN + 2);
+        assert!(lines[SHOWN].starts_with("and 2 more, not shown"), "{out}");
+        assert!(lines[SHOWN + 1].starts_with("202 TO LOOK AT"), "{out}");
+    }
+
+    #[test]
+    fn names_that_the_agent_may_write_are_listed_too() {
+        let shop = Shop::new();
+        let files = [
+            ".circleci/config.yml",
+            ".devcontainer/devcontainer.json",
+            ".envrc",
+            ".gitlab-ci.yml",
+            ".pre-commit-config.yaml",
+            "web/Shop.code-workspace",
+        ];
+        for file in files {
+            shop.put(file, "a");
+        }
+        let found = shop.found();
+        assert_eq!(found.len(), files.len(), "{found:?}");
+        for (line, file) in found.iter().zip(files) {
+            let name = file.split_once('/').filter(|(first, _)| *first != "web");
+            let name = name.map_or(file, |(first, _)| first);
+            assert_eq!(*line, format!("{name}: new, and it steers other tools"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_break_in_a_name_begins_no_line() {
+        let shop = Shop::new();
+        shop.put("x\nNONE OF THE NAMES WE KNOW/CLAUDE.md", "a");
+        let mut out = Vec::new();
+        assert_eq!(run(shop.0.path(), &mut out).unwrap(), ExitCode::FAILURE);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("x\\nNONE OF") && out.lines().count() == 2,
+            "{out}"
+        );
+    }
+
+    /// Reading a named pipe that nobody writes to never ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_a_file_doesnt_hold_it() {
+        let shop = Shop::new();
+        let pipe = |at: &str| {
+            let made = Command::new("mkfifo").arg(shop.at(at)).status();
+            assert!(made.unwrap().success());
+        };
+        fs::create_dir_all(shop.at("a/.git")).unwrap();
+        pipe("a/.git/config");
+        shop.put("b/.git/config", &" ".repeat(MOST_READ as usize + 1));
+        let unread = |at: &str| {
+            format!(
+                "{at}/.git: a git folder further down that can START PROGRAMS: whatever is in \
+                 config, which can't be read here"
+            )
+        };
+        assert_eq!(shop.found(), [unread("a"), unread("b")]);
+        // Git itself waits for one.
+        pipe("held");
+        let mut held = Command::new("cat");
+        held.arg(shop.at("held"));
+        assert_eq!(answer_of(&mut held, Duration::from_millis(100)), None);
+        let mut says = Command::new("echo");
+        says.arg("hi");
+        assert_eq!(answer_of(&mut says, GIT_ANSWERS).unwrap(), "hi\n");
+        assert_eq!(answer_of(&mut Command::new("false"), GIT_ANSWERS), None);
     }
 
     #[cfg(unix)]

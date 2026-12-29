@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use crate::made_up_console::{Console, Home, TOKEN, read, words};
 use serde_json::{Value, json};
+use yapp_agent::folder::gits_below;
 
 const NOW: &str = "2.1.358";
 
@@ -301,9 +302,10 @@ fn a_git_folder_that_turned_up_ends_it_also_after_a_restart() {
     match cfg!(target_os = "macos") {
         // There the sandbox keeps commands from making one.
         true => assert_eq!(kept, Value::Null),
-        false => assert_eq!(kept, json!([old])),
+        false => assert_eq!(kept["found"][0]["path"], json!(old)),
     }
-    fs::write(atlas.gits(), json!([old]).to_string()).unwrap();
+    let gits = gits_below(&home.shop(), None).unwrap();
+    fs::write(atlas.gits(), serde_json::to_string(&gits).unwrap()).unwrap();
     let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
     console.step("Bash", "default").unwrap();
     fs::create_dir_all(home.shop().join("docs/.git")).unwrap();
