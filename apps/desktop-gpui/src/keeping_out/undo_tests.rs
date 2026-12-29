@@ -128,6 +128,9 @@ impl There<'_> {
         let page = (self.o.cx).update(|window, cx| {
             shell.update(cx, |s, cx| {
                 s.toasts = Default::default();
+                if s.has_full_page() {
+                    s.close_modal(window, cx);
+                }
                 s.open_run(1, RunPage::People, window, cx)
             })
         });
@@ -150,7 +153,7 @@ impl There<'_> {
         meanwhile(self);
         choose_by_key(&mut self.o, label);
         let shell = self.o.shell.clone();
-        let asks = (self.o.cx).update(|_, cx| shell.read(cx).has_modal());
+        let asks = (self.o.cx).update(|_, cx| shell.read(cx).has_dialog());
         assert_eq!(asks, label != LET_BACK, "{label}: a dialog");
     }
 
@@ -168,7 +171,13 @@ impl There<'_> {
             said.is_some()
         });
         let (text, undo) = said.expect("a toast");
-        assert!(self.o.writing(), "the keys are in the message box");
+        let keys = (self.o.cx).update(|window, cx| {
+            let run = shell.read(cx).run_panel();
+            run.is_none_or(|run| run.read(cx).has_the_keys(window, cx))
+        });
+        assert!(keys, "the keys stay on the page");
+        let on_page = (self.o.cx).update(|_, cx| shell.read(cx).has_full_page());
+        assert!(on_page || self.o.writing(), "or in the message box");
         (text.to_string(), undo)
     }
 

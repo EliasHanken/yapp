@@ -337,6 +337,7 @@ fn a_page_opened_to_add_a_picture_is_ready_for_it(cx: &mut TestAppContext) {
         ..LookDto::default()
     };
     let mut o = two(cx);
+    o.press("escape");
     let adds = |o: &mut Opened<'_>, look: LookDto| {
         o.shell(|s, window, cx| {
             let run = s.open_run(0, RunPage::Look, window, cx).expect("open");

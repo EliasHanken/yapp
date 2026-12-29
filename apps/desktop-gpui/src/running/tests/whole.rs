@@ -840,7 +840,11 @@ fn the_channel_behind_the_page_is_known_to_those_who_may(cx: &mut TestAppContext
         list.workspaces[0].channels = now;
         let client = o.shell(|s, _, _| s.client.clone());
         o.rt.block_on(client.list_for_tests(list)).unwrap();
-        o.shell(|s, _, cx| s.channels_changed(cx));
+        o.shell(|s, window, cx| {
+            s.channels_changed(cx);
+            assert_eq!(s.run_panel().is_some(), role != Role::Member, "{role:?}");
+            s.open_run(0, RunPage::People, window, cx).is_some()
+        });
         assert_eq!(behind(&mut o), there, "{role:?}");
     }
     o.shell(|s, window, cx| s.close_modal(window, cx));

@@ -26,8 +26,12 @@ const SECRET: &str = "You haven't copied this";
 
 /// Yours are Home and Work, on a server that has all there is; you write in Home.
 fn home(cx: &mut TestAppContext) -> (Opened<'_>, Vec<WorkspaceDto>) {
+    home_as(cx, Role::Owner)
+}
+
+fn home_as(cx: &mut TestAppContext, role: Role) -> (Opened<'_>, Vec<WorkspaceDto>) {
     let both = vec![
-        workspace("Home", Role::Owner, &["general", "plans"]),
+        workspace("Home", role, &["general", "plans"]),
         workspace("Work", Role::Owner, &["desk"]),
     ];
     let mut o = open(cx, both.clone(), Vec::new());
@@ -338,7 +342,7 @@ fn a_secret_you_havent_copied_is_asked_about_wherever_you_go(cx: &mut TestAppCon
 
 #[gpui::test]
 fn its_dialogs_are_over_it_and_lead_back_to_it(cx: &mut TestAppContext) {
-    let (mut o, both) = home(cx);
+    let (mut o, both) = home_as(cx, Role::Admin);
     let (home, general) = (both[0].id, both[0].channels[0].id);
     let zed = person("Zed");
     let here = (general, "#general".to_owned());
@@ -361,24 +365,31 @@ fn its_dialogs_are_over_it_and_lead_back_to_it(cx: &mut TestAppContext) {
         (RunEvent::KeepOutFor(zed, here, term), ModalKind::KeepOut),
     ];
     run(&mut o, RunPage::Channels);
-    for (event, dialog) in opened {
+    for (what, (event, dialog)) in opened.into_iter().enumerate() {
         emit(&mut o, event);
-        assert!(o.shell(|s, _, _| s.modal_is(dialog)));
+        assert!(o.shell(|s, _, _| s.modal_is(dialog)), "{what}");
         assert!(drawn(&mut o, "modal-scrim") && drawn(&mut o, "run"));
         o.press("escape");
         assert!(!drawn(&mut o, "modal-scrim"));
-        assert_eq!(on(&mut o), Some(RunPage::Channels));
-        assert!(page_has_keys(&mut o));
+        assert_eq!(on(&mut o), Some(RunPage::Channels), "{what}");
+        assert!(page_has_keys(&mut o), "{what}");
     }
+    // The button that led there has the keys again.
+    o.tab_to("New channel…");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::NewItem)));
+    o.press("escape");
+    let tree = a11y_tree::tree(o.cx);
+    assert_eq!(said_with_keys(&tree).as_deref(), Some("New channel…"));
     // A question too.
     run(&mut o, RunPage::People);
-    o.tab_to("Leave Home");
+    o.tab_to("Leave workspace");
     o.press("enter");
     a11y_tree::tree(o.cx).one("AlertDialog");
     o.press("escape");
     assert_eq!(on(&mut o), Some(RunPage::People));
     let tree = a11y_tree::tree(o.cx);
-    assert_eq!(said_with_keys(&tree).as_deref(), Some("Leave Home"));
+    assert_eq!(said_with_keys(&tree).as_deref(), Some("Leave workspace"));
 }
 
 /// What's said while it's open is about it, and not what leads elsewhere.
@@ -404,7 +415,7 @@ fn what_leads_elsewhere_leaves_it(cx: &mut TestAppContext) {
 /// Nothing is left of it on screen: not the page, nor what was asked on it.
 #[gpui::test]
 fn it_goes_once_you_dont_help_run_the_place(cx: &mut TestAppContext) {
-    let (mut o, both) = home(cx);
+    let (mut o, both) = home_as(cx, Role::Admin);
     let demoted = || {
         let mut now = both.clone();
         now[0].role = Role::Member;
@@ -413,7 +424,7 @@ fn it_goes_once_you_dont_help_run_the_place(cx: &mut TestAppContext) {
     let over: [(&str, Way); 3] = [
         ("by itself", |_| {}),
         ("asking", |o| {
-            o.tab_to("Leave Home");
+            o.tab_to("Leave workspace");
             o.press("enter");
         }),
         ("under ⌘K", |o| o.press("cmd-k")),
@@ -536,7 +547,7 @@ fn your_call_is_at_the_foot_of_the_list_and_in_a_small_window_in_the_rail(cx: &m
         "{bar:?}"
     );
     assert!(!drawn(&mut o, "rail-call"), "not twice");
-    for button in ["Mute", "Leave the call"] {
+    for button in ["Mute", "Leave voice"] {
         assert!(a11y_tree::tree(o.cx).has("Button", button), "{button}");
     }
     // As low and as narrow as it gets.

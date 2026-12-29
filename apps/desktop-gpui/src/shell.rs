@@ -1998,10 +1998,21 @@ impl Shell {
         }
     }
 
-    /// What's open now, the page that runs a community opened.
-    fn opened_by_its_page(&mut self) {
+    /// Have `open` open a dialog over the page that runs a community. What was pressed there
+    /// has the keys again after: some dialogs take them while they're being made.
+    fn open_over_its_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let keys = window.focused(cx);
+        open(self, window, cx);
         if let Some(modal) = self.modal.as_mut().filter(|modal| !modal.fills()) {
             modal.of_its_page = true;
+            if let Some(from) = &mut modal.from {
+                from.keys = keys;
+            }
         }
     }
 
@@ -2062,7 +2073,7 @@ impl Shell {
         let keys = match page {
             // What had them there may be gone: a menu that led to the dialog.
             Some(page) => (from.keys)
-                .filter(|keys| keys.is_rendered(window))
+                .filter(|keys| page.holds(keys, window, cx))
                 .or_else(|| Some(page.keys(cx))),
             None => from.keys,
         };
@@ -2721,14 +2732,14 @@ impl Shell {
                     this.open_profile_card(user, opener, at, window, cx)
                 })
             }
-            RunEvent::Report(subject) => {
-                self.open_report(subject.clone(), window, cx);
-                self.opened_by_its_page();
-            }
+            RunEvent::Report(subject) => self.open_over_its_page(window, cx, |this, window, cx| {
+                this.open_report(subject.clone(), window, cx)
+            }),
             RunEvent::OpenWelcome(workspace) => {
                 if let Some(ix) = self.workspaces.iter().position(|w| w.id == *workspace) {
-                    self.open_welcome_in(ix, window, cx);
-                    self.opened_by_its_page();
+                    self.open_over_its_page(window, cx, |this, window, cx| {
+                        this.open_welcome_in(ix, window, cx)
+                    })
                 }
             }
             // Why it didn't work is said under the message box.
@@ -2746,20 +2757,23 @@ impl Shell {
                 })
             }
             RunEvent::EditChannel(channel) => {
-                self.open_channel_editor_for(*channel, false, window, cx);
-                self.opened_by_its_page();
+                self.open_over_its_page(window, cx, |this, window, cx| {
+                    this.open_channel_editor_for(*channel, false, window, cx)
+                })
             }
             RunEvent::NewChannel(workspace) => {
-                self.new_channel_in(*workspace, window, cx);
-                self.opened_by_its_page();
+                self.open_over_its_page(window, cx, |this, window, cx| {
+                    this.new_channel_in(*workspace, window, cx)
+                })
             }
             RunEvent::LetBackIn(user, (channel, place)) => {
                 self.let_back_into(user.clone(), *channel, place.clone(), cx)
             }
             RunEvent::KeepOutFor(user, (channel, place), term) => {
                 let (user, place, term) = (user.clone(), place.clone(), term.clone());
-                self.ask_how_long(user, *channel, place, term, window, cx);
-                self.opened_by_its_page();
+                self.open_over_its_page(window, cx, |this, window, cx| {
+                    this.ask_how_long(user, *channel, place, term, window, cx)
+                })
             }
             RunEvent::Confirm(_)
             | RunEvent::TryOut(_)

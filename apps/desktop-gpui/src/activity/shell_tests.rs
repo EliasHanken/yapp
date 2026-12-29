@@ -290,14 +290,12 @@ fn the_sidebar_says_how_much_is_new_in_place_of_your_mentions(cx: &mut TestAppCo
 /// Over Activity, which is there again after.
 #[gpui::test]
 fn reports_open_where_they_are_worked_and_lead_back_here(cx: &mut TestAppContext) {
-    let mut o = open(cx, true);
+    let acme = workspace("Acme", Role::Owner, &["general", "design"]);
+    let mut o = open_with(cx, acme, Vec::new(), Vec::new(), Some(Vec::new()));
     let acme = o.acme.id;
     o.shell(|s, window, cx| {
-        s.client.pretend_all_to_run(
-            acme,
-            yapp_domain::Standing::built_in(yapp_domain::Role::Owner),
-        );
-        s.reload_workspaces();
+        let yours = s.workspaces[0].standing;
+        s.client.pretend_all_to_run(acme, yours);
         s.client.pretend_open_reports(acme, 2);
         s.open_activity(window, cx);
         s.open_reports(acme, window, cx);

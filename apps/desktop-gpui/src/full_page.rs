@@ -38,7 +38,12 @@ pub(crate) trait FullPage {
     fn view(&self) -> AnyView;
     /// What gets the keys as it opens.
     fn keys(&self, cx: &App) -> FocusHandle;
-    fn has_keys(&self, window: &Window, cx: &App) -> bool;
+    /// Whether `keys` are in it.
+    fn holds(&self, keys: &FocusHandle, window: &Window, cx: &App) -> bool;
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        let keys = window.focused(cx);
+        keys.is_some_and(|keys| self.holds(&keys, window, cx))
+    }
     fn leads_back(&self, to: SharedString, call: AnyView, cx: &mut App);
     fn loses(&self, cx: &App) -> Option<(Ask, &'static str)>;
     fn asked_to_leave(&self, cx: &mut App);
@@ -55,8 +60,8 @@ impl<V: Paged> FullPage for Entity<V> {
         self.focus_handle(cx)
     }
 
-    fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        self.read(cx).frame().focus.contains_focused(window, cx)
+    fn holds(&self, keys: &FocusHandle, window: &Window, cx: &App) -> bool {
+        self.read(cx).frame().focus.contains(keys, window)
     }
 
     fn leads_back(&self, to: SharedString, call: AnyView, cx: &mut App) {
@@ -224,7 +229,10 @@ impl Shell {
                 this.once_nothing_is_lost(window, cx, go);
             }
         });
-        self.ask_on_full_page(ask.or_stay(stay), window, cx);
+        // Once what waits for the answer there has given the keys back.
+        cx.defer_in(window, move |this, window, cx| {
+            this.ask_on_full_page(ask.or_stay(stay), window, cx)
+        });
     }
 
     /// The communities were read again: if you're no longer in the one whose page is open, or

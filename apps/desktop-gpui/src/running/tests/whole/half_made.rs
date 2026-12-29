@@ -1,8 +1,6 @@
 //! A sound that's half made isn't lost by leaving Run or its page, whichever way: that asks
 //! once, and Enter keeps it.
 
-use gpui::{Modifiers, point, px};
-
 use super::*;
 
 const ASKS: &str = "Discard this sound?";
@@ -24,10 +22,6 @@ fn leave(o: &mut Opened<'_>, way: &str) {
             o.tab_to("Sounds");
             o.press("enter");
         }
-        "a click outside" => {
-            let outside = point(px(3.0), px(3.0));
-            o.cx.simulate_click(outside, Modifiers::none());
-        }
         "Cancel" | "Roles" => {
             o.tab_to(way);
             o.press("enter");
@@ -47,7 +41,7 @@ fn every_way_out_asks_once(cx: &mut TestAppContext) {
         ("Roles", false),
         ("escape", true),
         ("cmd-,", true),
-        ("a click outside", true),
+        ("cmd-1", true),
     ] {
         let run = o.shell(|s, window, cx| {
             let run = s.open_run(0, RunPage::Sounds, window, cx).expect("yours");

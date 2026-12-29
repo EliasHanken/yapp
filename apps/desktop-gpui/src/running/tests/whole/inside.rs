@@ -119,6 +119,7 @@ fn alt_left_goes_back_from_a_text_box_but_not_on_macos(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_list_is_where_you_left_it_and_the_way_back_stays_in_view(cx: &mut TestAppContext) {
     let mut p = roles(cx, "Host");
+    p.cx.simulate_resize(size(px(900.0), px(500.0)));
     let down: Point<Pixels> = point(px(0.0), px(-120.0));
     let (list, role) = p.view.read_with(p.cx, |p, _| {
         (p.frame.scroll.clone(), p.frame.inner.scroll.clone())
