@@ -517,6 +517,8 @@ pub struct Shell {
     pub(crate) notifications: Option<crate::notifications::Notices>,
     /// Your screen share, as the sign that you share follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
+    /// The second one, beside it.
+    pub(crate) your_second_share: crate::share::YourShare,
     /// The sound you share without a picture, likewise (see `only_sound.rs`).
     pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
@@ -905,6 +907,7 @@ impl Shell {
             // Never in tests or a fixture.
             notifications: (!cfg!(test) && !fixture).then(Default::default),
             your_share: Default::default(),
+            your_second_share: crate::share::YourShare::second(),
             your_sound: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
@@ -2760,8 +2763,12 @@ impl Shell {
             Command::Reminders => self.open_reminders(window, cx),
             Command::Sidebar => self.toggle_sidebar(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen => self.turn_share(false, window, cx),
-            Command::StopSharing => self.turn_share(true, window, cx),
+            Command::ShareScreen => self.start_sharing(window, cx),
+            Command::ShareAnotherScreen => self.share_another(window, cx),
+            Command::StopSharing => self.stop_share(yapp_protocol::share::ShareSlot::First, cx),
+            Command::StopSecondShare => {
+                self.stop_share(yapp_protocol::share::ShareSlot::Second, cx)
+            }
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::ShareOnlySound | Command::ShareAnotherSound => {
                 self.open_sound_picker(window, cx)
@@ -3949,7 +3956,7 @@ impl Render for Shell {
                 self.settle_sign_menu(window, cx);
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
                 let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
-                let share_note = self.render_share_note(cx);
+                let share_notes = self.render_share_notes(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -3960,7 +3967,7 @@ impl Render for Shell {
                     .chain(alone_bar)
                     .chain(ended_unseen)
                     .chain(sign.flatten())
-                    .chain(share_note)
+                    .chain(share_notes)
                     .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)
