@@ -44,6 +44,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                     slow_mode_s: 0,
                     room: None,
                     access: Default::default(),
+                    repository: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
