@@ -131,7 +131,7 @@ impl DocsPage {
         let way: Vec<DocId> = over.iter().map(|d| d.id).chain(to).collect();
         self.carry_out(job, cx, move |this, (), cx| {
             this.opened.extend(way);
-            this.cursor = Some(id);
+            this.go_on(id);
             this.reload(workspace, cx);
             cx.emit(said);
         });
@@ -196,10 +196,10 @@ impl DocsPage {
         moved: &Moved,
         now: DocsResponse,
     ) -> Result<(DocSummaryDto, Target), &'static str> {
-        let place = (self.places.iter_mut()).find(|p| p.id == moved.workspace);
-        place.ok_or("you’re not in its workspace any more")?.docs = Remote::Loaded(now);
+        let place = (self.place.as_mut()).filter(|p| p.id == moved.workspace);
+        place.ok_or("you’re not in its community any more")?.docs = Remote::Loaded(now);
         let place = self.place(moved.workspace);
-        let place = place.ok_or("you’re not in its workspace any more")?;
+        let place = place.ok_or("you’re not in its community any more")?;
         let find = |id: DocId| place.docs().iter().find(|d| d.id == id);
         let doc = find(moved.doc).ok_or("it’s deleted, or you can’t see it any more")?;
         if doc.parent != moved.into {
@@ -217,7 +217,7 @@ impl DocsPage {
             Err(Cant::Itself) => return Err("where it was is inside it now"),
             Err(Cant::TooDeep) => return Err("it’s too deep there now"),
             Err(Cant::WhoSees) => return Err("you can’t change who sees it"),
-            Err(Cant::Change | Cant::OutOf(_)) => return Err("you can’t put it there any more"),
+            Err(Cant::Change) => return Err("you can’t put it there any more"),
         }
         Ok((
             doc.clone(),

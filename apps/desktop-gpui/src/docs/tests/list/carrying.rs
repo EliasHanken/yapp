@@ -171,18 +171,16 @@ fn onto_the_name_of_its_workspace_it_goes_to_the_top(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_cant_take_it_says_why_and_letting_go_there_does_nothing(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
-    let work = f.shell(|s, _, _| s.workspaces[0].id);
     {
         let mut kept = f.kept.lock().unwrap();
         let officers = kept.add_in(f.ws, None, DocKind::Folder, "Officers", "");
-        kept.add_in(work, None, DocKind::Page, "Plans", "");
         for versions in &mut kept.docs {
             let doc = &mut versions[0].summary;
             doc.may_change = Some(doc.id != officers.summary.id);
         }
     }
     f.at_docs();
-    f.keys("home down down right right right");
+    f.keys("home down right right right");
     f.sees("TreeItem", "The first. Ada, just now");
     let before: Vec<_> = ["Raids", "Bosses", "House rules"]
         .map(|d| f.in_what(d))
@@ -192,8 +190,6 @@ fn what_cant_take_it_says_why_and_letting_go_there_does_nothing(cx: &mut TestApp
         ("doc-Bosses", "doc-Raids", "It’s here already"),
         ("doc-House rules", "docs-top-Gamers", "It’s here already"),
         ("doc-House rules", "doc-Officers", "You can only read here"),
-        ("doc-House rules", "doc-Plans", "It stays in Gamers"),
-        ("doc-House rules", "docs-top-Work", "It stays in Gamers"),
     ] {
         f.picks(row);
         f.carries_over(to);
@@ -375,6 +371,7 @@ fn where_others_see_it_its_asked_in_the_words_of_move(cx: &mut TestAppContext) {
     f.comes_to_be_in("Bosses", None);
     // And into what's closed.
     f.sees("TreeItem", "Raids. Folder, Empty, only some see it");
+    f.has_its_strip();
     f.drags("doc-House rules", "doc-Raids");
     assert!(f.warns("Whoever sees the new place sees it there"));
 }

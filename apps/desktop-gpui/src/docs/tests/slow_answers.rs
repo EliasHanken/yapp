@@ -339,17 +339,16 @@ fn a_list_that_fails_once_the_connection_is_back_is_asked_for_again(cx: &mut Tes
         (kept.broken, kept.slow_lists) = (true, Some(Default::default()));
     }
     f.click("open-docs");
-    // Of both workspaces.
-    f.did(|kept| kept.lists_asked == before + 2);
+    f.did(|kept| kept.lists_asked == before + 1);
     f.kept.lock().unwrap().broken = false;
     f.meanwhile("new");
     f.shell(|s, _, cx| s.docs_changed(cx));
     f.kept.lock().unwrap().slow_lists = None;
     f.sees("TreeItem", "House rules. Tom, just now");
-    f.did(|kept| kept.lists_asked == before + 4);
+    f.did(|kept| kept.lists_asked == before + 2);
     crate::form::testing::run_jobs(&f.o.rt, f.o.cx);
     assert!(!f.o.says("This list may be old."), "{:#?}", f.named());
-    assert_eq!(f.kept.lock().unwrap().lists_asked, before + 4, "once each");
+    assert_eq!(f.kept.lock().unwrap().lists_asked, before + 2, "once more");
 }
 
 #[gpui::test]

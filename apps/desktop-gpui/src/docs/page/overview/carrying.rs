@@ -1,5 +1,5 @@
-//! Dragging a page or a folder into another, or to the top of its workspace, which is the
-//! workspace's name. Pages stand by name, so it's never put between two rows. What can't take it is
+//! Dragging a page or a folder into another, or to the top of its community, which is the
+//! community's name. Pages stand by name, so it's never put between two rows. What can't take it is
 //! dimmed and says why with the pointer over it. Held over something that's closed, that opens;
 //! held at the top or the bottom of the list, that scrolls. Let go anywhere else, or with Escape,
 //! nothing happens, and a press that slips a little is still a press.
@@ -17,7 +17,7 @@ use gpui::{
     Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
-use yapp_domain::{DocId, WorkspaceId};
+use yapp_domain::DocId;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::{DocsPage, Place};
@@ -62,11 +62,11 @@ pub(super) struct Carrying {
     _goes_on: Task<()>,
 }
 
-/// What takes a page: another one or a folder, or the name of a workspace.
+/// What takes a page: another one or a folder, or the name of the community, for its top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Over {
     Doc(DocId),
-    Top(WorkspaceId),
+    Top,
 }
 
 /// What's carried, for as long as one draw takes.
@@ -208,22 +208,13 @@ impl DocsPage {
     fn takes(&self, cargo: &Cargo, over: Over) -> Result<(), Cant> {
         let to = match over {
             Over::Doc(to) => self.find(to),
-            Over::Top(_) => None,
+            Over::Top => None,
         };
-        let there = match over {
-            Over::Top(workspace) => Some(workspace),
-            // It was there a moment ago.
-            Over::Doc(_) => to.map(|to| to.workspace_id),
-        };
-        // The server moves nothing from one to another.
-        if there != Some(cargo.place.id) {
-            return Err(Cant::OutOf(cargo.place.name.clone()));
-        }
         let refuses = |to: Option<&DocSummaryDto>| self.refuses(cargo.place, cargo.going.doc, to);
         cargo.going.to(to, refuses)
     }
 
-    /// `drawn`, a row or a workspace's name, as it looks with `cargo` carried: `over` it, or
+    /// `drawn`, a row or the community's name, as it looks with `cargo` carried: `over` it, or
     /// somewhere else.
     pub(super) fn as_landing(&self, drawn: AnyElement, cargo: &Cargo, over: Over) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
@@ -302,8 +293,7 @@ impl DocsPage {
         let mut at = heights(&sections).at(down)?;
         for section in &sections {
             let Some(row) = at.checked_sub(1) else {
-                let place = self.places.get(section.place?)?;
-                return Some(Over::Top(place.id));
+                return section.is_top.then_some(Over::Top);
             };
             match section.entries.get(row) {
                 Some(Entry::Doc(listed)) => return Some(Over::Doc(listed.doc.id)),
@@ -400,7 +390,7 @@ impl DocsPage {
             // It was a press after all.
             _ if !carrying.far => self.press(doc, cx),
             Some(Over::Doc(to)) => self.let_go_on(doc, Some(to), cx),
-            Some(Over::Top(_)) => self.let_go_on(doc, None, cx),
+            Some(Over::Top) => self.let_go_on(doc, None, cx),
             None => {}
         }
     }

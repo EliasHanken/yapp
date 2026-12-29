@@ -1,5 +1,4 @@
-//! The Docs page: the docs of every workspace you're in, under its name, as a tree. ↑ ↓ Home
-//! End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
+//! The Docs page of a community: its docs, under its name, as a tree. ↑ ↓ Home End move, → and ← show and hide what's inside, Enter opens one, inside this page ("‹ Docs ›
 //! House rules"), and from there its history ([`history`]). Escape and the back key lead back a
 //! step at a time. How the list is drawn, and its other two ways, are in [`overview`].
 //!
@@ -21,6 +20,7 @@ mod who;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -51,6 +51,7 @@ use super::pictures::DocPictures;
 use super::reader::Reader;
 use super::text_editor::{PressedName, TextEditor};
 use super::together::{Together, TogetherEvent};
+use super::{Everywhere, Whose};
 use crate::avatar::ProfileImages;
 use crate::file_menu::FileAction;
 use crate::job::Answer;
@@ -119,7 +120,7 @@ pub(crate) enum DocsAsk {
 
 impl EventEmitter<DocsAsk> for DocsPage {}
 
-/// A workspace with its docs.
+/// A community with its docs.
 struct Place {
     id: WorkspaceId,
     name: String,
@@ -250,11 +251,14 @@ pub(crate) struct DocsPage {
     rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
-    places: Vec<Place>,
+    /// The community these are the docs of, while you are in it.
+    place: Option<Place>,
     /// Those of the open doc.
     pictures: Entity<DocPictures>,
     /// The doc the keys are on in the list.
     cursor: Option<DocId>,
+    /// You went there. Else it's only the first one, which says nothing of where you want to be.
+    went_there: bool,
     /// Those whose insides are shown in the list, until YAPP quits.
     opened: HashSet<DocId>,
     /// What can be done with one, from its row.
@@ -287,8 +291,7 @@ pub(crate) struct DocsPage {
     refocus: bool,
     list_scroll: ScrollHandle,
     text_scroll: ScrollHandle,
-    /// The comments are shown beside a page, until YAPP quits.
-    shows_comments: bool,
+    everywhere: Rc<Everywhere>,
     /// Of who has a page open.
     images: ProfileImages,
     known: Known,
@@ -316,24 +319,27 @@ impl Focusable for DocsPage {
 }
 
 impl DocsPage {
-    pub(crate) fn new(
+    pub(super) fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
+        whose: Whose,
+        everywhere: Rc<Everywhere>,
         cx: &mut Context<Self>,
     ) -> Self {
         let pictures = DocPictures::new(rt.clone(), client.clone(), cx);
         cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Everyone>(|_, cx| cx.notify()).detach();
-        let overview = Overview::new(&client, &theme, cx);
+        let overview = Overview::new(&client, whose, &theme, cx);
         DocsPage {
             theme,
             rt,
             client,
             pictures,
             tz: TimeZone::system(),
-            places: Vec::new(),
+            place: None,
             cursor: None,
+            went_there: false,
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
@@ -353,7 +359,7 @@ impl DocsPage {
             refocus: false,
             list_scroll: ScrollHandle::new(),
             text_scroll: ScrollHandle::new(),
-            shows_comments: false,
+            everywhere,
             images: ProfileImages::default(),
             known: Known::default(),
             overview,
@@ -375,7 +381,7 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
-        self.places.iter_mut().for_each(Place::stop_watching);
+        self.place.iter_mut().for_each(Place::stop_watching);
         self.seeing = None;
         self.cover_live(cx);
         if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
@@ -405,7 +411,7 @@ impl DocsPage {
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
         }
-        self.load_places(cx);
+        self.load_place(cx);
         cx.notify();
     }
 
@@ -433,7 +439,7 @@ impl DocsPage {
         if let (Some(live), Some(thread)) = (live, thread) {
             live.update(cx, |live, cx| live.show_thread(thread, cx));
         }
-        self.load_places(cx);
+        self.load_place(cx);
     }
 
     /// Whether `doc` is what's open, also while it's on its way.
@@ -450,49 +456,48 @@ impl DocsPage {
         live.about().map(|_| live.id())
     }
 
-    /// The workspaces you're in: new ones, and those that couldn't be loaded, are asked for.
-    pub(crate) fn set_places(
+    /// The community these are the docs of, as it's called now, or `None` once you're not in it.
+    /// Its list is asked for if it's new, or couldn't be loaded.
+    pub(crate) fn set_place(
         &mut self,
-        places: Vec<(WorkspaceId, String)>,
+        place: Option<(WorkspaceId, String)>,
         cx: &mut Context<Self>,
     ) {
-        let mut before = std::mem::take(&mut self.places);
-        for (id, name) in places {
-            let known = before.iter().position(|p| p.id == id);
-            let (place, load) = match known.map(|at| before.swap_remove(at)) {
-                Some(place) => {
-                    let failed = matches!(place.docs, Remote::Failed(_)) || place.old.is_some();
-                    let (asked, load) = match place.asked {
-                        Asked::Answered => (Asked::Answered, failed),
-                        // What it comes to isn't known yet.
-                        Asked::Waiting | Asked::Overtaken => (Asked::Overtaken, false),
-                    };
-                    let place = Place {
-                        name,
-                        asked,
-                        ..place
-                    };
-                    (place, load)
+        let before = self.place.take();
+        let mut load = false;
+        self.place = place.map(|(id, name)| match before {
+            Some(place) => {
+                let failed = matches!(place.docs, Remote::Failed(_)) || place.old.is_some();
+                let asked = match place.asked {
+                    Asked::Answered => {
+                        load = failed;
+                        Asked::Answered
+                    }
+                    // What it comes to isn't known yet.
+                    Asked::Waiting | Asked::Overtaken => Asked::Overtaken,
+                };
+                Place {
+                    name,
+                    asked,
+                    ..place
                 }
-                None => {
-                    let docs = Remote::Loading;
-                    let place = Place {
-                        id,
-                        name,
-                        docs,
-                        watching: None,
-                        open: DocsOpenNow::default(),
-                        old: None,
-                        asked: Asked::Answered,
-                        _load: None,
-                    };
-                    (place, true)
-                }
-            };
-            self.places.push(place);
-            if load {
-                self.load_place(self.places.len() - 1, cx);
             }
+            None => {
+                load = true;
+                Place {
+                    id,
+                    name,
+                    docs: Remote::Loading,
+                    watching: None,
+                    open: DocsOpenNow::default(),
+                    old: None,
+                    asked: Asked::Answered,
+                    _load: None,
+                }
+            }
+        });
+        if load {
+            self.load_place(cx);
         }
         self.keep_cursor();
         self.follow_server(cx);
@@ -554,7 +559,7 @@ impl DocsPage {
     /// The connection is back, or another one: what was to be heard in between wasn't.
     pub(crate) fn connected_again(&mut self, cx: &mut Context<Self>) {
         if self.shows_list() {
-            self.load_places(cx);
+            self.load_place(cx);
         } else if let Some(workspace) = self.in_history() {
             self.reload(workspace, cx);
             self.ask_again_for_versions(cx);
@@ -571,10 +576,10 @@ impl DocsPage {
             self.overview.missed = true;
         } else if self.overview.missed {
             // Nobody said what changed in them while something else was shown.
-            self.load_places(cx);
+            self.load_place(cx);
         }
         let has = self.client.server_has_live_docs();
-        for place in &mut self.places {
+        if let Some(place) = &mut self.place {
             if !has || !(shows_list || in_history == Some(place.id)) {
                 place.stop_watching();
             } else if place.watching.is_none() {
@@ -586,7 +591,7 @@ impl DocsPage {
 
     /// Others opened docs in `workspace`, or left them.
     pub(crate) fn docs_open_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        let place = self.places.iter_mut().find(|p| p.id == workspace);
+        let place = self.place.as_mut().filter(|p| p.id == workspace);
         let Some((place, watching)) = place.and_then(|p| {
             let now = p.watching.as_ref()?.now();
             Some((p, now))
@@ -611,7 +616,7 @@ impl DocsPage {
 
     /// Who else has `doc` open, as far as the list was told.
     fn who_is_in(&self, doc: &DocSummaryDto) -> Readers {
-        let place = self.places.iter().find(|p| p.id == doc.workspace_id);
+        let place = self.place(doc.workspace_id);
         let Some(by) = place.and_then(|p| p.open.get(&doc.id)) else {
             return Readers::default();
         };
@@ -666,7 +671,7 @@ impl DocsPage {
         }
         let live = cx.new(|cx| {
             let mut live = Together::open(&self.rt, &self.client, doc, self.theme, cx);
-            live.show_comments(self.shows_comments, cx);
+            live.show_comments(self.everywhere.shows_comments.get(), cx);
             live
         });
         // Also once it's left: a picture may still be on its way into it.
@@ -705,7 +710,8 @@ impl DocsPage {
                 }
             }
             TogetherEvent::Changed => {
-                self.shows_comments = live.read(cx).shows_comments();
+                let shows = live.read(cx).shows_comments();
+                self.everywhere.shows_comments.set(shows);
                 if let (Some(inside), Some(about)) = (&mut self.inside, live.read(cx).about()) {
                     let listed = &inside.about;
                     // Who sees it and where it is, the list knows better.
@@ -732,15 +738,9 @@ impl DocsPage {
         cx.notify();
     }
 
-    fn load_places(&mut self, cx: &mut Context<Self>) {
+    fn load_place(&mut self, cx: &mut Context<Self>) {
         self.overview.missed = false;
-        for ix in 0..self.places.len() {
-            self.load_place(ix, cx);
-        }
-    }
-
-    fn load_place(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(place) = self.places.get_mut(ix) else {
+        let Some(place) = &mut self.place else {
             return;
         };
         let (client, id) = (self.client.clone(), place.id);
@@ -751,61 +751,53 @@ impl DocsPage {
         place.asked = Asked::Waiting;
         place._load = Some(cx.spawn(async move |this, cx| {
             let docs = Remote::from_result(job.await);
-            let _ = this.update(cx, |this, cx| {
-                let ix = this.places.iter().position(|p| p.id == id);
-                if let Some(ix) = ix {
-                    let place = &mut this.places[ix];
-                    let asked = std::mem::replace(&mut place.asked, Asked::Answered);
-                    if asked == Asked::Overtaken && matches!(docs, Remote::Failed(_)) {
-                        return this.load_place(ix, cx);
-                    }
-                    if matches!(docs, Remote::Failed(_)) {
-                        this.overview.forget_left(id);
-                    }
-                    let said = place.old.take();
-                    match docs {
-                        // What was there stays.
-                        Remote::Failed(why) if place.docs.loaded().is_some() => {
-                            let says = format!("This list may be old. {why}");
-                            place.old = Some(says.clone());
-                            if this.went_wrong.is_none() || this.went_wrong == said {
-                                this.went_wrong = Some(says);
-                            }
-                            return cx.notify();
-                        }
-                        docs => place.docs = docs,
-                    }
-                    if said.is_some() && this.went_wrong == said {
-                        this.went_wrong = None;
-                    }
-                    let open = this.inside.as_mut();
-                    let open = open.and_then(|i| {
-                        let mut listed = place.docs().iter();
-                        Some((listed.find(|d| d.id == i.about.id)?, i))
-                    });
-                    if let Some((now, inside)) = open {
-                        inside.as_listed(now);
-                        let doc = now.id;
-                        // It may have been opened before it was known where it is.
-                        this.reveal(doc);
-                    }
-                    if this
-                        .inside
-                        .as_ref()
-                        .is_some_and(|i| i.about.workspace_id == id)
-                    {
-                        let open = this.inside.as_ref().map(|i| i.about.id);
-                        let mut listed = this.places[ix].docs().iter();
-                        let listed = listed.find(|d| Some(d.id) == open).cloned();
-                        this.history_is_listed(listed, cx);
-                    }
-                    this.keep_cursor();
-                    this.heard_list(ix);
-                    this.ask_who_its_for(id, cx);
-                    cx.notify();
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.heard_docs(docs, cx));
         }));
+    }
+
+    /// The list came, or why it couldn't be had.
+    fn heard_docs(&mut self, docs: Remote<DocsResponse>, cx: &mut Context<Self>) {
+        let Some(place) = &mut self.place else {
+            return;
+        };
+        let id = place.id;
+        let asked = std::mem::replace(&mut place.asked, Asked::Answered);
+        if asked == Asked::Overtaken && matches!(docs, Remote::Failed(_)) {
+            return self.load_place(cx);
+        }
+        if matches!(docs, Remote::Failed(_)) {
+            self.overview.forget_left(id);
+        }
+        let said = place.old.take();
+        match docs {
+            // What was there stays.
+            Remote::Failed(why) if place.docs.loaded().is_some() => {
+                let says = format!("This list may be old. {why}");
+                place.old = Some(says.clone());
+                if self.went_wrong.is_none() || self.went_wrong == said {
+                    self.went_wrong = Some(says);
+                }
+                return cx.notify();
+            }
+            docs => place.docs = docs,
+        }
+        if said.is_some() && self.went_wrong == said {
+            self.went_wrong = None;
+        }
+        if let Some(inside) = &mut self.inside {
+            let open = inside.about.id;
+            let listed = place.docs().iter().find(|d| d.id == open).cloned();
+            if let Some(now) = &listed {
+                inside.as_listed(now);
+                // It may have been opened before it was known where it is.
+                self.reveal(open);
+            }
+            self.history_is_listed(listed, cx);
+        }
+        self.keep_cursor();
+        self.heard_list();
+        self.ask_who_its_for(id, cx);
+        cx.notify();
     }
 
     /// Which docs there are in `workspace`, or who sees them, changed for someone.
@@ -814,9 +806,16 @@ impl DocsPage {
     }
 
     pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        if let Some(ix) = self.places.iter().position(|p| p.id == workspace) {
-            self.load_place(ix, cx);
+        if self.place(workspace).is_some() {
+            self.load_place(cx);
         }
+    }
+
+    /// Whether nothing is asked about the list that isn't answered yet.
+    #[cfg(test)]
+    pub(crate) fn has_its_list(&self) -> bool {
+        let place = self.place.as_ref();
+        place.is_some_and(|p| p.asked == Asked::Answered)
     }
 
     /// How many pictures of the open page are in memory.
@@ -833,8 +832,7 @@ impl DocsPage {
     }
 
     fn may_write_in(&self, workspace: WorkspaceId) -> bool {
-        let mut places = self.places.iter();
-        places.any(|p| p.id == workspace && p.may_write())
+        self.place(workspace).is_some_and(Place::may_write)
     }
 
     /// As the list is drawn: whether Tab or another key brought the keys to it since the last time.
@@ -852,7 +850,7 @@ impl DocsPage {
             let all = self.walked_docs();
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
-                self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
+                self.go_on(all[to(at.unwrap_or(0), last).min(last)]);
                 self.bring_into_sight();
             }
         }
@@ -953,10 +951,9 @@ impl DocsPage {
             Some(Part::History(_)) => self.load_versions(cx),
             Some(_) => self.load_text(cx),
             None => {
-                for ix in 0..self.places.len() {
-                    if matches!(self.places[ix].docs, Remote::Failed(_)) {
-                        self.load_place(ix, cx);
-                    }
+                let place = self.place.as_ref();
+                if place.is_some_and(|p| matches!(p.docs, Remote::Failed(_))) {
+                    self.load_place(cx);
                 }
             }
         }
@@ -1003,7 +1000,7 @@ impl DocsPage {
     /// `doc` is what the server has now: show it, under what's being written.
     fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
         // Until the list says so too, a new one isn't in it.
-        self.cursor = Some(doc.summary.id);
+        self.go_on(doc.summary.id);
         self.opened.extend(doc.summary.parent);
         let id = doc.summary.id;
         let open = self.inside.take().filter(|i| i.about.id == id);
@@ -1241,9 +1238,7 @@ impl DocsPage {
                     Remote::Failed(why) => {
                         this.went_wrong = Some(why);
                         // It was asked from a list that may be old by now.
-                        for ix in 0..this.places.len() {
-                            this.load_place(ix, cx);
-                        }
+                        this.load_place(cx);
                     }
                     Remote::Loading => {}
                 }
