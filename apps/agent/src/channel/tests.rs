@@ -1001,3 +1001,59 @@ fn an_order_that_became_a_stop_is_one() {
     assert_eq!(then[0], Do::Stopped(true));
     assert!(channel.is_stopped());
 }
+
+/// Claude Code may give the AI a stopped order and the hello in one turn. It's told that the order
+/// is off, and nothing of that kind where nobody stopped it.
+#[test]
+fn the_hello_after_a_stop_says_what_was_stopped() {
+    let me = me();
+    let now = Instant::now();
+    let off = "stopped everything that came before this. Don't do any of it, also not later.";
+    // The text that goes in, and what the AI hears back.
+    let hellos = |channel: &mut Channel| {
+        let order = said(&me, me.owner, "@atlas look");
+        let then = channel.heard(&order, true, now);
+        let push = pushed(&then).clone();
+        assert_eq!(push["meta"], json!({ "from": "yapp-agent" }));
+        assert_eq!(step(channel, "1", "mcp__yapp__hello", now), May::GoOn);
+        let (Called::Told(told), _) = channel.hello(now) else {
+            panic!("no hello");
+        };
+        (push["content"].as_str().unwrap().to_owned(), told)
+    };
+    let (asked, told) = hellos(&mut channel(&me));
+    assert!(!asked.contains("stopped") && !told.contains("stopped"));
+    let mut stopped = greeted(&me);
+    takes(&mut stopped, &said(&me, me.owner, "@atlas look"), now);
+    stops(&mut stopped, &me, MessageId::new(), now);
+    stopped.tick(now + SILENT);
+    // And one that `yapp-agent` finds as it's started again.
+    let mut again = Channel::new(me.clone(), &[], Vec::new(), true);
+    again.ready(now);
+    for channel in [&mut stopped, &mut again] {
+        let (asked, told) = hellos(channel);
+        assert!(
+            asked.contains(off) && asked.contains("call the tool hello"),
+            "{asked}"
+        );
+        assert!(told.contains(off), "{told}");
+    }
+}
+
+/// More was written while it was away than it can read: its owner hears that it stopped.
+#[test]
+fn a_stop_that_may_have_been_missed_is_said() {
+    let me = me();
+    let now = Instant::now();
+    let at = |seq: i64, by| BotMessageDto {
+        seq: Seq::try_from(seq).ok(),
+        ..said(&me, by, "@atlas look")
+    };
+    let before = [at(8, me.owner), at(9, UserId::new())];
+    let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
+    let then = channel.started_again(&before, Seq::try_from(4).ok(), now);
+    assert_eq!(then[0], Do::Stopped(true));
+    assert!(answered(&then[1..], &before[0]).contains("You may have stopped me"));
+    // If it can't be kept, that's said to the same one.
+    assert_eq!(channel.stopped_by(), Some(before[0].id));
+}
