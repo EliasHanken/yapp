@@ -125,7 +125,7 @@ async fn an_agent_reads_the_one_page_it_was_let_into(pool: PgPool) {
     };
     assert!(reads().await.is_empty());
     let said = cli.ok(&["agent", "let-in", "atlas", "checkout"]).await;
-    assert!(said.contains("Atlas reads \"Checkout\" now"), "{said}");
+    assert!(said.contains("Atlas reads \"Checkout\" ("), "{said}");
     assert_eq!(reads().await, ["Checkout"]);
 
     for (args, why) in [
