@@ -20,7 +20,7 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, MediaEngine, MediaGrantDto, MessageDto, ProfileDto, RateLimitKind,
     SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
 };
-use yapp_protocol::interactions::{InteractionAction, OptionValue};
+use yapp_protocol::interactions::{InteractionAction, InteractionOutcome, OptionValue};
 use yapp_protocol::polls::NewPoll;
 
 fn golden(name: &str) -> Value {
@@ -214,6 +214,17 @@ fn an_interaction_kind_from_a_newer_server_is_unknown() {
         panic!("still an interaction");
     };
     assert_eq!(data.action, InteractionAction::Unknown);
+}
+
+#[test]
+fn an_outcome_from_a_newer_server_is_unknown() {
+    let newer = golden_with(
+        "interaction_outcome_waiting",
+        "/outcome",
+        "handed_on".into(),
+    );
+    let outcome: InteractionOutcome = decode(newer);
+    assert_eq!(outcome, InteractionOutcome::Unknown);
 }
 
 #[test]

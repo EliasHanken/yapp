@@ -276,6 +276,31 @@ fn golden_interactions() {
 }
 
 #[test]
+fn golden_outcomes() {
+    let waiting = |at_work| InteractionOutcome::Waiting {
+        seconds: 118,
+        at_work,
+    };
+    check("interaction_outcome_waiting", &waiting(false));
+    check("interaction_outcome_at_work", &waiting(true));
+    check(
+        "interaction_outcome_answered",
+        &InteractionOutcome::Answered { message: None },
+    );
+    check(
+        "interaction_outcome_answered_only_you",
+        &InteractionOutcome::Answered {
+            message: Some(Box::new(bot_message())),
+        },
+    );
+    check(
+        "interaction_outcome_not_answered",
+        &InteractionOutcome::NotAnswered,
+    );
+    check("interaction_outcome_unknown", &InteractionOutcome::Unknown);
+}
+
+#[test]
 fn the_new_frames_are_known() {
     for frame in [
         ServerFrame::InteractionAnswered {

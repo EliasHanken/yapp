@@ -337,6 +337,13 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// What became of your use of an app ([`crate::interactions::InteractionOutcome`]): `GET
+/// /v1/channels/{id}/interactions/{interaction_id}`. An app that was offline when the bot
+/// answered asks there, and gets an answer that was only for its person too, for a few minutes.
+/// A server without it has no such route, and there an answer sent meanwhile is lost; an app
+/// without it never asks.
+pub const ANSWER_KEPT: &str = "answer.kept.v1";
+
 /// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
 /// server without it refuses a page that has them.
 pub const LINES: &str = "lines.v1";
@@ -484,6 +491,7 @@ pub const FEATURES: &[&str] = &[
     GAMES,
     PANELS,
     ANSWER_LATER,
+    ANSWER_KEPT,
     APPS_MAKE,
     GAMES_TOGETHER,
     LINES,
