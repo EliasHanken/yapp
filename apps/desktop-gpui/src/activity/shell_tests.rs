@@ -342,7 +342,7 @@ fn a_row_opens_at_its_message_and_back_returns_to_it(cx: &mut TestAppContext) {
     let two = o.messages[1].id;
     let at = o.read(|s| {
         (
-            s.highlighted,
+            s.found_row(),
             s.client.message(two).unwrap().map(|m| m.local_id),
         )
     });
