@@ -61,6 +61,10 @@ pub struct DocSummaryDto {
     /// without `docs.access.v1`: [`DocsResponse::may_write`] holds for every doc there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_change: Option<bool>,
+    /// Whether you may delete it, if you may also change its place and delete what's in it: you
+    /// made it, or you manage the workspace. Not said where [`Self::may_change`] isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_delete: Option<bool>,
     pub title: String,
     /// 1 for a new doc, and one more with each save.
     pub version: u32,
@@ -127,6 +131,9 @@ pub struct DocsResponse {
     /// You may make, change and delete them.
     #[serde(default)]
     pub may_write: bool,
+    /// Whether you may say who sees and changes them, each that you may change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_set_access: Option<bool>,
 }
 
 /// Answer to `GET /v1/docs/{id}/versions`, newest first.

@@ -182,7 +182,7 @@ impl DocsPage {
                     )
                 })
                 .children(more)
-                .when(live.is_none() && self.may_take_out(&inside.about), |d| {
+                .when(live.is_none() && self.may_delete(&inside.about), |d| {
                     let about = inside.about.clone();
                     d.child(
                         danger_icon_button("docs-delete", Icon::Delete, "Delete the page", &t)
@@ -286,8 +286,7 @@ impl DocsPage {
         let loaded = self.places.iter().all(|p| p.docs.loaded().is_some());
         let may_write = self.places.iter().any(Place::may_write);
         if loaded && !may_write && self.lines().next().is_none() {
-            let hint =
-                "When someone who runs a workspace writes one, everyone in it finds it here.";
+            let hint = "When someone writes one, you find it here.";
             return empty_state(Icon::Book, "No docs yet", Some(hint.into()), &t)
                 .into_any_element();
         }

@@ -126,6 +126,7 @@ impl From<DocRow> for DocSummaryDto {
             more_authors: 0,
             closed: false,
             may_change: None,
+            may_delete: None,
         }
     }
 }
@@ -155,6 +156,7 @@ impl View {
         DocSummaryDto {
             closed: item.is_ok_and(|item| item.seen_by.is_some()),
             may_change: Some(self.may_change(Some(doc.id)).is_ok()),
+            may_delete: Some(self.may_delete_it(doc.id).is_ok()),
             ..doc
         }
     }
@@ -185,6 +187,7 @@ pub async fn docs(
             .map(|doc| view.told(doc))
             .collect(),
         may_write: view.may_change(None).is_ok(),
+        may_set_access: Some(view.manages()),
     })
 }
 
@@ -301,6 +304,28 @@ fn ensure_fits(kind: DocKind, text: &DocText) -> Result<(), AppError> {
     }
 }
 
+/// There's room for `more` docs in `place` among those that `view`'s person made: everyone may
+/// make some, and nobody fills the workspace's.
+fn ensure_share(view: &View, place: Option<DocId>, more: usize) -> Result<(), AppError> {
+    match view.share_left(place) {
+        Some(left) if left < more => Err(AppError::InvalidRequest(
+            "you've made a lot of docs here: delete one first".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `view`'s person doesn't see too many docs to have `more`. Those who manage the workspace go on up
+/// to what it holds in all: others can't fill it for them.
+fn ensure_few(view: &View, more: usize) -> Result<(), AppError> {
+    match view.manages() || view.count() + more <= MAX_DOCS {
+        true => Ok(()),
+        false => Err(AppError::InvalidRequest(format!(
+            "there are at most {MAX_DOCS} docs: delete one first"
+        ))),
+    }
+}
+
 /// Make a doc in `workspace`, or in one of its docs, as `actor`.
 pub async fn add(
     state: &AppState,
@@ -319,25 +344,24 @@ pub async fn add(
     lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let view = View::of(&mut tx, actor, workspace).await?;
     view.may_put(req.parent, 1)?;
-    if view.count() >= MAX_DOCS {
-        return Err(AppError::InvalidRequest(format!(
-            "there are at most {MAX_DOCS} docs: delete one first"
-        )));
-    }
+    ensure_few(&view, 1)?;
     // Without a number: with it, it would say how many there are that they don't see.
     if view.count_of_all() >= MAX_DOCS_IN_ALL {
         return Err(AppError::InvalidRequest(
             "there's no room for more docs here".into(),
         ));
     }
+    ensure_share(&view, req.parent, 1)?;
     let doc = DocId::new();
     sqlx::query(
-        "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id, made_by) \
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(doc.as_uuid())
     .bind(workspace.as_uuid())
     .bind(req.kind.as_str())
     .bind(req.parent.map(|p| p.as_uuid()))
+    .bind(actor.as_uuid())
     .execute(&mut *tx)
     .await?;
     versions::add(&mut tx, doc, 0, (&title, text.as_str()), Some(actor)).await?;

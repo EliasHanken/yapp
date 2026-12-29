@@ -41,6 +41,8 @@ struct Kept {
     bin: Vec<Vec<DocDto>>,
     /// You may write them, in every workspace.
     may_write: bool,
+    /// Those who may write there may also say who does, unless this says no.
+    only_writes: bool,
     /// It doesn't answer as it should.
     broken: bool,
     /// Only when asked for a picture.
@@ -139,6 +141,7 @@ impl Kept {
                 parent,
                 closed: false,
                 may_change: None,
+                may_delete: None,
                 title: title.into(),
                 version: 1,
                 changed_by: Some(person("Ada")),
@@ -185,7 +188,13 @@ impl Kept {
             let newest = self.docs.iter().map(|d| d.last().unwrap().summary.clone());
             let docs = newest.filter(|d| d.workspace_id == ws).collect();
             let may_write = self.may_write;
-            return json(200, &DocsResponse { docs, may_write });
+            let may_set_access = Some(may_write && !self.only_writes);
+            let all = DocsResponse {
+                docs,
+                may_write,
+                may_set_access,
+            };
+            return json(200, &all);
         }
         if let ["workspaces", _, listed] = parts[..] {
             let raiders = a_role("Raiders", &[]);
@@ -1169,4 +1178,128 @@ fn quitting_and_signing_out_ask_before_whats_written_is_lost(cx: &mut TestAppCon
     try_to(&mut f);
     f.keys("enter");
     assert_eq!(quit.get(), 2);
+}
+
+#[gpui::test]
+fn where_everyone_writes_only_your_own_pages_are_yours_to_delete(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.only_writes = true;
+        let folder = kept.add_in(f.ws, None, DocKind::Folder, "Mine", "");
+        kept.add_in(f.ws, Some(folder.summary.id), DocKind::Page, "Theirs", "");
+        for (doc, may) in [(0, false), (1, true), (2, false)] {
+            kept.docs[doc][0].summary.may_delete = Some(may);
+        }
+    }
+    f.at_docs();
+    f.keys("shift-f10");
+    assert!(f.has("Menu", "House rules"), "{:#?}", f.named());
+    assert!(f.has("MenuItem", "Rename") && f.has("MenuItem", "Move…"));
+    assert!(!f.has("MenuItem", "Delete"));
+    assert!(!f.has("MenuItem", "Who can see and change it…"));
+    // Nor with somebody else's page in it.
+    f.keys("escape down shift-f10");
+    assert!(f.has("Menu", "Mine"), "{:#?}", f.named());
+    assert!(!f.has("MenuItem", "Delete"));
+    f.keys("escape");
+    f.kept.lock().unwrap().docs[2][0].summary.may_delete = Some(true);
+    f.shell(|s, window, cx| s.open_docs(window, cx));
+    f.o.cx.run_until_parked();
+    f.sees("TreeItem", "Mine. Folder, 1 inside");
+    f.keys("shift-f10");
+    f.sees("MenuItem", "Delete");
+}
+
+#[gpui::test]
+fn who_only_writes_is_offered_no_place_that_opens_or_hides_a_page(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    {
+        let mut kept = f.kept.lock().unwrap();
+        kept.only_writes = true;
+        // House rules is 0.
+        for name in ["Closed", "Open"] {
+            kept.add_in(f.ws, None, DocKind::Folder, name, "");
+        }
+        let closed = kept.docs[1][0].summary.id;
+        kept.add_in(f.ws, Some(closed), DocKind::Page, "Secret", "");
+        kept.docs[1][0].summary.closed = true;
+        for versions in &mut kept.docs {
+            versions[0].summary.may_delete = Some(false);
+        }
+    }
+    let offered = |f: &mut Fx<'_>, doc: &str, to_move: &str| {
+        f.keys("shift-f10");
+        assert!(f.has("Menu", doc), "{:#?}", f.named());
+        f.keys(to_move);
+        assert!(
+            f.has("Dialog", &format!("Move {doc} to")),
+            "{:#?}",
+            f.named()
+        );
+        let tree = a11y_tree::tree(f.o.cx);
+        let places = tree.children_of(tree.labelled("Where it can go"));
+        let places = places.into_iter().filter(|n| n.role == "ListItem");
+        places.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+    };
+    f.at_docs();
+    assert_eq!(offered(&mut f, "House rules", "up enter"), ["Open"]);
+    // Into Closed.
+    f.keys("escape down right right");
+    assert!(offered(&mut f, "Secret", "up enter").is_empty());
+    // Their own they may close off.
+    f.keys("escape");
+    f.kept.lock().unwrap().docs[0][0].summary.may_delete = Some(true);
+    f.shell(|s, window, cx| s.open_docs(window, cx));
+    f.o.cx.run_until_parked();
+    // Once that's here.
+    f.keys("up up shift-f10");
+    f.sees("MenuItem", "Delete");
+    f.keys("escape");
+    assert_eq!(
+        offered(&mut f, "House rules", "up up enter"),
+        ["Closed", "Secret, in Closed", "Open"]
+    );
+}
+
+#[gpui::test]
+fn moving_to_the_top_says_that_everyone_can_change_it_there(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down right right shift-f10");
+    assert!(f.has("Menu", "Bosses"), "{:#?}", f.named());
+    f.keys("up up up enter");
+    let says = |f: &mut Fx<'_>| {
+        let tree = a11y_tree::tree(f.o.cx);
+        tree.one("Dialog").description.clone().unwrap_or_default()
+    };
+    let top = "What’s inside goes along. Everyone in Gamers sees it there and can change it, \
+               unless its own access says otherwise.";
+    assert_eq!(says(&mut f), top);
+    // Elsewhere it goes by the place.
+    f.keys("down");
+    let place = "What’s inside goes along. Whoever sees the new place sees it there, and whoever \
+                 changes that can change it, unless its own access says otherwise.";
+    assert_eq!(says(&mut f), place);
+}
+
+#[gpui::test]
+fn at_the_top_everyone_changes_a_page_unless_its_said(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.shell(|s, _, _| {
+        let ws = s.workspaces[1].id;
+        let me = yapp_domain::Standing::built_in(yapp_domain::Role::Owner);
+        s.client.pretend_all_to_run(ws, me)
+    });
+    f.at_docs();
+    f.keys("shift-f10 up up enter");
+    f.sees("RadioButton", "All who see it");
+    assert!(!f.has("RadioButton", "As what it’s in"));
+    f.click("doc-access-change-managers");
+    f.click("doc-access-save");
+    let kept = f.kept.clone();
+    let set = run_jobs_until(&f.o.rt, f.o.cx, |_| kept.lock().unwrap().access.is_some());
+    assert!(set, "{:#?}", f.named());
+    let changers = kept.lock().unwrap().access.as_ref().unwrap().changers;
+    assert_eq!(changers, DocChangers::Managers);
 }
