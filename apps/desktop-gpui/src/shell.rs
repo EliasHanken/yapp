@@ -1395,6 +1395,8 @@ impl Shell {
                 self.your_sound_changed();
                 self.hearing_changed(cx);
                 self.restart_may_wait(cx);
+                // Settings' Sharing page says whether YAPP is in it.
+                self.redraw_modal(cx);
             }
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
