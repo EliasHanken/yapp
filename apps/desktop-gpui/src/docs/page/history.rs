@@ -16,6 +16,7 @@ use gpui::{AppContext as _, Context, ScrollHandle, Task};
 use yapp_domain::DocId;
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocVersionsResponse};
 
+use self::list::Drawn;
 use super::super::changes::{self, Compared};
 use super::super::nameable;
 use super::super::reader::Reader;
@@ -53,8 +54,8 @@ pub(super) struct History {
     /// The window has no room for the list and the version.
     is_narrow: bool,
     list_scroll: ScrollHandle,
-    /// The row that was brought into sight last, and in how high a list.
-    shown_at: Option<(Which, usize, f32)>,
+    /// How the row the keys are on was drawn last; `None` to bring it into sight.
+    drawn: Option<Drawn>,
     /// The list was asked for, and there's no answer yet.
     is_asked: bool,
     _list: Option<Task<()>>,
@@ -217,6 +218,7 @@ impl History {
     /// The keys go to row `at`.
     fn go_to(&mut self, at: usize) {
         self.at = at;
+        self.drawn = None;
         if self.chosen() == Some(Which::BeingWritten) {
             // More may be written since it was here.
             self.texts.retain(|(of, _)| *of != Which::BeingWritten);
@@ -406,6 +408,8 @@ impl DocsPage {
             if at != history.at {
                 history.go_to(at);
             }
+            // Also if it was that one before: it may have been scrolled away from.
+            history.drawn = None;
             // The keys are in the list, and stay there as the version comes.
             history.is_open = false;
         }

@@ -1,5 +1,7 @@
 //! The versions by day, one line each. Only those in sight are drawn, with empty space for the rest.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Pixels, Point, Role, Styled as _, Window, container_query, div, point,
@@ -26,6 +28,16 @@ const UNDER_ALL: f32 = 8.0;
 
 const ONLY_ONE: &str =
     "Each time someone changes the page, it is kept here. You can always go back.";
+
+/// How the row the keys are on was drawn.
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    at: usize,
+    /// So high was the list.
+    high: f32,
+    /// Some of it was in sight.
+    is_seen: bool,
+}
 
 /// What the list has in it, from the top down.
 enum Line {
@@ -133,8 +145,12 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
-        let by_keys = self.rows.is_focused(window) && window.last_input_was_keyboard();
-        self.bring_version(high, by_keys);
+        if self.list_got_keys(window)
+            && let Some(history) = self.history_mut()
+        {
+            history.drawn = None;
+        }
+        self.bring_version(high);
         let Some(history) = self.history() else {
             return div().into_any_element();
         };
@@ -163,7 +179,7 @@ impl DocsPage {
             } => self.render_row(history, (*ix, *which, when), *goes_on, room, window, cx),
         });
         let drawn: Vec<AnyElement> = drawn.collect();
-        let space = |rows: std::ops::Range<usize>| div().flex_none().h(px(heights.of(rows)));
+        let space = |rows: Range<usize>| div().flex_none().h(px(heights.of(rows)));
         let is_only = history.versions().len() == 1 && !history.is_being_written();
         let only = is_only.then(|| {
             div()
@@ -190,50 +206,63 @@ impl DocsPage {
     }
 
     /// Scroll to the version the keys went to. It stays in sight as the list gets lower or another
-    /// comes over it, unless somebody scrolls away from it: `by_keys` says it's the keys they use.
-    fn bring_version(&mut self, high: f32, by_keys: bool) {
-        let Some(history) = self.history() else {
+    /// comes over it, unless somebody scrolled away from it.
+    fn bring_version(&mut self, high: f32) {
+        let Some(history) = self.history().filter(|h| h.chosen().is_some()) else {
             return;
         };
-        let Some(now) = history.chosen().map(|which| (which, history.at, high)) else {
-            return;
-        };
-        let went = history.shown_at.is_none_or(|(which, ..)| which != now.0);
-        if went || by_keys && history.shown_at != Some(now) {
+        let at = history.at;
+        let has_to = history
+            .drawn
+            .is_none_or(|was| was.is_seen && (was.at, was.high) != (at, high));
+        if has_to {
             self.scroll_to_chosen(high);
         }
+        let is_seen = self.chosen_rows().is_some_and(|(heights, rows)| {
+            let down = self.versions_down();
+            let (top, bottom) = (heights.of(0..rows.start), heights.of(0..rows.end));
+            top < down + high && bottom > down
+        });
         if let Some(history) = self.history_mut() {
-            history.shown_at = Some(now);
+            history.drawn = Some(Drawn { at, high, is_seen });
         }
     }
 
-    /// Have the version the keys are on in sight in a list that's `high`. How far down its end is.
-    fn scroll_to_chosen(&self, high: f32) -> Option<f32> {
+    fn versions_down(&self) -> f32 {
+        let scroll = self.history().map(|h| h.list_scroll.offset().y);
+        -f32::from(scroll.unwrap_or_default())
+    }
+
+    /// The row the keys are on, among the others. The first of a day has the day over it.
+    fn chosen_rows(&self) -> Option<(Heights, Range<usize>)> {
         let history = self.history()?;
         let lines = self.lines_of(history, OffsetDateTime::now_utc());
         let is_it = |line: &Line| matches!(line, Line::Version { ix, .. } if *ix == history.at);
         let row = lines.iter().position(is_it)?;
-        // The first of a day is shown with the day over it.
         let from = match row.checked_sub(1) {
             Some(over) if matches!(lines[over], Line::Day(_)) => over,
             _ => row,
         };
-        let heights = heights(&lines);
-        let scroll = &history.list_scroll;
-        let down = -f32::from(scroll.offset().y);
-        if let Some(to) = heights.to_show(from..row + 1, down, high) {
+        Some((heights(&lines), from..row + 1))
+    }
+
+    /// Have the version the keys are on in sight in a list that's `high`. How far down its end is.
+    fn scroll_to_chosen(&self, high: f32) -> Option<f32> {
+        let (heights, rows) = self.chosen_rows()?;
+        let end = heights.of(0..rows.end);
+        if let Some(to) = heights.to_show(rows, self.versions_down(), high) {
             // By whole pixels: a row at the end of a list with half a one would hang over it.
+            let scroll = &self.history()?.list_scroll;
             scroll.set_offset(point(px(0.0), px(-to.ceil())));
         }
-        Some(heights.of(0..row + 1))
+        Some(end)
     }
 
     /// The version the keys are on is brought into sight, for its menu: where it ends, at the left.
     pub(super) fn chosen_in_sight(&self) -> Option<Point<Pixels>> {
         let list = self.history()?.list_scroll.bounds();
         let end = self.scroll_to_chosen(f32::from(list.size.height))?;
-        let offset = self.history()?.list_scroll.offset();
         let left = list.left() + Theme::space(2);
-        Some(point(left, list.top() + offset.y + px(end)))
+        Some(point(left, list.top() + px(end - self.versions_down())))
     }
 }

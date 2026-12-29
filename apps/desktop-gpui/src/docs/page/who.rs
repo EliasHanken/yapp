@@ -1,8 +1,8 @@
 //! Who wrote a version of a page, each of them someone to press.
 
 use gpui::{
-    Context, Div, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 use time::OffsetDateTime;
 use yapp_protocol::docs::DocSummaryDto;
@@ -23,7 +23,12 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let names = authors(version).iter().enumerate().map(|(ix, author)| {
-            let shown = self.name_for_keys(format!("doc-by-{ix}"), author, cx);
+            let shown = self.name_for_keys(
+                format!("doc-by-{ix}"),
+                author,
+                shown_name(author).to_owned(),
+                cx,
+            );
             div()
                 .min_w_0()
                 .flex()
@@ -48,24 +53,30 @@ impl DocsPage {
         )
     }
 
-    /// `user`'s name, which has their card and their menu, for the mouse and the keys.
+    /// `user`'s `name`, which has their card and their menu, for the mouse and the keys.
     pub(super) fn name_for_keys(
         &self,
         id: String,
         user: &UserDto,
+        name: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let says = format!("{}’s profile", shown_name(user));
-        reachable(self.name_to_press(id, user, cx))
+        reachable(self.name_to_press(id, user, name, cx))
             .role(Role::Button)
             .aria_label(SharedString::from(says))
             .focus_visible(|s| s.underline())
     }
 
-    /// `user`'s name, which has their card and their menu.
-    fn name_to_press(&self, id: String, user: &UserDto, cx: &mut Context<Self>) -> Stateful<Div> {
-        let name = shown_name(user).to_owned();
-        let selector = format!("doc-by: {name}");
+    /// `user`'s `name`, which has their card and their menu.
+    fn name_to_press(
+        &self,
+        id: String,
+        user: &UserDto,
+        name: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let selector = format!("doc-by: {}", shown_name(user));
         let shown = div()
             .id(SharedString::from(id))
             .debug_selector(move || selector)

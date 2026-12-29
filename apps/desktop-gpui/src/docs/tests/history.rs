@@ -111,6 +111,34 @@ impl Fx<'_> {
         self.sees_version(n, "Tom, ");
     }
 
+    /// The same where people type together, so it hears of what's written.
+    fn at_many_together(&mut self, n: u32) {
+        for n in 2..=n {
+            let text = format!("Text {n}.");
+            (self.kept.lock().unwrap()).save(0, "Tom", "House rules".into(), text);
+        }
+        self.pretend_live();
+        self.click("open-docs");
+        self.sees("TreeItem", "House rules. Tom, just now");
+        self.click("doc-House rules");
+        self.opened(true, 0, &format!("Text {n}."));
+        self.at_the_history();
+        self.sees_version(n, "Tom, ");
+        self.sees_change("Change 1 of ");
+    }
+
+    /// The wheel over the list, up with more than nothing. The pointer was there already, so the
+    /// keys were used last.
+    fn scrolls_versions(&mut self, by: f32) {
+        let at = self.o.cx.debug_bounds("docs-list").unwrap().center();
+        self.o.cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(by))),
+            ..Default::default()
+        });
+        self.o.cx.run_until_parked();
+    }
+
     fn version_row(&mut self, n: u32) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.o.cx.debug_bounds(format!("doc-version-{n}").leak())
     }
@@ -678,14 +706,7 @@ fn scrolled_away_from_it_stays_so_until_the_menu_key(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_many(80);
     f.keys("down");
-    let at = f.version_row(79).unwrap().center();
-    f.o.cx.simulate_mouse_move(at, None, Modifiers::none());
-    f.o.cx.simulate_event(gpui::ScrollEvent {
-        position: at,
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-1500.0))),
-        ..Default::default()
-    });
-    f.o.cx.run_until_parked();
+    f.scrolls_versions(-1500.0);
     assert!(f.version_row(79).is_none(), "it's out of sight");
     f.keys("shift-f10");
     assert!(f.version_row(79).is_some());
@@ -766,4 +787,63 @@ fn everyone_who_wrote_the_open_version_is_named_over_it_at_every_width(cx: &mut 
             assert!(is_in && at.size.width > px(40.0), "{wide}, {name}: {at:?}");
         }
     }
+}
+
+/// Also when it's the one they're on already.
+#[gpui::test]
+fn the_keys_bring_back_the_version_they_go_to_after_scrolling_away(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many(80);
+    f.scrolls_versions(-1500.0);
+    assert!(f.version_row(80).is_none(), "it's out of sight");
+    f.keys("home");
+    assert!(f.version_row(80).is_some(), "home");
+    f.keys("end");
+    f.scrolls_versions(3000.0);
+    assert!(f.version_row(1).is_none(), "it's out of sight");
+    f.keys("end");
+    assert!(f.version_row(1).is_some(), "end");
+    f.scrolls_versions(3000.0);
+    let has_keys =
+        |f: &mut Fx| f.shell(|s, window, cx| s.docs_page().unwrap().read(cx).has_keys(window).0);
+    f.keys("tab");
+    assert!(!has_keys(&mut f));
+    assert!(f.version_row(1).is_none(), "nothing went to it");
+    f.keys("shift-tab");
+    assert!(has_keys(&mut f));
+    assert!(f.version_row(1).is_some(), "tab");
+}
+
+#[gpui::test]
+fn someone_who_starts_to_write_doesnt_scroll_the_versions_back(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many_together(80);
+    f.keys("home");
+    f.scrolls_versions(-1500.0);
+    let before = f.version_row(40).expect("it's drawn").top();
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Typed "));
+    assert!(f.version_row(80).is_none(), "it's still out of sight");
+    let after = f.version_row(40).expect("it's drawn").top();
+    assert!((after - before).abs() < px(80.0), "{before:?} {after:?}");
+    f.keys("home");
+    assert!(f.versions()[0].starts_with("Being written now"));
+}
+
+/// The keys are on the newest, over which another comes.
+#[gpui::test]
+fn in_sight_the_version_stays_so_as_someone_starts_to_write(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many_together(80);
+    let list = f.o.cx.debug_bounds("docs-list").unwrap();
+    let last = (1..80).rev().find(|n| {
+        f.keys("down");
+        f.version_row(*n).expect("it's drawn").bottom() > list.bottom() - px(20.0)
+    });
+    let last = last.expect("the keys are at the bottom of the list");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Typed "));
+    let list = f.o.cx.debug_bounds("docs-list").unwrap();
+    let at = f.version_row(last).expect("it's drawn");
+    assert!(at.bottom() <= list.bottom(), "{at:?} in {list:?}");
+    f.keys("home");
+    assert!(f.versions()[0].starts_with("Being written now"));
 }

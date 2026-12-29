@@ -518,11 +518,16 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, now) = (self.theme, OffsetDateTime::now_utc());
+        if self.list_got_keys(window) {
+            self.bring_into_sight();
+        }
         self.bring_cursor(f32::from(high), now);
         self.menu.to_be_drawn();
         cx.defer_in(window, |this, window, cx| {
             // Its row went out of sight, and it with it.
             if this.menu.close_unseen(window, cx) {
+                // The keys come back to the list, which stays where it was scrolled to.
+                this.list_had_keys = true;
                 cx.notify();
             }
         });

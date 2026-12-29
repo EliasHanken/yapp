@@ -266,6 +266,8 @@ pub(crate) struct DocsPage {
     scope: FocusHandle,
     /// The list, also of versions.
     rows: FocusHandle,
+    /// The list had them at its last draw.
+    list_had_keys: bool,
     /// The text, which scrolls with the keys.
     reading: FocusHandle,
     back: FocusHandle,
@@ -333,6 +335,7 @@ impl DocsPage {
             went_wrong: None,
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
+            list_had_keys: false,
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
             refocus: false,
@@ -822,6 +825,14 @@ impl DocsPage {
         places.any(|p| p.id == workspace && p.may_write())
     }
 
+    /// As the list is drawn: whether Tab or another key brought the keys to it since the last time.
+    /// Then where they are is to be in sight.
+    fn list_got_keys(&mut self, window: &Window) -> bool {
+        let has_keys = self.rows.is_focused(window);
+        let had_keys = std::mem::replace(&mut self.list_had_keys, has_keys);
+        has_keys && !had_keys && window.last_input_was_keyboard()
+    }
+
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
         if self.inside.is_some() {
             self.step_in_history(to);
@@ -830,6 +841,7 @@ impl DocsPage {
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
                 self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
+                self.bring_into_sight();
             }
         }
         cx.notify();

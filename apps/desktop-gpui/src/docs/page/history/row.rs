@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::http::UserDto;
@@ -19,6 +19,7 @@ use crate::avatar::ProfileImages;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::closed_up::{Part, closed_up};
 use crate::ui::list::{self, AFTER_LEAD, Column, Held, ListRow, ROW, Wide};
 use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
@@ -190,26 +191,27 @@ impl DocsPage {
         let said = said.into_iter().enumerate();
         let said = said.map(|(n, part)| match part {
             Said::Name(user) => {
-                let name = shown_name(user).to_owned();
+                let name = shown_name(user);
                 let selector = format!("doc-row-by: {name}");
                 let shown = div()
                     .id(SharedString::from(format!("doc-row-by-{ix}-{n}")))
                     .debug_selector(move || selector)
                     .truncate();
-                let shown = match is_short(&name) {
-                    true => shown.flex_none(),
-                    false => shown.min_w_0(),
-                };
                 let page = cx.entity().downgrade();
-                has_menu_of(shown.child(name), user, move |someone, _, cx| {
+                let shown = has_menu_of(shown, user, move |someone, _, cx| {
                     let _ = page.update(cx, |_, cx| cx.emit(DocsAsk::Someone(someone)));
-                })
-                .into_any_element()
+                });
+                match is_short(name) {
+                    true => Part::whole(shown.flex_none().child(name.to_owned())),
+                    false => Part::cut(StyledText::new(name.to_owned()), |name| {
+                        shown.min_w_0().child(name)
+                    }),
+                }
             }
-            Said::Words(words) => between(words),
+            Said::Words(words) => Part::whole(between(words)),
         });
-        let said: Vec<AnyElement> = said.collect();
-        div().flex().font_weight(FontWeight::MEDIUM).children(said)
+        let line = div().flex().min_w_0().font_weight(FontWeight::MEDIUM);
+        line.child(closed_up(said.collect()))
     }
 
     /// Who wrote the version that's shown, each of them someone to press, over it. Where all of them
@@ -223,22 +225,23 @@ impl DocsPage {
         let said = writers.said(usize::MAX, false).into_iter().enumerate();
         let said = said.map(|(n, part)| match part {
             Said::Name(user) => {
-                let name = self.name_for_keys(format!("doc-version-by-{n}"), user, cx);
-                match wraps || is_short(shown_name(user)) {
-                    true => name.flex_none().max_w_full(),
-                    false => name,
-                }
-                .into_any_element()
+                let name = StyledText::new(shown_name(user).to_owned());
+                Part::cut(name, |name| {
+                    let shown = self.name_for_keys(format!("doc-version-by-{n}"), user, name, cx);
+                    match wraps || is_short(shown_name(user)) {
+                        true => shown.flex_none().max_w_full(),
+                        false => shown,
+                    }
+                })
             }
-            Said::Words(words) => between(words),
+            Said::Words(words) => Part::whole(between(words)),
         });
-        let said: Vec<AnyElement> = said.collect();
-        div()
-            .flex()
-            .min_w_0()
-            .when(wraps, |d| d.flex_wrap())
-            .text_color(self.theme.colors.soft)
-            .children(said)
+        let said: Vec<Part> = said.collect();
+        let line = div().flex().min_w_0().text_color(self.theme.colors.soft);
+        match wraps {
+            true => line.flex_wrap().children(said),
+            false => line.child(closed_up(said)),
+        }
     }
 
     /// The faces of `writers`, with the line from one to the next of the same day.
