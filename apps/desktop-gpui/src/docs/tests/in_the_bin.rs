@@ -200,6 +200,18 @@ fn an_empty_bin_says_what_it_is_for(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_member_reads_that_its_what_they_deleted(cx: &mut TestAppContext) {
+    let mut f = two_deleted(cx, true);
+    f.kept.lock().unwrap().only_writes = true;
+    f.at_bin();
+    f.sees("ListItem", RAIDS_ROW);
+    assert!(f.has(
+        "Note",
+        "What you delete stays here for 30 days. Then it’s gone for good."
+    ));
+}
+
+#[gpui::test]
 fn whoever_may_change_nothing_isnt_shown_the_bin(cx: &mut TestAppContext) {
     let mut f = two_deleted(cx, false);
     f.click("open-docs");

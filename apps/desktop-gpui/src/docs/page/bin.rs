@@ -34,6 +34,7 @@ use crate::ui::in_view::follow;
 use crate::ui::list::Room;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::way_back::{self, back_to};
 
 /// In a narrower window than this there's no room for the button beside the words.
@@ -397,8 +398,6 @@ impl DocsPage {
             .on_children_prepainted(follow(&bin.scroll))
             .id("bin-scroll")
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&bin.scroll)
             .flex()
             .flex_col()
             .p(Theme::space(2))
@@ -415,6 +414,7 @@ impl DocsPage {
                     .child(kept_for),
             )
             .children(shelves)
+            .scrolls_with(&bin.scroll, &t)
             .into_any_element()
     }
 
