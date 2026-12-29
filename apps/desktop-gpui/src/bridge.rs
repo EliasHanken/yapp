@@ -153,10 +153,11 @@ pub async fn open(source: Source) -> Result<Opened, String> {
             let Some(server) = servers.usual() else {
                 return Ok(Opened::SignedOut);
             };
+            let host = crate::root::host_of(&server);
             match ClientHandle::restore(servers.config(server)).await {
                 Ok(Some(c)) => Ok(Opened::Ready(c)),
                 Ok(None) => Ok(Opened::SignedOut),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(crate::errors::user_message(&e, &host)),
             }
         }
     }
@@ -183,6 +184,46 @@ mod tests {
 
     fn told(server: &str) -> Servers {
         Servers::new(Some(Url::parse(server).unwrap()), "/data/yapp".into())
+    }
+
+    /// The first thing somebody sees when an older copy is opened after a newer one, as the one
+    /// that was still open while YAPP updated itself: a sentence that says what to do.
+    #[test]
+    fn an_app_older_than_what_is_saved_here_says_what_to_do_at_its_start() {
+        use yapp_client_core::cache::Cache;
+        use yapp_client_core::paths::{cache_path, instance_dir};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let server = Url::parse("http://127.0.0.1:1").unwrap();
+        let ada = UserId::new();
+        std::fs::create_dir_all(instance_dir(dir.path(), &server)).unwrap();
+        let file = cache_path(dir.path(), &server, ada);
+        rt.block_on(Cache::open(&file).unwrap().close());
+        // SQLite keeps `user_version` in these four bytes of the file.
+        let mut saved = std::fs::read(&file).unwrap();
+        saved[60..64].copy_from_slice(&99_u32.to_be_bytes());
+        std::fs::write(&file, saved).unwrap();
+        let session = serde_json::json!({
+            "token": "not a real one",
+            "user": { "id": ada, "username": "ada", "display_name": "Ada" },
+            "expires_at": "2099-01-01T00:00:00Z",
+        });
+        let kept = instance_dir(dir.path(), &server).join("session.token");
+        std::fs::write(kept, session.to_string()).unwrap();
+
+        let servers = Servers::new(Some(server), dir.path().into());
+        let why = rt.block_on(open(Source::Live { servers })).err();
+        assert_eq!(
+            why.as_deref(),
+            Some(
+                "A newer YAPP was used on this computer. Quit YAPP and open it again; if this \
+                 stays, download the newest version."
+            )
+        );
     }
 
     /// Making an engine opens nothing: what it would open is read off what it says it is.
