@@ -142,6 +142,7 @@ mod tests {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         }
     }
 
