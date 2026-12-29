@@ -8,7 +8,8 @@ use time::{Duration, OffsetDateTime};
 
 use super::{Fx, RULES, gamers, with_raids};
 use crate::a11y_tree;
-use crate::shell_fixture::person;
+use crate::form::testing::run_jobs_until;
+use crate::shell_fixture::{TIGHT, person};
 
 impl Fx<'_> {
     /// `title` was changed by `who`, so long ago.
@@ -72,7 +73,9 @@ fn latest_has_all_pages_by_day_and_says_where_each_is(cx: &mut TestAppContext) {
     assert!(!named.iter().any(|n| n.starts_with("ListItem Raids")));
     // The keys go through it as it stands, and it's remembered.
     f.keys("home enter");
-    f.shell(|s, _, _| assert!(s.client.docs_by_day()));
+    let client = f.shell(|s, _, _| s.client.clone());
+    let kept = run_jobs_until(&f.o.rt, f.o.cx, |_| client.docs_by_day());
+    assert!(kept, "it's written a moment later");
 }
 
 #[gpui::test]
@@ -215,7 +218,7 @@ fn someone_who_only_reads_is_told_who_writes(cx: &mut TestAppContext) {
     let mut f = gamers(cx, false);
     f.kept.lock().unwrap().docs.clear();
     f.click("open-docs");
-    let came = crate::form::testing::run_jobs_until(&f.o.rt, f.o.cx, |cx| {
+    let came = run_jobs_until(&f.o.rt, f.o.cx, |cx| {
         cx.debug_bounds("docs-blank").is_none() && !a11y_tree::tree(cx).has("Group", "Gamers")
     });
     assert!(came, "{:#?}", f.named());
@@ -259,7 +262,7 @@ fn two_hundred_pages_draw_only_whats_in_sight(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_list_keeps_the_name_who_is_there_and_when(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
-    let wide = px(crate::NARROWEST_WINDOW);
+    let wide = px(TIGHT);
     f.o.cx.simulate_resize(size(wide, px(500.0)));
     f.o.lay_sidebar_over();
     f.at_docs();
