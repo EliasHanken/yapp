@@ -56,6 +56,8 @@ pub(super) enum Failed {
     /// The password was right, and the account uses two-step sign-in: ask for the code,
     /// holding the password until that step ends.
     AskCode,
+    /// A newer YAPP kept this account here: trying again doesn't help, a newer one does.
+    TooOld,
     /// The username asked for when joining is someone's: say so, and ask for another.
     AnotherUsername(String),
     /// Say why, and let them try another code (the code field emptied).
@@ -70,6 +72,7 @@ pub(super) enum Failed {
 pub(super) fn after_failure(step: Step, e: &ClientError, server: &str) -> Failed {
     match (step, e) {
         (_, ClientError::TwoFactorRequired) => Failed::AskCode,
+        (_, ClientError::IncompatibleCache { .. }) => Failed::TooOld,
         (_, ClientError::UsernameTaken) => Failed::AnotherUsername(errors::user_message(e, server)),
         (Step::Code, ClientError::InvalidCredentials) | (Step::Password, _) => {
             Failed::Password(errors::user_message(e, server))
@@ -215,6 +218,15 @@ mod tests {
             after_failure(Step::Password, &e, SERVER),
             Failed::Password("Wrong username or password.".into())
         );
+    }
+
+    /// The code was right, or none was asked for: neither is to be typed again.
+    #[test]
+    fn what_a_newer_yapp_kept_here_blames_neither_password_nor_code() {
+        let e = ClientError::IncompatibleCache { version: 99 };
+        for step in [Step::Password, Step::Code] {
+            assert_eq!(after_failure(step, &e, SERVER), Failed::TooOld);
+        }
     }
 
     #[test]

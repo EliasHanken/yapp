@@ -74,6 +74,11 @@ impl SignedIn {
 
 impl EventEmitter<SignedIn> for SignIn {}
 
+/// The password was right, but a newer YAPP kept this account here, and this one can't read that.
+pub(crate) struct TooOld;
+
+impl EventEmitter<TooOld> for SignIn {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     SignIn,
@@ -687,6 +692,7 @@ impl SignIn {
                     }
                 }
             }
+            Err(code_step::Failed::TooOld) => cx.emit(TooOld),
             Err(code_step::Failed::AskCode) => {
                 if let Some(server) = server {
                     self.ask_code(server, window, cx)

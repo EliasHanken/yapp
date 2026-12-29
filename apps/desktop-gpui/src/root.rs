@@ -25,10 +25,11 @@ use crate::bench::{self, PaintProbe};
 use crate::bridge::{self, Opened, Source};
 use crate::codes_step::{CodesStep, CodesStepDone, Showing, after_check, show_at_start};
 use crate::invite_offer::{Here, InviteOffer, Offer, OfferEvent};
+use crate::older_yapp::OlderYapp;
 use crate::quick_capture::{self, QuickCaptureEvent};
 use crate::servers::Servers;
 use crate::shell::{Shell, SignedOut, centered, mark_at, when_painted};
-use crate::sign_in::{SignIn, SignedIn};
+use crate::sign_in::{SignIn, SignedIn, TooOld};
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,8 @@ mod tests;
 enum Screen {
     Opening,
     Failed(String),
+    /// A newer YAPP was used here.
+    TooOld(Entity<OlderYapp>),
     SignIn {
         view: Entity<SignIn>,
         _sub: Subscription,
@@ -179,7 +182,16 @@ impl Root {
             }
             Ok(Opened::Ready(client)) => self.signed_in(client, self.codes_put_off, window, cx),
             Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
+            Ok(Opened::TooOld) => self.show_too_old(window, cx),
         }
+    }
+
+    /// What a newer YAPP saved here is left alone, and the ways to that one are shown.
+    fn show_too_old(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(OlderYapp::new);
+        window.focus(&view.focus_handle(cx), cx);
+        self.screen = Screen::TooOld(view);
+        self.screen_changed(window, cx);
     }
 
     /// The chat, or first "Make your recovery codes" if the saved hint says the account
@@ -317,6 +329,10 @@ impl Root {
             }
             this.signed_in(e.client.clone(), e.codes_put_off, window, cx)
         });
+        let too_old = cx.subscribe_in(&view, window, |this, _, _: &TooOld, window, cx| {
+            this.show_too_old(window, cx)
+        });
+        let sub = Subscription::join(sub, too_old);
         self.screen = Screen::SignIn { view, _sub: sub };
         self.screen_changed(window, cx);
     }
@@ -378,7 +394,9 @@ impl Root {
         let here = match &self.screen {
             Screen::SignIn { .. } => None,
             Screen::Chat { client, .. } => Some(client.clone()),
-            Screen::Opening | Screen::Failed(_) | Screen::Codes { .. } => return,
+            Screen::Opening | Screen::Failed(_) | Screen::TooOld(_) | Screen::Codes { .. } => {
+                return;
+            }
         };
         let Some(invite) = self.pending.pop_front() else {
             return;
@@ -489,6 +507,7 @@ impl Render for Root {
         let content: AnyElement = match &self.screen {
             Screen::Opening => centered(&t, "Opening…".into()).into_any_element(),
             Screen::Failed(e) => centered(&t, e.clone()).into_any_element(),
+            Screen::TooOld(view) => view.clone().into_any_element(),
             Screen::SignIn { view, .. } => view.clone().into_any_element(),
             Screen::Codes { view, .. } => view.clone().into_any_element(),
             Screen::Chat { view, .. } => view.clone().into_any_element(),

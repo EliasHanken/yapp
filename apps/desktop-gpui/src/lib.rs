@@ -154,6 +154,7 @@ mod new_item;
 mod notice;
 mod notifications;
 mod offline_banner;
+mod older_yapp;
 mod one_at_a_time;
 mod one_sign;
 mod only_sound;

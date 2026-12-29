@@ -14,6 +14,7 @@ use yapp_client_core::passkeys::PasskeySignIn;
 use yapp_client_core::server_address::{self, NotAnAddress};
 use yapp_client_core::{ClientError, ClientHandle};
 
+use super::code_step::Failed;
 use super::{Done, Mode, SignIn, Unclaimed, address};
 use crate::errors;
 use crate::in_browser::{IN_BROWSER, InBrowser};
@@ -276,9 +277,15 @@ impl SignIn {
             let Some(finished) = joined(finishing.await) else {
                 return;
             };
+            let too_old = matches!(finished, Err(ClientError::IncompatibleCache { .. }));
             let finished = (finished.map(Unclaimed::take))
                 .map_err(|e| errors::user_message(&e, &address(&server)));
             let _ = this.update_in(cx, |this, window, cx| {
+                if too_old {
+                    crate::lifecycle::come_forward(window, cx);
+                    this.in_browser = None;
+                    return this.finished(Err(Failed::TooOld), window, cx);
+                }
                 this.passkey_answered(finished, window, cx)
             });
         }));
