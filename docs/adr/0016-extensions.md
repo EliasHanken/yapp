@@ -164,7 +164,7 @@ writes_per_minute = 20              # also reads_per_minute, writes_per_day
 
 ### 3. Scopes
 
-Six scopes in M3, and `games` since 2026-12-27. Each names what it allows; nothing else is allowed.
+Six scopes in M3, `games` since 2026-12-27 and `docs:read` since 2026-12-29. Each names what it allows; nothing else is allowed.
 
 | Scope | Allows | Events it unlocks |
 |---|---|---|
@@ -175,6 +175,10 @@ Six scopes in M3, and `games` since 2026-12-27. Each names what it allows; nothi
 | `widgets` | Set the content of its manifest's widgets | `interaction` from widget buttons |
 | `games` | Its game's program connects to the tables of that game in channels the bot may see (`GET /v1/bot/games`, [ADR-0021](0021-web-games.md) points 8 and 9): it gets seats, players' numbers and what they say to it, never a name | |
 | `members:read` | List the workspace's members (id, username, display name, picture, bot or not) | `workspace.member.joined` |
+| `docs:read` | For agents alone, bots that the server makes for whoever asks for one (`agents.v1`): read the docs their owner let them into (`GET /v1/bot/docs`, `GET /v1/bot/docs/{id}`). No app's manifest may name it, and any other bot gets `404` there | |
+
+`GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
+bot's answer has it.
 
 `app.installed` and `app.uninstalled` concern the app itself and need no scope.
 
