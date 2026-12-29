@@ -304,3 +304,16 @@ fn a_list_that_failed_as_you_left_a_page_reads_nothing_later(cx: &mut TestAppCon
     f.sees("TreeItem", "House rules. Tom, just now");
     assert!(f.is_new("House rules"));
 }
+
+#[gpui::test]
+fn the_menu_key_in_latest_has_the_pages_own_menu(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.click("docs-latest");
+    f.keys("home");
+    f.keys("shift-f10");
+    assert!(f.has("MenuItem", "Rename"), "{:#?}", f.named());
+    assert!(!f.has("MenuItem", "View profile"), "{:#?}", f.named());
+    f.keys("escape");
+    assert!(!f.has("MenuItem", "Rename"), "{:#?}", f.named());
+}

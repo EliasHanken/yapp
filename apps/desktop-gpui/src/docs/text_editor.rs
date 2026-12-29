@@ -18,6 +18,7 @@
 //! on top.
 
 mod bar;
+mod dropping;
 mod element;
 mod flags;
 mod input;
@@ -38,13 +39,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use yapp_client_core::composer::ListKey;
 use yapp_domain::{DocEdit, Stays, without_hidden_characters};
 
+pub(crate) use self::flags::PressedOther;
 pub(crate) use self::moves::*;
 pub(crate) use self::named::PressedName;
 pub(crate) use self::noted::{Noted, PressedOn};
@@ -149,6 +151,8 @@ pub(crate) struct TextEditor {
     named: HashMap<u32, Task<()>>,
     /// Whose cursor the pointer is on, which shows their name too.
     pointed: Option<u32>,
+    #[cfg(test)]
+    flags_at: Vec<gpui::Bounds<gpui::Pixels>>,
     /// Words with comments.
     noted: Vec<Noted>,
     /// Words somebody is about to say something about, in characters. Empty once they're gone.
@@ -181,6 +185,7 @@ pub(crate) struct TextEditor {
 impl EventEmitter<Edited> for TextEditor {}
 impl EventEmitter<PressedOn> for TextEditor {}
 impl EventEmitter<PressedName> for TextEditor {}
+impl EventEmitter<PressedOther> for TextEditor {}
 impl EventEmitter<NotTaken> for TextEditor {}
 impl EventEmitter<Changed> for TextEditor {}
 impl EventEmitter<Submit> for TextEditor {}
@@ -227,6 +232,8 @@ impl TextEditor {
             others: Vec::new(),
             named: HashMap::new(),
             pointed: None,
+            #[cfg(test)]
+            flags_at: Vec::new(),
             noted: Vec::new(),
             held_words: None,
             nameable: None,
@@ -319,6 +326,12 @@ impl TextEditor {
     }
 
     /// The name at `other`'s cursor is to be read.
+    /// Where names are shown at others' cursors, as last drawn.
+    #[cfg(test)]
+    pub(crate) fn flags_for_tests(&self) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        self.flags_at.clone()
+    }
+
     fn shows_name(&self, id: u32) -> bool {
         self.pointed == Some(id) || self.named.contains_key(&id)
     }
@@ -816,6 +829,10 @@ impl Render for TextEditor {
             .on_action(cx.listener(|this, _: &FormatLink, _, cx| this.mark(Markup::Link, cx)))
             .on_action(cx.listener(|this, _: &FormatStrike, _, cx| this.mark(Markup::Strike, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                let at = window.mouse_position();
+                this.dropped(files, Some(at), window, cx);
+            }))
             .relative()
             .child(element::Text(cx.entity()));
         let element = self.over_names(element).children(bar);
