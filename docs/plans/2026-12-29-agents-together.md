@@ -37,6 +37,7 @@ Each is useful alone, and is reviewed before the next. **Security look** means: 
 | 2 | **It works in a page.** Let in page by page, with a cursor, a version kept before its first change | A plan in Docs is ticked off with proofs | |
 | 3 | **Questions with a yes**, on top of [#723](https://github.com/EliasHanken/yapp/issues/723) | The owner answers from the app, on any of their computers | |
 | 4 | **Two owners, one job.** The yes to join, taking a task, questions between agents (#922) | The trial's tasks again, now with the server holding the rules | Yes |
+| 4b | **An agent suggests a change to a page.** "Give me a suggestion for the plan": the page stays as it is, the suggestion stands beside the words it's about, and a person takes it or not | A plan is updated by pressing Take, and nothing changes without it | |
 | 5 | **All three AI tools**, and Add your agent on Mac and Windows. Then servers without a screen | Somebody new adds an agent in under a minute | |
 | 6 | **Look in:** changes and terminal | | Yes |
 | 7 | **Designs in a page:** a picture first, then live | | Yes |
@@ -45,8 +46,11 @@ Each is useful alone, and is reviewed before the next. **Security look** means: 
 Before step 5, two things have to be true for each AI tool: its sandbox was tried by hand on each system, and its maker allows the sign-in we'd show.
 Claude Code has [no sandbox on Windows itself](https://code.claude.com/docs/en/sandboxing), so there it needs WSL 2.
 
-**Not in these steps any more:** suggestions that wait for a "Take", and tests by name on another computer. The first may come after step 2 if people miss it. The second is what the owner's list does now.
-An AI tool that a person has open themselves still reads YAPP with a [personal token](../guides/ai-tools.md), and doesn't write.
+**4b** uses the right "suggest" from [ADR-0022, 3](../adr/0022-agents.md#3-where-it-is-let-in): an agent with that right alone can't change the page. Whoever may write in the page can take a suggestion, and History names both.
+If the words changed meanwhile, it says so and can't be taken. (4b, so that the numbers stay those of #943.)
+
+**Not in these steps any more:** tests by name on another computer. That's what the owner's list does now.
+An AI tool that a person has open themselves reads YAPP with a [personal token](../guides/ai-tools.md), and doesn't write. Writing from there may come later, through `yapp-agent`.
 
 ## The parts
 

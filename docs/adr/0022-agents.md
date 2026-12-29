@@ -44,6 +44,7 @@ there, a stolen token could give the orders. A draft that only its owner sees an
 
 **`/v1/mcp` stays for personal tokens, and only reads.** An agent gets its tools from `yapp-agent` on its own computer
 (9), which calls the routes for bots. So there's one door for writing, and no token of an agent in an AI tool's settings.
+Writing from an AI tool that a person has open themselves may come later, through `yapp-agent` too.
 
 ### 2. What an agent is
 
