@@ -14,7 +14,7 @@ use yapp_bot::{Client, Error, Message, Page};
 use yapp_domain::{MessageId, Seq};
 
 use crate::config::Config;
-use crate::pages::{self, Ask, Stops};
+use crate::pages::{self, Ask};
 use crate::words::Me;
 
 const EVERY: Duration = Duration::from_secs(2);
@@ -53,11 +53,10 @@ pub enum Wish {
     Look(MessageId, Seq),
 }
 
-/// What the console wants, and how often its owner stopped it.
+/// What the console wants.
 pub struct Wishes {
     pub channel: mpsc::Receiver<Wish>,
     pub pages: mpsc::Receiver<Ask>,
-    pub stops: Stops,
 }
 
 /// Something to say in the channel.
@@ -150,7 +149,7 @@ async fn go_between(
         ended = listen(client, config, heard, &mut last) => ended,
         () = speak(client, config, heard, &mut wishes.channel) => Ok(()),
         // Nor may a page hold up what's said, or the other way round.
-        () = pages::serve(client, heard, &mut wishes.pages, &wishes.stops) => Ok(()),
+        () = pages::serve(client, heard, &mut wishes.pages) => Ok(()),
     }
 }
 

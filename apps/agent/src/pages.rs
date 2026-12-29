@@ -7,8 +7,8 @@
 //! one, which the server does once.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -25,18 +25,21 @@ use crate::yapp::Heard;
 const PART: usize = 24_000;
 /// How often a request is sent while its answer gets lost.
 const TRIES: u32 = 3;
+/// How long, and how many of them, a change without an answer stays the same request.
+const STAYS_LOST: Duration = Duration::from_mins(10);
+const LOST_AT_ONCE: usize = 20;
 const AFTER_A_FAILURE: Duration = Duration::from_secs(1);
 
-/// How often its owner said stop. What was asked for before the last time isn't sent any more.
+/// Whether what was asked for is still wanted. Once it's called off nothing more is sent for it.
 #[derive(Debug, Clone, Default)]
-pub struct Stops(Arc<AtomicU64>);
+pub struct Off(Arc<AtomicBool>);
 
-impl Stops {
-    pub fn one_more(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+impl Off {
+    pub fn call(&self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 
-    pub fn now(&self) -> u64 {
+    pub fn is(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -54,8 +57,7 @@ pub enum What {
 #[derive(Debug)]
 pub struct Ask {
     pub id: u64,
-    /// [`Stops::now`] as it was asked.
-    pub stops: u64,
+    pub off: Off,
     pub what: What,
 }
 
@@ -114,15 +116,10 @@ impl What {
 }
 
 /// Do what's asked, one after the other, until nobody can ask any more.
-pub async fn serve(
-    client: &Client,
-    heard: &mpsc::Sender<Heard>,
-    asks: &mut mpsc::Receiver<Ask>,
-    stops: &Stops,
-) {
-    let mut lost = None;
+pub async fn serve(client: &Client, heard: &mpsc::Sender<Heard>, asks: &mut mpsc::Receiver<Ask>) {
+    let mut lost = Lost::default();
     while let Some(ask) = asks.recv().await {
-        let goes_on = || stops.now() == ask.stops;
+        let goes_on = || !ask.off.is();
         let told = match ask.what {
             What::List(from) => list(client, from, goes_on).await,
             What::Read(page, from) => read(client, page, from, goes_on).await,
@@ -136,15 +133,16 @@ pub async fn serve(
 
 /// Why something wasn't done.
 enum Left {
-    /// The owner said stop before it was sent.
-    Stopped,
+    /// It was called off before it was sent.
+    CalledOff,
     /// It was sent, and no answer came. It may have been done.
     Lost,
     /// `lost` says that it was sent before that too, and no answer came.
     Refused { why: Error, lost: bool },
 }
 
-/// Ask until there's an answer, a few times at most, and never after a Stop.
+/// Ask until there's an answer, a few times at most, and never once it's called off. An answer that
+/// can't be read is none.
 async fn answer<T, F: Future<Output = yapp_bot::Result<T>>>(
     goes_on: impl Fn() -> bool,
     ask: impl Fn() -> F,
@@ -155,17 +153,22 @@ async fn answer<T, F: Future<Output = yapp_bot::Result<T>>>(
         }
         if !goes_on() {
             return Err(if tried == 0 {
-                Left::Stopped
+                Left::CalledOff
             } else {
                 Left::Lost
             });
         }
         match ask().await {
-            Err(Error::Network(_) | Error::Api { status: 500.., .. }) => {}
-            answer => {
+            Ok(answer) => return Ok(answer),
+            Err(
+                why @ (Error::Api { status: ..500, .. }
+                | Error::WordsChanged { .. }
+                | Error::TokenRefused(_)),
+            ) => {
                 let lost = tried > 0;
-                return answer.map_err(|why| Left::Refused { why, lost });
+                return Err(Left::Refused { why, lost });
             }
+            Err(_) => {}
         }
     }
     Err(Left::Lost)
@@ -215,8 +218,29 @@ async fn read(
     Ok(format!("The page {}. {may}{more}\n{text}", page.doc.id))
 }
 
-/// A request that nobody answered. Asked for again, it's still the same one.
-type Lost = Option<(DocId, ChangeDocRequest)>;
+/// The requests that nobody answered. Asked for again, each is still the same one.
+#[derive(Default)]
+struct Lost(Vec<(Instant, DocId, ChangeDocRequest)>);
+
+impl Lost {
+    /// That change, if it was sent before. After a while it's meant anew: what it said may have
+    /// been taken out again since.
+    fn take(&mut self, page: DocId, changes: &[DocChange]) -> Option<ChangeDocRequest> {
+        self.0.retain(|(since, ..)| since.elapsed() < STAYS_LOST);
+        let same = |(_, at, request): &(Instant, DocId, ChangeDocRequest)| {
+            *at == page && request.changes == changes
+        };
+        let found = self.0.iter().position(same)?;
+        Some(self.0.remove(found).2)
+    }
+
+    fn keep(&mut self, page: DocId, request: ChangeDocRequest) {
+        if self.0.len() >= LOST_AT_ONCE {
+            self.0.remove(0);
+        }
+        self.0.push((Instant::now(), page, request));
+    }
+}
 
 async fn change(
     client: &Client,
@@ -225,17 +249,12 @@ async fn change(
     lost: &mut Lost,
     goes_on: impl Fn() -> bool,
 ) -> Result<String, String> {
-    let again = lost
-        .take()
-        .filter(|(at, request)| *at == page && request.changes == changes);
+    let again = lost.take(page, &changes);
     let was_lost = again.is_some();
-    let request = again.map_or_else(
-        || ChangeDocRequest {
-            request_id: DocEditId::new(),
-            changes,
-        },
-        |(_, request)| request,
-    );
+    let request = again.unwrap_or_else(|| ChangeDocRequest {
+        request_id: DocEditId::new(),
+        changes,
+    });
     match answer(goes_on, || client.change_doc(page, &request)).await {
         Ok(()) => Ok("It's in the page.".to_owned()),
         Err(left) => {
@@ -245,24 +264,28 @@ async fn change(
             };
             let unsure = match &left {
                 Left::Lost => true,
-                Left::Stopped => was_lost,
+                Left::CalledOff => was_lost,
                 Left::Refused { why, lost } => (was_lost || *lost) && !looked(why),
             };
             if !unsure {
                 return Err(format!("Nothing was changed. {}", not_changed(&left)));
             }
-            *lost = Some((page, request));
+            lost.keep(page, request);
             Err(format!("{} {UNSURE}", not_changed(&left)))
         }
     }
 }
 
-const UNSURE: &str = "It was sent before, and no answer came: so it may be in the page or not. Read \
-    the page before you do anything else with it, and tell your person if you can't.";
+/// What the AI is told of a change that nobody knows the end of.
+pub const UNSURE: &str = "No answer came: so it may be in the page or not. Read the page before you \
+    do anything else with it, and tell your person if you can't.";
+
+const OFF: &str = "It was called off before it was sent: your person stopped you or wrote something \
+    else, or YAPP couldn't be reached for too long.";
 
 fn not_read(left: &Left) -> String {
     match left {
-        Left::Stopped => "It wasn't read: your person stopped you first.".to_owned(),
+        Left::CalledOff => format!("It wasn't read. {OFF}"),
         Left::Lost => "It wasn't read: YAPP can't be reached. Try again in a while.".to_owned(),
         Left::Refused { why, .. } => format!("It wasn't read. {}", refused(why)),
     }
@@ -270,7 +293,7 @@ fn not_read(left: &Left) -> String {
 
 fn not_changed(left: &Left) -> String {
     match left {
-        Left::Stopped => "Your person stopped you before it was sent.".to_owned(),
+        Left::CalledOff => OFF.to_owned(),
         Left::Lost => "YAPP doesn't answer.".to_owned(),
         Left::Refused {
             why: Error::WordsChanged { message, near },
@@ -441,38 +464,42 @@ mod tests {
         }
     }
 
-    /// After a Stop nothing is sent, nor sent again. What was on its way may have got there.
+    /// Once it's called off nothing is sent, nor sent again. What was on its way may have got there.
     #[tokio::test]
-    async fn after_a_stop_nothing_is_sent() {
-        let sent = Stops::default();
-        let send = |stop: Option<&Stops>, why: Error| {
-            sent.one_more();
-            if let Some(stops) = stop {
-                stops.one_more();
+    async fn whats_called_off_isnt_sent() {
+        let sent = std::cell::Cell::new(0);
+        let send = |off: Option<&Off>, why: Error| {
+            sent.set(sent.get() + 1);
+            if let Some(off) = off {
+                off.call();
             }
             std::future::ready(Err::<(), _>(why))
         };
-        let gone = || Error::Network("gone".into());
-        let stops = Stops::default();
-        let goes_on = || stops.now() == 0;
-        // The Stop comes while the first is on its way.
-        let left = answer(goes_on, || send(Some(&stops), gone())).await;
+        let gone: fn() -> Error = || Error::Network("gone".into());
+        let off = Off::default();
+        let goes_on = || !off.is();
+        // That comes while the first is on its way.
+        let left = answer(goes_on, || send(Some(&off), gone())).await;
         assert!(matches!(left, Err(Left::Lost)));
-        assert_eq!(sent.now(), 1);
+        assert_eq!(sent.get(), 1);
         let left = answer(goes_on, || send(None, gone())).await;
-        assert!(matches!(left, Err(Left::Stopped)));
-        assert_eq!(sent.now(), 1);
-        // Without one it's tried a few times, and what's refused never again.
-        let left = answer(|| true, || send(None, gone())).await;
-        assert!(matches!(left, Err(Left::Lost)));
-        assert_eq!(sent.now(), 1 + u64::from(TRIES));
+        assert!(matches!(left, Err(Left::CalledOff)));
+        assert_eq!(sent.get(), 1);
+        // Otherwise it's tried a few times, also when the answer can't be read, and what's
+        // refused never again.
+        for why in [gone, || Error::Decode("<html>".into())] {
+            sent.set(0);
+            let left = answer(|| true, || send(None, why())).await;
+            assert!(matches!(left, Err(Left::Lost)));
+            assert_eq!(sent.get(), TRIES);
+        }
         let changed = || Error::WordsChanged {
             message: "gone".into(),
             near: Vec::new(),
         };
         let left = answer(|| true, || send(None, changed())).await;
         assert!(matches!(left, Err(Left::Refused { lost: false, .. })));
-        assert_eq!(sent.now(), 2 + u64::from(TRIES));
+        assert_eq!(sent.get(), TRIES + 1);
     }
 
     /// Its answer gets lost, and the AI asks for the same again: it's still the same request, which
@@ -498,7 +525,9 @@ mod tests {
                 let id = all.split("\"request_id\":\"").nth(1).unwrap();
                 saw.send(id.split('"').next().unwrap().to_owned()).unwrap();
                 let (status, body) = match n.cmp(&(TRIES + 1)) {
-                    std::cmp::Ordering::Less => continue,
+                    // None at all, or one that nobody can read.
+                    std::cmp::Ordering::Less if n == 1 => continue,
+                    std::cmp::Ordering::Less => ("200 OK", "<html>"),
                     std::cmp::Ordering::Equal => ("403 Forbidden", NO),
                     std::cmp::Ordering::Greater => ("200 OK", "{\"number\":1}"),
                 };
@@ -511,7 +540,7 @@ mod tests {
         });
         let token = yapp_bot::BotToken::new("yapp_b_test-token").unwrap();
         let client = Client::new(&at, token).unwrap();
-        let (page, mut lost) = (DocId::new(), None);
+        let (page, mut lost) = (DocId::new(), Lost::default());
         let more = |text: &str| vec![DocChange::Append { text: text.into() }];
         let why = change(&client, page, more("x"), &mut lost, || true).await;
         assert!(why.unwrap_err().contains("may be in the page or not"));
@@ -536,5 +565,35 @@ mod tests {
             ids[..5].iter().all(|id| *id == ids[0]) && ids[5] != ids[0],
             "{ids:?}"
         );
+    }
+
+    /// One that got lost stays the same request also when others come between, for a while.
+    #[test]
+    fn each_lost_change_is_kept() {
+        let page = DocId::new();
+        let more = |text: &str| vec![DocChange::Append { text: text.into() }];
+        let request = |text: &str| ChangeDocRequest {
+            request_id: DocEditId::new(),
+            changes: more(text),
+        };
+        let mut lost = Lost::default();
+        let (a, b) = (request("a"), request("b"));
+        lost.keep(page, a.clone());
+        lost.keep(page, b.clone());
+        assert_eq!(lost.take(DocId::new(), &more("a")), None);
+        assert_eq!(lost.take(page, &more("a")), Some(a.clone()));
+        assert_eq!(lost.take(page, &more("a")), None);
+        for n in 0..LOST_AT_ONCE {
+            lost.keep(page, request(&n.to_string()));
+        }
+        assert_eq!(
+            (lost.0.len(), lost.take(page, &more("b"))),
+            (LOST_AT_ONCE, None)
+        );
+        lost.keep(page, a);
+        if let Some(long_ago) = Instant::now().checked_sub(STAYS_LOST) {
+            lost.0.last_mut().unwrap().0 = long_ago;
+            assert_eq!(lost.take(page, &more("a")), None);
+        }
     }
 }

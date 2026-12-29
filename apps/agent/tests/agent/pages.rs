@@ -188,7 +188,7 @@ async fn a_change_that_waits_stays_out_after_a_stop(pool: PgPool) {
         !second.1
             && second
                 .0
-                .starts_with("Nothing was changed. Your person stopped you"),
+                .starts_with("Nothing was changed. It was called off"),
         "{second:?}"
     );
     assert!(
@@ -222,6 +222,39 @@ async fn a_change_that_waits_stays_out_after_a_stop(pool: PgPool) {
         }
     })
     .await;
+    assert_eq!(team.env.reads(&plan).await["text"], "ONE\ntwo");
+}
+
+/// The same with Esc in the console, where nobody wrote a word.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_change_that_waits_stays_out_after_esc(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let plan = team.env.page("Plan", "one\ntwo").await;
+    team.env.let_in(&plan, "write").await;
+    team.first_order("@atlas write it down").await;
+    let mut busy = pool.begin().await.unwrap();
+    let taken = "SELECT 1 FROM app_installations FOR UPDATE";
+    sqlx::query(taken).execute(&mut *busy).await.unwrap();
+    let (first, second) = (replace(&plan, "one", "ONE"), replace(&plan, "two", "TWO"));
+    let calls = team
+        .with(move |console| {
+            let first = console.begin_ours("edit_page", &first);
+            (first, console.begin_ours("edit_page", &second))
+        })
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    team.with(|console| console.tells("Interrupt", "")).await;
+    busy.rollback().await.unwrap();
+    let (first, second) = team
+        .with(move |console| (console.end_of(calls.0), console.end_of(calls.1)))
+        .await;
+    assert!(first.1, "{first:?}");
+    assert!(
+        second
+            .0
+            .starts_with("Nothing was changed. It was called off"),
+        "{second:?}"
+    );
     assert_eq!(team.env.reads(&plan).await["text"], "ONE\ntwo");
 }
 

@@ -81,7 +81,7 @@ const LOST_YAPP: &str = "YAPP can't be reached, so your person couldn't stop you
 /// Said by a `yapp-agent` that Claude Code started again, before it has a way to YAPP.
 pub const AWAY: &str = "The part of this console that hears YAPP was started again and has no way \
     there yet, so your person couldn't stop you. Wait half a minute and try this step again. If \
-    it's refused again, end here: your person can close this console and start it again.";
+    you were changing a page in Docs, read it first: the change may be in it. If it's refused again, end here: your person can close this console and start it again.";
 const UNREAD: &str = "I couldn't read that once more before I began, so I leave it. Write it \
     again if you want it.";
 const NO_HOOK_HERE: &str = "Our hook told us nothing of this step, so it isn't done. Try it once \
@@ -593,9 +593,7 @@ impl Channel {
             let then = self.go_on(now);
             return (May::End(self.stopped()), self.and_shown(then, now));
         }
-        let turn = self.turn.as_ref();
-        let from_yapp = self.is_from_yapp() || turn.is_some_and(|turn| turn.from_yapp);
-        if from_yapp && now.duration_since(self.alive) >= LOST {
+        if self.is_cut_off(now) {
             self.works(now);
             return (May::Wait(LOST_YAPP.to_owned()), Vec::new());
         }
@@ -603,6 +601,19 @@ impl Channel {
         self.works(now);
         self.steps.begins(id, tool);
         (May::GoOn, self.and_shown(Vec::new(), now))
+    }
+
+    /// It's on a job from YAPP, and a Stop couldn't come through.
+    fn is_cut_off(&self, now: Instant) -> bool {
+        let turn = self.turn.as_ref();
+        let from_yapp = self.is_from_yapp() || turn.is_some_and(|turn| turn.from_yapp);
+        from_yapp && now.duration_since(self.alive) >= LOST
+    }
+
+    /// Whether what this `step` asked for of a page is still wanted. Not after a Stop, nor once its
+    /// turn is over, another began or the next order went in: then the step is over, too.
+    pub fn is_wanted(&self, step: &str, now: Instant) -> bool {
+        self.stop.is_none() && self.steps.goes_on(step) && !self.is_cut_off(now)
     }
 
     /// Why nothing goes on, and how it does again.

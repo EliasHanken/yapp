@@ -1141,3 +1141,57 @@ fn a_page_is_only_for_a_step_of_this_turn() {
     assert_eq!(step(&mut channel, "5", read, later), May::GoOn);
     assert_eq!(channel.may_use("read_page", &[]), Ok("5".to_owned()));
 }
+
+/// What waits to go into a page isn't wanted any more once its step is over, whoever ended it.
+#[test]
+fn whats_asked_of_a_page_is_wanted_only_in_its_turn() {
+    let me = me();
+    let now = Instant::now();
+    let edit = "mcp__yapp__edit_page";
+    let order = || said(&me, me.owner, "@atlas look");
+    let begun = || {
+        let mut channel = greeted(&me);
+        takes(&mut channel, &order(), now);
+        assert_eq!(step(&mut channel, "1", edit, now), May::GoOn);
+        assert_eq!(channel.may_use("edit_page", &[]), Ok("1".to_owned()));
+        assert!(channel.is_wanted("1", now) && !channel.is_wanted("2", now));
+        channel
+    };
+    for over in [
+        Tells::TurnEnded(End::Interrupted),
+        Tells::TurnEnded(End::Done),
+        Tells::TurnBegan,
+        Tells::AllEnded,
+        Tells::Ended("1", false),
+    ] {
+        let mut channel = begun();
+        tells(&mut channel, over, now);
+        assert!(!channel.is_wanted("1", now), "{over:?}");
+    }
+    let mut channel = begun();
+    stops(&mut channel, &me, MessageId::new(), now);
+    assert!(!channel.is_wanted("1", now), "a Stop");
+
+    // The next order goes in, and nobody told of the end.
+    let mut channel = begun();
+    let next = order();
+    channel.heard(&next, true, now);
+    let later = now + GIVEN_UP;
+    channel.is_alive(later);
+    channel.tick(later);
+    assert!(channel.is_wanted("1", later));
+    channel.looked(next.id, Ok(Some(&next)), true, later);
+    assert!(!channel.is_wanted("1", later), "the next order");
+
+    // A Stop couldn't come through.
+    let mut channel = begun();
+    channel.is_alive(now);
+    assert!(channel.is_wanted("1", now + LOST - TICK));
+    assert!(!channel.is_wanted("1", now + LOST));
+
+    // The hook telling of the same step twice is good for no second call.
+    assert_eq!(step(&mut channel, "1", edit, now), May::GoOn);
+    channel.may_use("edit_page", &[]).unwrap_err();
+}
+
+const TICK: Duration = Duration::from_secs(1);

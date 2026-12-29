@@ -28,7 +28,7 @@ use crate::config::Config;
 use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
 use crate::own::{Kind, Own};
-use crate::pages::{Ask, Stops, What};
+use crate::pages::{Ask, Off, UNSURE, What};
 use crate::settings::{
     ASKS, EDIT_PAGE, FILE, HELLO, HOOK, OURS, PAGES, READ_PAGE, REPLY, SAY, SERVER, TAKE_TASK,
 };
@@ -73,12 +73,7 @@ fn way(own: &Own, guard: &Guard) -> Way {
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
-    let stops = Stops::default();
-    let to_yapp = Wishes {
-        channel,
-        pages,
-        stops: stops.clone(),
-    };
+    let to_yapp = Wishes { channel, pages };
     let mut secrets = vec![guard.secret.clone()];
     if guard.wrong.is_none() {
         match reach(own) {
@@ -95,7 +90,6 @@ fn way(own: &Own, guard: &Guard) -> Way {
         heard,
         wishes,
         pages: asks,
-        stops,
         secrets,
         own: guard.wrong.is_none().then(|| own.clone()),
     }
@@ -137,7 +131,6 @@ pub struct Way {
     pub heard: mpsc::Receiver<Heard>,
     pub wishes: mpsc::Sender<Wish>,
     pub pages: mpsc::Sender<Ask>,
-    pub stops: Stops,
     /// What never leaves this computer.
     pub secrets: Vec<String>,
     /// Where it's kept that its person said stop, if that's to be kept.
@@ -224,6 +217,7 @@ pub async fn serve(
             Some(heard) = console.way.heard.recv() => console.heard(heard),
             _ = clock.tick() => console.tick(),
         };
+        console.calls_off();
         for message in to_console {
             out.write_all(format!("{message}\n").as_bytes()).await?;
         }
@@ -249,6 +243,7 @@ struct Page {
     call: Value,
     step: String,
     changes: bool,
+    off: Off,
 }
 
 struct Console {
@@ -299,6 +294,12 @@ impl Console {
         if message["method"] == "notifications/initialized" {
             self.ready = true;
             return self.open();
+        }
+        // Esc in the console. The hook tells of it too, but not always.
+        if message["method"] == "notifications/cancelled" {
+            let call = &message["params"]["requestId"];
+            let its = self.pages.values().filter(|page| page.call == *call);
+            its.for_each(|page| page.off.call());
         }
         // Nothing for another notification, or an answer to something we never asked.
         match (message.get("id"), message["method"].as_str()) {
@@ -486,6 +487,7 @@ impl Console {
             call: id.clone(),
             step,
             changes: asked.as_ref().is_ok_and(What::changes),
+            off: Off::default(),
         };
         let what = match asked {
             Ok(what) => what,
@@ -493,7 +495,7 @@ impl Console {
         };
         let ask = Ask {
             id: self.posts,
-            stops: self.way.stops.now(),
+            off: page.off.clone(),
             what,
         };
         if self.way.pages.try_send(ask).is_err() {
@@ -502,6 +504,17 @@ impl Console {
         }
         self.pages.insert(self.posts, page);
         Vec::new()
+    }
+
+    /// What waits to go to YAPP for a page, and isn't wanted any more, isn't sent.
+    fn calls_off(&self) {
+        let now = Instant::now();
+        let wanted = |page: &Page| {
+            let channel = self.channel.as_ref();
+            channel.is_some_and(|channel| channel.is_wanted(&page.step, now))
+        };
+        let over = self.pages.values().filter(|page| !wanted(page));
+        over.for_each(|page| page.off.call());
     }
 
     /// What the AI is told of a page in the end.
@@ -599,10 +612,13 @@ impl Console {
                 // What it knows of a Stop holds on.
                 let why = format!("There's no way to YAPP any more: {why}");
                 self.closed = Some(why.clone());
-                let pages = self.pages.drain().map(|(_, page)| page.call);
+                let pages = self.pages.drain().map(|(_, page)| match page.changes {
+                    true => answer(&page.call, &told(&format!("{why} {UNSURE}"), true)),
+                    false => answer(&page.call, &told(&why, true)),
+                });
                 let waits = self.said.drain().filter_map(|(_, said)| said.call);
-                let waits = waits.chain(pages);
-                waits.map(|id| answer(&id, &told(&why, true))).collect()
+                let waits = waits.map(|id| answer(&id, &told(&why, true)));
+                waits.chain(pages).collect()
             }
         }
     }
@@ -676,9 +692,6 @@ impl Console {
                     out.extend(self.post(said, at, text));
                 }
                 Do::Stopped(stopped) => {
-                    if stopped {
-                        self.way.stops.one_more();
-                    }
                     let by = self.channel.as_ref().and_then(Channel::stopped_by);
                     if let (Err(why), true, Some(by)) = (self.way.keep(stopped), stopped, by) {
                         let said = Said {
@@ -730,7 +743,7 @@ impl Console {
 
     fn closes(&mut self) {
         // What still waits to go into a page stays out: nobody would hear of it.
-        self.way.stops.one_more();
+        self.pages.values().for_each(|page| page.off.call());
         if let Some(channel) = &mut self.channel {
             let then = channel.closes(Instant::now());
             self.all(then);
@@ -875,7 +888,6 @@ mod tests {
             heard,
             wishes,
             pages: mpsc::channel(1).0,
-            stops: Stops::default(),
             secrets: Vec::new(),
             own: None,
         }
@@ -1051,7 +1063,7 @@ mod tests {
         assert_eq!(next().await["result"]["content"][0]["text"], "{}");
         ask(call(8, "tools/call", json!({ "name": "read_page" }))).await;
         let page = asked.recv().await.unwrap();
-        assert_eq!((page.stops, page.what), (0, What::List(0)));
+        assert_eq!((page.off.is(), page.what), (false, What::List(0)));
         let mut stop = message(&me, me.owner, "@atlas stop");
         stop.created_at = time::OffsetDateTime::now_utc();
         from_yapp.send(Heard::Words(vec![stop])).await.unwrap();
@@ -1069,6 +1081,68 @@ mod tests {
         );
         drop(typed);
         serving.await.unwrap().unwrap();
+    }
+
+    /// A change waits for YAPP. Esc, by the hook or by Claude Code's own word, calls it off, and if
+    /// the way to YAPP closes, the AI hears that it may be there.
+    #[tokio::test]
+    async fn a_change_that_waits_is_called_off_and_told() {
+        use crate::words::tests::me;
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let hook = |event: &str, tool: &str, id: &str| {
+            json!({ "name": "hook", "arguments": { "secret": "s3cret", "cwd": folder,
+                "event": event, "tool": tool, "mode": "default", "id": id } })
+        };
+        let page = yapp_domain::DocId::new();
+        let edit = json!({ "name": "edit_page", "arguments": { "page": page,
+            "changes": [{ "append": { "text": "more" } }] } });
+        let read = json!({ "name": "read_page" });
+        let esc = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\
+                   \"params\":{\"requestId\":4}}";
+        let by_hook = call(9, "tools/call", hook("Interrupt", "", ""));
+        let another = esc.replace('4', "77");
+        for (ends, is_off) in [(esc, true), (&*by_hook, true), (&*another, false)] {
+            let guard = Guard {
+                secret: "s3cret".into(),
+                home: folder.parent().unwrap().to_owned(),
+                folder: folder.clone(),
+                wrong: None,
+                version: None,
+            };
+            let (pages, mut asked) = mpsc::channel(4);
+            let way = Way { pages, ..nowhere() };
+            let mut console = Console::new(guard, way);
+            let line = |console: &mut Console, line: &str| {
+                let said = console.line(Line::Message(line.as_bytes().to_vec()));
+                console.calls_off();
+                said
+            };
+            let hello = json!({ "clientInfo": { "version": "2.1.358" } });
+            line(&mut console, &call(1, "initialize", hello));
+            console.heard(Heard::Open(me(), Vec::new()));
+            for (id, tool, with) in [("a", "edit_page", &edit), ("b", "read_page", &read)] {
+                let step = hook("PreToolUse", &format!("mcp__yapp__{tool}"), id);
+                line(&mut console, &call(2, "tools/call", step));
+                let n = if id == "a" { 4 } else { 5 };
+                assert!(line(&mut console, &call(n, "tools/call", with.clone())).is_empty());
+            }
+            let (change, list) = (asked.try_recv().unwrap(), asked.try_recv().unwrap());
+            assert!(!change.off.is() && !list.off.is());
+            line(&mut console, ends);
+            assert_eq!(change.off.is(), is_off, "{ends}");
+            let told = console.heard(Heard::Closed("gone".into()));
+            assert_eq!(told.len(), 2);
+            for told in told {
+                let text = told["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(text.contains("no way to YAPP"), "{text}");
+                assert_eq!(
+                    text.contains("may be in the page or not"),
+                    told["id"] == 4,
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

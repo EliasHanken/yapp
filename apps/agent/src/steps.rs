@@ -58,6 +58,10 @@ impl Steps {
     /// Claude Code's `tool` begins. One of ours is no step to show.
     pub fn begins(&mut self, id: &str, tool: &str) {
         let Some(kind) = Kind::of(tool) else { return };
+        // The same one again isn't good for another call.
+        if self.steps.iter().any(|step| step.id == id) {
+            return;
+        }
         let file = self.files.remove(id);
         self.steps.push_back(Step {
             id: id.to_owned(),
@@ -160,6 +164,12 @@ impl Steps {
         for step in self.steps.iter_mut().filter(open) {
             step.how = How::Over;
         }
+    }
+
+    /// Whether the step `id` still goes on.
+    pub fn goes_on(&self, id: &str) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| step.id == id && step.how == How::Open)
     }
 
     pub fn is_open(&self) -> bool {

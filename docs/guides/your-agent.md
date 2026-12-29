@@ -101,6 +101,8 @@ is in the other guide.
 - **After `@atlas stop` no page is read or changed**, and a change that still waits on your computer
   is dropped. One that the server has already can still go in. The message about its work says
   which did.
+- **Esc in the console drops a waiting change too**, and so does your next order. One that the server
+  has already can go in here as well, and the channel doesn't say so: look at the page.
 - If YAPP doesn't answer, it can't know whether a change got in. It's told that, and to read the page
   first.
 - What looks like a token or a password isn't written into a page either, with the same gaps as
