@@ -23,7 +23,8 @@ use yapp_client_core::format::Segment;
 use crate::mention_pills::{self, Named, Pill, PillColors};
 use crate::rich_text::{Edit, RichColors, edited, recolor, styled_runs};
 use crate::text_layout::{
-    Layout, MeasureKey, TextMetrics, colored_runs, lay_out, rows_of_words, selection_quads,
+    Layout, MeasureKey, TextMetrics, colored_runs, lay_out, rows_of_letters, rows_of_words,
+    selection_quads,
 };
 use crate::text_model::word_range;
 use crate::theme::Theme;
@@ -431,20 +432,11 @@ impl Element for SelectableText {
             window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let mut pill_rows = Vec::new();
-        for (ix, (range, _, _)) in self.pills.iter().enumerate() {
-            let rows = selection_quads(
-                &layout,
-                range.clone(),
-                bounds.origin,
-                bounds.size.width,
-                gpui::transparent_black(),
-            );
-            pill_rows.extend(
-                rows.into_iter()
-                    .map(|row| (ix, mention_pills::pill_bounds(row.bounds))),
-            );
-        }
+        let named = self.pills.iter().map(|(range, ..)| (range.clone(), ()));
+        let pill_rows: Vec<_> = rows_of_letters(&layout, &named.collect::<Vec<_>>())
+            .into_iter()
+            .map(|(ix, row)| (ix, mention_pills::pill_bounds(row + bounds.origin)))
+            .collect();
         // Over the text's own target, so the pointer shows a hand on them.
         let people = match self.on_mention {
             Some(_) => (pill_rows.iter())
@@ -454,21 +446,14 @@ impl Element for SelectableText {
             None => Vec::new(),
         };
         let links: Vec<(usize, Hitbox)> = match self.on_link {
-            Some(_) => (self.links.iter().enumerate())
-                .flat_map(|(ix, link)| {
-                    let rows = selection_quads(
-                        &layout,
-                        link.range.clone(),
-                        bounds.origin,
-                        bounds.size.width,
-                        gpui::transparent_black(),
-                    );
-                    rows.into_iter().map(move |row| (ix, row.bounds))
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
-                .collect(),
+            Some(_) => {
+                let links = self.links.iter().map(|link| (link.range.clone(), ()));
+                rows_of_letters(&layout, &links.collect::<Vec<_>>())
+                    .into_iter()
+                    .map(|(ix, row)| (ix, row + bounds.origin))
+                    .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
+                    .collect()
+            }
             None => Vec::new(),
         };
         let rows: Vec<_> = links.iter().map(|(ix, h)| (*ix, h.bounds)).collect();
@@ -670,9 +655,57 @@ impl Element for SelectableText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, point, px, size};
+    use gpui::{
+        Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        Window, div, hsla, point, px, size,
+    };
 
-    use super::{links_in, pill_hit};
+    use super::{SelectableText, links_in, pill_hit};
+    use crate::mention_pills::{Named, PillColors, pills};
+    use crate::rich_text::RichColors;
+    use crate::theme::Theme;
+
+    struct Message;
+
+    impl Render for Message {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let ink = hsla(0., 0., 0., 1.);
+            let shown = yapp_client_core::format::rendered(
+                "Thermos is washed, list is done. @mira how many apples are there",
+            );
+            let colors = RichColors::of(&t, ink);
+            let named = pills(&shown.text, "mira");
+            div().size_full().child(
+                SelectableText::read_only(shown.text, ink)
+                    .formatted(shown.segments, colors)
+                    .mentions(named, &t),
+            )
+        }
+    }
+
+    /// At any width a mention has one box, over its letters: none is left at the end of the row
+    /// above.
+    #[gpui::test]
+    fn a_mention_that_wraps_leaves_no_box_on_the_row_above(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Message);
+        let color = PillColors::of(Named::You, &Theme::load(false)).fill;
+        let mut tops = std::collections::HashSet::new();
+        for width in (70..520).step_by(3) {
+            cx.simulate_resize(size(px(width as f32), px(600.)));
+            cx.run_until_parked();
+            let quads = cx.update(|window, _| window.painted_quads());
+            let quads = quads.iter();
+            let boxes = quads.filter(|quad| quad.background.as_solid() == Some(color));
+            let mut boxes: Vec<_> = boxes.map(|quad| quad.bounds).collect();
+            // One with round corners is drawn in several pieces.
+            boxes.dedup();
+            assert_eq!(boxes.len(), 1, "{width}: {boxes:?}");
+            assert!(boxes[0].size.width.as_f32() > 10., "{width}: {boxes:?}");
+            tops.insert(boxes[0].top().as_f32() as i32);
+        }
+        assert!(tops.len() > 2, "on several rows: {tops:?}");
+    }
 
     #[test]
     fn a_link_in_several_styles_is_one_link() {
