@@ -423,6 +423,10 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_COMMENTS,
 ];
 
+/// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
+/// operator started with both `--docs` and `--mcp`; one without it has none of their routes.
+pub const AGENTS: &str = "agents.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -503,6 +507,7 @@ pub const FEATURES: &[&str] = &[
     DOCS_PICTURES,
     DOCS_LIVE,
     DOCS_COMMENTS,
+    AGENTS,
     TERMINAL_WATCHING,
 ];
 
