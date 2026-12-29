@@ -117,7 +117,8 @@ impl DocsPage {
         let job = self
             .rt
             .spawn(async move { client.forget_doc_copy(id).await });
-        self.carry_out(job, cx, move |this, (), cx| {
+        let not = "Your copy isn’t discarded".to_owned();
+        self.carry_out(not, job, cx, move |this, (), cx| {
             if this.seeing.take_if(|s| s.copy.id == id).is_some() {
                 this.turned(cx);
             }
