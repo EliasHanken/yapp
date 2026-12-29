@@ -326,13 +326,60 @@ fn whats_unread_stays_in_the_rail_and_the_button_tells_of_the_rest(cx: &mut Test
     })
     .expect("kept");
     o.shell(|s, _, cx| {
+        s.reload_workspaces();
+        cx.notify();
+    });
+    assert!(o.cx.debug_bounds("new-in-the-sidebar").is_some());
+    let tree = a11y_tree::tree(o.cx);
+    let says = tree.labelled("Sidebar, hidden").description.clone();
+    assert!(says.is_some_and(|says| says.ends_with("Something new is there")));
+}
+
+/// Mira wrote to you, and there's room for more: her conversation is in the sidebar alone.
+#[gpui::test]
+fn the_rail_has_your_workspaces_and_nothing_under_them(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut o = home(cx);
+    let (cache, direct) = (o.cache.clone(), ChannelId::new());
+    let me = o.shell(|s, _, _| s.client.user());
+    let conversation: DirectDto = serde_json::from_value(serde_json::json!({
+        "id": direct, "members": [me, mira], "latest_seq": 0,
+    }))
+    .expect("a conversation");
+    let both = ["Home", "Work"].map(|name| workspace(name, Role::Member, &["general"]));
+    o.rt.block_on(async {
+        cache
+            .upsert_directory(both.to_vec(), vec![conversation])
+            .await?;
+        let said = message(direct, 1, &mira, "are you there?");
+        cache.apply_messages(vec![said]).await
+    })
+    .expect("kept");
+    o.shell(|s, _, cx| {
         s.client.pretend_online();
         s.reload_workspaces();
         cx.notify();
     });
-    // Mira's face in the rail says that.
-    assert!(o.cx.debug_bounds("face-news").is_some());
-    assert!(o.cx.debug_bounds("new-in-the-sidebar").is_none());
+    assert_eq!(at(&mut o, "rail").bottom(), px(700.0), "no line, no gap");
+    // From the last of them on: in the sidebar, and with that away in the page's header.
+    for next in ["Home, workspace menu", "Sidebar, hidden"] {
+        o.tab_to("New workspace");
+        o.press("tab");
+        assert_eq!(keys_on(&mut o).as_deref(), Some(next));
+        o.press(HIDE);
+    }
+}
+
+/// With the sidebar away your call is right under them.
+#[gpui::test]
+fn your_call_in_the_rail_is_right_under_the_workspaces(cx: &mut TestAppContext) {
+    let mut o = looking_elsewhere(cx, YourCamera::Off);
+    o.press(HIDE);
+    let high = o.shell(|_, window, _| window.viewport_size().height);
+    let (icons, call) = (at(&mut o, "rail"), at(&mut o, "rail-call"));
+    let room = crate::theme::Theme::space(2);
+    assert_eq!(icons.bottom() + room, call.top());
+    assert_eq!(call.bottom() + room, high);
 }
 
 /// What a button says of itself: how it's pressed, and why.
@@ -541,9 +588,6 @@ fn the_button_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(dot(&mut o), "a wave");
-    let tree = a11y_tree::tree(o.cx);
-    let says = tree.labelled("Sidebar, hidden").description.clone();
-    assert!(says.is_some_and(|says| says.ends_with("Something new is there")));
     o.shell(|s, _, cx| {
         s.show_friends(true, crate::friends::no_lists(), cx);
         cx.notify();
