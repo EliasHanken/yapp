@@ -16,8 +16,8 @@ mod tests;
 use gpui::{
     AnyElement, Context, CursorStyle, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div, img,
+    ParentElement as _, PinchEvent, Pixels, Point, Role, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
@@ -33,6 +33,7 @@ use crate::icons::Icon;
 use crate::image_viewer::beyond::Beyond;
 use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
 use crate::keys;
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -554,15 +555,16 @@ impl Shell {
             .text_size(px(t.size.small))
             .text_color(c.muted);
         let picture = match (path, failed) {
-            (Some(path), _) => picture_box.child(
-                // An id lets an animated image play (GPUI keeps its frame there).
-                img(path)
-                    .id(SharedString::from(format!("viewer-img-{id}")))
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .with_loading(|| div().child("Loading…").into_any_element())
-                    .with_fallback(move || damaged_in_place(&t)),
-            ),
+            (Some(path), _) => picture_box.child(moving_picture(
+                SharedString::from(format!("viewer-img-{id}")),
+                path,
+                |picture| {
+                    picture
+                        .size_full()
+                        .with_loading(|| div().child("Loading…").into_any_element())
+                        .with_fallback(move || damaged_in_place(&t))
+                },
+            )),
             (None, true) => picture_box
                 .flex_col()
                 .gap(Theme::space(2))

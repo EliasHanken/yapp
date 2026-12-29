@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, Stickers};
@@ -24,6 +24,7 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::file_dialog;
 use crate::icons::Icon;
+use crate::moving_picture::moving_picture;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -461,10 +462,11 @@ impl StickerShelves {
         let collection = self.shelves[i].0;
         let cells = self.matching(i).enumerate().map(|(j, (sticker, image))| {
             let face = match image {
-                Some(path) => img(path.clone())
-                    .id(SharedString::from(format!("sticker-img-{}", sticker.id)))
-                    .size(px(CELL - 12.0))
-                    .into_any_element(),
+                Some(path) => {
+                    let id = SharedString::from(format!("sticker-img-{}", sticker.id));
+                    moving_picture(id, path.clone(), |picture| picture.size(px(CELL - 12.0)))
+                        .into_any_element()
+                }
                 None => div()
                     .text_size(px(t.size.caption))
                     .child(sticker.name.to_string())

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    AnyElement, Context, FontWeight, Image, ImageFormat, Img, InteractiveElement as _, IntoElement,
     ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
 };
@@ -23,6 +23,7 @@ use crate::files_said::files_said;
 use crate::gif_play;
 use crate::icons::{Icon, icon};
 use crate::message_row::RowMenu;
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
@@ -721,13 +722,16 @@ impl Shell {
     /// A sticker, moving if it does, but not in Focus.
     fn render_sticker(&self, file: &AttachmentDto, path: PathBuf) -> AnyElement {
         let t = self.theme;
-        let sticker = (img(path).size_full()).with_fallback(move || damaged_in_place(&t));
+        let dressed = |picture: Img| {
+            let picture = picture.size_full();
+            picture.with_fallback(move || damaged_in_place(&t))
+        };
         match self.tone_here() {
-            Tone::Focus => sticker.into_any_element(),
-            // An id lets it move (GPUI keeps its frame there).
-            _ => sticker
-                .id(SharedString::from(format!("sticker-{}", file.id)))
-                .into_any_element(),
+            Tone::Focus => dressed(img(path)).into_any_element(),
+            _ => {
+                let id = SharedString::from(format!("sticker-{}", file.id));
+                moving_picture(id, path, dressed).into_any_element()
+            }
         }
     }
 

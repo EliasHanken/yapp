@@ -8,7 +8,7 @@ mod quick;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
@@ -17,6 +17,7 @@ use yapp_protocol::http::ReactionDto;
 
 use crate::composer::ComposeTarget;
 use crate::flags;
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
@@ -88,10 +89,10 @@ impl Shell {
                 }))
                 .child(
                     match r.emoji.custom_name().and_then(|n| custom_image(n.as_str())) {
-                        Some(path) => img(path)
-                            .id("reaction-img")
-                            .size(px(16.0))
-                            .into_any_element(),
+                        Some(path) => {
+                            moving_picture("reaction-img", path, |picture| picture.size(px(16.0)))
+                                .into_any_element()
+                        }
                         None => flags::word(&r.emoji.to_string()).into_any_element(),
                     },
                 )

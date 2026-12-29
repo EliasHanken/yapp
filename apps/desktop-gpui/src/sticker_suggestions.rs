@@ -8,13 +8,14 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, img,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::Stickers;
 use yapp_domain::ChannelId;
 use yapp_protocol::http::StickerDto;
 
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -165,10 +166,13 @@ impl Shell {
         let c = t.colors;
         let choices = found.into_iter().map(|(sticker, image)| {
             let face = match image {
-                Some(path) => img(path.clone())
-                    .id(SharedString::from(format!("suggested-img-{}", sticker.id)))
-                    .size(px(SUGGESTION - 8.0))
-                    .into_any_element(),
+                Some(path) => {
+                    let id = SharedString::from(format!("suggested-img-{}", sticker.id));
+                    moving_picture(id, path.clone(), |picture| {
+                        picture.size(px(SUGGESTION - 8.0))
+                    })
+                    .into_any_element()
+                }
                 None => div()
                     .text_size(px(t.size.caption))
                     .child(sticker.name.to_string())

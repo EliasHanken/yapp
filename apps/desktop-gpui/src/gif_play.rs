@@ -19,6 +19,7 @@ use gpui::{
 use yapp_domain::{AttachmentId, DocPictureId, Tone};
 
 use crate::icons::{Icon, icon};
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -170,22 +171,21 @@ pub(crate) fn drawn(
     dressed: impl FnOnce(Img) -> Img,
     t: &Theme,
 ) -> (AnyElement, Option<Stateful<Div>>) {
-    // GPUI plays a picture with an id (it keeps its frame there), and shows the first
-    // frame of one without.
     let id = SharedString::from(format!("picture-{which:?}"));
     let Some(playing) = playing else {
-        let picture = dressed(img(source.plain())).id(id);
+        let picture = moving_picture(id, source.plain(), dressed);
         return (picture.into_any_element(), None);
     };
-    let picture = dressed(img(source.timed(playing.round.clone())));
-    match playing.shown(Instant::now()) {
-        Shown::Moving => (picture.id(id).into_any_element(), None),
-        Shown::Still => (picture.into_any_element(), None),
-        Shown::Resting => {
-            let button = play_button(format!("play-{which:?}"), name, t);
-            (picture.into_any_element(), Some(button))
-        }
+    let source = source.timed(playing.round.clone());
+    let shown = playing.shown(Instant::now());
+    if shown == Shown::Moving {
+        let picture = moving_picture(id, source, dressed);
+        return (picture.into_any_element(), None);
     }
+    // At rest: GPUI's own shows the first frame.
+    let button = || play_button(format!("play-{which:?}"), name, t);
+    let button = (shown == Shown::Resting).then(button);
+    (dressed(img(source)).into_any_element(), button)
 }
 
 impl Shell {
