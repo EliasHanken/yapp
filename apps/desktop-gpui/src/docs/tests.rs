@@ -1222,8 +1222,8 @@ fn who_only_writes_is_offered_no_place_that_opens_or_hides_a_page(cx: &mut TestA
         let closed = kept.docs[1][0].summary.id;
         kept.add_in(f.ws, Some(closed), DocKind::Page, "Secret", "");
         kept.docs[1][0].summary.closed = true;
-        for doc in 0..4 {
-            kept.docs[doc][0].summary.may_delete = Some(false);
+        for versions in &mut kept.docs {
+            versions[0].summary.may_delete = Some(false);
         }
     }
     let offered = |f: &mut Fx<'_>, doc: &str, to_move: &str| {
@@ -1235,9 +1235,10 @@ fn who_only_writes_is_offered_no_place_that_opens_or_hides_a_page(cx: &mut TestA
             "{:#?}",
             f.named()
         );
-        let nodes = a11y_tree::tree(f.o.cx).nodes.into_iter();
-        let places = nodes.filter(|n| n.role == "ListItem");
-        places.filter_map(|n| n.label).collect::<Vec<_>>()
+        let tree = a11y_tree::tree(f.o.cx);
+        let places = tree.children_of(tree.labelled("Where it can go"));
+        let places = places.into_iter().filter(|n| n.role == "ListItem");
+        places.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
     };
     f.at_docs();
     assert_eq!(offered(&mut f, "House rules", "up enter"), ["Open"]);
@@ -1249,7 +1250,10 @@ fn who_only_writes_is_offered_no_place_that_opens_or_hides_a_page(cx: &mut TestA
     f.kept.lock().unwrap().docs[0][0].summary.may_delete = Some(true);
     f.shell(|s, window, cx| s.open_docs(window, cx));
     f.o.cx.run_until_parked();
-    f.keys("up up");
+    // Once that's here.
+    f.keys("up up shift-f10");
+    f.sees("MenuItem", "Delete");
+    f.keys("escape");
     assert_eq!(
         offered(&mut f, "House rules", "up up enter"),
         ["Closed", "Secret, in Closed", "Open"]
