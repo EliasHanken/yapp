@@ -124,6 +124,18 @@ fn being_late_doesnt_add_up_and_no_frame_is_left_out() {
     assert_eq!(turn.frame, 2);
 }
 
+#[test]
+fn after_a_sleep_it_goes_on_at_its_own_speed() {
+    let ms = Duration::from_millis;
+    let (gif, start) = (picture(&[100; 10]), Instant::now());
+    let mut turn = Turn::default();
+    turn.go_on(&gif, start);
+    // An hour later: the next frame, for its whole time.
+    let awake = start + 3600 * SECOND;
+    assert_eq!(turn.go_on(&gif, awake), awake + ms(100));
+    assert_eq!(turn.frame, 1);
+}
+
 #[gpui::test]
 fn a_picture_with_one_frame_is_drawn_once(cx: &mut TestAppContext) {
     let (page, cx) = page(cx, vec![picture(&[100])]);

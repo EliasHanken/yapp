@@ -60,6 +60,9 @@ fn with_frames(
     picture.filter(|picture| picture.frame_count() > 1)
 }
 
+/// So far behind that it goes on from here: the computer slept, or the app stood still.
+const FAR_BEHIND: Duration = Duration::from_secs(1);
+
 /// The frame a picture is at. Kept from one draw to the next, and dropped with its timer
 /// when the picture isn't drawn any more.
 #[derive(Default)]
@@ -85,9 +88,11 @@ impl Turn {
         }
         // One at a time, as GPUI does it: frames quicker than the screen all show, only
         // slower. Its time began when the last one's ended, so being late doesn't add up.
+        // Not after a sleep: all it missed would race by.
         self.frame = (self.frame + 1) % picture.frame_count();
-        self.since = Some(ends);
-        ends + lasts(self.frame)
+        let begins = if now - ends > FAR_BEHIND { now } else { ends };
+        self.since = Some(begins);
+        begins + lasts(self.frame)
     }
 
     /// Play on, and see to it that the view is drawn when the next frame is due.
