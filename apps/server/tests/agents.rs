@@ -287,6 +287,9 @@ async fn an_agent_is_made_with_its_owner_and_a_code(pool: PgPool) {
     assert_eq!(traded.installation_id, agent.installation_id);
     let me: Value = ok(a.c.bot_me(&traded.token).await).await;
     assert_eq!(me["scopes"], json!(["messages:read", "messages:write"]));
+    let bob =
+        json!({ "id": a.c.s.bob, "username": "bob", "display_name": agent.owner.display_name });
+    assert_eq!(me["owner"], bob, "whose it is, for the agent itself");
 
     // Every member sees it and whose it is; what its computer is called is its owner's.
     let (_, cy) = a.c.joined("cy", a.ws(), "member").await;
@@ -1161,6 +1164,8 @@ async fn other_bots_have_no_docs(pool: PgPool) {
         "messages:write",
     ];
     let bot = a.c.bot_app(&a.alice, "com.example.bot", &four, "").await;
+    let me: Value = ok(a.c.bot_me(&bot.token).await).await;
+    assert!(me.get("owner").is_none(), "nobody's agent: {me}");
     for path in ["/v1/bot/docs".to_owned(), format!("/v1/bot/docs/{page}")] {
         let r = a.c.get(&bot.token, &path).await;
         refused(r, StatusCode::NOT_FOUND, "not_found").await;

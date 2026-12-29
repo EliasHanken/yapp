@@ -76,7 +76,7 @@ impl BotGateways {
             id,
             replaced: replaced.clone(),
             watching: Arc::clone(&watching),
-            agent: principal.owner.map(|owner| (owner, principal.workspace)),
+            agent: (principal.owner.as_ref()).map(|owner| (owner.id, principal.workspace)),
             look: Arc::clone(&look),
         };
         let before = self

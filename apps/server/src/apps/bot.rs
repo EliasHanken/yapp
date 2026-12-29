@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
@@ -40,7 +40,7 @@ pub struct BotPrincipal {
     /// The lower limits that version asks for.
     pub asked: Asked,
     /// Whose agent it is ([`crate::apps::agents`]), if it's one.
-    pub owner: Option<UserId>,
+    pub owner: Option<UserDto>,
 }
 
 /// A [`BotPrincipal`] that may be an agent. Only the routes that are for agents take it, so a new
@@ -70,6 +70,7 @@ impl BotPrincipal {
             ]
             .map(str::to_owned)
             .to_vec(),
+            owner: self.owner.clone(),
         }
     }
 }
@@ -96,6 +97,9 @@ struct TokenRow {
     agent: bool,
     /// Of an agent's own row, if that's there.
     owner_id: Option<Uuid>,
+    owner_username: Option<String>,
+    owner_name: Option<String>,
+    owner_avatar: Option<Uuid>,
 }
 
 /// The token in `headers`' `Authorization: Bearer …`, if there is one.
@@ -134,10 +138,12 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
          v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id, \
-         a.agent, g.owner_id \
+         a.agent, g.owner_id, o.username AS owner_username, \
+         o.display_name AS owner_name, o.avatar_id AS owner_avatar \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id LEFT JOIN agents g ON g.installation_id = i.id \
+         LEFT JOIN users o ON o.id = g.owner_id \
          WHERE t.token_hash = $1",
     ))
     .bind(token_hash(token))
@@ -147,12 +153,17 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
     if !row.live {
         return Err(AppError::AppDisabled);
     }
-    let owner = row.owner_id.map(UserId::from_uuid);
+    let owner = match (row.owner_id, row.owner_username, row.owner_name) {
+        (Some(id), Some(username), Some(name)) => {
+            Some(user_dto(id, username, name, row.owner_avatar, false))
+        }
+        _ => None,
+    };
     if row.agent {
         // Without its row nobody answers for it: it's not another kind of bot then.
-        let owner = owner.ok_or(AppError::AppDisabled)?;
+        let owner = owner.as_ref().ok_or(AppError::AppDisabled)?;
         let workspace = WorkspaceId::from_uuid(row.workspace_id);
-        agents::ensure_may_run(state, owner, workspace).await?;
+        agents::ensure_may_run(state, owner.id, workspace).await?;
     }
     if !row.heard_lately
         && let Err(e) = note_heard(pool, row.installation_id).await

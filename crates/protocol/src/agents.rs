@@ -13,6 +13,8 @@
 //!   /v1/agents/{bot}/places/docs/{doc}`, also for who says who sees that page. Both are answered
 //!   with the agent.
 //!
+//! `GET /v1/bot/me` tells the agent whose it is (`owner`, which no other bot has).
+//!
 //! For the agent, with its bot's token and `docs:read`; `404` for any other bot:
 //! - `GET /v1/bot/docs` ([`AgentDocsResponse`]): the pages it sees;
 //! - `GET /v1/bot/docs/{id}` ([`AgentDocResponse`]): one of them. `404` for one it doesn't see, as

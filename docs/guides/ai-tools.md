@@ -191,6 +191,7 @@ more, say its id in place of the title.
   `GET /v1/bot/docs` and `GET /v1/bot/docs/{id}`; it can't write in them yet.
 - **Channels:** for now it's like any other bot: it reads the public ones and can post there.
   So it can say there what it read in a page only some people see.
+- **It knows whose it is:** `GET /v1/bot/me` has `owner`, your id, username and name.
 - **Others** see the agent and its owner. Whoever says who sees a page finds the agents in it
   there, can take them out, and it's in the audit log.
 - **Closing a page doesn't take agents out yet:** one that's in goes on reading it as long as its
