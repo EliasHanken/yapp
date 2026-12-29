@@ -236,6 +236,13 @@ contract, and each has a golden JSON test.
   the old one to installations whose approved `host_api` doesn't include the new one,
   until that version is retired in a later milestone with notice.
 
+- **A forwarded copy** (`bot.forwarded.v1`, 2026-12-29): a message has `"forwarded": true` when
+  its author passed on what somebody else wrote. The words aren't the author's, so a bot that does
+  what one person says mustn't take them for that person's. Neither whose they are nor where they
+  come from is told. It's left out of every other message, and by an older server of copies too:
+  `GET /v1/bot/me` lists `bot.forwarded.v1` in `features` where it's told. An answer has never
+  held words of what it answers, only `reply_to`.
+
 - **Who gets an event** (M3 slice 4): every installation in the workspace that is enabled,
   whose app isn't killed, whose approved version lists the event and has its scope, and,
   for an event in a channel, whose bot may read that channel. A bot gets no event for its

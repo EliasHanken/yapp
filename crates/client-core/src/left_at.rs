@@ -1,5 +1,5 @@
-//! Where you were when you left, on this device: the workspace, each one's channel and
-//! whether the details panel was open. Kept with the device's other preferences.
+//! Where you were when you left, on this device: the workspace, each one's channel,
+//! whether the details panel was open and whether you hid the sidebar. Kept with the device's other preferences.
 //!
 //! The app opens only onto channels, never a conversation, so it doesn't show someone's
 //! direct messages with others around. The last few places you were, conversations too,
@@ -27,6 +27,8 @@ pub struct LeftAt {
     /// The channel you had open last in each workspace.
     channels: BTreeMap<WorkspaceId, ChannelId>,
     pub details_open: bool,
+    /// You hid the sidebar. A window too small for it changes nothing here.
+    pub sidebar_hidden: bool,
     /// The channels and conversations you had open last, newest first.
     been: Vec<ChannelId>,
 }
@@ -37,6 +39,7 @@ impl Default for LeftAt {
             workspace: None,
             channels: BTreeMap::new(),
             details_open: true,
+            sidebar_hidden: false,
             been: Vec::new(),
         }
     }
@@ -107,6 +110,7 @@ mod tests {
         assert!(!left.opened(work, b), "nothing new to write");
         assert!(left.opened(home, a), "the workspace changed");
         left.details_open = false;
+        left.sidebar_hidden = true;
 
         let stored = serde_json::to_string(&left).unwrap();
         let back = LeftAt::parse(Some(&stored));
@@ -136,5 +140,9 @@ mod tests {
             assert_eq!(LeftAt::parse(stored), LeftAt::default());
         }
         assert!(LeftAt::default().details_open);
+        assert!(!LeftAt::default().sidebar_hidden);
+        // As a version without a sidebar to hide kept it.
+        let older = LeftAt::parse(Some(r#"{"details_open":false}"#));
+        assert!(!older.details_open && !older.sidebar_hidden);
     }
 }

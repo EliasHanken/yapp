@@ -167,6 +167,14 @@ impl Shell {
         }
     }
 
+    /// The sidebar is away and the chip with it: the mouse can't be heard letting go of it,
+    /// nor is it seen that a key is waited for. What Enter holds stays, and the rail says so.
+    pub(crate) fn chip_out_of_sight(&mut self, cx: &mut Context<Self>) {
+        self.aside.setting_key = false;
+        self.aside.menu.dismiss();
+        self.let_go_of_the_chip(cx);
+    }
+
     /// Enter on the chip: held from now on, or no longer.
     pub(super) fn lock_aside(&mut self, cx: &mut Context<Self>) {
         let holds = &self.aside.holds;

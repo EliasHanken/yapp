@@ -21,8 +21,8 @@ use crate::ui::shortcut::testing::with_both_names;
 
 /// The narrowest window with the chat beside something large.
 const BESIDE: f32 = 1012.0;
-/// The narrowest window there is.
-const SMALL: f32 = crate::NARROWEST_WINDOW;
+/// As little room as it was made for.
+const SMALL: f32 = crate::shell_fixture::TIGHT;
 
 /// `parts` are drawn, left to right, whole and apart, inside the message box `around`.
 #[track_caller]
@@ -336,7 +336,7 @@ fn a_thread_and_the_chat_both_have_room_or_one_of_them_all(cx: &mut TestAppConte
     with_both_names(cx, |cx| {
         let mut o = in_a_thread(cx, 1200.0, false);
         let mut alone = Vec::new();
-        for window in (SMALL as u32..=1200).step_by(20) {
+        for window in (crate::NARROWEST_WINDOW as u32..=1200).step_by(20) {
             o.cx.simulate_resize(size(px(window as f32), px(800.0)));
             let when = format!("at {window}");
             assert_inside(o.cx, "thread-composer-box", &TOOLS[..4], &when);

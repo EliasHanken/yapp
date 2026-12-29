@@ -10,7 +10,8 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    ANSWER_LATER, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS, PANELS, PANELS_2,
+    ANSWER_LATER, BOT_FORWARDED, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS,
+    PANELS, PANELS_2,
 };
 
 use crate::app::AppState;
@@ -67,6 +68,7 @@ impl BotPrincipal {
                 PANEL_CHARTS,
                 PANELS_2,
                 GAMES_PROGRAM,
+                BOT_FORWARDED,
             ]
             .map(str::to_owned)
             .to_vec(),
