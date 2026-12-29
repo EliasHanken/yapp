@@ -64,12 +64,21 @@ impl DocsPage {
     pub(super) fn keep_cursor(&mut self) {
         let shown = self.walked_docs();
         let mut way: Vec<DocId> = Vec::new();
-        if let Some(doc) = self.cursor.and_then(|at| self.find(at)) {
+        let yours = self.cursor.filter(|_| self.cursor_is_yours);
+        if let Some(doc) = yours.and_then(|at| self.find(at)) {
             way.extend(self.way_to(doc).iter().map(|d| d.id));
             way.push(doc.id);
         }
         let nearest = way.into_iter().rev().find(|id| shown.contains(id));
-        self.cursor = nearest.or(shown.first().copied());
+        self.cursor_is_yours = nearest.is_some();
+        let is_beside = |id: &&DocId| self.find(**id).map(|d| d.workspace_id) == self.beside;
+        let first = shown.iter().find(is_beside).or(shown.first());
+        self.cursor = nearest.or(first.copied());
+    }
+
+    /// You go to the row of `doc`, by the keys or a press, or by what you did with it.
+    pub(super) fn put_cursor(&mut self, doc: DocId) {
+        (self.cursor, self.cursor_is_yours) = (Some(doc), true);
     }
 
     /// The keys are on `doc`, and it's shown.
@@ -77,7 +86,7 @@ impl DocsPage {
         let over = self.find(doc).map(|d| self.way_to(d));
         let over: Vec<DocId> = over.into_iter().flatten().map(|d| d.id).collect();
         self.opened.extend(over);
-        self.cursor = Some(doc);
+        self.put_cursor(doc);
     }
 
     /// `doc`'s row was pressed: a page is read, a folder shows what's in it.
@@ -93,7 +102,7 @@ impl DocsPage {
         if !self.opened.remove(&doc) {
             self.opened.insert(doc);
         }
-        self.cursor = Some(doc);
+        self.put_cursor(doc);
         cx.notify();
     }
 
@@ -123,7 +132,7 @@ impl DocsPage {
             .find(id)
             .and_then(|doc| Some(self.way_to(doc).last()?.id));
         if let Some(over) = over {
-            self.cursor = Some(over);
+            self.put_cursor(over);
             cx.notify();
         }
     }
@@ -293,7 +302,7 @@ impl DocsPage {
             self.show_folders(cx);
         }
         self.opened.extend(doc.parent);
-        self.cursor = Some(doc.id);
+        self.put_cursor(doc.id);
         self.reload(doc.workspace_id, cx);
         cx.notify();
     }

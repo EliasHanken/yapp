@@ -187,6 +187,25 @@ fn new_says_where_it_goes_and_can_go_elsewhere(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn new_starts_in_the_open_workspace_until_you_go_to_a_row(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    // Only Gamers has pages, and Work is what's open.
+    f.shell(|s, _, cx| s.switch_workspace(0, cx));
+    f.at_docs();
+    assert!(f.has("Button", "New in Work"), "{:#?}", f.named());
+    f.keys("cmd-n");
+    assert!(f.has("Heading", "New page in Work"), "{:#?}", f.named());
+    f.keys("escape down");
+    assert!(f.has("Button", "New in Raids"), "you went there");
+    // The same after another page, but from another workspace it starts over.
+    f.click("open-docs");
+    assert!(f.has("Button", "New in Raids"));
+    f.shell(|s, _, cx| s.switch_workspace(1, cx));
+    f.click("open-docs");
+    assert!(f.has("Button", "New in Gamers"), "{:#?}", f.named());
+}
+
+#[gpui::test]
 fn f2_names_what_the_keys_are_on_for_those_who_may(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.at_docs();
@@ -210,7 +229,7 @@ fn with_no_pages_at_all_the_list_offers_a_blank_one(cx: &mut TestAppContext) {
     f.click("open-docs");
     f.sees("Heading", "Nothing written yet");
     f.click("docs-blank");
-    assert!(f.has("Heading", "New page in Work"), "{:#?}", f.named());
+    assert!(f.has("Heading", "New page in Gamers"), "{:#?}", f.named());
 }
 
 #[gpui::test]

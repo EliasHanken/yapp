@@ -194,7 +194,7 @@ impl DocsPage {
                 d.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, press, window, cx| {
-                        this.cursor = Some(id);
+                        this.put_cursor(id);
                         this.menu.right_clicked(id, press, window, cx);
                         cx.notify();
                     }),

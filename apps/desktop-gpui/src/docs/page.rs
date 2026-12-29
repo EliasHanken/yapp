@@ -255,6 +255,10 @@ pub(crate) struct DocsPage {
     pictures: Entity<DocPictures>,
     /// The doc the keys are on in the list.
     cursor: Option<DocId>,
+    /// You put them there. Until then the list chose the row, and nothing is meant by it.
+    cursor_is_yours: bool,
+    /// The workspace that's open beside Docs.
+    beside: Option<WorkspaceId>,
     /// Those whose insides are shown in the list, until YAPP quits.
     opened: HashSet<DocId>,
     /// What can be done with one, from its row.
@@ -334,6 +338,8 @@ impl DocsPage {
             tz: TimeZone::system(),
             places: Vec::new(),
             cursor: None,
+            cursor_is_yours: false,
+            beside: None,
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
@@ -390,6 +396,16 @@ impl DocsPage {
         // Coming back starts at the list, unless something is being written.
         if self.writing.is_none() {
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
+        }
+    }
+
+    /// Docs is shown while `workspace` is open. Coming from another one than last time, the keys
+    /// start there.
+    pub(crate) fn shown_beside(&mut self, workspace: Option<WorkspaceId>) {
+        if self.beside != workspace {
+            self.beside = workspace;
+            self.cursor_is_yours = false;
+            self.keep_cursor();
         }
     }
 
@@ -852,7 +868,7 @@ impl DocsPage {
             let all = self.walked_docs();
             if let Some(last) = all.len().checked_sub(1) {
                 let at = all.iter().position(|id| Some(*id) == self.cursor);
-                self.cursor = Some(all[to(at.unwrap_or(0), last).min(last)]);
+                self.put_cursor(all[to(at.unwrap_or(0), last).min(last)]);
                 self.bring_into_sight();
             }
         }
@@ -1003,7 +1019,7 @@ impl DocsPage {
     /// `doc` is what the server has now: show it, under what's being written.
     fn saved(&mut self, doc: &DocDto, cx: &mut Context<Self>) {
         // Until the list says so too, a new one isn't in it.
-        self.cursor = Some(doc.summary.id);
+        self.put_cursor(doc.summary.id);
         self.opened.extend(doc.summary.parent);
         let id = doc.summary.id;
         let open = self.inside.take().filter(|i| i.about.id == id);

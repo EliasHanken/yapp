@@ -107,8 +107,10 @@ impl Overview {
         let subs = [
             cx.subscribe(&find, |this: &mut DocsPage, find, _: &Changed, cx| {
                 this.overview.typed = find.read(cx).text().trim().to_owned();
-                if this.overview.is_finding() {
-                    this.cursor = this.walked_docs().first().copied();
+                if this.overview.is_finding()
+                    && let Some(first) = this.walked_docs().first().copied()
+                {
+                    this.put_cursor(first);
                 }
                 this.keep_cursor();
                 cx.notify();

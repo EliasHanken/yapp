@@ -131,7 +131,7 @@ impl DocsPage {
         let way: Vec<DocId> = over.iter().map(|d| d.id).chain(to).collect();
         self.carry_out(job, cx, move |this, (), cx| {
             this.opened.extend(way);
-            this.cursor = Some(id);
+            this.put_cursor(id);
             this.reload(workspace, cx);
             cx.emit(said);
         });

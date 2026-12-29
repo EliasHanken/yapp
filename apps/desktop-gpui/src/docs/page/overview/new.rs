@@ -35,14 +35,14 @@ impl DocsPage {
             && self.way_to(doc).len() + 1 < MAX_DOC_DEPTH
     }
 
-    /// Where something new goes: what was chosen, or in the folder the keys are on, or beside the
-    /// page they are on. `None` if you can't make any.
+    /// Where something new goes: what was chosen, or in the folder you're on, or beside the page
+    /// you're on, or in the workspace that's open. `None` if you can't make any.
     pub(super) fn new_goes(&self) -> Option<Spot> {
         let is_open = self.overview.new_menu.target().is_some();
         if let Some(spot) = self.overview.new_in.as_ref().filter(|_| is_open) {
             return Some(spot.clone());
         }
-        let at = self.cursor.and_then(|at| self.find(at));
+        let at = self.your_row();
         if let Some(doc) = at {
             let over = self.way_to(doc).into_iter().rev();
             let itself = Some(doc).filter(|d| is_folder(d));
@@ -52,10 +52,16 @@ impl DocsPage {
             }
         }
         let places = self.places.iter().filter(|p| p.may_write());
-        let here = at.map(|doc| doc.workspace_id);
+        let here = at.map(|doc| doc.workspace_id).or(self.beside);
         let mut places = places.collect::<Vec<_>>();
         places.sort_by_key(|p| Some(p.id) != here);
         places.first().map(|p| at_top(p))
+    }
+
+    /// The row you went to yourself.
+    fn your_row(&self) -> Option<&DocSummaryDto> {
+        let yours = self.cursor.filter(|_| self.cursor_is_yours);
+        yours.and_then(|at| self.find(at))
     }
 
     /// Everywhere it can go: the top of each workspace, and the folders.
@@ -70,14 +76,14 @@ impl DocsPage {
     }
 
     /// ⌘N, or with ⇧ for a folder. It goes where New says, but never unasked into another
-    /// workspace than the keys are in.
+    /// workspace than you're in.
     pub(super) fn new_by_key(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         if folder && !self.client.server_has_doc_trees() {
             return;
         }
         let says_where = self.overview.new_menu.target().is_some();
-        let here = self.cursor.and_then(|at| self.find(at));
-        let here = here.map(|doc| doc.workspace_id).filter(|_| !says_where);
+        let here = self.your_row().map(|doc| doc.workspace_id);
+        let here = here.or(self.beside).filter(|_| !says_where);
         let spot = self.new_goes();
         let is_here = |spot: &Spot| here.is_none_or(|here| here == spot.workspace);
         let Some(spot) = spot.filter(is_here) else {

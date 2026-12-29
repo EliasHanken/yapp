@@ -325,7 +325,11 @@ impl Shell {
             }
         }
         if let Some(page) = self.docs_page().cloned() {
-            page.update(cx, show);
+            let beside = self.workspaces.get(self.ws_ix).map(|w| w.id);
+            page.update(cx, |p, cx| {
+                p.shown_beside(beside);
+                show(p, cx)
+            });
             self.tell_docs_where(cx);
             window.focus(&page.focus_handle(cx), cx);
         }
