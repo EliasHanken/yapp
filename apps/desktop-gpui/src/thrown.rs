@@ -141,8 +141,6 @@ struct One {
     emoji: SharedString,
     by: SharedString,
     since: Instant,
-    /// How far up there is room for it: over the tile's edge it would be cut off.
-    above: Pixels,
     theme: Theme,
 }
 
@@ -167,7 +165,7 @@ impl Render for One {
         div()
             .debug_selector(|| "thrown".into())
             .relative()
-            .top(-px(up).min(self.above))
+            .top(px(-up))
             .opacity(shows)
             .w(px(ROOM.0))
             .h(px(ROOM.1))
@@ -226,10 +224,9 @@ impl Shell {
                 let picture = Picture::drawn(place, of, fit, mirrored);
                 pictures.borrow_mut().insert(id, picture);
                 let draw = |(spot, one): (Spot, Entity<One>)| {
+                    let mut one = one.into_any_element();
                     let room = size(px(ROOM.0), px(ROOM.1));
                     let from = picture.at(spot) - point(room.width / 2.0, px(EMOJI / 2.0));
-                    one.update(cx, |one, _| one.above = (from.y - place.top()).max(px(0.0)));
-                    let mut one = one.into_any_element();
                     one.prepaint_as_root(from, room.into(), window, cx);
                     one
                 };
@@ -317,7 +314,6 @@ impl Shell {
             emoji: thrown.emoji.as_str().to_owned().into(),
             by: by.into(),
             since: cx.background_executor().now(),
-            above: px(RISES),
             theme: self.theme,
         };
         let one = cx.new(|_| one);

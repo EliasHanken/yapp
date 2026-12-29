@@ -166,18 +166,3 @@ fn it_rises_but_with_less_motion_it_stands_still(cx: &mut TestAppContext) {
         assert!(emoji(&mut o).is_none());
     }
 }
-
-#[gpui::test]
-fn one_near_the_top_stays_on_the_tile_as_it_rises(cx: &mut TestAppContext) {
-    let (mut o, people, lounge) = in_call(cx);
-    // Ten above it, and it rises more than that.
-    let high = f32::from(tile(&mut o, people[0]).size.height);
-    let y = ((EMOJI / 2.0 + 10.0) / high * f32::from(FAR)) as u16;
-    let spot = Spot { x: FAR / 2, y };
-    comes(&mut o, lounge, people[1], people[0], spot);
-    o.cx.executor().advance_clock(THERE / 2);
-    o.shell(|_, _, cx| cx.notify());
-    let on = tile(&mut o, people[0]);
-    let one = o.cx.debug_bounds("thrown").expect("there");
-    assert!(one.top() >= on.top() - px(0.5), "{one:?} on {on:?}");
-}
