@@ -65,6 +65,15 @@ pub const INSTRUCTIONS: &str = "You're this person's agent in YAPP, their team's
 const HELLO: &str = "Before your person's message comes: call the tool hello now, without \
     anything else. It shows that this console was started the right way.";
 
+/// Said with the hello after a Stop. Claude Code may give the AI a stopped order and the hello in
+/// one turn, and then no step for that order was ever refused.
+const NOT_LATER: &str = "Your person stopped everything that came before this. Don't do any of \
+    it, also not later.";
+/// Said when a Stop may have been among messages that we can't see any more.
+const MAYBE_STOPPED: &str = "A part of my console was started again, and more was written here \
+    meanwhile than I can read. You may have stopped me, so I've stopped, to be sure. Write to me \
+    what to do next.";
+
 const NOT_RIGHT: &str = "I don't take this on: my console isn't set up right. Its window says \
     what's wrong at the next step. Close it and start it again.";
 const LOST_YAPP: &str = "YAPP can't be reached, so your person couldn't stop you. Wait half a \
@@ -279,8 +288,18 @@ impl Channel {
             Some(id) => self.stops(id, now),
             // There may have been one among those that we don't see any more.
             None if misses_some(before, read) && self.stop.is_none() => {
-                self.stop = Some(Stop::from_before(now));
-                vec![Do::Stopped(true)]
+                // It answers its owner, or whoever wrote last.
+                let last = before.iter().max_by_key(|one| {
+                    let owners = one.author.id == self.me.owner;
+                    (owners, one.seq)
+                });
+                let by = last.map(|one| one.id);
+                self.stop = Some(Stop {
+                    by,
+                    ..Stop::from_before(now)
+                });
+                let said = by.map(|by| Do::Say(by, MAYBE_STOPPED.to_owned()));
+                [Do::Stopped(true)].into_iter().chain(said).collect()
             }
             None => Vec::new(),
         };
@@ -776,7 +795,8 @@ impl Channel {
         if self.hello_seen {
             self.hook = Hook::There;
             self.did_it();
-            let told = Called::Told("Hello. Your person's message comes next.".to_owned());
+            let told = self.after_a_stop("Hello. Your person's message comes next.");
+            let told = Called::Told(told);
             let then = self.go_on(now);
             return (told, self.and_shown(then, now));
         }
@@ -1014,6 +1034,14 @@ impl Channel {
         }
     }
 
+    /// `text`, and while a Stop holds, that what came before it is off.
+    fn after_a_stop(&self, text: &str) -> String {
+        match self.stop {
+            Some(_) => format!("{NOT_LATER} {text}"),
+            None => text.to_owned(),
+        }
+    }
+
     /// Give the AI what's next, if it's its turn.
     fn go_on(&mut self, now: Instant) -> Vec<Do> {
         let busy = self.open.is_some() || self.looking.is_some() || self.at_work(now);
@@ -1029,7 +1057,8 @@ impl Channel {
             Hook::Asked(asked) if lately(asked) => Vec::new(),
             Hook::Asked(_) | Hook::NotAsked => {
                 self.hook = Hook::Asked(now);
-                vec![Do::Push(push(HELLO, &json!({ "from": "yapp-agent" })))]
+                let hello = self.after_a_stop(HELLO);
+                vec![Do::Push(push(&hello, &json!({ "from": "yapp-agent" })))]
             }
             Hook::There => {
                 let next = self.waiting.pop_front();

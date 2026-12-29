@@ -1836,13 +1836,29 @@ impl Shell {
     pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
-            if let Some(channel) = self.channel_left_in(index) {
-                self.select_channel(channel, cx);
+            match self.channel_left_in(index) {
+                Some(channel) => self.select_channel(channel, cx),
+                // Without a channel to show there, the other one's docs still go.
+                None => self.close_docs(cx),
             }
             // Now you want to see the channels there.
             self.sidebar.stays();
             self.load_roles_in_voice(cx);
         }
+    }
+
+    /// Be in `workspace`, with its channel under the page that's open.
+    pub(crate) fn be_in_workspace(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        let index = self.workspaces.iter().position(|w| w.id == workspace);
+        let Some(index) = index.filter(|index| *index != self.ws_ix) else {
+            return;
+        };
+        self.ws_ix = index;
+        if let Some(channel) = self.channel_left_in(index) {
+            self.show_channel(channel, cx);
+        }
+        self.load_roles_in_voice(cx);
+        cx.notify();
     }
 
     pub(crate) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {

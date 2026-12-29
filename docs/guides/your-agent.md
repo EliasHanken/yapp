@@ -116,7 +116,9 @@ it read already and you change to "stop" later, it doesn't see.
 - **Every step after that is refused**, also in a new turn, and also what's typed in the console. It
   holds until you write to it what to do next, or close the console and start it again. What waited
   is dropped, and it says how many. Before your next order goes in, the console shows a "hello" once
-  more: so an order from before the Stop can't slip through with it.
+  more: so an order from before the Stop can't slip through with it. That hello also tells the AI not to do
+  what you stopped. **Nothing can prove that it forgets it**: what you stopped still stands in the talk.
+  To be sure, type `/clear` in the console.
 - **It can't end what runs already.** It says "Stopping" while a step is open, and "Stopped" once
   none is. If a command runs for long, press Esc in the console, or close it. If the console asks
   for a yes at that moment, say no there.
