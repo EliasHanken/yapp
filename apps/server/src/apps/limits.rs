@@ -13,6 +13,7 @@ use yapp_domain::{ChannelId, InstallationId};
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What one installation may do through the bot API.
@@ -43,6 +44,10 @@ pub struct Budget {
     pub sheet_lines_per_second: u32,
     /// What a day's live lines weigh together, in bytes.
     pub line_bytes_per_day: u32,
+    /// Changes an agent makes to pages, refused ones too: these are writes as well.
+    pub doc_changes_per_hour: u32,
+    /// What they put into pages in a day, in bytes.
+    pub doc_bytes_per_day: u32,
 }
 
 impl Default for Budget {
@@ -63,6 +68,8 @@ impl Default for Budget {
             lines_per_second: 8,
             sheet_lines_per_second: 2,
             line_bytes_per_day: 200_000_000,
+            doc_changes_per_hour: 60,
+            doc_bytes_per_day: 200_000,
         }
     }
 }
@@ -124,6 +131,8 @@ pub enum Use {
     Lines,
     /// Those for a sheet that somebody looks at: a number for the sheet, and their bytes.
     SheetLines(u64, u32),
+    /// Changing a page as an agent, with so many bytes put into it.
+    DocChange(u32),
 }
 
 /// A request over a limit: when to try again, and which limit it was, in words.
@@ -147,6 +156,8 @@ enum Counter {
     Lines,
     SheetLines(u64),
     LineBytes,
+    DocChanges,
+    DocBytes,
 }
 
 /// What one window has counted, oldest first.
@@ -223,11 +234,13 @@ impl BotLimiter {
         now: Instant,
     ) -> Result<(), Refused> {
         let weight = match what {
-            Use::PanelChange(bytes) | Use::SheetLines(_, bytes) => u64::from(bytes),
+            Use::PanelChange(bytes) | Use::SheetLines(_, bytes) | Use::DocChange(bytes) => {
+                u64::from(bytes)
+            }
             _ => 1,
         };
         let weight = |counter| match counter {
-            Counter::PanelBytes | Counter::LineBytes => weight,
+            Counter::PanelBytes | Counter::LineBytes | Counter::DocBytes => weight,
             _ => 1,
         };
         let windows: Vec<(Counter, u32, Duration, &'static str)> = match what {
@@ -269,6 +282,32 @@ impl BotLimiter {
                     budget.line_bytes_per_day,
                     DAY,
                     "bytes of lines a day",
+                ),
+            ],
+            Use::DocChange(_) => vec![
+                (
+                    Counter::WritesMinute,
+                    budget.writes_per_minute,
+                    MINUTE,
+                    "writes a minute",
+                ),
+                (
+                    Counter::WritesDay,
+                    budget.writes_per_day,
+                    DAY,
+                    "writes a day",
+                ),
+                (
+                    Counter::DocChanges,
+                    budget.doc_changes_per_hour,
+                    HOUR,
+                    "changes to pages an hour",
+                ),
+                (
+                    Counter::DocBytes,
+                    budget.doc_bytes_per_day,
+                    DAY,
+                    "bytes put into pages a day",
                 ),
             ],
             Use::Read => vec![(
@@ -380,7 +419,8 @@ fn span(counter: Counter) -> Duration {
         | Counter::FailedAcks
         | Counter::Panel
         | Counter::PanelChanges => MINUTE,
-        Counter::WritesDay | Counter::PanelBytes | Counter::LineBytes => DAY,
+        Counter::DocChanges => HOUR,
+        Counter::WritesDay | Counter::PanelBytes | Counter::LineBytes | Counter::DocBytes => DAY,
         Counter::Channel(_) | Counter::Lines | Counter::SheetLines(_) => SECOND,
     }
 }
@@ -609,6 +649,31 @@ mod tests {
         assert_eq!(r.limit, "bytes of lines a day");
         assert!(l.take(i, own, Use::PanelChange(1), later).is_ok(), "apart");
         assert!(l.take(i, own, Use::SheetLines(1, 100), t + DAY).is_ok());
+    }
+
+    #[test]
+    fn an_agents_changes_are_writes_and_have_an_hour_and_a_day_of_their_own() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = Budget {
+            doc_changes_per_hour: 2,
+            doc_bytes_per_day: 100,
+            ..budget(3, 5_000, 1, 1)
+        };
+        assert!(l.take(i, own, Use::DocChange(60), t).is_ok());
+        let r = l.take(i, own, Use::DocChange(41), t).unwrap_err();
+        assert_eq!(r.limit, "bytes put into pages a day");
+        assert!(l.take(i, own, Use::DocChange(0), t).is_ok());
+        let r = l.take(i, own, Use::DocChange(0), t).unwrap_err();
+        assert_eq!(
+            (r.retry_after_s, r.limit),
+            (3_600, "changes to pages an hour")
+        );
+        assert!(l.take(i, own, Use::Answer, t).is_ok());
+        let r = l.take(i, own, Use::Answer, t).unwrap_err();
+        assert_eq!(r.limit, "writes a minute");
+        assert!(l.take(i, own, Use::DocChange(40), t + HOUR).is_ok());
     }
 
     #[test]

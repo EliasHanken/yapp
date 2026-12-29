@@ -91,6 +91,28 @@ pub(super) async fn edit_by(
     Ok(by.flatten().map(UserId::from_uuid))
 }
 
+/// The number of the edit `id` of `doc`, if it's kept, and who made it if their account is there.
+pub(super) async fn known_edit(
+    db: &mut PgConnection,
+    doc: DocId,
+    id: DocEditId,
+) -> Result<Option<(u64, Option<UserId>)>, AppError> {
+    let edit: Option<(i64, Option<Uuid>)> = sqlx::query_as(
+        "SELECT number, user_id FROM workspace_doc_edits WHERE doc_id = $1 AND edit_id = $2",
+    )
+    .bind(doc.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(db)
+    .await?;
+    let known = |(number, by): (i64, Option<Uuid>)| {
+        (
+            u64::try_from(number).unwrap_or(0),
+            by.map(UserId::from_uuid),
+        )
+    };
+    Ok(edit.map(known))
+}
+
 /// Who made the last edit in the stored text of `doc`.
 pub(super) async fn last_by(db: &mut PgConnection, doc: DocId) -> Result<Option<UserId>, AppError> {
     let by: Option<Option<Uuid>> =

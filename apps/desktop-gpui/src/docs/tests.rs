@@ -90,6 +90,7 @@ fn refused(status: u16, code: ErrorCode) -> (u16, String) {
         limit: None,
         user_id: None,
         problems: Vec::new(),
+        near: Vec::new(),
     };
     json(status, &ErrorBody { error })
 }

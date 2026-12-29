@@ -152,7 +152,7 @@ impl DocEdit {
     }
 
     /// What makes `new` of `old`: one part, from the first character that differs to the last.
-    fn spanning(old: &str, new: &str) -> DocEdit {
+    pub(crate) fn spanning(old: &str, new: &str) -> DocEdit {
         let same = |(a, b): &(char, char)| a == b;
         let start = old.chars().zip(new.chars()).take_while(same).count();
         let (old_len, new_len) = (old.chars().count(), new.chars().count());

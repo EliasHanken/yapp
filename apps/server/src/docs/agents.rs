@@ -38,19 +38,21 @@ impl Agent {
         tx: &mut PgConnection,
         actor: UserId,
         action: AuditAction,
-        doc: DocId,
+        (who, doc): (&str, DocId),
     ) -> Result<(), AppError> {
         let title = read(&mut *tx, doc, None).await?.summary.title;
-        let detail = format!("{}: {title}", self.name);
+        let detail = format!("{who}: {title}");
         record_doc(tx, self.workspace, actor, action, &detail, doc).await
     }
 }
 
-/// Let `agent` read `doc`, as its owner. The caller checked that they may have it there.
+/// Let `agent` read `doc`, or change it too if `writes`, as its owner. Asked again, it's as said last.
+/// The caller checked that they may have it there.
 pub(crate) async fn let_in(
     tx: &mut PgConnection,
     agent: &Agent,
     doc: DocId,
+    writes: bool,
 ) -> Result<(), AppError> {
     let view = View::in_turn_at(&mut *tx, agent.owner, doc).await?;
     // Somewhere else they're in too.
@@ -65,20 +67,36 @@ pub(crate) async fn let_in(
     if view.is_closed(doc) {
         view.may_set_access(doc)?;
     }
+    if writes {
+        view.may_change(Some(doc))?;
+    }
+    // A change of the agent's that's under way is done first: this may be a page inside one it
+    // writes in, which it only reads from now on.
+    sqlx::query("SELECT 1 FROM app_installations WHERE bot_id = $1 FOR NO KEY UPDATE")
+        .bind(agent.bot.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     let let_in = sqlx::query(
-        "INSERT INTO agent_places (bot_id, doc_id, may, let_in_by) VALUES ($1, $2, 'read', $3) \
-         ON CONFLICT DO NOTHING",
+        "INSERT INTO agent_places (bot_id, doc_id, may, let_in_by) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (bot_id, channel_id, doc_id) \
+         DO UPDATE SET may = EXCLUDED.may, let_in_at = now() \
+         WHERE agent_places.may <> EXCLUDED.may",
     )
     .bind(agent.bot.as_uuid())
     .bind(doc.as_uuid())
+    .bind(if writes { "write" } else { "read" })
     .bind(agent.owner.as_uuid())
     .execute(&mut *tx)
     .await
     // The agent may be going meanwhile.
     .map_err(not_found_if_gone)?;
     if let_in.rows_affected() == 1 {
+        let who = match writes {
+            true => format!("{} (may write)", agent.name),
+            false => agent.name.clone(),
+        };
         let action = AuditAction::AgentLetIn;
-        agent.record(tx, agent.owner, action, doc).await?;
+        agent.record(tx, agent.owner, action, (&who, doc)).await?;
     }
     Ok(())
 }
@@ -104,7 +122,7 @@ pub(crate) async fn take_out(
         return Err(AppError::NotFound);
     }
     let action = AuditAction::AgentTakenOut;
-    agent.record(tx, actor, action, doc).await
+    agent.record(tx, actor, action, (&agent.name, doc)).await
 }
 
 /// Where the agents of `workspace` were let in, by their bot: what `viewer` sees of it.
@@ -138,6 +156,7 @@ pub(crate) async fn places(
 fn may_of(stored: &str) -> AgentMay {
     match stored {
         "read" => AgentMay::Read,
+        "write" => AgentMay::Write,
         _ => AgentMay::Unknown,
     }
 }
@@ -202,6 +221,7 @@ fn told(doc: DocSummaryDto) -> AgentDocDto {
         id: doc.id,
         title: doc.title,
         changed_at: doc.changed_at,
+        may_change: doc.may_change == Some(true),
     }
 }
 
