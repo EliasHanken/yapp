@@ -104,7 +104,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn keep_left_at(&self) {
+    pub(crate) fn keep_left_at(&self) {
         // Benchmarks and fixtures start the same every time.
         if self.fixture {
             return;

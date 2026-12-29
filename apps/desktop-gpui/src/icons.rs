@@ -89,6 +89,7 @@ icons! {
     Members => "users",
     TalkAside => "talk-aside",
     Details => "panel-right",
+    Sidebar => "panel-left",
     Mic => "mic",
     Play => "play",
     Pause => "pause",

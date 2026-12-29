@@ -135,8 +135,7 @@ pub(crate) fn follow_sideways(
         let (seen, part) = (area.left()..area.right(), part.left()..part.right());
         if let Some(by) = into_view(part, seen) {
             let offset = scroll.offset();
-            scroll.set_offset(point(offset.x + by, offset.y));
-            window.defer(cx, |window, _| window.refresh());
+            scroll_to(point(offset.x + by, offset.y), &scroll, window, cx);
         }
     }
 }
@@ -268,7 +267,18 @@ fn bring_into_view(
     let (seen, part) = (area.top()..area.bottom(), part.top()..part.bottom());
     if let Some(by) = into_view(part, seen) {
         let offset = scroll.offset();
-        scroll.set_offset(point(offset.x, offset.y + by));
+        scroll_to(point(offset.x, offset.y + by), scroll, window, cx);
+    }
+}
+
+/// Scroll to `offset`, or as far as there is, and draw again if that moves anything. The last
+/// part may have less under it than the room it's given: whoever asks for it at every draw would
+/// have the window draw for ever.
+fn scroll_to(offset: Point<Pixels>, scroll: &ScrollHandle, window: &Window, cx: &mut App) {
+    let (now, most) = (scroll.offset(), scroll.max_offset());
+    let to = offset.max(&-most).min(&Point::default());
+    if to != now {
+        scroll.set_offset(to);
         window.defer(cx, |window, _| window.refresh());
     }
 }

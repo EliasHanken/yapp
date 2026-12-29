@@ -23,6 +23,7 @@ use crate::lit_faces::Face;
 use crate::share::{on_the_button, share_action};
 use crate::share_video::Fit;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::voice::{describe, speaking_ring};
@@ -89,8 +90,12 @@ impl Shell {
         (!looking).then_some(call)
     }
 
-    /// Which share the card shows: the one you had large, else the first you watch.
+    /// Which share the card shows: the one you had large, else the first you watch. None while
+    /// the sidebar, which has the card, is away.
     pub(crate) fn share_on_card(&self) -> Option<ShareId> {
+        if self.sidebar_is() == Sits::Away {
+            return None;
+        }
         let people = self.client.voice_in(self.call_elsewhere()?);
         let watched = self.client.watched_shares();
         let mut shares = people

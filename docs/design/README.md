@@ -55,6 +55,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
 | `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
 | `danger_pill` | danger 12 % | danger 18 % | Behind the icon of what you've cut off: muted, deafened |
+| `added_pill` | `#e6f0ec` | `#182c25` | Behind words that came, where two versions of a page are compared. They're underlined in `success` too |
+| `removed_pill` | `#f7e6e6` | `#392525` | Behind words that went, in `danger` and struck through |
 | `success` | `#1a7a50` | `#3fb27f` | Online, connected |
 | `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
 | `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
@@ -71,6 +73,13 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
   pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+- The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
+  `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
+  something, press `Esc` or press beside it. The rail always stays, and has your call
+  meanwhile: the room, the microphone and Leave (`sidebar.rs`).
+- The people you talk with are at the bottom of the rail: at most four pictures of 28, with a dot for new messages and never a
+  number (`faces.rs`). Nothing in the rail moves under a pointer or the keys there: what goes
+  leaves its place empty until they've left. A face only opens, a double-click too.
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
@@ -158,6 +167,34 @@ is and where you are. One call at the end of what scrolls gives it: `.scrolls(&t
   the messages that aren't loaded, so the handle stays put as they come.
 - A notch of a mouse wheel goes 40 px a line on a Mac and 100 px in all where it's three lines,
   the same everywhere. A trackpad's own pixels are left as they are.
+
+### Lists
+
+A list of things (pages, friends, roles, bans) is drawn by `ui/list.rs`, so all of them have one
+height and one way to use them. Docs is the first; the others follow a few at a time.
+
+- One line is 32 px. The name is the only strong text in it. No lines between rows, and no cards.
+- What's to know about a thing stands in columns that start in the same place in every row, under
+  their names in `caption`. An empty place says something too: nobody is in it, everyone sees it.
+- A group's name is 36 px high with the space over it, with an icon or a count if that helps.
+- In a tree each level stands 18 px further in (12 in a narrow list), with a line down from what
+  it's in. Rows with nothing in them keep the arrow's place, so names line up.
+- The list loses columns by its own width, not the window's. Under 720 px the names of the columns
+  and the words beside faces go; under 420 px a name, one face or lock, and a short time stay.
+- What stands after a name gets cut before the name does. Small marks (a dot, a count) never do.
+- The pointer fills a row with `hover`, the keys with `selected` and a `focus_ring` frame. At most
+  two actions show with either, at the right end, and all of them are in the row's right-click menu.
+- Where the chosen one is shown beside the list, its row stays `selected` as the keys go elsewhere,
+  as in the history of a page.
+- Something is dragged *into* a row, never between two, where the order isn't yours. As a person over
+  the voice rooms: the row under the pointer is `selected` with a frame and says "Move here", what
+  can't take it is dimmed and says why in a few words. Held over a closed one it opens, held at the
+  top or bottom the list scrolls, `Esc` or another button lets go. It lands in what had the frame, or
+  nowhere. The menu has the same move, for the keys.
+- The list is one Tab stop: ↑ ↓ Home End move, Enter opens, → and ← show and hide what's inside.
+  A row says all of itself to a screen reader, as it has no columns to walk.
+- A dot is `accent_text`, which reads on `hover` and `selected` in both themes; `accent` doesn't.
+- Only the rows in sight are drawn (`Heights`), with empty space for the rest.
 
 ### Accessibility adjustments from the mockup
 

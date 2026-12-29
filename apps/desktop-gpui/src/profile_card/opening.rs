@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Styled as _, Subscription, Window, canvas, px,
+    SharedString, Stateful, Styled as _, Subscription, Window, canvas, point, px,
 };
 use yapp_client_core::profile_extras::device_utc_offset;
 use yapp_client_core::{ClientError, ConnectionState};
@@ -26,6 +26,7 @@ use crate::popover::{ClosingPress, may_click, pressed_at};
 use crate::remote::Known;
 use crate::room_row::join_word;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::status_sentence::{EndTimer, next_minute};
 use crate::theme::Theme;
 use crate::ui::menu::{self, UnderButton};
@@ -67,6 +68,11 @@ impl ProfileCards {
 
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Whether a card is open that `opener` opened.
+    pub(crate) fn opened_by(&self, opener: Opener) -> bool {
+        self.open.as_ref().is_some_and(|card| card.opener == opener)
     }
 
     /// Put in your bar, it tells where the bar is, its hairline included.
@@ -217,6 +223,18 @@ impl Shell {
         };
         // A mention acts as the mouse goes down on it, so that's where the pointer is.
         let pressed = Some(window.mouse_position());
+        self.toggle_card_under(user, at, pressed, window, cx);
+    }
+
+    /// `user`'s card, below `at`, unless the press at `pressed` just closed it.
+    pub(crate) fn toggle_card_under(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        pressed: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !(self.profile_card.closed_by).closed_it(pressed, &user.id) {
             self.open_profile_card(user, Opener::Mention, at, window, cx);
         }
@@ -467,7 +485,14 @@ impl Shell {
     /// The open card, floating beside what opened it.
     pub(crate) fn render_profile_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.profile_card.open.as_ref()?;
-        let bar = self.profile_card.bar.get().map(|bar| bar.origin);
+        let bar = match self.sidebar_is() {
+            // Your bar is away with it: the card opens where the sidebar comes over the page.
+            Sits::Away => {
+                let (rail, low) = (self.theme.layout.rail_width, self.window_is.height);
+                Some(point(px(rail) + Theme::space(2), px(low)))
+            }
+            Sits::Beside | Sits::Over => self.profile_card.bar.get().map(|bar| bar.origin),
+        };
         let (opener, at) = match card.opener {
             Opener::ProfileBar => (card.opener, bar.unwrap_or(card.at)),
             opener => (opener, card.at),

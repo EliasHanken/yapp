@@ -7,17 +7,18 @@ use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::access::AccessTarget;
 use super::super::editor::Subject;
-use super::super::moving::{self, Target};
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder};
-use super::{DocsAsk, DocsPage, Place};
+use super::{DocsAsk, DocsPage, Place, Shows};
 use crate::icons::Icon;
+use crate::keys;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 
 /// Something to do with a doc, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DocAction {
+    Open,
     NewPage,
     NewFolder,
     Rename,
@@ -38,7 +39,7 @@ impl DocsPage {
         (self.places.iter()).flat_map(|p| tree::lines(p.docs(), &self.opened))
     }
 
-    fn place(&self, workspace: WorkspaceId) -> Option<&Place> {
+    pub(super) fn place(&self, workspace: WorkspaceId) -> Option<&Place> {
         self.places.iter().find(|p| p.id == workspace)
     }
 
@@ -61,7 +62,7 @@ impl DocsPage {
     /// The keys are on a doc that's shown: on what the one they were on is in, if that was
     /// closed.
     pub(super) fn keep_cursor(&mut self) {
-        let shown: Vec<DocId> = self.lines().map(|line| line.doc.id).collect();
+        let shown = self.walked_docs();
         let mut way: Vec<DocId> = Vec::new();
         if let Some(doc) = self.cursor.and_then(|at| self.find(at)) {
             way.extend(self.way_to(doc).iter().map(|d| d.id));
@@ -81,9 +82,9 @@ impl DocsPage {
 
     /// `doc`'s row was pressed: a page is read, a folder shows what's in it.
     pub(super) fn press(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
-        match is_folder(&doc) {
+        match is_folder(&doc) && self.shows() == Shows::Folders {
             true => self.toggle(doc.id, cx),
-            false => self.open(doc, cx),
+            false => self.go_to(Some(doc), cx),
         }
     }
 
@@ -133,6 +134,7 @@ impl DocsPage {
         match doc {
             Some(doc) if !is_folder(&doc) => return self.open(doc, cx),
             Some(folder) => {
+                self.show_folders(cx);
                 self.reveal(folder.id);
                 self.opened.insert(folder.id);
             }
@@ -157,21 +159,52 @@ impl DocsPage {
         over && self.may_change(doc) && (self.inside_of(doc).iter()).all(|d| self.may_change(d))
     }
 
-    /// What you can do with `doc` from the list; `None` if that's nothing.
+    /// You may delete `doc`, with what's in it: also taking it out isn't enough, where everyone
+    /// writes. Whoever made it does, or manages the workspace.
+    pub(super) fn may_delete(&self, doc: &DocSummaryDto) -> bool {
+        // An older server doesn't tell it apart.
+        let may = |doc: &DocSummaryDto| doc.may_delete.unwrap_or(true);
+        self.may_take_out(doc) && may(doc) && self.inside_of(doc).into_iter().all(may)
+    }
+
+    /// What you can do with `doc`, over its page; `None` if that's nothing.
     pub(super) fn menu_for(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
+        self.menu_of(doc, false)
+    }
+
+    /// The same from its row in the list, where it can also be opened, and has keys of its own.
+    pub(super) fn menu_in_list(&self, doc: &DocSummaryDto) -> Option<Menu<DocAction>> {
+        self.menu_of(doc, true)
+    }
+
+    fn menu_of(&self, doc: &DocSummaryDto, in_list: bool) -> Option<Menu<DocAction>> {
         use DocAction::*;
         let (change, take_out) = (self.may_change(doc), self.may_take_out(doc));
         if !change {
             return None;
         }
         let mut menu = Menu::new("doc-menu", doc.title.clone());
-        if self.client.server_has_doc_trees() {
+        if in_list {
+            let open = MenuItem::new(Open, "Open").icon(match is_folder(doc) {
+                true => Icon::ShowInFolder,
+                false => Icon::File,
+            });
+            menu = menu.item(open.shortcut(keys::OPEN_DOC.shown()));
+        }
+        if self.takes_more(doc) {
             menu = menu
                 .item(MenuItem::new(NewPage, "New page inside").icon(Icon::File))
                 .item(MenuItem::new(NewFolder, "New folder inside").icon(Icon::Folder))
                 .separator();
         }
-        menu = menu.item(MenuItem::new(Rename, "Rename").icon(Icon::Edit));
+        let rename = MenuItem::new(Rename, "Rename").icon(Icon::Edit);
+        menu = menu.item(match in_list {
+            true => rename.shortcut(keys::RENAME_DOC.shown()),
+            false => rename,
+        });
+        if in_list && !is_folder(doc) {
+            menu = menu.item(MenuItem::new(History, "History").icon(Icon::Pending));
+        }
         if take_out && self.client.server_has_doc_trees() {
             menu = menu.item(MenuItem::new(Move, "Move…").icon(Icon::Move));
         }
@@ -180,7 +213,7 @@ impl DocsPage {
                 MenuItem::new(Access, "Who can see and change it…").icon(Icon::PrivateChannel);
             menu = menu.item(access);
         }
-        if take_out {
+        if self.may_delete(doc) {
             let delete = MenuItem::new(Delete, "Delete").icon(Icon::Delete).danger();
             menu = menu.separator().item(delete);
         }
@@ -206,23 +239,31 @@ impl DocsPage {
                 name: doc.title.clone(),
             };
             match action {
+                DocAction::Open => self.go_to(Some(doc), cx),
                 DocAction::NewPage => self.write(Subject::New(inside), window, cx),
                 DocAction::NewFolder => cx.emit(DocsAsk::Name(Naming::Folder(inside))),
-                DocAction::Rename => cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc)))),
+                DocAction::Rename => self.ask_for_name(doc, cx),
                 DocAction::Move => self.ask_where_to(doc, cx),
                 DocAction::Access => self.show_access(doc, cx),
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
                 DocAction::Copy => self.copy_as_markdown(cx),
-                DocAction::History => self.open_history(cx),
+                DocAction::History => {
+                    if self.inside.is_none() {
+                        self.open(doc, cx);
+                    }
+                    self.open_history(cx)
+                }
             }
         }
         cx.notify();
     }
 
     /// You may say who sees and changes `doc`: whoever may change the workspace's settings,
-    /// which goes for the top of its docs, and the doc.
+    /// and the doc.
     pub(super) fn may_set_access(&self, doc: &DocSummaryDto) -> bool {
-        let runs = self.may_write_in(doc.workspace_id);
+        let runs = self
+            .place(doc.workspace_id)
+            .is_some_and(Place::may_set_access);
         self.client.server_has_doc_access() && runs && self.may_change(doc)
     }
 
@@ -236,36 +277,8 @@ impl DocsPage {
         self.reload(workspace, cx);
     }
 
-    fn ask_where_to(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
-        let Some(place) = self.place(doc.workspace_id) else {
-            return;
-        };
-        let may_change = |to: Option<&DocSummaryDto>| match to {
-            Some(to) => self.may_change(to),
-            None => place.may_write(),
-        };
-        let targets = moving::targets(place.docs(), &doc, &place.name, may_change);
-        cx.emit(DocsAsk::Move(Box::new(doc), targets));
-    }
-
-    /// Put `doc` where someone chose, with what's in it.
-    pub(crate) fn move_to(&mut self, doc: &DocSummaryDto, to: &Target, cx: &mut Context<Self>) {
-        if self.is_asking(&format!("{} isn’t moved", doc.title), cx) {
-            return;
-        }
-        let (client, id, into) = (self.client.clone(), doc.id, to.into);
-        let job = (self.rt).spawn(async move { client.move_doc(id, into).await });
-        let (workspace, name) = (doc.workspace_id, to.name.clone());
-        // Open all the way down to it, or it would seem gone.
-        let over = into.and_then(|to| self.find(to));
-        let over = over.map_or(Vec::new(), |to| self.way_to(to));
-        let way: Vec<DocId> = over.iter().map(|d| d.id).chain(into).collect();
-        self.carry_out(job, cx, move |this, (), cx| {
-            this.opened.extend(way);
-            this.cursor = Some(id);
-            this.reload(workspace, cx);
-            cx.emit(DocsAsk::Say(format!("Moved to {name}.").into()));
-        });
+    pub(super) fn ask_for_name(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc))));
     }
 
     pub(super) fn ask_to_delete(&self, doc: &DocSummaryDto, cx: &mut Context<Self>) {
@@ -275,6 +288,10 @@ impl DocsPage {
 
     /// `doc` was made, or is called something else now: show where it is.
     pub(crate) fn named(&mut self, doc: &DocSummaryDto, cx: &mut Context<Self>) {
+        let is_made = self.find(doc.id).is_none();
+        if is_made && is_folder(doc) {
+            self.show_folders(cx);
+        }
         self.opened.extend(doc.parent);
         self.cursor = Some(doc.id);
         self.reload(doc.workspace_id, cx);
