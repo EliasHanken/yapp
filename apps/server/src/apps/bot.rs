@@ -10,8 +10,8 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    ANSWER_LATER, BOT_FORWARDED, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS,
-    PANELS, PANELS_2,
+    AGENTS_WRITE, ANSWER_LATER, BOT_FORWARDED, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS,
+    PANEL_CHARTS, PANELS, PANELS_2,
 };
 
 use crate::app::AppState;
@@ -42,6 +42,24 @@ pub struct BotPrincipal {
     pub asked: Asked,
     /// Whose agent it is ([`crate::apps::agents`]), if it's one.
     pub owner: Option<UserDto>,
+    /// Of the token it asked with, for what has to ask again whether it's still that one.
+    pub(crate) token: BotTokenHash,
+}
+
+/// A bot token's hash, as it's stored. It isn't printed.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct BotTokenHash(Vec<u8>);
+
+impl BotTokenHash {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for BotTokenHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BotTokenHash(..)")
+    }
 }
 
 /// A [`BotPrincipal`] that may be an agent. Only the routes that are for agents take it, so a new
@@ -70,8 +88,10 @@ impl BotPrincipal {
                 GAMES_PROGRAM,
                 BOT_FORWARDED,
             ]
+            .into_iter()
+            .chain(self.owner.is_some().then_some(AGENTS_WRITE))
             .map(str::to_owned)
-            .to_vec(),
+            .collect(),
             owner: self.owner.clone(),
         }
     }
@@ -133,6 +153,7 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<BotPrincipal,
 /// it's noted that it was heard, once a minute.
 pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrincipal, AppError> {
     let pool = &state.pool;
+    let token = BotTokenHash(token_hash(token));
     let row: Option<TokenRow> = sqlx::query_as(concat!(
         "SELECT i.id AS installation_id, i.app_id, i.workspace_id, ",
         installation_live!(),
@@ -148,7 +169,7 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
          LEFT JOIN users o ON o.id = g.owner_id \
          WHERE t.token_hash = $1",
     ))
-    .bind(token_hash(token))
+    .bind(token.as_bytes())
     .fetch_optional(pool)
     .await?;
     let row = row.ok_or(AppError::Unauthorized)?;
@@ -173,6 +194,7 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
         tracing::warn!(error = %e, "noting that a bot was heard failed");
     }
     Ok(BotPrincipal {
+        token,
         user: user_dto(
             row.bot_id,
             row.username,

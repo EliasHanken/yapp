@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::settings::{EDIT_PAGE, READ_PAGE, TAKE_TASK, ours};
 use crate::tokens;
 
 /// How many are shown.
@@ -18,6 +19,9 @@ enum Kind {
     Change,
     Write,
     Run,
+    /// A page in Docs. Never which one: not everybody in the channel may see it.
+    ReadPage,
+    ChangePage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,8 @@ struct Step {
     how: How,
     /// The console asked its person for a yes to it. Whether they gave it, nobody tells us.
     asked: bool,
+    /// Our tool for pages that this step may call, until it does.
+    may_call: Option<String>,
 }
 
 /// The steps for one order, or for what somebody typed in the console.
@@ -52,6 +58,10 @@ impl Steps {
     /// Claude Code's `tool` begins. One of ours is no step to show.
     pub fn begins(&mut self, id: &str, tool: &str) {
         let Some(kind) = Kind::of(tool) else { return };
+        // The same one again isn't good for another call.
+        if self.steps.iter().any(|step| step.id == id) {
+            return;
+        }
         let file = self.files.remove(id);
         self.steps.push_back(Step {
             id: id.to_owned(),
@@ -59,6 +69,7 @@ impl Steps {
             file,
             how: How::Open,
             asked: false,
+            may_call: is_page(kind).then(|| tool.to_owned()),
         });
         let over = |step: &Step| step.how != How::Open;
         while self.steps.len() > SHOWN
@@ -93,9 +104,22 @@ impl Steps {
 
     pub fn ended(&mut self, id: &str, well: bool) {
         let how = if well { How::Done } else { How::Failed };
-        if let Some(step) = self.steps.iter_mut().find(|step| step.id == id) {
+        let step = self.steps.iter_mut().find(|step| step.id == id);
+        // Of a step with a page we know better how it went.
+        if let Some(step) = step.filter(|step| step.how != How::Failed) {
             step.how = how;
         }
+    }
+
+    /// The AI calls `tool`, one of ours for pages: the id of the step that it belongs to. Each step
+    /// is good for one call and only while it's open, so none from before a Stop, an order or a turn
+    /// can count.
+    pub fn calls(&mut self, tool: &str) -> Option<String> {
+        let mut steps = self.steps.iter_mut();
+        let step =
+            steps.find(|step| step.how == How::Open && step.may_call.as_deref() == Some(tool))?;
+        step.may_call = None;
+        Some(step.id.clone())
     }
 
     /// The console asks for a yes to a step with `tool`: to the last such one, since it doesn't
@@ -111,6 +135,8 @@ impl Steps {
             Kind::Change => format!("to change {file}"),
             Kind::Write => format!("to write {file}"),
             Kind::Run => "to run a command".to_owned(),
+            Kind::ReadPage => "to read a page".to_owned(),
+            Kind::ChangePage => "to change a page".to_owned(),
         })
     }
 
@@ -140,6 +166,12 @@ impl Steps {
         }
     }
 
+    /// Whether the step `id` still goes on.
+    pub fn goes_on(&self, id: &str) -> bool {
+        let mut steps = self.steps.iter();
+        steps.any(|step| step.id == id && step.how == How::Open)
+    }
+
     pub fn is_open(&self) -> bool {
         self.steps.iter().any(|step| step.how == How::Open)
     }
@@ -161,6 +193,10 @@ impl Steps {
     }
 }
 
+fn is_page(kind: Kind) -> bool {
+    matches!(kind, Kind::ReadPage | Kind::ChangePage)
+}
+
 impl Kind {
     /// That of Claude Code's `tool`, if it's one to show.
     fn of(tool: &str) -> Option<Kind> {
@@ -169,6 +205,10 @@ impl Kind {
             "Edit" => Some(Kind::Change),
             "Write" => Some(Kind::Write),
             "Bash" => Some(Kind::Run),
+            tool if tool == ours(READ_PAGE) => Some(Kind::ReadPage),
+            tool if [EDIT_PAGE, TAKE_TASK].iter().any(|page| tool == ours(page)) => {
+                Some(Kind::ChangePage)
+            }
             _ => None,
         }
     }
@@ -181,9 +221,11 @@ impl Step {
             Kind::Change => "Changes",
             Kind::Write => "Writes",
             Kind::Run => "Runs a command",
+            Kind::ReadPage => "Reads a page",
+            Kind::ChangePage => "Changes a page",
         };
         let what = match (&self.file, self.kind) {
-            (_, Kind::Run) => what.to_owned(),
+            (_, Kind::Run | Kind::ReadPage | Kind::ChangePage) => what.to_owned(),
             (Some(file), _) => format!("{what} `{file}`"),
             (None, _) => format!("{what} a file"),
         };

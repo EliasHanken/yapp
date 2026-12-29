@@ -29,13 +29,14 @@ use yapp_protocol::docs_comments::{
 use yapp_protocol::docs_live::{DocEditedDto, DocSelection};
 use yapp_protocol::http::UserDto;
 
-use super::mentions;
 use super::tree::View;
+use super::{mentions, read};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
+use crate::moderation::record_doc_comment_deleted;
 use crate::profiles::user_dto;
 
 /// How much of a thread's words is kept.
@@ -449,7 +450,8 @@ async fn set_done(
 }
 
 /// Delete `comment` of `doc`, and what answers it. Someone's first comment that others answered
-/// goes only with those who may delete the answers too.
+/// goes only with those who may delete the answers too. The audit log says whose went that
+/// weren't `actor`'s own, each as a message's would.
 async fn remove(
     state: &AppState,
     actor: UserId,
@@ -460,7 +462,8 @@ async fn remove(
     let view = in_turn(&mut tx, actor, doc).await?;
     let manages = view.may_set_access(doc).is_ok();
     let authors: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, author_id FROM doc_comments WHERE doc_id = $1 AND (id = $2 OR thread = $2)",
+        "SELECT id, author_id FROM doc_comments WHERE doc_id = $1 AND (id = $2 OR thread = $2) \
+         ORDER BY created_at, id",
     )
     .bind(doc.as_uuid())
     .bind(comment.as_uuid())
@@ -484,6 +487,15 @@ async fn remove(
     .bind(comment.as_uuid())
     .fetch_all(&mut *tx)
     .await?;
+    // Before anything goes: emptying an account that wrote or is mentioned here takes the account
+    // first and its comments after. The other way round, the two could wait for each other.
+    if !authors.iter().all(own) {
+        let title = read(&mut tx, doc, None).await?.summary.title;
+        for (_, author) in authors.iter().filter(|comment| !own(comment)) {
+            let author = author.map(UserId::from_uuid);
+            record_doc_comment_deleted(&mut tx, view.workspace, actor, author, &title, doc).await?;
+        }
+    }
     sqlx::query("DELETE FROM doc_comments WHERE id = $1")
         .bind(comment.as_uuid())
         .execute(&mut *tx)

@@ -16,7 +16,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
-use yapp_domain::{ChannelId, ClientMessageId, InteractionId, MessageId, Seq, UserId};
+use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
+use yapp_protocol::agents::{
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, ChangeDocRequest, ChangedDocResponse,
+};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
     BotEditRequest, BotHistoryResponse, BotMemberDto, BotMembersResponse, BotMessageDto,
@@ -288,6 +291,28 @@ impl Client {
     pub async fn unreact(&self, channel: ChannelId, message: MessageId, emoji: &str) -> Result<()> {
         let url = self.message_url(channel, message, &["reactions", emoji]);
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
+    }
+
+    /// For an agent (`docs:read`): the pages its owner let it into, by title. A server without
+    /// agents answers `not_found`.
+    pub async fn docs(&self) -> Result<Vec<AgentDocDto>> {
+        let r: AgentDocsResponse = self.get(&["docs"]).await?;
+        Ok(r.docs)
+    }
+
+    /// For an agent: one of those pages as it is now. `not_found` for one it doesn't see, as for
+    /// one that isn't there.
+    pub async fn doc(&self, doc: DocId) -> Result<AgentDocResponse> {
+        self.get(&["docs", &doc.to_string()]).await
+    }
+
+    /// For an agent (`docs:write`): change what a page says, all of it or nothing. Sent again with
+    /// the same `request_id`, it's done once. [`Error::WordsChanged`] if the words it names
+    /// don't stand there any more.
+    pub async fn change_doc(&self, doc: DocId, change: &ChangeDocRequest) -> Result<()> {
+        let url = self.url(&["docs", &doc.to_string(), "edits"]);
+        let done = decode(self.send(Method::POST, url, Some(change)).await?).await;
+        done.map(|_: ChangedDocResponse| ())
     }
 
     /// Set what widget `widget_id` (from the manifest) shows in `channel` (`widgets`).
@@ -625,6 +650,12 @@ async fn check(resp: Response) -> Result<Response> {
     let (code, message) = match said {
         Some(body) if !body.error.problems.is_empty() => {
             return Err(Error::Page(body.error.problems));
+        }
+        Some(body) if body.error.code == ErrorCode::WordsChanged => {
+            return Err(Error::WordsChanged {
+                message: body.error.message,
+                near: body.error.near,
+            });
         }
         Some(body) => (body.error.code, body.error.message),
         None => (
