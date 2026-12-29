@@ -1672,6 +1672,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deleting_your_messages_says_that_docs_stay(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. \
+             Pages and comments in Docs stay either way."
+        ));
+    }
+
+    #[gpui::test]
     fn devices_are_listed_in_a_card(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Devices);
         assert!(has_card(cx, "Signed-in devices"));
