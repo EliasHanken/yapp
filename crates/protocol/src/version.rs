@@ -422,6 +422,11 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_COMMENTS,
 ];
 
+/// Bots are told that a message is a forwarded copy
+/// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
+/// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
+pub const BOT_FORWARDED: &str = "bot.forwarded.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",

@@ -134,6 +134,13 @@ impl ClientHandle {
             .set_state(crate::call::CallState::Connected);
     }
 
+    /// Pretend you muted in the call you're in, and that it never reached the server.
+    #[cfg(feature = "testing")]
+    pub fn pretend_mute_not_told(&self) {
+        let mine = &mut self.shared.voice.lock().mine;
+        (mine.wanted.self_mute, mine.failed) = (true, true);
+    }
+
     /// The voice channel you're in (from any of your devices), if known. While the server
     /// is away this device's call goes on, microphone included, so it's still the one.
     pub fn my_voice_channel(&self) -> Option<ChannelId> {

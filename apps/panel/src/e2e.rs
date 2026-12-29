@@ -12,7 +12,7 @@ use url::Url;
 use yapp_bot::{BotToken, Client, Error, WENT_WRONG};
 use yapp_client_core::interactions::WidgetButton;
 use yapp_client_core::panels::PanelKey;
-use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
+use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState, TokenStore};
 use yapp_domain::ChannelId;
 use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::making::MadePanelResponse;
@@ -186,11 +186,17 @@ impl Env {
     }
 }
 
-/// `who`'s app, with its files in `data`.
+/// `who`'s app, with its files in `data`, once it's connected: what a panel tells one person
+/// alone goes only to the apps that are connected at that moment.
 async fn sign_in(origin: &Url, data: &Path, who: &str) -> ClientHandle {
     let mut config = ClientConfig::new(origin.clone(), data.to_owned());
     config.token_store = TokenStore::File;
-    ClientHandle::login(config, who, PW, None).await.unwrap()
+    let app = ClientHandle::login(config, who, PW, None).await.unwrap();
+    eventually("connected", async || {
+        app.connection() == ConnectionState::Online
+    })
+    .await;
+    app
 }
 
 /// The words on the page `who` sees.

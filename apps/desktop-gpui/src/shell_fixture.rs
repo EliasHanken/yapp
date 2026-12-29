@@ -19,6 +19,10 @@ use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
 use crate::form::testing::{Asked, offline_client_with, run_jobs, run_jobs_until, serve};
 use crate::shell::Shell;
 
+/// Narrower than a window may be: the page has 268 of it. That's less than any gets now, and
+/// what it leaves out in so little room still holds.
+pub(crate) const TIGHT: f32 = crate::NARROWEST_WINDOW - 236.0;
+
 /// An open shell; keep it all for the length of the test.
 pub(crate) struct Opened<'a> {
     pub shell: Entity<Shell>,
@@ -31,6 +35,15 @@ pub(crate) struct Opened<'a> {
 }
 
 impl Opened<'_> {
+    /// Lay the sidebar over the page, in a window too small to have it beside.
+    pub fn lay_sidebar_over(&mut self) {
+        self.shell(|s, window, cx| {
+            assert_eq!(s.sidebar_is(), crate::sidebar::Sits::Away);
+            s.toggle_sidebar(window, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
     /// Do `f` to the shell, then draw.
     pub fn shell<R>(
         &mut self,
