@@ -230,6 +230,10 @@ cp "$sim/work/files/$dmg" "$sim/good/$dmg"; cp "$sim/work/made" "$sim/good/made"
 run "$version"; released "again, when all is out: the same DMG" 0
 [ "$(count notarytool)" = 0 ] && cmp -s "$sim/good/$dmg" "$sim/work/files/$dmg" || bad "another DMG was made"
 
+cp "$sim/old.dmg" "$sim/work/files/$dmg"
+run "$version"; released "again, with another DMG here: the one of the note is fetched" 0
+cmp -s "$sim/good/$dmg" "$sim/work/files/$dmg" || bad "it isn't the one of the note"
+
 cp "$sim/old.dmg" "$sim/assets/$dmg"
 run "$version"; stopped "public, and GitHub has an older YAPP: the good one here isn't touched" "another $dmg than the one made here"
 cmp -s "$sim/good/$dmg" "$sim/work/files/$dmg" || bad "the good DMG was overwritten"
