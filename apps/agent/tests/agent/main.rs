@@ -5,4 +5,5 @@
 mod channel;
 mod console;
 mod made_up_console;
+mod pages;
 mod setup;
