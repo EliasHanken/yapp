@@ -10,7 +10,7 @@ use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers};
 use yapp_client_core::{ClientHandle, VoiceInput};
 
 use crate::aside::keeps_its_name;
-use crate::shell::{ModalKind, Shell};
+use crate::shell::Shell;
 
 /// A key's name for people: letters upper case, named keys capitalized.
 pub(crate) fn key_label(key: &str) -> String {
@@ -45,7 +45,7 @@ fn talking_applies(client: &ClientHandle) -> bool {
 impl Shell {
     pub(crate) fn talk_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         // Settings may be waiting for a new key, which must reach it.
-        if self.modal_is(ModalKind::Settings) {
+        if (self.settings_page()).is_some_and(|settings| settings.read(cx).waits_for_a_key()) {
             return;
         }
         if talking_applies(&self.client) && is_talk_key(&self.client, &ev.keystroke) {

@@ -72,6 +72,15 @@ pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
         })
 }
 
+/// `page`, whose root tracks `scope`: Tab goes through its fields as in a dialog, and from the
+/// last of them on to the rest of the window.
+pub fn step_past(page: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
+    page.key_context(KEY_CONTEXT)
+        .track_focus(scope)
+        .on_action(|_: &FocusNextField, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPrevField, window, cx| window.focus_prev(cx))
+}
+
 /// A labelled text field. The label also names the input for assistive technology.
 pub fn field(
     label: &'static str,

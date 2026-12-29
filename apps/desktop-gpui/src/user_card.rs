@@ -78,24 +78,14 @@ impl Shell {
             .child(you)
             .when(!self.fixture, |d| d.child(self.render_gear(cx)));
         // Your call and you share the frame, a hairline from edge to edge between them.
-        // One you left by yourself has its place until you've seen that.
-        let call = (self.render_voice_bar(window, cx)).or_else(|| self.render_left_alone(cx));
+        let call = self.render_call_on_bar(window, cx);
         let call = call.map(|call| {
             let line = div().h(px(1.0)).mx(px(-INSET)).mb(px(INSET)).bg(c.line);
             div().flex().flex_col().child(call).child(line)
         });
-        let frame = div()
+        let frame = bar_frame(&t)
             .debug_selector(|| "user-bar".to_owned())
-            .relative()
             .child(self.profile_card.watch_bar())
-            .flex()
-            .flex_col()
-            .p(px(INSET))
-            .rounded(px(t.radius.xl))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.panel)
-            .shadow_sm()
             .children(call)
             .children(self.render_playing(cx))
             .child(row);
@@ -104,6 +94,16 @@ impl Shell {
             .p(Theme::space(2))
             .child(frame)
             .into_any_element()
+    }
+
+    /// Your call as the bar has it; one you left by yourself has its place until you've seen
+    /// that.
+    pub(crate) fn render_call_on_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        (self.render_voice_bar(window, cx)).or_else(|| self.render_left_alone(cx))
     }
 
     /// The Settings gear, with a dot while an update waits.
@@ -162,6 +162,21 @@ impl Shell {
             .then(|| self.client.status_text_of(self.client.user_id()))
             .flatten()
     }
+}
+
+/// The bar's frame.
+pub(crate) fn bar_frame(t: &Theme) -> Div {
+    let c = t.colors;
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .p(px(INSET))
+        .rounded(px(t.radius.xl))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.panel)
+        .shadow_sm()
 }
 
 /// What the bar says under your name.

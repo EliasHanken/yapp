@@ -15,6 +15,7 @@ use crate::settings::helper_text;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::shortcut;
 
 pub(crate) const KEY_CONTEXT: &str = "Finder";
 
@@ -89,8 +90,17 @@ fn open<V: Paged>(view: &mut V, found: Found<V::Tab>, window: &mut Window, cx: &
     view.show_found(found, cx);
 }
 
-pub(super) fn field<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
+/// `keys_shown`: with the keys that lead to it, where the list has room for them.
+pub(super) fn field<V: Paged>(view: &V, keys_shown: bool, cx: &mut Context<V>) -> AnyElement {
     let t = view.theme();
+    let empty = view.frame().finder.input.read(cx).text().is_empty();
+    let keys = (keys_shown && empty).then(|| {
+        div()
+            .flex_none()
+            .text_size(px(t.size.caption))
+            .text_color(t.colors.muted)
+            .child(shortcut::label(crate::keys::FIND_SETTING.shown()))
+    });
     div()
         .key_context(KEY_CONTEXT)
         .on_action(cx.listener(|this, _: &SelectNext, _, cx| step(this, true, cx)))
@@ -112,6 +122,7 @@ pub(super) fn field<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
                 .min_w_0()
                 .child(view.frame().finder.input.clone()),
         )
+        .children(keys)
         .into_any_element()
 }
 

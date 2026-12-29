@@ -149,6 +149,16 @@ pub(crate) struct Modal {
     _sub: Subscription,
 }
 
+impl Modal {
+    pub(crate) fn is(&self, kind: ModalKind) -> bool {
+        self.kind == kind
+    }
+
+    pub(crate) fn shows<V: 'static>(&self) -> Option<Entity<V>> {
+        self.view.clone().downcast::<V>().ok()
+    }
+}
+
 /// A modal with another in its place, and what had the keys in it.
 struct LeftOpen {
     modal: Modal,
@@ -486,6 +496,10 @@ pub struct Shell {
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
+    /// What had the keys as the settings opened (`settings_page.rs`).
+    before_settings: Option<FocusHandle>,
+    /// The same once they closed, until it's drawn again.
+    pub(crate) back_from_settings: Option<FocusHandle>,
     /// The role you're trying out, if you are.
     pub(crate) trying_out: Option<crate::trying_out::TryingOut>,
     pub(crate) connection: ConnectionState,
@@ -884,6 +898,8 @@ impl Shell {
             gif_images,
             gif_library,
             modal: None,
+            before_settings: None,
+            back_from_settings: None,
             trying_out: None,
             crash_offer: None,
             crash_asked: false,
@@ -997,7 +1013,7 @@ impl Shell {
     /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
     /// page, "Restart to update").
     pub(crate) fn redraw_modal(&self, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.modal {
+        for modal in self.open_dialogs() {
             let page = modal.view.entity_id();
             let app: &mut gpui::App = cx;
             app.notify(page);
@@ -1827,6 +1843,9 @@ impl Shell {
     }
 
     pub(crate) fn switch_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.workspaces.len() {
+            self.put_settings_away(cx);
+        }
         if index < self.workspaces.len() && index != self.ws_ix {
             self.ws_ix = index;
             match self.channel_left_in(index) {
@@ -1862,7 +1881,8 @@ impl Shell {
     pub(crate) fn is_open(&self, layer: crate::escape::Layer, cx: &gpui::App) -> bool {
         use crate::escape::Layer;
         match layer {
-            Layer::Panel => self.modal.is_some(),
+            Layer::Panel => self.has_dialog(),
+            Layer::Settings => self.modal_is(ModalKind::Settings),
             Layer::CatchUp => self.catching_up_in_view(),
             Layer::ImageViewer => self.image_viewer.is_some(),
             Layer::Actions => self.actions.is_some(),
@@ -1942,18 +1962,24 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        let mut from = None;
+        let (mut from, mut settings) = (None, false);
         if let Some(modal) = self.modal.take() {
             from = modal.from;
+            settings = modal.kind == ModalKind::Settings;
             if modal.kind == ModalKind::AddFriend
                 && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
             {
                 self.keep_add_friend_answer(dialog, cx);
             }
         }
-        match from {
-            Some(from) => self.back_to_modal(*from, window, cx),
-            None => self.focus_where_you_were(window, cx),
+        let before_settings = self.before_settings.take_if(|_| settings);
+        match (from, before_settings) {
+            (Some(from), _) => self.back_to_modal(*from, window, cx),
+            (None, Some(keys)) => {
+                window.focus(&keys, cx);
+                self.back_from_settings = Some(keys);
+            }
+            (None, None) => self.focus_where_you_were(window, cx),
         }
         self.mark_seen_if_watching(cx);
         cx.notify();
@@ -1964,6 +1990,27 @@ impl Shell {
     pub(crate) fn focus_where_you_were(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_page(window, cx) && !self.focus_game(window, cx) {
             self.focus_composer_of(self.writing_in, window, cx);
+        }
+    }
+
+    /// The open modal and those it was opened from, the topmost first.
+    pub(crate) fn open_dialogs(&self) -> impl Iterator<Item = &Modal> {
+        std::iter::successors(self.modal.as_ref(), |modal| {
+            modal.from.as_ref().map(|from| &from.modal)
+        })
+    }
+
+    /// Take the settings away from where the page is, and from under a dialog.
+    pub(crate) fn drop_settings(&mut self) {
+        self.before_settings = None;
+        if self.modal_is(ModalKind::Settings) {
+            self.modal = None;
+            return;
+        }
+        let mut over = self.modal.as_mut();
+        while let Some(modal) = over {
+            (modal.from).take_if(|from| from.modal.kind == ModalKind::Settings);
+            over = modal.from.as_mut().map(|from| &mut from.modal);
         }
     }
 
@@ -1982,7 +2029,7 @@ impl Shell {
         self.card_gives_way(window, cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
-        if let Some(settings) = self.settings_panel() {
+        if let Some(settings) = self.settings_page() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
         self.tell_run_panel(cx, |run, cx| {
@@ -2028,12 +2075,29 @@ impl Shell {
     ) {
         self.card_gives_way(window, cx);
         self.close_menus();
+        if kind == ModalKind::Settings {
+            // They have its place.
+            self.close_what_hangs_in_the_sidebar(window, cx);
+        }
+        let keys = window.focused(cx);
+        let over_settings = kind != ModalKind::Settings;
+        let from = match self.modal.take() {
+            // The settings are a page: what opens over them leads back to them.
+            Some(modal) if over_settings && modal.kind == ModalKind::Settings => {
+                Some(Box::new(LeftOpen { modal, keys }))
+            }
+            Some(modal) if over_settings => modal.from,
+            _ => None,
+        };
+        if !over_settings {
+            self.before_settings = self.keys_before_settings(window, cx);
+        }
         window.focus(&view.focus_handle(cx), cx);
         self.modal = Some(Modal {
             kind,
             view: view.into(),
             scroll: ScrollHandle::new(),
-            from: None,
+            from,
             _sub: sub,
         });
         cx.notify();
@@ -2053,7 +2117,7 @@ impl Shell {
                 i.set_formatting(rich, cx);
             });
         }
-        if let Some(settings) = self.settings_panel() {
+        if let Some(settings) = self.settings_page() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
         if let Some(run) = self.run_panel() {
@@ -2110,6 +2174,10 @@ impl Shell {
         if self.modal_is(ModalKind::Settings) || self.fixture {
             return self.leave_modal(window, cx);
         }
+        // Back to them from what's over them.
+        if self.settings_page().is_some() {
+            return self.leave_modal(window, cx);
+        }
         if !self.modal_asks(cx) {
             self.show_settings(window, cx);
         }
@@ -2134,7 +2202,7 @@ impl Shell {
     pub(crate) fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.fixture {
             let panel = self.show_settings(window, cx);
-            panel.update(cx, |p, cx| p.select_tab(SettingsTab::Voice, cx));
+            panel.update(cx, |p, cx| p.go_to(SettingsTab::Voice, cx));
         }
     }
 
@@ -2163,12 +2231,18 @@ impl Shell {
         }
     }
 
-    /// Open the settings, in place of any other dialog.
+    /// The settings, open in place of any other dialog. Those that are open stay as they are.
     fn show_settings(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Entity<SettingsPanel> {
+        if let Some(open) = self.settings_page() {
+            while !self.modal_is(ModalKind::Settings) {
+                self.close_modal(window, cx);
+            }
+            return open;
+        }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let open = self.workspaces.get(self.ws_ix);
         let workspace = open.map(|w| (w.id, w.name.clone()));
@@ -2596,7 +2670,8 @@ impl Shell {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
         }
-        if self.modal_asks(cx) {
+        // It goes over the settings, not in their place.
+        if self.has_dialog() && self.modal_asks(cx) {
             return;
         }
         let client = self.client.clone();
@@ -2617,30 +2692,43 @@ impl Shell {
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
-            match ev {
-                SearchEvent::Open { channel, message } => {
-                    this.select_channel(*channel, cx);
-                    match message {
-                        Some(Target::Local(id)) => this.reveal_row(*id, cx),
-                        Some(Target::Remote { message, seq }) => {
-                            this.reveal_remote(*channel, *message, *seq, cx)
-                        }
-                        Some(Target::InThread { root, reply }) => {
-                            this.open_thread_at(*channel, *root, *reply, window, cx)
-                        }
-                        None => this.bring_chat_back(cx),
-                    }
+            match crate::settings_page::leaves_settings(ev) {
+                true => {
+                    let ev = ev.clone();
+                    this.leave_settings_then(window, cx, move |this, window, cx| {
+                        this.open_found(&ev, window, cx)
+                    })
                 }
-                SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
-                SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
-                SearchEvent::Run(command) => this.run_command(*command, window, cx),
-                SearchEvent::TalkAside(user) => this.begin_aside_to(*user, cx),
-                SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
-                SearchEvent::OpenRunning(found) => this.open_running(*found, window, cx),
-                SearchEvent::Dismiss => {}
+                false => this.open_found(ev, window, cx),
             }
         });
         self.open_modal(ModalKind::Search, overlay, sub, window, cx);
+    }
+
+    /// What was picked in ⌘K.
+    fn open_found(&mut self, picked: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match picked {
+            SearchEvent::Open { channel, message } => {
+                self.select_channel(*channel, cx);
+                match message {
+                    Some(Target::Local(id)) => self.reveal_row(*id, cx),
+                    Some(Target::Remote { message, seq }) => {
+                        self.reveal_remote(*channel, *message, *seq, cx)
+                    }
+                    Some(Target::InThread { root, reply }) => {
+                        self.open_thread_at(*channel, *root, *reply, window, cx)
+                    }
+                    None => self.bring_chat_back(cx),
+                }
+            }
+            SearchEvent::OpenPanel(key) => self.go_to_panel(key.clone(), window, cx),
+            SearchEvent::OpenPerson(user) => self.open_conversation_with(*user, cx),
+            SearchEvent::Run(command) => self.run_command(*command, window, cx),
+            SearchEvent::TalkAside(user) => self.begin_aside_to(*user, cx),
+            SearchEvent::OpenSetting(found) => self.open_setting(*found, window, cx),
+            SearchEvent::OpenRunning(found) => self.open_running(*found, window, cx),
+            SearchEvent::Dismiss => {}
+        }
     }
 
     /// Every channel and conversation, named as the sidebar names them.
@@ -2728,6 +2816,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match command {
+            // Picked over them, they're there already.
+            Command::Settings if self.settings_page().is_some() => {}
             Command::Settings => self.toggle_settings(window, cx),
             Command::NewChannel => self.new_channel(window, cx),
             Command::NewConversation => self.new_direct(window, cx),
@@ -3760,6 +3850,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window, cx);
+        self.settle_settings(window, cx);
         self.settle_sidebar(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
@@ -3854,7 +3945,8 @@ impl Render for Shell {
                 cx.listener(|this, _: &LastPlace, window, cx| this.go_to_last_place(window, cx)),
             )
             .on_action(cx.listener(|this, a: &SwitchWorkspace, window, cx| {
-                this.go_and_write(window, cx, |this, cx| this.switch_workspace(a.index, cx))
+                let index = a.index;
+                this.go_and_write(window, cx, move |this, cx| this.switch_workspace(index, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_details(cx)))
             .on_action(
@@ -4077,7 +4169,12 @@ impl Render for Shell {
                     true => (beside, None),
                     false => (None, beside),
                 };
-                let sidebar = self.sidebar_is();
+                // The settings have its place, and their list the call.
+                let settings = self.settings_page();
+                let sidebar = match settings {
+                    Some(_) => Sits::Away,
+                    None => self.sidebar_is(),
+                };
                 let rail =
                     (!alone).then(|| place(&sections.rail, column(t.layout.rail_width), window));
                 let beside_the_page = (!alone && sidebar == Sits::Beside).then(|| {
@@ -4099,6 +4196,9 @@ impl Render for Shell {
                                 cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                if this.settings_page().is_some() {
+                                    return;
+                                }
                                 this.leave_panel(cx);
                                 this.bring_chat_back(cx);
                                 this.add_files(
@@ -4114,7 +4214,9 @@ impl Render for Shell {
                             .flex_col()
                             .child(self.render_bars(bars, cx))
                             .map(|d| {
-                                if let Some(page) = self.activity_page() {
+                                if let Some(settings) = settings {
+                                    d.children(banner).child(settings)
+                                } else if let Some(page) = self.activity_page() {
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(page.clone(), cx))
                                 } else if let Some(page) = self.events_page() {
@@ -4221,7 +4323,8 @@ impl Render for Shell {
         let confirm = self.render_confirm(cx);
         // Above the app, under a dialog opened over it (Settings, a question).
         let root = root.children(self.render_image_viewer(window, cx));
-        root.when_some(self.modal.as_ref(), |d, modal| {
+        let dialog = self.modal.as_ref().filter(|_| self.has_dialog());
+        root.when_some(dialog, |d, modal| {
             d.child(
                 div()
                     .on_children_prepainted(in_view::follow(&modal.scroll))

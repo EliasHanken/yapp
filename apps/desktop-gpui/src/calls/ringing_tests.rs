@@ -159,7 +159,7 @@ fn another_call_in_the_same_place_is_a_new_one(cx: &mut TestAppContext) {
 fn a_card_a_dialog_covered_has_only_just_turned_up(cx: &mut TestAppContext) {
     let mut o = at_general(cx);
     let bob = call(1);
-    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    o.shell(|s, window, cx| s.toggle_search(window, cx));
     ring(&mut o, &[bob]);
     wait(&mut o, 900);
     o.shell(|s, window, cx| s.close_modal(window, cx));
