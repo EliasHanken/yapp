@@ -124,6 +124,13 @@ pub const WORKSPACE: Key = Key::each(
     |index| Box::new(shell::SwitchWorkspace { index }),
 );
 
+pub const FIND_SETTING: Key = Key::new(
+    &["mod-f"],
+    "Find a page or a setting, in Settings",
+    paged::KEY_CONTEXT,
+    || Box::new(paged::FindOnPages),
+);
+
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ACTIONS,
@@ -140,12 +147,7 @@ const ANYWHERE: &[Key] = &[
         paged::KEY_CONTEXT,
         || Box::new(paged::SaveChanges),
     ),
-    Key::new(
-        &["mod-f"],
-        "Find a page or a setting, in Settings",
-        paged::KEY_CONTEXT,
-        || Box::new(paged::FindOnPages),
-    ),
+    FIND_SETTING,
     WORKSPACE,
     Key::anywhere(&["cmd-q"], "Quit YAPP", || Box::new(shell::Quit)),
 ];

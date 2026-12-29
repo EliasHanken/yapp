@@ -118,6 +118,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AgentAdded => "agent_added",
         AuditAction::AgentLetIn => "agent_let_in",
         AuditAction::AgentTakenOut => "agent_taken_out",
+        AuditAction::DocCommentDeleted => "doc_comment_deleted",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -235,13 +236,40 @@ pub(crate) async fn record_doc(
     detail: &str,
     doc: DocId,
 ) -> Result<(), AppError> {
+    insert_doc(db, workspace, actor, action, None, detail, doc).await
+}
+
+/// [`record_doc`] `actor` deleting a comment that `author` wrote on `doc`, which is called
+/// `title`. No author: their account was deleted.
+pub(crate) async fn record_doc_comment_deleted(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    author: Option<UserId>,
+    title: &str,
+    doc: DocId,
+) -> Result<(), AppError> {
+    let action = AuditAction::DocCommentDeleted;
+    insert_doc(db, workspace, actor, action, author, title, doc).await
+}
+
+async fn insert_doc(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+    doc: DocId,
+) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO audit_log (workspace_id, actor_id, action, detail, doc_id) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail, doc_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(workspace.as_uuid())
     .bind(actor.as_uuid())
     .bind(action_name(action))
+    .bind(target.map(|user| user.as_uuid()))
     .bind(detail)
     .bind(doc.as_uuid())
     .execute(db)
