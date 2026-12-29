@@ -36,6 +36,7 @@ use crate::terminal_start;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::problem::alert;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::Steady;
 use crate::updates;
 
@@ -224,7 +225,6 @@ impl Shell {
             .flex_shrink_1()
             .min_w_0()
             .max_h(window.viewport_size().height - px(BESIDE_WORDS))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
@@ -232,7 +232,8 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(asked.title.clone()),
             )
-            .child(div().text_color(c.soft).child(asked.detail.clone()));
+            .child(div().text_color(c.soft).child(asked.detail.clone()))
+            .scrolls(&t);
         let refuse = secondary_button("terminal-stop", "Don't share", &t)
             .debug_selector(|| "terminal-stop".to_owned())
             .flex_none()

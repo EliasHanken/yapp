@@ -285,6 +285,17 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // checker there. Returns true if the ADM is available after the call.
   bool EnsurePlatformAdmCreated() RTC_RUN_ON(worker_thread_);
 
+  // YAPP patch: have the platform ADM use the system's default device. On Windows that is the
+  // default for calls, named by its place in the list: asked for as what it is, Windows would
+  // take what this process plays for a call and turn every other program down.
+  int32_t UseDefaultPlayoutDevice() RTC_RUN_ON(worker_thread_);
+  int32_t UseDefaultRecordingDevice() RTC_RUN_ON(worker_thread_);
+
+  // YAPP patch: the platform ADM's InitPlayout and InitRecording, on the default device as it
+  // is now unless one was picked.
+  int32_t InitPlatformPlayout() RTC_RUN_ON(worker_thread_);
+  int32_t InitPlatformRecording() RTC_RUN_ON(worker_thread_);
+
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;
 

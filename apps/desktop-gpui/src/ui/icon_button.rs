@@ -3,15 +3,17 @@
 //! for every action in a header, a row or a toolbar; use [`button`](super::button) when
 //! the action needs words.
 
+use std::rc::Rc;
+
 use gpui::{
-    Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
-use crate::ui::focus::{reachable, ring_around};
+use crate::ui::focus::{reachable, ring_around, says_disabled};
 use crate::ui::look::Look;
 use crate::ui::tooltip::Tooltip;
 
@@ -33,7 +35,11 @@ pub struct IconButton {
     not_yet: bool,
     words: Option<SharedString>,
     tint: Option<Hsla>,
+    says_now: Option<SaysNow>,
 }
+
+/// The tooltip's words, made as it's shown.
+type SaysNow = Rc<dyn Fn(&App) -> SharedString>;
 
 impl IconButton {
     /// `label` says what it does, in a few words ("Pinned messages").
@@ -50,6 +56,7 @@ impl IconButton {
             not_yet: false,
             words: None,
             tint: None,
+            says_now: None,
         }
     }
 
@@ -107,6 +114,12 @@ impl IconButton {
         self
     }
 
+    /// What its tooltip says, asked for as it comes up: for words that change by the minute.
+    pub fn says_now(mut self, says: impl Fn(&App) -> SharedString + 'static) -> Self {
+        self.says_now = Some(Rc::new(says));
+        self
+    }
+
     pub fn build(self, t: &Theme) -> Stateful<Div> {
         let c = t.colors;
         let look = self.look.unwrap_or(Look::Rest);
@@ -120,7 +133,13 @@ impl IconButton {
         });
         let hint = self.hint.filter(|hint| *hint != self.label);
         let says = hint.clone().unwrap_or_else(|| self.label.clone());
-        let tooltip = Tooltip::with_keys(says, self.keys.as_deref(), *t);
+        let (keys, theme, says_now) = (self.keys.clone(), *t, self.says_now);
+        let tooltip = move |window: &mut Window, cx: &mut App| {
+            let says = says_now
+                .as_ref()
+                .map_or_else(|| says.clone(), |now| now(cx));
+            Tooltip::with_keys(says, keys.as_deref(), theme)(window, cx)
+        };
         let ring_outside = self.ring_outside;
         let selector = self.id.clone();
         div()
@@ -150,11 +169,7 @@ impl IconButton {
             .group(GROUP)
             .when_some(paint.fill, |d, fill| d.bg(fill))
             .map(|d| match self.not_yet {
-                // As in a menu: GPUI has no disabled state, AccessKit's says it.
-                true => d
-                    .opacity(0.5)
-                    .cursor_default()
-                    .a11y_synthetic_children(|b| b.parent_node().set_disabled()),
+                true => says_disabled(d).opacity(0.5).cursor_default(),
                 false => d
                     .hover(|s| match look {
                         Look::Rest | Look::OnItsWay { .. } => s.bg(c.hover),
@@ -230,6 +245,12 @@ mod tests {
                         .ring_outside()
                         .build(&t),
                 )
+                .child(
+                    IconButton::new("call", Icon::Voice, "Call")
+                        .hint("They're offline")
+                        .not_yet()
+                        .build(&t),
+                )
         }
     }
 
@@ -247,5 +268,14 @@ mod tests {
         let camera = tree.labelled("Camera");
         assert_eq!(camera.toggled.as_deref(), Some("False"));
         assert_eq!(camera.description.as_deref(), Some("Turn on camera"));
+    }
+
+    #[gpui::test]
+    fn one_that_cant_be_used_yet_says_so_and_why(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Header);
+        let tree = a11y_tree::tree(cx);
+        let call = tree.labelled("Call");
+        assert!(call.disabled && !tree.labelled("Camera").disabled);
+        assert_eq!(call.description.as_deref(), Some("They're offline"));
     }
 }

@@ -1,0 +1,8 @@
+[
+  "doc_added",
+  "doc_changed",
+  "doc_deleted",
+  "doc_moved",
+  "doc_access_changed",
+  "doc_restored"
+]

@@ -454,7 +454,13 @@ mod tests {
     fn program(script: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("window");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        // Another program writes it, or it may be busy as it's to run: see `play_box`'s tests.
+        let text = dir.path().join("text");
+        std::fs::write(&text, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let copied = std::process::Command::new("/bin/cp")
+            .args([&text, &path])
+            .status();
+        assert!(copied.unwrap().success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         (dir, path)
     }

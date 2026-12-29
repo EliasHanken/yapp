@@ -127,7 +127,9 @@ async fn muted_during_a_reconnect_your_shares_sound_isnt_heard_after_it() {
     let (bo, mut said) = shares::shares_through(&heard, &SHARING, Some(&relay.url)).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     let room = heard.channel.to_string();
     let server = (&heard.media, room.as_str());

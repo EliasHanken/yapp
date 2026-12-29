@@ -7,7 +7,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::a11y_tree::tree;
-use crate::shell_fixture::Opened;
+use crate::shell_fixture::{Opened, TIGHT};
 use crate::stage::TileId;
 use crate::stage::moving::shell_tests::keys_to;
 use crate::ui::in_view::place_with_keys;
@@ -17,7 +17,7 @@ use crate::watch_and_talk::tests::{press, seat, shows, watching};
 fn two_shares(cx: &mut TestAppContext, width: f32) -> (Opened<'_>, [UserId; 2]) {
     let mut o = watching(cx, width);
     let who = o.shell(|s, _, cx| {
-        let (ada, bo) = (s.enlarged_share.expect("Ada's"), UserId::new());
+        let (ada, bo) = (s.enlarged_share.expect("Ada's").user, UserId::new());
         let lounge = s.channel.expect("open");
         s.client.pretend_voice_joined(seat(lounge, bo, true));
         s.client.watch_share(bo);
@@ -39,7 +39,7 @@ fn strip(o: &mut Opened<'_>) -> Option<Bounds<Pixels>> {
 #[gpui::test]
 fn the_others_stand_along_it_and_a_press_makes_that_one_large(cx: &mut TestAppContext) {
     let (mut o, [ada, bo]) = two_shares(cx, 1200.0);
-    assert_eq!(large(&mut o), Some(TileId::Share(ada)));
+    assert_eq!(large(&mut o), Some(TileId::Share(ada.into())));
     let along = strip(&mut o).expect("a strip");
     let picture = o.cx.debug_bounds("large-picture").expect("large");
     assert!(along.left() >= picture.right() || along.top() >= picture.bottom());
@@ -48,7 +48,7 @@ fn the_others_stand_along_it_and_a_press_makes_that_one_large(cx: &mut TestAppCo
     let theirs = o.cx.debug_bounds("share-tile").expect("Bo's");
     assert!(along.contains(&theirs.center()));
     press(&mut o, theirs.center(), 1);
-    assert_eq!(large(&mut o), Some(TileId::Share(bo)));
+    assert_eq!(large(&mut o), Some(TileId::Share(bo.into())));
 }
 
 #[gpui::test]
@@ -125,9 +125,9 @@ fn the_keys_are_never_on_a_tile_out_of_sight(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_in_it_is_reached_by_keyboard_and_escape_goes_back(cx: &mut TestAppContext) {
     let (mut o, [_, bo]) = two_shares(cx, 1200.0);
-    keys_to(&mut o, TileId::Share(bo));
+    keys_to(&mut o, TileId::Share(bo.into()));
     o.press("enter");
-    assert_eq!(large(&mut o), Some(TileId::Share(bo)));
+    assert_eq!(large(&mut o), Some(TileId::Share(bo.into())));
     o.press("escape");
     assert_eq!(large(&mut o), None);
     o.cx.run_until_parked();
@@ -135,7 +135,7 @@ fn everything_in_it_is_reached_by_keyboard_and_escape_goes_back(cx: &mut TestApp
         let keys = window.focused(cx).expect("somewhere");
         s.stage_look.tile_with(&keys)
     });
-    assert_eq!(on, Some(TileId::Share(bo)), "on its tile again");
+    assert_eq!(on, Some(TileId::Share(bo.into())), "on its tile again");
 }
 
 /// Making one large and going back moves nobody.
@@ -160,7 +160,7 @@ fn the_tiles_keep_their_order(cx: &mut TestAppContext) {
     };
     let before = places(&mut o);
     for user in [bo, ada] {
-        o.shell(|s, _, cx| s.enlarge_share(Some(user), cx));
+        o.shell(|s, _, cx| s.enlarge_share(Some(user.into()), cx));
         o.cx.run_until_parked();
         assert_eq!(places(&mut o), before);
     }
@@ -174,7 +174,7 @@ fn without_room_for_a_strip_their_faces_are_by_the_buttons(cx: &mut TestAppConte
     let me = o.shell(|s, _, _| s.client.user_id());
     let face: &'static str = Box::leak(format!("tile-{me}").into_boxed_str());
     assert!(shows(&mut o, face), "you're among the others");
-    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    o.cx.simulate_resize(size(px(TIGHT), px(400.0)));
     o.cx.run_until_parked();
     assert!(strip(&mut o).is_none() && shows(&mut o, "call-strip"));
     assert!(!o.shell(|s, _, _| s.call_tiles_in_view()));
@@ -223,7 +223,7 @@ fn the_cameras_along_it_are_asked_for_while_theyre_there(cx: &mut TestAppContext
     let (mut o, people) = with_cameras(cx, 2);
     assert_eq!(asked(&mut o).len(), people.len());
     // No strip, no cameras: known with the very draw that has none.
-    for (width, height, there) in [(crate::NARROWEST_WINDOW, 400.0, 0), (1200.0, 800.0, 2)] {
+    for (width, height, there) in [(TIGHT, 400.0, 0), (1200.0, 800.0, 2)] {
         o.cx.simulate_resize(size(px(width), px(height)));
         assert_eq!(strip(&mut o).is_some(), there > 0);
         assert_eq!(asked(&mut o).len(), there, "{width} x {height}");

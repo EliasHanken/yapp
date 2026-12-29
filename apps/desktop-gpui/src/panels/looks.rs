@@ -78,7 +78,8 @@ impl Look {
     }
 }
 
-/// How wide a page's column is in the smallest window.
+/// How narrow a page's column can be: what the smallest window leaves it with the sidebar
+/// beside it, as in apps that can't put that away.
 pub(super) fn narrowest_page(t: &Theme) -> f32 {
     NARROWEST_WINDOW - t.layout.rail_width - t.layout.sidebar_width
 }

@@ -270,10 +270,11 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
-| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own and `call 4 sound` one with its sound, `call 4 terminal` has you share a terminal that two of them watch, `call 4 weak` gives some a connection that isn't good, `call 4 aside` has the last of them talk aside, and `call 4 out` shows the first one's tile as popped out, and `call 4 folded` folds the call to its row of faces, `call 4 chip` has you about to talk aside to the first two, `call 4 plays` has the first one share only a sound, which the second hears, and `call 4 yours-plays` has you share one that both hear (with `YAPP_TEST_SCREEN=1` the list of programs to share has made-up ones); the words work together. The cameras' and the share's pictures go when the window's size changes: say `call` again after `size` |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own and `call 4 sound` one with its sound, `call 4 terminal` has you share a terminal that two of them watch, `call 4 weak` gives some a connection that isn't good, `call 4 aside` has the last of them talk aside, and `call 4 out` shows the first one's tile as popped out, and `call 4 folded` folds the call to its row of faces, `call 4 chip` has you about to talk aside to the first two and `call 4 held` doing it, `call 1 alone` has the app leave it within half a minute, `call 4 plays` has the first one share only a sound, which the second hears, and `call 4 yours-plays` has you share one that both hear (with `YAPP_TEST_SCREEN=1` the list of programs to share has made-up ones); the words work together. The cameras' and the share's pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |
+| `hold x y`, `let-go` | The left button goes down there (or `hold @selector`) and stays down, so that each `move x y` drags; then it comes up |
 | `scroll x y 300` | The wheel over that point, down; up for `-300` |
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
@@ -281,7 +282,7 @@ key escape
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `no-games` | As on a system that can't play games |
-| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen: **Settings › Developer › Play games inside YAPP**, on a Mac, in a development build |
+| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen, on a Mac with macOS 27; **Settings › Developer › Play games inside YAPP** turns it off |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
@@ -320,6 +321,13 @@ It **adds** to a walk and doesn't replace the last look on a real screen. It can
 
 It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
 alone and never in a release.
+
+## A new macOS
+
+Games open inside YAPP's window only on a macOS whose first number is in `SEEN_ON`
+(`crates/web-game/src/link/inside.rs`), and the place can stay empty without any error. So **look at each new
+27.x too**, though it's on that list already: a game inside, its keys, Pop out and back. If something is
+wrong there, take 27 off the list until it's mended; then games have their own window.
 
 ## What it's for
 

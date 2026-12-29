@@ -29,6 +29,7 @@ use yapp_domain::{ChannelKind, ChannelMedium, Power, SectionId, Standing};
 use crate::channel_sections::Arrange;
 use crate::icons::Icon;
 use crate::keys;
+use crate::person_menu::{KEEP_HERE, KEEP_NO_LONGER};
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
 
@@ -124,6 +125,8 @@ pub(crate) enum Choice {
 /// Something to do with a channel, chosen from its menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChannelAction {
+    /// A group's face in the rail keeps its spot, or (`false`) no longer.
+    KeepHere(bool),
     MarkRead,
     /// Join its call (or move your call here, or take your seat to this device).
     JoinVoice,
@@ -319,7 +322,7 @@ enum Group {
 fn group(action: ChannelAction) -> Group {
     use ChannelAction::*;
     match action {
-        MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
+        KeepHere(_) | MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
         RoomBell | MoveUp | MoveDown => Group::Everyday,
         CopyLink | Edit | AddPanel | KeptOut | Move | MoveTo(_) | MoveToNew => {
@@ -357,6 +360,14 @@ fn mute_for_row(how_long: MuteFor, now: PrimitiveDateTime) -> MenuItem<ChannelAc
         }
         None => row,
     }
+}
+
+fn keep_row(keep: bool) -> MenuItem<ChannelAction> {
+    let (glyph, label) = match keep {
+        true => KEEP_HERE,
+        false => KEEP_NO_LONGER,
+    };
+    MenuItem::new(ChannelAction::KeepHere(keep), label).icon(glyph)
 }
 
 fn mark_read_row() -> MenuItem<ChannelAction> {
@@ -399,6 +410,7 @@ fn item(
     use ChannelAction::*;
     let voice = f.voice();
     let (glyph, label): (Icon, String) = match action {
+        KeepHere(keep) => return keep_row(keep),
         MarkRead => return mark_read_row(),
         JoinVoice => (Icon::Call, join_label(f.seat).into()),
         JoinMuted => (Icon::Muted, "Join muted".into()),

@@ -183,6 +183,11 @@ impl Standing {
         }
     }
 
+    /// They may do what everyone there may, now: as [`Self::may`] with what they weren't given.
+    pub(crate) fn may_act_as_anyone(&self) -> Result<(), AppError> {
+        self.gate.may_act()
+    }
+
     /// They may use `power` now: `Forbidden` without it, `TimedOut` while timed out. What
     /// they may do only because everyone may is acting there like anyone: not for someone
     /// who joined just before a lockdown, or hasn't agreed to the rules.
