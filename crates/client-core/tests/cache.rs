@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use time::macros::datetime;
 use url::Url;
+use yapp_client_core::ClientError;
 use yapp_client_core::cache::{AppliedDelta, Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
@@ -1072,18 +1073,71 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
 
+/// What a newer YAPP left of a cache at `path`: `change` made to it, and nothing tidied up on
+/// closing, as after a crash.
+fn left_by_a_newer_build(path: &std::path::Path, change: &str) {
+    use rusqlite::config::DbConfig;
+    let newer = rusqlite::Connection::open(path).unwrap();
+    newer
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    newer.execute_batch(change).unwrap();
+}
+
+/// Everything in the file at `path` and in the log beside it.
+fn bytes_of(path: &std::path::Path) -> [Option<Vec<u8>>; 2] {
+    let log = path.with_extension("sqlite3-wal");
+    [path, &log].map(|file| std::fs::read(file).ok())
+}
+
 #[tokio::test]
-async fn cache_from_a_newer_build_is_refused() {
+async fn a_cache_from_a_newer_build_is_refused_and_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    // That it's newer may be in the file, or only in the log beside it.
+    let not_tidied = "CREATE TABLE new (what TEXT); INSERT INTO new VALUES ('kept'); \
+                      PRAGMA user_version = 99;";
+    let another_way = format!("PRAGMA journal_mode = DELETE; {not_tidied}");
+    for (name, change) in [("log", not_tidied), ("file", &another_way)] {
+        let path = dir.path().join(format!("{name}.sqlite3"));
+        Cache::open(&path).unwrap().close().await;
+        left_by_a_newer_build(&path, change);
+        let before = bytes_of(&path);
+        assert_eq!(before[1].is_some(), name == "log");
+        for _ in 0..2 {
+            let refused = Cache::open(&path).err();
+            assert!(
+                matches!(
+                    refused,
+                    Some(ClientError::IncompatibleCache { version: 99 })
+                ),
+                "{name}: {refused:?}"
+            );
+            assert!(bytes_of(&path) == before, "{name}: written to");
+        }
+        let newer = rusqlite::Connection::open(&path).unwrap();
+        let kept: String = newer
+            .query_row("SELECT what FROM new", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "kept");
+    }
+}
+
+/// Only a higher version is a newer YAPP's: no newer one helps with the rest.
+#[tokio::test]
+async fn a_damaged_cache_isnt_taken_for_a_newer_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.sqlite3");
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("PRAGMA user_version = 99;")
-        .unwrap();
-    assert!(matches!(
-        Cache::open(&path),
-        Err(yapp_client_core::ClientError::IncompatibleCache { version: 99 })
-    ));
+    Cache::open(&path).unwrap().close().await;
+    left_by_a_newer_build(&path, "PRAGMA user_version = -3;");
+    let refused = Cache::open(&path).err();
+    assert!(
+        matches!(refused, Some(ClientError::Corrupt(_))),
+        "{refused:?}"
+    );
+    std::fs::write(&path, "no database at all, but some words").unwrap();
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    let refused = Cache::open(&path).err();
+    assert!(matches!(refused, Some(ClientError::Db(_))), "{refused:?}");
 }
 
 #[tokio::test]
