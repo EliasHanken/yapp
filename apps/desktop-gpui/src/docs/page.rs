@@ -241,6 +241,8 @@ pub(crate) struct DocsPage {
     menu: ContextMenu<DocId>,
     /// Of the text that's shown.
     text_menu: ContextMenu<TextSpot>,
+    /// Where the name in it was pressed whose menu is open, and the pointer then.
+    behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
     /// The page people type in that was open when something else took the main area.
     was_in: Option<DocSummaryDto>,
@@ -313,6 +315,7 @@ impl DocsPage {
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
+            behind_name: None,
             inside: None,
             was_in: None,
             writing: None,

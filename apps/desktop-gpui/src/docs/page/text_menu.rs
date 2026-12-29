@@ -409,13 +409,23 @@ impl DocsPage {
             (None, None) => None,
         };
         if let Some(user) = spot.as_ref().and_then(|spot| self.whose_name(spot)) {
-            let wants = Wants::Menu(press.position);
+            let at = press.position;
+            self.behind_name = spot.map(|spot| (spot, at));
+            let wants = Wants::MenuInText(at);
             cx.emit(DocsAsk::Someone(Someone { user, wants }));
             return cx.stop_propagation();
         }
         if let Some(spot) = spot {
             self.text_menu.right_clicked(spot, press, window, cx);
             cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// "Text…" in the menu of whose name was pressed: the text's own, where that was.
+    pub(crate) fn show_text_behind_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((spot, at)) = self.behind_name.take() {
+            self.text_menu.open_at(spot, at, window, cx);
             cx.notify();
         }
     }
