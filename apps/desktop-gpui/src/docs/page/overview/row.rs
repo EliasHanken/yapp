@@ -120,7 +120,7 @@ impl DocsPage {
         (room, held): (Room, Held),
         now: OffsetDateTime,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<gpui::Div> {
         let (t, c) = (self.theme, self.theme.colors);
         let doc = listed.doc;
         let (id, title) = (doc.id, doc.title.clone());
@@ -200,7 +200,6 @@ impl DocsPage {
                 )
             })
             .children(shown)
-            .into_any_element()
     }
 
     /// The arrow of something that holds others: it shows them, and opens nothing.

@@ -1,7 +1,8 @@
 //! Move… on a doc opens a list of the places it can go, filtered as you type: the top of its
-//! workspace, and every folder and page you may change that has room for it.
+//! workspace, and every folder and page you may change that has room for it. Which those are, also
+//! for a doc that's dragged, is in [`places`].
 
-use std::collections::HashSet;
+mod places;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -9,11 +10,11 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{DocId, DocKind, MAX_DOC_DEPTH};
+use yapp_domain::DocKind;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::page::DocsPage;
-use super::tree;
+use crate::confirm::{Confirmation, asks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::search::{SelectNext, SelectPrev};
@@ -26,82 +27,8 @@ use crate::ui::section_label::section_label;
 
 pub(crate) const KEY_CONTEXT: &str = "MoveDoc";
 
-/// Somewhere a doc can go.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Target {
-    /// `None` is the top of the workspace.
-    pub(super) into: Option<DocId>,
-    pub(super) name: String,
-    /// What it stands in itself: "Raids › Bosses".
-    under: String,
-    kind: DocKind,
-    /// The workspace, if this is its top and everyone there writes at it.
-    everyones: Option<String>,
-}
-
-/// Where `doc` can go among `docs`, its workspace's, called `workspace`. `may_change` says
-/// whether you may put something into a doc, or at the top. Where it is already isn't among
-/// them.
-pub(super) fn targets(
-    docs: &[DocSummaryDto],
-    doc: &DocSummaryDto,
-    (workspace, is_everyones): (&str, bool),
-    may_change: impl Fn(Option<&DocSummaryDto>) -> bool,
-) -> Vec<Target> {
-    let all = tree::lines(docs, &docs.iter().map(|d| d.id).collect());
-    let level_of = |id: DocId| all.iter().find(|l| l.doc.id == id).map_or(1, |l| l.level);
-    let inside = tree::inside(docs, doc.id);
-    let deepest = inside.iter().map(|d| level_of(d.id)).max();
-    let here = level_of(doc.id);
-    let high = deepest.unwrap_or(here).saturating_sub(here) + 1;
-    let top = Target {
-        into: None,
-        name: format!("The top of {workspace}"),
-        under: String::new(),
-        kind: DocKind::Folder,
-        everyones: is_everyones.then(|| workspace.to_owned()),
-    };
-    let is_there = |into: Option<DocId>| doc.parent == into;
-    let fits = |level: usize| level + high <= MAX_DOC_DEPTH;
-    let into = all.iter().filter(|line| {
-        let to = line.doc;
-        let itself = to.id == doc.id || inside.iter().any(|d| d.id == to.id);
-        !itself && !is_there(Some(to.id)) && fits(line.level) && may_change(Some(to))
-    });
-    let into = into.map(|line| {
-        let over = tree::way_to(docs, line.doc.id);
-        let over: Vec<&str> = over.iter().map(|d| d.title.as_str()).collect();
-        Target {
-            into: Some(line.doc.id),
-            name: line.doc.title.clone(),
-            under: over.join(" › "),
-            kind: line.doc.kind,
-            everyones: None,
-        }
-    });
-    let top = (!is_there(None) && may_change(None)).then_some(top);
-    top.into_iter().chain(into).collect()
-}
-
-/// Nobody who doesn't see `doc` where it is would in `to` (`None`: the top), and nobody loses what
-/// somebody else made. That's how far those go who don't manage the workspace. Whom a closed place
-/// is for isn't told here, so one for just the same people isn't known as such.
-pub(super) fn opens_and_hides_nothing(
-    docs: &[DocSummaryDto],
-    doc: &DocSummaryDto,
-    to: Option<&DocSummaryDto>,
-) -> bool {
-    let closed = |way: Vec<&DocSummaryDto>| -> HashSet<DocId> {
-        let closed = way.into_iter().filter(|d| d.closed);
-        closed.map(|d| d.id).collect()
-    };
-    let from = closed(tree::way_to(docs, doc.id));
-    let into = to.map(|to| tree::way_to(docs, to.id).into_iter().chain([to]));
-    let into = closed(into.into_iter().flatten().collect());
-    let going = std::iter::once(doc).chain(tree::inside(docs, doc.id));
-    let mut theirs = going.map(|d| d.may_delete == Some(true));
-    from.is_subset(&into) && (into.is_subset(&from) || theirs.all(|is| is))
-}
+pub(crate) use self::places::Target;
+pub(super) use self::places::{Cant, Going, opens_and_hides_nothing, same_see_it, targets};
 
 /// Those of `targets` with every word of `query` in their name or place, case ignored.
 fn matching(targets: &[Target], query: &str) -> Vec<usize> {
@@ -228,14 +155,7 @@ impl Render for MovePicker {
             _ => None,
         };
         let chosen = self.shown.get(self.selected).map(|&i| &self.targets[i]);
-        let there = match chosen.and_then(|target| target.everyones.as_ref()) {
-            Some(workspace) => format!("Everyone in {workspace} sees it there and can change it"),
-            None => "Whoever sees the new place sees it there, and whoever changes that can \
-                     change it"
-                .to_owned(),
-        };
-        let says =
-            format!("What’s inside goes along. {there}, unless its own access says otherwise.");
+        let says = places::who_sees_it_there(chosen.and_then(|to| to.everyones.as_deref()));
         let says = SharedString::from(says);
         let line = || div().px(Theme::space(4)).flex_none();
         form::trap_focus(div().id("move-doc"), &self.focus)
@@ -313,93 +233,42 @@ impl Shell {
         });
         self.open_modal(ModalKind::MoveDoc, picker, sub, window, cx);
     }
+
+    /// `doc` was let go on `to`, where others see it than now: ask first, with what the list of
+    /// places says of it.
+    pub(super) fn ask_to_move_doc(
+        &mut self,
+        doc: DocSummaryDto,
+        to: Target,
+        page: WeakEntity<DocsPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = asks::move_doc(&doc.title, &to.in_words(), to.who_sees_it());
+        let sure = Confirmation::new(ask, cx, move |_, _, cx| {
+            let _ = page.update(cx, |p, cx| p.move_to(&doc, &to, cx));
+        });
+        self.ask(sure, window, cx);
+    }
 }
 
 /// The list of places, of made-up ones.
 #[cfg(test)]
 pub(crate) fn pretend_moving(s: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-    let doc = tree::tests::doc(1, None);
-    let targets = ["Raids", "Rules"].map(|name| Target {
-        into: Some(DocId::new()),
-        name: name.into(),
-        under: "Gamers".into(),
-        kind: DocKind::Folder,
-        everyones: None,
-    });
+    let doc = super::tree::tests::doc(1, None);
+    let targets = ["Raids", "Rules"].map(|name| Target::pretend(name, "Gamers"));
     s.move_doc(doc, targets.to_vec(), WeakEntity::new_invalid(), window, cx);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tree::tests::{doc, id};
     use super::*;
 
-    fn named(targets: &[Target]) -> Vec<&str> {
-        targets.iter().map(|t| t.name.as_str()).collect()
-    }
-
     #[test]
-    fn a_closed_place_is_left_by_nobody_and_entered_with_ones_own() {
-        // 1 is closed and holds 2; 3 in it is closed as well. 4 holds 5; 6 is closed.
-        let mut docs = [
-            doc(1, None),
-            doc(2, Some(1)),
-            doc(3, Some(1)),
-            doc(4, None),
-            doc(5, Some(4)),
-            doc(6, None),
-        ];
-        for ix in [0, 2, 5] {
-            docs[ix].closed = true;
-        }
-        for ix in [1, 3] {
-            docs[ix].may_delete = Some(true);
-        }
-        let may = |docs: &[DocSummaryDto], ix: usize, to: Option<u128>| {
-            let to = to.map(|to| docs.iter().find(|d| d.id == id(to)).unwrap());
-            opens_and_hides_nothing(docs, &docs[ix], to)
-        };
-        // Out of it nothing goes, also what's one's own; further in, what's one's own.
-        assert!(!may(&docs, 1, None) && !may(&docs, 1, Some(4)) && !may(&docs, 1, Some(6)));
-        assert!(may(&docs, 1, Some(1)) && may(&docs, 1, Some(3)));
-        assert!(!may(&docs, 2, None), "its own setting isn't all there is");
-        // With somebody else's in it, it isn't one's own.
-        assert!(!may(&docs, 3, Some(1)) && !may(&docs, 4, Some(1)));
-        assert!(may(&docs, 4, None) && may(&docs, 5, Some(4)));
-        docs[4].may_delete = Some(true);
-        assert!(may(&docs, 3, Some(1)));
-    }
-
-    #[test]
-    fn a_doc_goes_anywhere_but_into_itself_where_it_is_or_too_deep() {
-        // 1 holds 2, which holds 3; 4 to 8 stand in each other.
-        let docs = [
-            doc(1, None),
-            doc(2, Some(1)),
-            doc(3, Some(2)),
-            doc(4, None),
-            doc(5, Some(4)),
-            doc(6, Some(5)),
-            doc(7, Some(6)),
-            doc(8, Some(7)),
-        ];
-        let anywhere = |_: Option<&DocSummaryDto>| true;
-        // 2 and what's in it are two high: under 7, at four deep, it just fits.
-        let for_2 = targets(&docs, &docs[1], ("Home", true), anywhere);
-        assert_eq!(named(&for_2), ["The top of Home", "4", "5", "6", "7"]);
-        let for_1 = targets(&docs, &docs[0], ("Home", true), anywhere);
-        assert_eq!(named(&for_1), ["4", "5", "6"], "it's at the top");
-        let mine = |to: Option<&DocSummaryDto>| to.is_some_and(|d| d.id == id(5));
-        let mine = targets(&docs, &docs[1], ("Home", true), mine);
-        assert_eq!((named(&mine), &mine[0].under[..]), (vec!["5"], "4"));
-        let found = targets(&docs, &docs[1], ("Home", true), anywhere);
-        let found = matching(&found, "4 6")
-            .into_iter()
-            .map(|i| &found[i].name[..]);
-        assert_eq!(
-            found.collect::<Vec<_>>(),
-            ["6", "7"],
-            "by what it's in, too"
-        );
+    fn a_place_is_found_by_its_name_and_by_what_its_in() {
+        let places = [("5", "4"), ("6", "4 › 5"), ("7", "4 › 5 › 6"), ("8", "")];
+        let places = places.map(|(name, under)| Target::pretend(name, under));
+        assert_eq!(matching(&places, "4 6"), [1, 2]);
+        assert_eq!(matching(&places, ""), [0, 1, 2, 3]);
     }
 }

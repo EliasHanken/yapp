@@ -1841,7 +1841,10 @@ impl Shell {
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
             Layer::Carried => {
-                self.carries_someone() || self.carries_from_list() || self.stage_look.carries_tile()
+                self.carries_someone()
+                    || self.carries_from_list()
+                    || self.stage_look.carries_tile()
+                    || self.docs_page().is_some_and(|p| p.read(cx).carries())
             }
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::Request => self.reading_request(cx),

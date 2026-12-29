@@ -384,6 +384,16 @@ impl Shell {
             DocsAsk::Move(doc, targets) => {
                 self.move_doc((**doc).clone(), targets.clone(), page, window, cx)
             }
+            DocsAsk::MoveSeen(doc, to) => {
+                self.ask_to_move_doc((**doc).clone(), to.clone(), page, window, cx)
+            }
+            DocsAsk::Moved(words, moved) => {
+                let moved = moved.clone();
+                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
+                    let _ = page.update(cx, |p, cx| p.undo_move(moved.clone(), cx));
+                });
+                self.show_toast(words.clone(), Some(undo), cx);
+            }
             DocsAsk::Delete(doc, inside) => {
                 let place = self.workspaces.iter().find(|w| w.id == doc.workspace_id);
                 let place = place.map_or("the workspace", |w| &w.name);

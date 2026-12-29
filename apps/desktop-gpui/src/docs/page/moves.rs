@@ -1,0 +1,194 @@
+//! Moving a doc, with what's in it: to a place chosen from a list, or where it's let go. Undo puts
+//! it back, unless somebody did something else with it meanwhile.
+
+use gpui::Context;
+use yapp_domain::{DocId, WorkspaceId};
+use yapp_protocol::docs::{DocSummaryDto, DocsResponse};
+
+use super::super::moving::{self, Cant, Going, Target};
+use super::{DocsAsk, DocsPage, Place};
+use crate::remote::Remote;
+
+/// A move that was made, for Undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Moved {
+    doc: DocId,
+    title: String,
+    workspace: WorkspaceId,
+    from: Option<DocId>,
+    into: Option<DocId>,
+}
+
+impl DocsPage {
+    /// Why you may not put `doc` into `to`, of `place`, its workspace; `None` for `to` is the top.
+    pub(super) fn refuses(
+        &self,
+        place: &Place,
+        doc: &DocSummaryDto,
+        to: Option<&DocSummaryDto>,
+    ) -> Option<Cant> {
+        let may_change = match to {
+            Some(to) => self.may_change(to),
+            None => place.may_write(),
+        };
+        // Where the server lets only those who manage the workspace open or hide anything.
+        let is_free = place.manages() != Some(false);
+        match may_change {
+            false => Some(Cant::Change),
+            true if is_free || moving::opens_and_hides_nothing(place.docs(), doc, to) => None,
+            true => Some(Cant::WhoSees),
+        }
+    }
+
+    pub(super) fn ask_where_to(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
+        let Some(place) = self.place(doc.workspace_id) else {
+            return;
+        };
+        let refuses = |to: Option<&DocSummaryDto>| self.refuses(place, &doc, to);
+        let targets = moving::targets(place.docs(), &doc, place.top(), refuses);
+        cx.emit(DocsAsk::Move(Box::new(doc), targets));
+    }
+
+    /// `doc` was let go on `to`: it goes there, once you've said so if others see it there.
+    pub(super) fn let_go_on(
+        &mut self,
+        doc: DocSummaryDto,
+        to: Option<DocId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(place) = self.place(doc.workspace_id) else {
+            return;
+        };
+        let into = to.and_then(|to| self.find(to));
+        let target = Target::of(place.docs(), into, place.top());
+        match moving::same_see_it(place.docs(), &doc, into) {
+            true => self.move_to(&doc, &target, cx),
+            false => cx.emit(DocsAsk::MoveSeen(Box::new(doc), target)),
+        }
+    }
+
+    /// Put `doc` where someone chose, with what's in it.
+    pub(crate) fn move_to(&mut self, doc: &DocSummaryDto, to: &Target, cx: &mut Context<Self>) {
+        // As the list has it now: it may have been moved since that was asked.
+        let doc = self.find(doc.id).unwrap_or(doc).clone();
+        let undo = self.may_put_back(&doc, to.into).then(|| Moved {
+            doc: doc.id,
+            title: doc.title.clone(),
+            workspace: doc.workspace_id,
+            from: doc.parent,
+            into: to.into,
+        });
+        let words = format!("Moved to {}.", to.in_words());
+        let said = match undo {
+            Some(undo) => DocsAsk::Moved(words.into(), undo),
+            None => DocsAsk::Say(words.into()),
+        };
+        self.put(&doc, to.into, said, cx);
+    }
+
+    /// Have `doc` put into `to`, show it there and then say `said`.
+    fn put(
+        &mut self,
+        doc: &DocSummaryDto,
+        to: Option<DocId>,
+        said: DocsAsk,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_asking(&format!("{} isn’t moved", doc.title), cx) {
+            return;
+        }
+        let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
+        let job = (self.rt).spawn(async move { client.move_doc(id, to).await });
+        // Open all the way down to it, or it would seem gone.
+        let over = to.and_then(|to| self.find(to));
+        let over = over.map_or(Vec::new(), |to| self.way_to(to));
+        let way: Vec<DocId> = over.iter().map(|d| d.id).chain(to).collect();
+        self.carry_out(job, cx, move |this, (), cx| {
+            this.opened.extend(way);
+            this.cursor = Some(id);
+            this.reload(workspace, cx);
+            cx.emit(said);
+        });
+    }
+
+    /// Once `doc` is in `to`, you may have it back where it is now. Closed off or opened up it may
+    /// be for good, for who doesn't manage the workspace.
+    fn may_put_back(&self, doc: &DocSummaryDto, to: Option<DocId>) -> bool {
+        let Some(place) = self.place(doc.workspace_id) else {
+            return false;
+        };
+        let from = doc.parent.map(|from| self.find(from));
+        if from == Some(None) {
+            // It stood in something you don't see.
+            return false;
+        }
+        let mut then = place.docs().to_vec();
+        let Some(there) = then.iter_mut().find(|d| d.id == doc.id) else {
+            return false;
+        };
+        there.parent = to;
+        let is_free = place.manages() != Some(false);
+        let moved = DocSummaryDto {
+            parent: to,
+            ..doc.clone()
+        };
+        is_free || moving::opens_and_hides_nothing(&then, &moved, from.flatten())
+    }
+
+    /// Take a move back, if that's still possible, and say why if it isn't.
+    pub(crate) fn undo_move(&mut self, moved: Moved, cx: &mut Context<Self>) {
+        if self.is_asking(&format!("{} isn’t moved back", moved.title), cx) {
+            return;
+        }
+        // Somebody may have done something with it that isn't known here yet.
+        let (client, workspace) = (self.client.clone(), moved.workspace);
+        let job = (self.rt).spawn(async move { client.docs(workspace).await });
+        self.carry_out(job, cx, move |this, now, cx| {
+            match this.way_back(&moved, now) {
+                Ok((doc, back)) => {
+                    let said = format!("Moved back to {}.", back.in_words());
+                    this.put(&doc, back.into, DocsAsk::Say(said.into()), cx);
+                }
+                Err(why) => {
+                    this.reload(workspace, cx);
+                    let title = &moved.title;
+                    cx.emit(DocsAsk::Say(
+                        format!("{title} isn’t moved back: {why}.").into(),
+                    ));
+                }
+            };
+        });
+    }
+
+    /// What was `moved` as it is `now`, and where it was; or why it can't go back there.
+    fn way_back(
+        &mut self,
+        moved: &Moved,
+        now: DocsResponse,
+    ) -> Result<(DocSummaryDto, Target), &'static str> {
+        let place = (self.places.iter_mut()).find(|p| p.id == moved.workspace);
+        place.ok_or("you’re not in its workspace any more")?.docs = Remote::Loaded(now);
+        let place = self.place(moved.workspace);
+        let place = place.ok_or("you’re not in its workspace any more")?;
+        let find = |id: DocId| place.docs().iter().find(|d| d.id == id);
+        let doc = find(moved.doc).ok_or("it’s deleted, or you can’t see it any more")?;
+        if doc.parent != moved.into {
+            return Err("it was moved again");
+        }
+        let gone = "where it was is deleted, or you can’t see that any more";
+        let from = moved.from.map(|from| find(from).ok_or(gone)).transpose()?;
+        if !self.may_take_out(doc) {
+            return Err("you can’t move it any more");
+        }
+        let refuses = |to: Option<&DocSummaryDto>| self.refuses(place, doc, to);
+        match Going::new(place.docs(), doc).to(from, refuses) {
+            // It's there: whoever asked gets what they want.
+            Ok(()) | Err(Cant::Already) => {}
+            Err(Cant::Itself) => return Err("where it was is inside it now"),
+            Err(Cant::TooDeep) => return Err("it’s too deep there now"),
+            Err(Cant::WhoSees) => return Err("you can’t change who sees it"),
+            Err(Cant::Change | Cant::OutOf(_)) => return Err("you can’t put it there any more"),
+        }
+        Ok((doc.clone(), Target::of(place.docs(), from, place.top())))
+    }
+}

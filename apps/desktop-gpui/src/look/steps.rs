@@ -25,6 +25,10 @@ pub(super) enum Step {
     Click(Press, At),
     /// `move x y`: the pointer rests there.
     Move(At),
+    /// `hold x y` or `hold @selector`: the left button goes down there and stays down, so that
+    /// a `move x y` drags. `let-go`: it comes up where the pointer is.
+    Hold(At),
+    LetGo,
     /// `scroll x y by`: the wheel there, down for a positive `by`.
     Scroll(Point<Pixels>, Pixels),
     /// `key cmd-k`; several with spaces between.
@@ -147,6 +151,9 @@ fn step(line: &str) -> Result<Step, String> {
         "double-click" => Step::Click(Press::Double, place(rest)?),
         "right-click" => Step::Click(Press::Right, place(rest)?),
         "move" => Step::Move(place(rest)?),
+        "hold" => Step::Hold(place(rest)?),
+        "let-go" if rest.is_empty() => Step::LetGo,
+        "let-go" => return Err("let-go takes nothing".into()),
         "scroll" => match numbers(rest).as_deref() {
             Some(&[x, y, by]) => Step::Scroll(point(px(x), px(y)), px(by)),
             _ => return Err("scroll is `scroll x y by`".into()),
