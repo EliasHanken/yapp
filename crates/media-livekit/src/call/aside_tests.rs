@@ -196,6 +196,14 @@ impl Heard {
     }
 }
 
+/// Bo heard each word, and none so long after you were told that you can talk that his app must
+/// have asked for it more than once. A slow machine may need 2 or 3 seconds.
+fn soon_enough(heard: &[(Option<Duration>, Vec<String>)]) {
+    eprintln!("from \"you can talk\" until Bo heard it, and what he got: {heard:?}");
+    let soon = |after: &Option<Duration>| after.is_some_and(|after| after < Duration::from_secs(5));
+    assert!(heard.iter().all(|(after, _)| soon(after)), "Bo: {heard:?}");
+}
+
 /// Someone in the call who listens.
 struct Listener {
     who: &'static str,
@@ -438,6 +446,14 @@ impl Scene {
         let all = self.all();
         let one = all.iter().find(|(name, _)| *name == who);
         one.expect("in the call").1
+    }
+
+    /// How long after you were told that you can talk, at `open`, Bo hears what you say from
+    /// `down` on, if he does, and what he gets then.
+    async fn bo_hears(&self, down: Instant, open: Instant) -> (Option<Duration>, Vec<String>) {
+        let heard = self.heard("Bo").comes(down, true).await;
+        let after = heard.map(|at| at.saturating_duration_since(open));
+        (after, self.listeners[0].gets().await)
     }
 
     /// Our server agreed, and says so to all: you talk aside to `to` from now on.
@@ -991,8 +1007,9 @@ async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses
         for next in [true, false] {
             let down = scene.hold().await;
             scene.is(AsideWay::Open).await;
+            let open = Instant::now();
             tokio::time::sleep(ON_ITS_WAY).await;
-            heard.push(scene.heard("Bo").comes(down, true).await);
+            heard.push(scene.bo_hears(down, open).await);
             scene.let_go().await;
             scene.is(AsideWay::Ready).await;
             tokio::time::sleep(ON_ITS_WAY).await;
@@ -1007,7 +1024,7 @@ async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses
             }
         }
         scene.no_leaks();
-        assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+        soon_enough(&heard);
         let since = Instant::now();
         for (who, heard) in scene.all() {
             assert!(heard.comes(since, false).await.is_some(), "{who}");
@@ -1061,13 +1078,14 @@ async fn sounds_that_were_never_sent_leave_no_place_to_take() {
         scene.is(AsideWay::Ready).await;
         let down = scene.hold().await;
         scene.is(AsideWay::Open).await;
+        let open = Instant::now();
         tokio::time::sleep(ON_ITS_WAY).await;
-        heard.push(scene.heard("Bo").comes(down, true).await);
+        heard.push(scene.bo_hears(down, open).await);
         scene.let_go().await;
         tokio::time::sleep(ON_ITS_WAY).await;
     }
     scene.no_leaks();
-    assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+    soon_enough(&heard);
     scene.ends().await;
 }
 
@@ -1167,14 +1185,15 @@ async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
     for _ in 0..2 {
         let down = scene.hold().await;
         scene.is(AsideWay::Open).await;
+        let open = Instant::now();
         tokio::time::sleep(ON_ITS_WAY).await;
-        heard.push(scene.heard("Bo").comes(down, true).await);
+        heard.push(scene.bo_hears(down, open).await);
         scene.let_go().await;
         scene.is(AsideWay::Ready).await;
         tokio::time::sleep(ON_ITS_WAY).await;
     }
     scene.no_leaks();
-    assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+    soon_enough(&heard);
     keeper.abort();
     scene.ends().await;
 }
