@@ -5,8 +5,9 @@
 #      was built from the release's commit on main.
 #   2. Signs the Mac app and has Apple check it (scripts/release-macos.sh).
 #   3. Asks. Until your yes nobody has seen anything.
-#   4. Publishes the release, then the signed updates (scripts/publish-update.sh).
-#   5. Looks at all of it from outside, as an app and a visitor would.
+#   4. Publishes the signed updates (scripts/publish-update.sh), and looks at them from
+#      outside, as an app does.
+#   5. Only then makes the release on GitHub public, and looks at that as a visitor does.
 #
 #   scripts/release-desktop.sh <version> [--dry-run]
 #
@@ -64,8 +65,7 @@ if [ -z "${YAPP_RELEASE_COMMIT:-}" ]; then
     git merge-base --is-ancestor "$commit" FETCH_HEAD || refuse "$commit isn't on main"
     mkdir -p "$work"
     if [ ! -e "$work/src" ]; then
-        git worktree prune
-        git worktree add --quiet --detach "$work/src" "$commit"
+        git worktree add --quiet --force --detach "$work/src" "$commit"
     fi
     [ -f "$work/src/scripts/release-desktop.sh" ] || refuse "$commit is from before this script"
     export YAPP_RELEASE_COMMIT=$commit YAPP_RELEASE_WORK=$work
@@ -215,18 +215,13 @@ if [ "$dry_run" = no ]; then
     # It may have waited for hours.
     [ "$(release targetCommitish .targetCommitish)" = "$commit" ] || refuse "the release's commit has changed"
 fi
-# What visitors download is what was checked here.
+# What visitors will download is what was checked here.
 for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
     if [ "$file" = "$dmg" ] && [ "$dry_run" = yes ]; then continue; fi
     [ "$(sha "$files/$file")" = "$(published_sha "$file")" ] || refuse "$file in the release isn't the one checked here"
 done
 
 # ── Out ───────────────────────────────────────────────────────────────────────────────────
-if [ "$dry_run" = no ] && [ "$draft" = true ]; then
-    say "publish the release"
-    gh release edit "$tag" --repo "$release_repo" --draft=false
-fi
-
 # "stable" is what every installed app listens to; "beta" is for those who chose it.
 updates="windows-x86_64 $files/$zip
 linux-x86_64 $files/$appimage
@@ -245,29 +240,40 @@ fi
 [ "$dry_run" = no ] || { say "dry run: all fine, nothing was sent"; exit 0; }
 
 # ── From outside ──────────────────────────────────────────────────────────────────────────
-say "look from outside"
+say "look at the updates from outside, as an app does"
 look=$work/outside
 mkdir -p "$look"
-for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
-    curl --fail --silent --show-error --location --proto =https --proto-redir =https --output "$look/$file" \
-        "https://github.com/$release_repo/releases/download/$tag/$file"
-    [ "$(sha "$look/$file")" = "$(sha "$files/$file")" ] || refuse "visitors get another $file"
-    echo "ok: $file"
-done
 verify_keys=(--key "$YAPP_UPDATE_KEY")
 [ -z "${YAPP_UPDATE_NEXT_KEY:-}" ] || verify_keys+=(--next-key "$YAPP_UPDATE_NEXT_KEY")
+as_an_app() { # path under the source, file
+    curl --fail --silent --show-error --proto =https --max-redirs 0 --output "$2" "$YAPP_UPDATE_SOURCE$1"
+}
 for channel in stable beta; do
     while read -r platform file; do
         manifest=$look/$channel-$platform.json
-        for end in '' .sig; do
-            curl --fail --silent --show-error --proto =https --max-redirs 0 --output "$manifest$end" \
-                "$YAPP_UPDATE_SOURCE$channel/$platform.json$end"
-        done
+        as_an_app "$channel/$platform.json" "$manifest"
+        as_an_app "$channel/$platform.json.sig" "$manifest.sig"
+        as_an_app "downloads/$(basename "$file")" "$look/update"
+        [ "$(sha "$look/update")" = "$(sha "$file")" ] || refuse "apps get another $(basename "$file")"
         "$YAPP_UPDATE_TOOL" verify --manifest "$manifest" --sig "$manifest.sig" "${verify_keys[@]}" \
-            --source "$YAPP_UPDATE_SOURCE" --file "$file" >/dev/null \
+            --source "$YAPP_UPDATE_SOURCE" --file "$look/update" >/dev/null \
             || refuse "the $channel update for $platform isn't $version"
         echo "ok: $channel $platform"
     done <<<"$updates"
+done
+
+if [ "$draft" = true ]; then
+    say "make the release public"
+    gh release edit "$tag" --repo "$release_repo" --draft=false
+fi
+say "look at the release from outside, as a visitor does"
+for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
+    # GitHub may need a moment after the release went public.
+    curl --fail --silent --show-error --location --proto =https --proto-redir =https \
+        --retry 5 --retry-delay 5 --retry-all-errors --output "$look/download" \
+        "https://github.com/$release_repo/releases/download/$tag/$file"
+    [ "$(sha "$look/download")" = "$(sha "$files/$file")" ] || refuse "visitors get another $file"
+    echo "ok: $file"
 done
 echo
 echo "DONE. YAPP $version is out for Windows, Linux and Mac."

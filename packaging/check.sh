@@ -7,13 +7,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 say() { echo "  $*"; }
 
-bash -n scripts/release-macos.sh
+for script in release-desktop release-macos build-macos check-macos-build lib/attested; do bash -n "scripts/$script.sh"; done
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
 bash -n scripts/linux-window-smoke.sh
 sh -n install.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
+    shellcheck -x -S warning scripts/release-desktop.sh scripts/release-macos.sh scripts/build-macos.sh scripts/check-macos-build.sh scripts/lib/attested.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
     say "shellcheck: ok"
 fi
 
@@ -50,7 +50,12 @@ assert not re.search(r"--password|--apple-id|--key-id|--issuer|APPLE_PASSWORD", 
     "no Apple credential ever passes through the script"
 assert "--options runtime" in code and "--timestamp" in code and '--entitlements "$entitlements"' in code
 assert "codesign --verify --deep --strict" in code and "stapler validate" in code and "spctl --assess -vv" in code
-assert "--profile dist" in code and "--profile dist" in workflow
+build = open("scripts/build-macos.sh").read()
+assert "--profile dist " in build and "--profile dist " in workflow
+# GitHub and the founder's Mac build the macOS programs with the same script, and nothing else.
+for name, text in (("release-macos.sh", code), ("desktop-release.yml", workflow)):
+    assert "scripts/build-macos.sh" in text and "scripts/check-macos-build.sh" in text, f"{name} builds and checks with these"
+assert "cargo build" not in code, "release-macos.sh builds with build-macos.sh"
 
 cargo = open("Cargo.toml").read()
 dist = re.search(r"^\[profile\.dist\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
@@ -70,6 +75,33 @@ real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\n    update_env
 assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
     "outside --dry-run: no stand-in binary, and a clean tree"
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
+# What GitHub built is signed only with GitHub's word that this workflow built it, on its own
+# machines, from this commit of main; and what is checked is the copy that is signed.
+taken = code.split('if [ -n "$built" ]; then', 1)[1].split("\nelif ", 1)[0]
+order = ['cp "$built" "$out/built.tar.gz"', 'is_attested "$out/built.tar.gz" "$head" ||', 'tar -xzf "$out/built.tar.gz"', "scripts/check-macos-build.sh"]
+assert [taken.index(step) for step in order] == sorted(taken.index(step) for step in order), "attested before it is unpacked"
+attested = open("scripts/lib/attested.sh").read()
+for flag in ('--repo "$release_repo"', '--signer-workflow "$release_repo/$release_workflow"', '--signer-digest "$2"',
+             "--source-ref refs/heads/main", '--source-digest "$2"', "--deny-self-hosted-runners"):
+    assert flag in attested, f"an attestation is checked with {flag}"
+assert "release_workflow=.github/workflows/desktop-release.yml\n" in attested
+one = "\n".join(l for l in open("scripts/release-desktop.sh").read().splitlines() if not l.lstrip().startswith("#"))
+order = ['is_attested "$work/fetching/$file"', "scripts/release-macos.sh --built", "read -r answer </dev/tty",
+         "scripts/publish-update.sh", "--max-redirs 0", "--draft=false", "releases/download/"]
+assert [one.index(step) for step in order] == sorted(one.index(step) for step in order), \
+    "checked, signed, asked, updates out, looked at, and only then public"
+# The word itself: asked for by one job, which runs no code of ours or of a dependency.
+jobs = dict(re.findall(r"^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", workflow.split("\njobs:\n", 1)[1], re.S | re.M))
+assert sorted(jobs) == ["attest", "draft", "linux", "macos", "windows"], sorted(jobs)
+asks = [name for name, job in jobs.items() if "id-token" in job or "attestations:" in job]
+assert asks == ["attest"] and "id-token" not in workflow.split("\njobs:\n", 1)[0], asks
+assert re.findall(r"uses: (\S+?)@[0-9a-f]{40} ", jobs["attest"]) == ["actions/attest"] and jobs["attest"].count("uses:") == 1
+assert not re.search(r"checkout|cargo|scripts/|secrets\.", jobs["attest"]), "the attesting job runs nothing of ours"
+assert "needs: [draft, windows, linux, macos]" in jobs["attest"]
+# The macOS job can write nothing and knows no secret, and the Xcode it builds with is named.
+assert "permissions:" not in jobs["macos"] and "secrets." not in workflow and "permissions:\n  contents: read\n" in workflow
+assert re.search(r"DEVELOPER_DIR: /Applications/Xcode_[0-9.]+\.app/Contents/Developer\n", jobs["macos"])
+assert "!inputs.trial" in jobs["draft"], "a trial makes no draft"
 # Symbols for crash reports: kept as workflow artifacts, with a retention period.
 steps = workflow.split("\n      - ")
 for path in ("target/dist/yapp_desktop.pdb", "target/dist/yapp-desktop.dwp"):
@@ -96,7 +128,7 @@ assert appimage.index('linux-window-smoke.sh "$asset"') < appimage.index("gh rel
 # Updates (ADR-0018): a real release is built with our team ID and the update source and
 # keys; the update signing key never reaches the repository or CI.
 assert 'build_env+=("YAPP_TEAM_ID=' in real and "update_envs" in real, "a real release builds with the team ID and update settings"
-assert '${build_env[@]+"${build_env[@]}"}' in code and "cargo build --profile dist" in code
+assert 'env ${build_env[@]+"${build_env[@]}"} \\\n        scripts/build-macos.sh' in code
 publish = open("scripts/publish-update.sh").read()
 pcode = "\n".join(l for l in publish.splitlines() if not l.lstrip().startswith("#"))
 ups = [l.strip() for l in pcode.splitlines() if l.strip().startswith("step scp")]
@@ -108,10 +140,11 @@ tracked = subprocess.run(["git", "grep", "-l", "-e", "YAPP update signing key", 
                          capture_output=True, text=True).stdout.split()
 assert set(tracked) <= {"crates/update-tool/src/main.rs", "packaging/check.sh"}, \
     f"a private key in the repository? {tracked}"
-assert workflow.count("YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}") == 2, "Windows and Linux are built with the update key"
+assert workflow.count("YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}") == 3, "all three are built with the update key"
 assert workflow.count("scripts/check-update-env.sh\n          cargo build --profile dist") == 2, \
     "the update values are checked before each CI build"
-assert "YAPP_TEAM_ID" not in workflow, "only a macOS release has a team"
+assert workflow.count("YAPP_TEAM_ID") == jobs["macos"].count("YAPP_TEAM_ID") > 0, "only a macOS release has a team"
+assert "YAPP_TEAM_ID: ${{ inputs.trial && 'TRIAL00000' || vars.YAPP_TEAM_ID }}" in workflow, "a trial has a team nobody has"
 for wf in (workflow, open(".github/workflows/ci.yml").read()):
     assert "YAPP_UPDATE_SIGNING_KEY" not in wf and "yapp-update sign" not in wf, "updates are never signed in CI"
 
@@ -139,7 +172,7 @@ assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this ru
 # No game opens on Linux yet, so that one isn't there.
 assert workflow.count("-p yapp-desktop -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
 # Built as yapp-gpui, all of it would be made small, what a call sounds like too (Cargo.toml).
-for name, text in (("desktop-release.yml", workflow), ("release-macos.sh", open("scripts/release-macos.sh").read())):
+for name, text in (("desktop-release.yml", workflow), ("build-macos.sh", build)):
     assert "-p yapp-gpui" not in text, f"{name}: a release is built as yapp-desktop"
 assert workflow.count("--locked -p yapp-game\n") == 1, "Windows is built with yapp-game"
 panel = re.search(r"^\[profile\.dist-panel\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
@@ -166,7 +199,7 @@ assert '-czf "$asset" yapp yapp-term yapp-panel\n' in workflow, "the Linux archi
 assert '"$appdir/usr/bin/yapp-panel"' in workflow, "the AppImage has yapp-panel"
 for helper in ("yapp-term", "yapp-game", "yapp-panel"):
     assert f"stat -c %s dist/windows/{helper}.exe" in workflow, f"{helper} counts for the size"
-assert "features trial" not in workflow + open("scripts/release-macos.sh").read(), "yapp-game's walls stay up"
+assert "features trial" not in workflow + build, "yapp-game's walls stay up"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
@@ -285,6 +318,36 @@ if [ "$(uname)" = Darwin ]; then
         echo "a real release accepted a stand-in binary" >&2; exit 1
     fi
     grep -q "for --dry-run only" "$tmp/real.log" || { cat "$tmp/real.log"; exit 1; }
+    # What GitHub built: a dry run takes it, and it holds the four programs and the symbols only.
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)
+    if [ "$(uname -m)" = arm64 ]; then
+        unsigned=YAPP-$version-macos-arm64-unsigned.tar.gz
+        mkdir -p "$tmp/built/yapp-desktop.dSYM/Contents" "$tmp/more"
+        cp "$tmp"/yapp-{gpui,term,game,panel} "$tmp/built/"
+        echo symbols > "$tmp/built/yapp-desktop.dSYM/Contents/Info.plist"
+        (cd "$tmp/built" && COPYFILE_DISABLE=1 tar -czf "$tmp/$unsigned" -- *)
+        built_run() { # log, file, then arguments
+            local log=$1 file=$2; shift 2
+            env -u YAPP_TEAM_ID YAPP_RELEASE_OUT="$tmp/built-out" scripts/release-macos.sh "$@" --built "$file" > "$log" 2>&1
+        }
+        built_run "$tmp/built.log" "$tmp/$unsigned" --dry-run || { cat "$tmp/built.log"; exit 1; }
+        [ -f "$tmp/built-out/YAPP-$version-macos-arm64.dmg" ] && [ -d "$tmp/built-out/YAPP-$version-macos-arm64.dSYM" ] \
+            || { echo "no DMG, or no symbols, of what GitHub built" >&2; exit 1; }
+        grep -q '^\[dry run, not run\] gh attestation verify .* --source-ref refs/heads/main ' "$tmp/built.log" \
+            || { echo "the dry run didn't show the attestation's command" >&2; exit 1; }
+        touch "$tmp/built/.hidden"
+        (cd "$tmp/built" && COPYFILE_DISABLE=1 tar -czf "$tmp/more/$unsigned" -- * .hidden)
+        if built_run "$tmp/more.log" "$tmp/more/$unsigned" --dry-run; then
+            echo "a file that isn't ours was taken" >&2; exit 1
+        fi
+        grep -q "holds something else: .hidden" "$tmp/more.log" || { cat "$tmp/more.log"; exit 1; }
+        # A stand-in isn't what a release is built with.
+        if YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key YAPP_TEAM_ID=ABCDE12345 \
+            scripts/check-macos-build.sh "$tmp/built" > "$tmp/standin.log" 2>&1; then
+            echo "check-macos-build.sh took a stand-in" >&2; exit 1
+        fi
+        say "release-macos.sh --built: ok"
+    fi
     # A real release refuses to go without its update settings, or without a team ID.
     real_release() { # log, then environment
         local log=$1; shift
