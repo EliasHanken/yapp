@@ -14,6 +14,9 @@ pub enum Scope {
     /// manifest with it from anybody.
     #[serde(rename = "docs:read")]
     DocsRead,
+    /// Change the docs its owner let it into to write. For agents alone, too.
+    #[serde(rename = "docs:write")]
+    DocsWrite,
     /// Its game's program sits at the game's tables.
     #[serde(rename = "games")]
     Games,
@@ -36,9 +39,10 @@ pub enum Scope {
 
 impl Scope {
     /// Every scope, in canonical order.
-    pub const ALL: [Scope; 8] = [
+    pub const ALL: [Scope; 9] = [
         Scope::Commands,
         Scope::DocsRead,
+        Scope::DocsWrite,
         Scope::Games,
         Scope::MembersRead,
         Scope::MessagesRead,
@@ -52,6 +56,7 @@ impl Scope {
         match self {
             Scope::Commands => "commands",
             Scope::DocsRead => "docs:read",
+            Scope::DocsWrite => "docs:write",
             Scope::Games => "games",
             Scope::MembersRead => "members:read",
             Scope::MessagesRead => "messages:read",

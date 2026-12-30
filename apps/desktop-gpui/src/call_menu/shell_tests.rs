@@ -24,7 +24,7 @@ use crate::keys::{CAMERA, Key, SHARE, STOP_EVERYTHING};
 use crate::paged::SaveChanges;
 use crate::palette::Command;
 use crate::running::RunPage;
-use crate::shell::ModalKind;
+use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::Opened;
 
 /// A headset beside what the computer has itself.
@@ -266,23 +266,42 @@ fn save_and_share_stay_apart(o: &mut Opened<'_>, open: ModalKind) {
     press(o, SHARE);
     let names = [SaveChanges.name(), ToggleShare.name()];
     assert_eq!(*ran.borrow(), names.map(Some));
-    assert!(o.shell(|s, _, _| s.modal_is(open)));
+    // The picker is over the settings, which are a page, and in no dialog's place.
+    let there = |s: &Shell| match open {
+        ModalKind::Settings => s.settings_page().is_some(),
+        _ => s.modal_is(open),
+    };
+    assert!(o.shell(|s, _, _| there(s)));
 }
 
 #[gpui::test]
 fn the_calls_keys_leave_an_open_dialog_alone(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);
     let (mut call, _offered) = with_a_camera(&mut o);
-    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    o.shell(|s, window, cx| {
+        s.open_run(0, RunPage::Roles, window, cx);
+    });
     for key in [CAMERA, SHARE, STOP_EVERYTHING] {
         press(&mut o, key);
         assert!(
-            o.shell(|s, _, _| s.modal_is(ModalKind::Settings)),
+            o.shell(|s, _, _| s.modal_is(ModalKind::Run)),
             "{}",
             key.does
         );
     }
     assert!(!call.catch_up());
+}
+
+/// The settings are a page: what a key of the call asks first is asked over them.
+#[gpui::test]
+fn the_cameras_key_works_in_the_settings_and_leads_back_there(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (_call, _offered) = with_a_camera(&mut o);
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    press(&mut o, CAMERA);
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
+    o.press("escape");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Settings)));
 }
 
 #[cfg(unix)]

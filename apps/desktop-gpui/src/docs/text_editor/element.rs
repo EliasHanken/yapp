@@ -323,7 +323,7 @@ impl TextEditor {
             for named in self.named_in(paragraph) {
                 let name = SharedString::from(paragraph.text[named.range.clone()].to_owned());
                 let fill = PillColors::of(named.named, &self.theme).fill;
-                for row in shaped.boxes(named.range, false, width) {
+                for row in shaped.letters(named.range) {
                     let pill = pill_bounds(row + point(px(0.), *y));
                     frame.pills.push((pill + origin, fill));
                     frame.names.push((name.clone(), pill));

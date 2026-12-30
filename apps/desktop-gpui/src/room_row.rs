@@ -220,7 +220,7 @@ impl Shell {
     ) {
         let joins = self.double_click_joins(channel);
         let first = (self.first_click).doubled_by(click, On::Row(channel), joins.clone());
-        self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
+        self.go_and_write_unless_keyed(click, window, cx, move |this, cx| {
             this.select_channel(channel, cx)
         });
         // It was there to be joined at the first click already, and is the same call.
@@ -300,7 +300,7 @@ impl Shell {
             .focus_visible(|s| s.border_color(t.colors.focus_ring))
             .child(format!("{more} more"))
             .on_click(cx.listener(move |this, press, window, cx| {
-                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                     this.select_channel(room, cx)
                 })
             }))
