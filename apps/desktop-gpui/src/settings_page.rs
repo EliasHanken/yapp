@@ -10,8 +10,9 @@
 use std::cell::Cell;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use crate::activity::FOR_YOU;
@@ -138,8 +139,10 @@ impl Shell {
         let t = self.theme;
         div()
             .when_some(call, |d, call| {
-                let frame = crate::user_card::bar_frame(&t).child(call);
-                d.px(Theme::space(2)).pb(Theme::space(2)).child(frame)
+                let frame = crate::user_card::bar_frame(&t)
+                    .debug_selector(|| "call-under-list".to_owned())
+                    .child(call);
+                d.p(Theme::space(2)).child(frame)
             })
             .into_any_element()
     }
