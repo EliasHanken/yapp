@@ -5,7 +5,7 @@
 
 ## What people get
 
-What you open from a community's name (Run, People, Reports and the rest) fills the window as your settings do: its pages
+What you open from "Run …" at the foot of a community's sidebar, or from the menu on its name (Run, Members and the rest), fills the window as your settings do: its pages
 are listed where the sidebar is, the rail stays, and your call is at the foot of the list. The top of the list leads back to
 where you were: "‹ Back to #general". `Esc`, `⌘[` (`Alt+←`) and a mouse's back button do the same.
 
@@ -24,6 +24,9 @@ where you were: "‹ Back to #general". `Esc`, `⌘[` (`Alt+←`) and a mouse's 
 | You're out of the community, or it was deleted | It closes, with every dialog it opened, and a line says so | Nothing of it may stay on screen |
 | Who only sees People | The same page with only People in its list | It's what they had |
 | Its name over the list | Gone: it's in the line over the page | It was said twice |
+| Opened while you're in [your place](2026-12-29-for-you.md): a community's icon in the rail, `⌘K`, or a report in For you | Back leads to your place, by the name of what's open there | You go back to where you were, not to the community you ran |
+| Your picture, `⌘0` | Leaves it, and asks first about an address you haven't copied | As a community's icon does |
+| Your call | At the foot of the list. In a window under 760 wide or 480 high it's in the rail. Never in both | As in your settings |
 | What a screen reader says as it opens | "Run Tidepool, Reports" | As "Settings, Profile" |
 
 ## How it's made
@@ -34,4 +37,5 @@ What closes the page once it isn't yours to run is `Shell::mind_who_runs_it`, on
 
 ## Not in it
 
-The "Run …" row in the sidebar, and anything else of the later steps. Who may do what is as it was.
+Anything else of the later steps. The "Run …" row in the sidebar came with your place
+([#1014](https://github.com/EliasHanken/yapp/pull/1014)) and leads here. Who may do what is as it was.
