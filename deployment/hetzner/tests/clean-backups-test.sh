@@ -55,6 +55,28 @@ expect_has "it says which" "a-project" "$(cat "$scratch/said")"
 expect "nothing goes through a link" "x" "$(cat "$scratch/elsewhere/db.dump")"
 rm -r "$dir/a-project" "$dir/link"
 
+# Nor is one whose name begins with a dot passed over in silence.
+backup .hidden 90
+if "$clean" "$dir" >"$scratch/said" 2>&1; then expect "a hidden one is said" failed passed; fi
+expect_has "by its name" ".hidden" "$(cat "$scratch/said")"
+expect "and stays" "yes" "$([ -s "$dir/.hidden/db.dump" ] && echo yes)"
+rm -r "$dir/.hidden"
+
+# A folder is found by its dump, so that goes last: what's left half-way is found again.
+backup half-way 90
+mkdir "$scratch/broken"
+cat > "$scratch/broken/rm" <<'RM'
+#!/usr/bin/env bash
+# As the real one: what it can't delete stays, the rest goes.
+rc=0
+for file in "${@:3}"; do case $file in */files.tar.gz) rc=1 ;; *) /bin/rm -f -- "$file" ;; esac; done
+exit "$rc"
+RM
+chmod +x "$scratch/broken/rm"
+PATH="$scratch/broken:$PATH" "$clean" "$dir" >/dev/null 2>&1 || true
+"$clean" "$dir" >/dev/null
+expect "what was left half-way goes the next time" "last tonight " "$(left)"
+
 # A name with a line break is one name. `rm` only writes down what it's asked to delete, one
 # argument in brackets each: a script that gets this wrong must not delete anything here.
 mkdir "$scratch/noted"
@@ -67,7 +89,7 @@ export NOTES="$scratch/notes"
 backup $'broken\nname' 80
 (cd "$scratch" && PATH="$scratch/noted:$PATH" "$clean" "$dir" >/dev/null 2>&1) || true
 b=$'./broken\nname'
-expect "a name with a line break is one name" "[-f][--][$b/db.dump][$b/files.tar.gz][$b/SHA256SUMS]" "$(cat "$NOTES")"
+expect "a name with a line break is one name" "[-f][--][$b/files.tar.gz][$b/SHA256SUMS][-f][--][$b/db.dump]" "$(cat "$NOTES")"
 
 if "$clean" "$dir" 0 >/dev/null 2>&1; then expect "0 days is refused" failed passed; fi
 expect "and does nothing" $'broken\nname last tonight ' "$(left)"

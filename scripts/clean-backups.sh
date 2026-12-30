@@ -7,10 +7,11 @@
 #
 # It deletes nothing unless a whole backup from the last 3 days is there, checksums and all:
 # if the nightly one breaks without anybody noticing, the last good one must not go. A folder
-# with anything in it that isn't backup.sh's stays, and is named. It goes by when db.dump was
+# with anything in it that isn't backup.sh's, or whose name begins with a dot, stays and is
+# named. It goes by when db.dump was
 # written, so copy backups with their times (rsync -a).
 set -euo pipefail
-shopt -s nullglob
+shopt -s nullglob dotglob
 
 dir=${1:?usage: scripts/clean-backups.sh BACKUPS_DIR [DAYS]}
 days=${2:-70}
@@ -37,9 +38,13 @@ rc=0
 for folder in ./*/; do
     folder=${folder%/}
     dump "$folder" -mtime +$((days - 1)) || continue      # more than N whole days
-    if [ -n "$(find "$folder" -mindepth 1 ! -name db.dump ! -name files.tar.gz ! -name SHA256SUMS)" ]; then
+    if [[ $folder == ./.* ]]; then
+        printf 'left alone, as its name begins with a dot: %q\n' "$folder" >&2; rc=1
+    elif [ -n "$(find "$folder" -mindepth 1 ! -name db.dump ! -name files.tar.gz ! -name SHA256SUMS)" ]; then
         printf 'left alone, as something else is in it: %q\n' "$folder" >&2; rc=1
-    elif rm -f -- "$folder/db.dump" "$folder/files.tar.gz" "$folder/SHA256SUMS" && rmdir -- "$folder"; then
+    # db.dump last: the folder is found by it, should this stop half-way.
+    elif rm -f -- "$folder/files.tar.gz" "$folder/SHA256SUMS" && rm -f -- "$folder/db.dump" \
+        && rmdir -- "$folder"; then
         printf 'deleted %q\n' "$folder"
     else
         printf "couldn't delete all of %q\n" "$folder" >&2; rc=1

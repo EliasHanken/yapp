@@ -14,7 +14,8 @@
 # **`borg compact` makes final whatever a hacked server deleted or overwrote**, which until
 # then Borg can bring back. So everything is looked at before it:
 # 1. prune-look.py finds archives that are missing (also compared with what the last clearing
-#    left, kept in $YAPP_PRUNE_LEFT on this computer), double, or from the future.
+#    left, kept in $YAPP_PRUNE_LEFT on this computer), double, or from the future. What a
+#    backup that was cut off left behind goes once a later one is whole.
 # 2. You see which go, and exactly those are deleted, not whatever Borg would choose by then.
 # 3. `borg check --verify-data` reads all that stays, down to the last byte, on this computer:
 #    a minute and a half for each GB at 100 Mbit/s. You needn't sit there.
@@ -52,18 +53,20 @@ plan="$tmp/plan"
 # An archive's name can hold what a terminal obeys, and Borg prints it as it is.
 quiet_borg() { borg "$@" 2>&1 | look plain; }
 stop() { echo "stopped: $*" >&2; exit 1; }
-not_final="Not compacted, so Borg can still bring everything back"
+so_far="Nothing was deleted"
+# Borg's own list leaves out what a backup that was cut off made.
+list() { borg list --json --consider-checkpoints > "$tmp/now"; }
 # What was written with a server's key, into file $1. Only Borg on the Storage Box writes it.
 transactions() {
-    [[ $BORG_REPO =~ ^ssh://([^/:]+):([0-9]+)/(.+)$ ]] || stop "BORG_REPO isn't like ssh://user@host:23/./path. $not_final"
+    [[ $BORG_REPO =~ ^ssh://([^/:]+):([0-9]+)/(.+)$ ]] || stop "BORG_REPO isn't like ssh://user@host:23/./path. $so_far"
     scp -q -P "${BASH_REMATCH[2]}" -i "$admin_key" -o IdentitiesOnly=yes \
         "${BASH_REMATCH[1]}:${BASH_REMATCH[3]}/transactions" "$1" \
-        || stop "couldn't read the repository's transactions file. $not_final"
-    look written "$1" < "$tmp/now" || stop "nobody can tell what was written meanwhile (README, 7.7). $not_final"
+        || stop "couldn't read the repository's transactions file. $so_far"
+    look written "$1" < "$tmp/now" || stop "the Storage Box may no longer hold the server's key to adding (README, 7.7). $so_far"
 }
 
 echo "==> the archives"
-borg list --json > "$tmp/now"
+list
 yes=yes rc=0
 look look "$left" "$plan" < "$tmp/now" || rc=$?
 case $rc in
@@ -77,8 +80,8 @@ if [ "${YAPP_PRUNE_YES:-}" != yes ] || [ "$yes" != yes ]; then
     [ "$answer" = "$yes" ] || { echo "nothing pruned"; exit 1; }
 fi
 
-borg list --json > "$tmp/now"
-look still "$plan" all < "$tmp/now" || stop "that isn't what you looked at any more. Nothing was deleted"
+list
+look still "$plan" all < "$tmp/now" || stop "that isn't what you looked at any more. $so_far"
 transactions "$tmp/before"
 # Remembered before it's done: what is left half-way isn't missed the next time.
 ( umask 077; mkdir -p "$(dirname "$left")" )
@@ -92,12 +95,13 @@ if [ "${#names[@]}" != 0 ]; then
     # without any name this would mean the whole repository.
     quiet_borg delete "::${names[0]:?}" "${names[@]:1}"
 fi
+so_far="Not compacted, so Borg can still bring everything back"
 echo "==> read all that stays, before anything is final"
-quiet_borg check --verify-data || stop "the check found something. $not_final"
-borg list --json > "$tmp/now"
-look still "$plan" left < "$tmp/now" || stop "something else changed. $not_final"
+quiet_borg check --verify-data || stop "the check found something. $so_far"
+list
+look still "$plan" left < "$tmp/now" || stop "something else changed. $so_far"
 transactions "$tmp/after"
-cmp -s "$tmp/before" "$tmp/after" || stop "something was written while this read. $not_final. If that was only the nightly backup, run this again"
+cmp -s "$tmp/before" "$tmp/after" || stop "something was written while this read. $so_far. If that was only the nightly backup, run this again"
 # Without a threshold Borg leaves deleted data where little of it lies together.
 echo "==> compact (now it's really gone)"
 quiet_borg compact --threshold 0

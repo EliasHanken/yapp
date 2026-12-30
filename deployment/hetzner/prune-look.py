@@ -17,7 +17,8 @@ Any other exit than 0 and 3 means: stop."""
 import datetime, json, os, re, sys
 
 DAILY, WEEKLY = 14, 8                       # how many nights stay, and weeks before those
-NIGHTLY = re.compile(r"yapp-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4})")   # box/backup-nightly.sh
+# box/backup-nightly.sh names them; Borg adds the rest to a part, left when one was cut off.
+NIGHTLY = re.compile(r"yapp-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4})(\.checkpoint(?:\.[0-9]+)?)?")
 HOUR = datetime.timedelta(hours=1)          # Borg may wait this long between name and time
 ODD = 3
 
@@ -59,7 +60,8 @@ def same(found):
 
 
 def nightly(found, now):
-    return [a for a in found if not odd_by_itself(a, now)]
+    """The whole ones: a part is no night."""
+    return [a for a in found if not odd_by_itself(a, now) and not NIGHTLY.fullmatch(a["name"])[2]]
 
 
 def odd(repository, found, before, now):
@@ -94,8 +96,8 @@ def odd(repository, found, before, now):
 
 def to_go(found, now):
     """What `borg prune --keep-daily 14 --keep-weekly 8` would take: the last one of each of the
-    newest days stays, then the last one of each of the weeks before. Only nightly ones count,
-    and only they go."""
+    newest days stays, then the last one of each of the weeks before. Only nightly ones count.
+    They go, and the parts from before the newest of them."""
     candidates = nightly(found, now)[::-1]
     stay = set()
     for period, most in (("%Y-%m-%d", DAILY), ("%G-%V", WEEKLY)):
@@ -108,7 +110,8 @@ def to_go(found, now):
                 if a["id"] not in stay:
                     stay.add(a["id"])
                     kept += 1
-    return [a for a in candidates[::-1] if a["id"] not in stay]
+    return [a for a in found if a["id"] not in stay and not odd_by_itself(a, now)
+            and candidates and a["time"] <= candidates[0]["time"]]
 
 
 def read(path):

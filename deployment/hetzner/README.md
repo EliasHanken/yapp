@@ -333,6 +333,9 @@ database. The team's data must go in **before** that, while the database is stil
    12 weeks after a week's outage. Past 11 weeks, `journalctl -u yapp-backup` says so every
    night.
 
+   A backup that was cut off leaves a part, named `….checkpoint`. It goes too, once a later
+   backup is whole.
+
    No timer on the server can do this: its key may only add, so that whoever breaks in
    can't take the backups away. **But compacting makes final what a hacked server
    deleted or overwrote**; until then [Borg can bring it

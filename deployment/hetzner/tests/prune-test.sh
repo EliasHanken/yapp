@@ -30,12 +30,14 @@ case "$1" in
         echo x >> "$REPO.lists"
         [ "$(wc -l < "$REPO.lists" | tr -d ' ')" != "${MEANWHILE:-0}" ] || python3 "$REPO.meanwhile"
         # As Borg does, in the zone of whoever asks, without saying which.
-        python3 -c 'import datetime, json, os
+        python3 -c 'import datetime, json, os, sys
 r = json.load(open(os.environ["REPO"]))
+# Nor does it say that it left out what a cut-off backup made.
+r["archives"] = [a for a in r["archives"] if ".checkpoint" not in a["name"] or "--consider-checkpoints" in sys.argv]
 for a in r["archives"]:
     t = datetime.datetime.fromisoformat(a["time"]).replace(tzinfo=datetime.timezone.utc)
     a["time"] = t.astimezone().replace(tzinfo=None).isoformat()
-print(json.dumps(r))' ;;
+print(json.dumps(r))' "$@" ;;
     check) [ -z "${WRITES:-}" ] || last 0 00:06 102
         printf '%b' "${CHECK_SAYS:-}"; [ -z "${CHECK_FAILS:-}" ] || exit 1 ;;
     delete) shift; python3 -c 'import json, os, sys
@@ -103,7 +105,8 @@ settled
 echo no | ./prune-backups.sh "$scratch/admin" >/dev/null 2>&1 || true
 expect "without a yes, nothing goes" "list" "$(ran)"
 again
-if CHECK_FAILS=yes prune >/dev/null; then expect "a check that finds something stops it" stopped "went on"; fi
+if CHECK_FAILS=yes prune >"$scratch/said"; then expect "a check that finds something stops it" stopped "went on"; fi
+expect_has "and it no longer says that nothing was deleted" "Not compacted" "$(cat "$scratch/said")"
 expect "before anything is final" "list list delete check" "$(ran)"
 
 # The list says nothing about a piece overwritten while the check reads.
@@ -116,7 +119,7 @@ expect "and running it again goes on" "list list check list compact" "$(ran)"
 settled; : > "$REPO.scp"
 if SCP_FAILS=yes prune >"$scratch/said"; then expect "not knowing stops it" stopped "went on"; fi
 expect "before anything is deleted" "list list" "$(ran)"
-expect_has "and it says so" "couldn't read" "$(cat "$scratch/said")"
+expect_has "and it says so" "couldn't read the repository's transactions file. Nothing was deleted" "$(cat "$scratch/said")"
 expect "it reads the repository's own file, with the admin key" \
     "scp|-q -P 23 -i $scratch/admin -o IdentitiesOnly=yes u1-sub1@u1.your-storagebox.de:./yapp-borg/transactions" \
     "$(sed 's/ [^ ]*|$//' "$REPO.scp")"
@@ -129,6 +132,8 @@ silent() { # what: with this record, it stops before it deletes
     if prune >"$scratch/said"; then expect "$1 stops it" stopped "went on"; fi
     expect "$1: nothing is deleted" "list list" "$(ran)"
     expect_has "$1: it says so" "transactions file" "$(cat "$scratch/said")"
+    expect_has "$1: and what it means" "may no longer hold the server's key to adding" "$(cat "$scratch/said")"
+    expect_has "$1: and that nothing happened" "othing was deleted" "$(cat "$scratch/said")"
 }
 settled; : > "$REPO.transactions"; last 1 22:55; silent "a record older than the newest archive"
 settled; last -2 00:02; silent "a record from the future"
@@ -167,6 +172,36 @@ settled
 FAKE_EXIT_borg=0 CHECK_FAILS=yes prune >/dev/null || true
 cp "$scratch/settled/repo.json" "$REPO"; again
 expect_lacks "a clearing that stopped can be run again" "ODD" "$(prune)"
+
+# A backup that was cut off leaves a part of itself, which Borg's list keeps quiet about. It
+# goes once a later night is whole, and is no night itself.
+names() { python3 -c 'import json, os; print(*sorted(a["name"] for a in json.load(open(os.environ["REPO"]))["archives"]))'; }
+settled
+want=$(prune >/dev/null || true; names)
+settled
+change 'n = f"yapp-{now - datetime.timedelta(days=3):%Y-%m-%d}T0001.checkpoint"; add(3, n); add(3, n + ".12")
+n = f"yapp-{now - datetime.timedelta(days=60):%Y-%m-%d}T0001.checkpoint"; add(60, n)'
+said=$(prune) || true
+expect_lacks "what a cut-off backup left isn't odd" "ODD" "$said"
+expect "it goes, and the same nights stay as without it" "$want" "$(names)"
+expect "each is shown" 3 "$(grep -c "GOES .*checkpoint" <<<"$said" || true)"
+settled
+: > "$REPO.transactions"; last 1 23:05
+change 'add(0, f"yapp-{now:%Y-%m-%d}T0031.checkpoint", minutes=30)'
+said=$(prune) || true
+expect_has "tonight's part stays while no later night is whole" "stays  $(date -u +%a)" "$(grep checkpoint <<<"$said" || true)"
+expect_has "and the record isn't measured by it" "compact" "$(ran)"
+again
+change 'add(0, minutes=40)'; : > "$REPO.transactions"; last 0 00:41
+said=$(echo "prune anyway" | ./prune-backups.sh "$scratch/admin" 2>&1) || true
+expect_lacks "it isn't missed or called made up" "checkpoint" "$(grep ODD <<<"$said" || true)"
+expect_lacks "and goes when one is" "checkpoint" "$(names)"
+odd "a night with nothing but a part" "none between" \
+    'drop(3); add(3, f"yapp-{now - datetime.timedelta(days=3):%Y-%m-%d}T0001.checkpoint")'
+odd "a part from the future" "from the future" \
+    'add(-2, f"yapp-{now + datetime.timedelta(days=2):%Y-%m-%d}T0001.checkpoint")'
+odd "a part whose time isn't the one in its name" "its time isn't the one in its name" 'add(3, "yapp-2026-01-01T0001.checkpoint")'
+odd "a part of something else" "not a nightly one" 'add(3, "mine.checkpoint")'
 
 # One with a name of your own stays, and isn't missed once you took it away.
 settled
