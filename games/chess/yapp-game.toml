@@ -3,5 +3,6 @@ maker = "YAPP"
 version = "1"
 licence = "Apache-2.0 OR MIT"
 by_keyboard = true
+places = 2
 # It comes with the server (crates/official-bots).
 app = "yapp.chess"

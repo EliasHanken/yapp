@@ -36,6 +36,9 @@ pub struct GameDto {
     /// Whoever approved it played it with the keyboard alone.
     #[serde(default)]
     pub by_keyboard: bool,
+    /// How many can play at one table, if its maker says. More may sit there and look on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<u8>,
     /// Of the package, in bytes.
     pub size: u64,
     pub digest: GameDigest,

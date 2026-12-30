@@ -9,11 +9,11 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, DOING,
-    EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TABLE, GAMES_TOGETHER,
-    INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS,
-    SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY,
-    VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO,
-    header_names,
+    EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TABLE,
+    GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES,
+    ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
+    VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM, WELCOME,
+    WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub struct ClientFeatures {
     pub games_table: bool,
     /// `games.program.v1`: it asks whether a game's program may know somebody.
     pub games_program: bool,
+    /// `games.card.v1`: it shows the game on a message, and may send and press one.
+    pub games_card: bool,
     /// `lines.live.v1`: it follows the live lines of panels.
     pub live_lines: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
@@ -139,6 +141,7 @@ impl ClientFeatures {
             games_together: named(GAMES_TOGETHER),
             games_table: named(GAMES_TABLE),
             games_program: named(GAMES_PROGRAM),
+            games_card: named(GAMES_CARD),
             docs_tree: named(DOCS_TREE),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),

@@ -71,6 +71,7 @@ impl Table<'_> {
                 id: self.game.id,
                 name: self.game.name.clone(),
                 kind: self.game.kind,
+                places: None,
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
             table: None,

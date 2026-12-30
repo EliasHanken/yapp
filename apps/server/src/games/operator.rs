@@ -11,6 +11,8 @@
 //! licence = "MIT"
 //! # You played it with the keyboard alone.
 //! by_keyboard = true
+//! # How many can play at one table, 1 to 16, if there's a number.
+//! places = 2
 //! # The id of the app whose program serves it, if it has one. Its developer registered it here.
 //! app = "com.example.blocks"
 //! ```
@@ -27,6 +29,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yapp_domain::{GameId, GameLabel, MAX_GAMES};
 use yapp_official_bots::Page;
+use yapp_protocol::game_tables::MOST_AT_A_TABLE;
 use yapp_protocol::games::GameDto;
 use yapp_web_game::package::{self, Packed};
 use yapp_web_game::page::RULES;
@@ -46,12 +49,19 @@ pub(super) struct Note {
     pub licence: GameLabel,
     #[serde(default)]
     pub by_keyboard: bool,
+    pub places: Option<u8>,
     pub app: Option<String>,
 }
 
 impl Note {
     pub fn parse(text: &str) -> anyhow::Result<Note> {
-        toml::from_str(text).with_context(|| format!("in {NOTE}"))
+        let note: Note = toml::from_str(text).with_context(|| format!("in {NOTE}"))?;
+        let most = MOST_AT_A_TABLE;
+        ensure!(
+            (note.places).is_none_or(|n| (1..=most).contains(&usize::from(n))),
+            "in {NOTE}: `places` is how many can play at one table, 1 to {most}"
+        );
+        Ok(note)
     }
 }
 
@@ -258,13 +268,13 @@ async fn record(
     sqlx::query(
         "INSERT INTO games \
              (id, name, maker, version, licence, kind, by_keyboard, package, size, digest, \
-              app_id) \
-         VALUES ($1, $2, $3, $4, $5, 'web', $6, $7, $8, $9, $10) \
+              app_id, places) \
+         VALUES ($1, $2, $3, $4, $5, 'web', $6, $7, $8, $9, $10, $11) \
          ON CONFLICT (id) DO UPDATE SET \
              name = excluded.name, maker = excluded.maker, version = excluded.version, \
              licence = excluded.licence, by_keyboard = excluded.by_keyboard, \
              package = excluded.package, size = excluded.size, digest = excluded.digest, \
-             app_id = excluded.app_id, \
+             app_id = excluded.app_id, places = excluded.places, \
              approved_at = now()",
     )
     .bind(id)
@@ -277,6 +287,7 @@ async fn record(
     .bind(size)
     .bind(digest)
     .bind(app)
+    .bind(note.places.map(i16::from))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -498,6 +498,8 @@ version = "478b6ec"
 licence = "MIT"
 # You played it with the keyboard alone.
 by_keyboard = true
+# How many can play at one table, 1 to 16, if there's a number.
+# places = 2
 # Only for a game with a program of its own: the id of the app that program connects as.
 # app = "com.example.blocks"
 ```
