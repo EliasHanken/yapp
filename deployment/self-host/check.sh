@@ -77,6 +77,18 @@ for name in example chat.example.org. 203.0.113.5 'a b.example.org' "x';id.examp
     ! is_name "$name" || expect "$name is no name" yes no
 done
 
+for address in ada@example.org a.b_c%d+e-f@mail.example.org; do
+    is_email "$address" || expect "$address is an address" yes no
+done
+for address in 'a&b@example.org' 'a;id@example.org' '(a)@example.org' 'a@example.org;id' 'a b@example.org' '$(id)@example.org' a@ ada; do
+    ! is_email "$address" || expect "$address is refused" yes no
+done
+
+for state in active inactive; do
+    printf '#!/bin/sh\necho "Status: %s"\n' "$state" > "$scratch/bin/ufw"; chmod +x "$scratch/bin/ufw"
+    expect "ufw is $state" "$state" "$(ufw_is_on && echo active || echo inactive)"
+done
+
 # What it relies on in the scripts it shares with our own server.
 expect_has "a release holds it" 'cp -R deployment/hetzner deployment/self-host "$stage/deployment/"' \
     "$(cat ../../.github/workflows/server-release.yml)"

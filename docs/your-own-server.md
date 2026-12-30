@@ -62,6 +62,7 @@ If it stops half-way, the last lines say why. Mend that and run the same command
 - **An update** makes a backup first. People's apps reconnect by themselves. Calls can break off, so choose a quiet moment.
 - **Going back** may have to put that backup back too, when the newer version changed the database. It says so and asks
   first, as what people wrote after the update is then gone from YAPP. It stays on the machine beside the new one.
+- **If an update stops half-way,** run it again: it finishes. `check` says so too.
 - **Restoring** also moves what was there aside, and puts it back if the restore fails.
 - **On a new machine:** point the names at it, set it up as above, copy a backup folder over, and run
   `sudo yappctl restore <folder>`. It asks for the two-step key you saved. Choose the same Ubuntu or a newer one, as an

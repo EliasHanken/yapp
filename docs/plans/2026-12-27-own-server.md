@@ -76,9 +76,12 @@ Compose can come later beside this, if people ask for it.
   word about games.
 - Differences are drop-ins beside the shared units, so an update never overwrites them: LiveKit's API answers
   on 127.0.0.1 only (our own machine has a firewall for that), and the nightly backup is a local one.
-- `back` compares the database's newest migration now with the one noted before the update. The same: only the
-  program goes back. Different: it says that what was written since is set aside, asks, and restores the backup
-  the update took.
+- `update` notes the database's newest migration beside the program it leaves, and `back` compares. The same: only the
+  program goes back, and the copy from before the update isn't needed. Different: it says that what was written since is
+  set aside, asks, and restores that copy. If that fails, what was there is put back.
+- One lock around everything that changes something. An update whose last part failed is noted, and the next `update`
+  finishes it.
+- Nothing runs where `/etc/yapp/backup/backup.env` is: that server backs up to another machine, which this would replace.
 - `update` and `back` run the shared setup of the release they went to, so LiveKit's and Caddy's versions
   and files follow.
 

@@ -103,14 +103,14 @@ if id ops >/dev/null 2>&1; then ours=yes; fi
 step "postgres: socket only, peer authentication"
 pg_conf=$(find /etc/postgresql -maxdepth 3 -type d -name conf.d | head -n1)
 [ -n "$pg_conf" ] || { echo "no Postgres conf.d directory found" >&2; exit 1; }
-pg_before=$(cat "$pg_conf/10-yapp.conf" 2>/dev/null || true)
 cat > "$pg_conf/10-yapp.conf" <<'CONF'
 # No TCP at all: the YAPP server and the backup connect over the Unix socket as `yapp`.
 listen_addresses = ''
 CONF
 systemctl enable --now postgresql
-# Only when that changed: a restart cuts off the server that is running.
-[ "$pg_before" = "$(cat "$pg_conf/10-yapp.conf")" ] || systemctl restart postgresql
+# Only when it doesn't use that yet: a restart cuts off the server that is running.
+[ -z "$(runuser -u postgres -- psql -tAc 'SHOW listen_addresses' 2>/dev/null || echo unknown)" ] \
+    || systemctl restart postgresql
 grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'yapp'")" \
     || runuser -u postgres -- createuser yapp
 grep -q 1 <<<"$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp'")" \

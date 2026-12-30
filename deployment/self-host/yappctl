@@ -21,6 +21,8 @@ key=/var/lib/yapp/two-factor.key
 predeploy=/var/lib/yapp-predeploy
 backups=/var/backups/yapp
 keep=14                             # nightly backups
+applied=/opt/yapp/applied           # the release whose setup was finished here
+restoring=/opt/yapp/restoring       # there while a restore isn't finished: what it moved aside
 log=/var/log/yappctl.log            # all that the scripts underneath say
 
 say() { printf '%s\n' "$*"; }
@@ -121,6 +123,8 @@ unused() {
             || stop "something already answers on port $port (sudo ss -ltnp 'sport = :$port' says what). Nothing was changed."
     done
 }
+# An update or a way back whose last part didn't finish: the server runs, what is around it may not fit.
+half_done() { [ "$(cat "$applied" 2>/dev/null)" != "$(basename "$(readlink "$current")")" ]; }
 is_set_up() { [ -f "$site" ] && [ -L "$current" ] || stop "YAPP isn't set up here yet: sudo yappctl setup"; }
 
 # --- Names ---------------------------------------------------------------------------------
@@ -141,7 +145,7 @@ leads_here() {
         say "$name has no IPv4 address yet. Where you got the name, make an A record for it with $(is_private "$own" && echo "the address your provider shows for this machine" || echo "$own")."
         return 1
     fi
-    if [ "$(wc -l <<<"$four")" != 1 ]; then
+    if [ "$(wc -l <<<"$four")" -ne 1 ]; then
         say "$name points at more than one machine: $(xargs <<<"$four")."
         return 1
     fi
@@ -157,6 +161,8 @@ leads_here() {
         return 1
     fi
 }
+# site.conf is read as shell, so an address has nothing in it that a shell would act on.
+is_email() { [[ $1 =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]]; }
 is_name() { [[ $1 =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])$ ]]; }
 
 # --- Setup ---------------------------------------------------------------------------------
@@ -196,7 +202,9 @@ ask_account() {
         say "They weren't the same."
     done
 }
-accounts() { runuser -u postgres -- psql -d yapp -tAc "SELECT count(*) FROM users" 2>/dev/null || echo 0; }
+# As `yapp`, not `postgres`: what a restored backup holds never runs with more than YAPP's own rights.
+in_yapp() { (cd / && runuser -u yapp -- psql -d yapp -tAc "$1"); }
+accounts() { in_yapp "SELECT count(*) FROM users" 2>/dev/null || echo 0; }
 
 setup() {
     local YAPP_DOMAIN='' MEDIA_DOMAIN='' ACME_EMAIL='' guess username='' password='' again answer tag sha url
@@ -223,7 +231,8 @@ setup() {
         while :; do
             ask "Your email address, for Let's Encrypt, which makes the certificates"
             ACME_EMAIL=$answer
-            [[ $ACME_EMAIL =~ ^[^[:space:]@\'\"\$\`\\]+@[^[:space:]@\'\"\$\`\\]+$ ]] && break
+            is_email "$ACME_EMAIL" && break
+            say "An address looks like ada@example.org, with letters, digits and . _ % + - only."
         done
     fi
     if [ -n "$public_ip" ] && [ "$public_ip" != "$(told_livekit)" ]; then
@@ -236,7 +245,6 @@ setup() {
     say "Now it sets up. That takes a few minutes, and asks nothing more."
 
     trap 'printf "\n%s\n" "It stopped before it was done (above). When that is mended, run the same command again: it goes on from here." >&2' EXIT
-    wait_for_updates
     install -d -m 0755 /etc/yapp
     printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' "$YAPP_DOMAIN" "$MEDIA_DOMAIN" "$ACME_EMAIL" \
         | install -m 0644 /dev/stdin "$site"
@@ -247,12 +255,12 @@ setup() {
         find_release
     fi
     steps "$box/deploy.sh" "$tag" "$sha"
+    echo "$tag" > "$applied"
     install -d /usr/local/sbin
     ln -sfn "$current/deployment/self-host/yappctl" /usr/local/sbin/yappctl
     systemctl enable --quiet --now yapp-backup.timer
 
     trap - EXIT
-    rm -f "$apt_wait"
     if [ -n "$username" ]; then
         step "your account"
         admin create-user --username "$username" --admin <<<"$password" \
@@ -289,14 +297,14 @@ wait_for_updates() {
         done
     done
     # For what starts meanwhile.
-    apt_wait=$(mktemp /var/tmp/yappctl-apt.XXXXXX)
-    echo 'DPkg::Lock::Timeout "600";' > "$apt_wait"
-    export APT_CONFIG=$apt_wait
+    echo 'DPkg::Lock::Timeout "600";' > /run/yappctl-apt.conf
+    export APT_CONFIG=/run/yappctl-apt.conf
 }
 # What our own server's setup does, and what differs here. Also after `update` and `back`,
 # from the release they went to.
 apply() {
     local before
+    wait_for_updates
     # LiveKit's API is for Caddy and the server on this machine; there may be no firewall in
     # front. An address the machine itself can't see has to be told to the apps.
     public_ip=${public_ip:-$(told_livekit)}
@@ -319,6 +327,7 @@ UNIT
     grep -q '^YAPP_DOWNLOADS_URL=' "$settings" \
         || printf '# Where an invite page sends people for the app.\nYAPP_DOWNLOADS_URL=https://github.com/%s/releases\n' "$repo" >> "$settings"
     [ "$before" = "$(livekit_now)" ] || systemctl restart livekit
+    if [ -L "$current" ]; then basename "$(readlink "$current")" > "$applied"; fi
 }
 told_livekit() { sed -n 's/.*--node-ip //p' /etc/systemd/system/livekit.service.d/self-host.conf 2>/dev/null || true; }
 drop_in() { # UNIT, the text on stdin
@@ -346,7 +355,12 @@ PORTS
     fi
     say ""
 }
-ufw_is_on() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; }
+ufw_is_on() {
+    local status
+    command -v ufw >/dev/null || return 1
+    status=$(ufw status 2>/dev/null) || return 1
+    grep -q '^Status: active' <<<"$status"
+}
 
 # --- Check ---------------------------------------------------------------------------------
 
@@ -397,6 +411,10 @@ check() {
         else good "the newest backup is $last"; fi
         note "the backups lie on this machine only: copy $backups somewhere else, or they are lost with it"
     fi
+    if [ -f "$restoring" ]; then
+        missing "a restore stopped half-way. What was there before it is still here: the database yapp_$(cat "$restoring") and the folder $data.$(cat "$restoring"). To restore again: sudo yappctl restore <folder>"
+    fi
+    if half_done; then missing "the last update or way back didn't finish: sudo yappctl setup"; fi
     used=$(df --output=pcent /var/lib/yapp | tail -n 1 | tr -dc 0-9)
     [ "$used" -lt 90 ] || missing "the disk is $used % full"
     if found=$(newest) && [ -n "$found" ]; then
@@ -421,37 +439,73 @@ update() {
     local tag sha url
     is_set_up
     find_release
-    if [ "$(basename "$(readlink "$current")")" = "$tag" ]; then say "$tag is the newest, and it runs."; return 0; fi
+    if [ "$(basename "$(readlink "$current")")" = "$tag" ]; then
+        if half_done; then
+            say "Finishing the update to $tag."
+            "$current/deployment/self-host/yappctl" apply
+        fi
+        healthy || stop "$tag is the newest, but it doesn't answer: sudo journalctl -u yapp-server -n 50. The one before: sudo yappctl back"
+        say "$tag is the newest, and it runs."
+        return 0
+    fi
+    # What `back` compares with. Beside the program, as the copy of the database is deleted sooner.
+    newest_migration > "$current/.migration"
     # It backs up first, and changes nothing if that fails.
     steps "$box/deploy.sh" "$tag" "$sha" \
         || stop "$tag isn't in use, or didn't start (above). \`sudo yappctl check\` says which one runs. If it's $tag: sudo yappctl back"
-    "$current/deployment/self-host/yappctl" apply
+    "$current/deployment/self-host/yappctl" apply \
+        || stop "$tag runs, but the rest of the update didn't finish (above). Run the same again: sudo yappctl update"
     say ""
     say "Updated to $tag. If something is wrong with it: sudo yappctl back"
 }
 
-newest_migration() { runuser -u postgres -- psql -d yapp -tAc 'SELECT max(version) FROM _sqlx_migrations WHERE success'; }
+newest_migration() { in_yapp 'SELECT max(version) FROM _sqlx_migrations WHERE success'; }
 back() {
-    local previous now dump before answer how=()
+    local previous now note answer kept how=()
     is_set_up
     previous=$(basename "$(readlink /opt/yapp/previous 2>/dev/null || true)")
     now=$(basename "$(readlink "$current")")
+    if [ "$previous" = "$now" ] && half_done; then
+        say "Finishing the way back to $now."
+        "$current/deployment/self-host/yappctl" apply
+        return 0
+    fi
     [ -n "$previous" ] && [ "$previous" != "$now" ] || stop "there's no earlier version to go back to. $now runs."
-    dump=$predeploy/$previous/backup/db.dump
-    [ -f "$dump" ] || stop "the backup from before the update isn't there ($dump), so this can't tell whether $previous can read the database."
-    before=$(pg_restore --data-only --table=_sqlx_migrations --file=- "$dump" | awk '/^COPY/ { on = 1; next } /^\\\./ { on = 0 } on && $1 + 0 > most { most = $1 + 0; row = $1 } END { print row }')
-    if [ "$before" != "$(newest_migration)" ]; then
+    note=/opt/yapp/releases/$previous/.migration
+    [ -s "$note" ] || stop "$now wasn't put here by \`yappctl update\`, so this can't tell whether $previous can read the database. Nothing was changed."
+    if [ "$(cat "$note")" != "$(newest_migration)" ]; then
+        kept=$predeploy/$previous
+        [ -f "$kept/backup/db.dump" ] || stop "$now changed the database, and the copy from before the update is gone. Nothing was changed. A nightly backup made by $previous may be left in $backups."
         say "$now changed the database, and $previous can't read it that way. Going back puts back the"
-        say "backup from $(date -u -r "$predeploy/$previous/MADE" '+%-d %B, %H:%M') UTC, so what people wrote after that is gone from YAPP."
+        say "backup from $(date -u -r "$kept/MADE" '+%-d %B, %H:%M') UTC, so what people wrote after that is gone from YAPP."
         say "It is kept on this machine."
         ask "Type yes to go back to $previous"
         [ "$answer" = yes ] || stop "nothing was changed."
         how=(--restore)
     fi
-    steps "$box/rollback.sh" "${how[@]}"
-    "$current/deployment/self-host/yappctl" apply
+    kept=$(set_aside)
+    if ! steps "$box/rollback.sh" "${how[@]}"; then
+        [ "$(basename "$(readlink "$current")")" = "$now" ] \
+            || stop "$previous is in place but doesn't answer: sudo journalctl -u yapp-server -n 50. To get $now again: sudo yappctl update"
+        # It stopped before it switched: what it moved aside goes back.
+        aside=$(comm -13 <(echo "$kept") <(set_aside) | head -n 1)
+        # shellcheck source=../hetzner/box/unit.sh
+        . "$box/unit.sh"
+        install_server_unit "$current"
+        put_back "$aside"
+        exit 1
+    fi
+    "$current/deployment/self-host/yappctl" apply \
+        || stop "$previous runs again, but the rest didn't finish (above). Run the same again: sudo yappctl back"
     say ""
     say "$previous runs again. \`sudo yappctl update\` installs the newest once more."
+}
+# What restore and rollback.sh moved aside, by the end of its name: before_<time>, failed_<time>.
+set_aside() {
+    {
+        runuser -u postgres -- psql -tAc "SELECT substr(datname, 6) FROM pg_database WHERE datname ~ '^yapp_(before|failed)_'"
+        find "$(dirname "$data")" -maxdepth 1 -name "$(basename "$data").*" | sed "s|^${data}[.]||; s/^failed-/failed_/" | tr '[:upper:]' '[:lower:]'
+    } | sort -u
 }
 
 # --- Backups -------------------------------------------------------------------------------
@@ -485,7 +539,7 @@ connected() { # to the database, but not as one of the users in the SQL list $1
 }
 # What is there now is moved aside, and put back if anything fails.
 restore() {
-    local from=${1:-} made now answer new_key='' file
+    local from=${1:-} made now answer new_key='' file odd
     is_set_up
     if [ -z "$from" ]; then
         say "Which one? sudo yappctl restore <folder>"
@@ -502,7 +556,7 @@ restore() {
     [ "$(connected "'yapp', 'yapp-backup'")" = 0 ] || stop "someone else is connected to the database. Close that first; nothing was changed."
     say "Everything in YAPP becomes as it was in $from. What is there now is kept on this machine."
     say "On another machine than the one it was made on, paste the two-step key you saved. Otherwise just press Enter."
-    printf 'Two-step key: '; read -r new_key || true
+    printf 'Two-step key (nothing shows): '; read -rs new_key || true; echo
     if [ -n "$new_key" ] && [ "$(base64 -d 2>/dev/null <<<"$new_key" | wc -c)" != 32 ]; then stop "that isn't the key, so nothing was changed."; fi
     ask "Type yes to go on"
     [ "$answer" = yes ] || stop "nothing was changed."
@@ -514,6 +568,7 @@ restore() {
     chgrp yapp "$copy" && chmod 0750 "$copy"
     step "stop, and move what is there aside"
     trap 'put_back "$aside"' EXIT
+    echo "$aside" > "$restoring"
     systemctl stop yapp-backup.timer yapp-backup.service yapp-server
     runuser -u postgres -- psql -qc "ALTER DATABASE yapp RENAME TO yapp_$aside"
     mv "$data" "$data.$aside"
@@ -523,6 +578,9 @@ restore() {
     install -d -o yapp -g yapp-backup -m 2750 "$data"
     (cd / && runuser -u yapp -- env DATABASE_URL='postgres:///yapp?host=/var/run/postgresql' \
         YAPP_DATA_DIR="$data" "$current/scripts/restore.sh" "$copy")
+    # YAPP only ever makes files and folders. A link would lead root, or the backup, elsewhere.
+    odd=$(find "$data" \( \( ! -type f ! -type d \) -o \( -type f -links +1 \) \) -print -quit)
+    [ -z "$odd" ] || stop "$from holds something that isn't a plain file or a folder (${odd#"$data"/})."
     chgrp -R yapp-backup "$data"                # the backup reads it through its group
     chmod -R g+rX,g-w,o-rwx "$data"
     find "$data" -type d -exec chmod g+s {} +
@@ -530,6 +588,7 @@ restore() {
     systemctl start yapp-server
     healthy || stop "the server doesn't start on it: sudo journalctl -u yapp-server -n 50"
     trap 'rm -rf "$copy"' EXIT
+    rm -f "$restoring"
     systemctl start yapp-backup.timer
     say ""
     say "Restored. Sign in and look around. Then delete what was there before:"
@@ -542,7 +601,8 @@ healthy() {
     done
     return 1
 }
-put_back() { # what restore moved aside; runs without `set -e`
+put_back() { # what restore, or rollback.sh, moved aside; runs without `set -e`
+    local folder
     set +e
     say "That failed. Putting back what was there." >&2
     systemctl stop yapp-server
@@ -550,10 +610,13 @@ put_back() { # what restore moved aside; runs without `set -e`
         runuser -u postgres -- dropdb --if-exists yapp
         runuser -u postgres -- psql -qc "ALTER DATABASE yapp_$1 RENAME TO yapp"
     fi
-    if [ -d "$data.$1" ]; then rm -rf "$data"; mv "$data.$1" "$data"; fi
+    # rollback.sh writes the folder's name a little differently: data.failed-<time>, in capitals.
+    folder=$(find "$(dirname "$data")" -maxdepth 1 -iname "$(basename "$data").${1/failed_/failed-}")
+    if [ -n "$1" ] && [ -d "$folder" ]; then rm -rf "$data"; mv "$folder" "$data"; fi
     [ ! -f "$key.$1" ] || mv "$key.$1" "$key"
     systemctl start yapp-server yapp-backup.timer
-    rm -rf "$copy"
+    [ -z "${copy:-}" ] || rm -rf "$copy"
+    rm -f "$restoring"
     if healthy; then say "It runs as before." >&2; else say "It doesn't answer: sudo journalctl -u yapp-server -n 50" >&2; fi
 }
 
@@ -563,6 +626,16 @@ admin() {
         /usr/local/bin/yapp-server admin "$@"
 }
 
+# Everything that changes something: one at a time, and never on a server that is run with
+# deployment/hetzner alone. `update` and `back` start `apply` themselves, under the same lock.
+alone() {
+    [ ! -f /etc/yapp/backup/backup.env ] \
+        || stop "this server backs up to another machine (/etc/yapp/backup/backup.env), which yappctl would replace. Nothing was changed."
+    [ -z "${YAPPCTL_ALONE:-}" ] || return 0
+    exec 8> /run/yappctl.lock
+    flock -n 8 || stop "yappctl is already at work in another window. Nothing was changed."
+    export YAPPCTL_ALONE=1
+}
 main() {
     local command=${1:-help}
     [ $# = 0 ] || shift
@@ -573,6 +646,7 @@ main() {
         *) usage >&2; exit 2 ;;
     esac
     [ "$(id -u)" = 0 ] || stop "run it with sudo: sudo yappctl $command"
+    case $command in check | admin) ;; *) alone ;; esac
     if [ ! -f "$box/setup.sh" ]; then
         [ "$command" = setup ] || stop "this copy only does setup. On a machine that's set up, it's: sudo yappctl $command"
         fits
