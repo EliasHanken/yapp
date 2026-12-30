@@ -371,6 +371,28 @@ class Whole(unittest.TestCase):
         self.turn()
         self.assertEqual(self.turn(), {})
 
+    def test_an_old_one_started_again_and_then_deleted_went_just_now(self):
+        for n in range(9):
+            self.hub.add(1 + n, names(), at=NOW - (8 - n) * 12 * HOUR)
+        self.turn()
+        self.assertEqual(self.turn(), {"1": [159]})
+        self.hub.add(2, [], attempt=2, status="in_progress", jobs=[])
+        self.assertEqual(self.turn(NOW + HOUR), {"1": [159]})
+        self.hub.runs = [run for run in self.hub.runs if run["id"] != 2]
+        self.turn(NOW + 2 * HOUR)
+        self.assertEqual(self.turn(NOW + 3 * HOUR), {})
+        self.assertEqual([one["at"] for one in self.results() if games.is_gap(one)], [NOW + 3 * HOUR])
+
+    def test_one_that_never_ended_and_is_deleted_went_just_now(self):
+        self.hub.by_hand(1, [], jobs=[], status="in_progress")
+        self.assertEqual(self.turn(NOW + 12 * HOUR), {})
+        self.clean_until(78)
+        self.turn(NOW + 78 * HOUR)
+        self.assertEqual(self.turn(NOW + 79 * HOUR), {"1": [159]})
+        self.hub.runs = [run for run in self.hub.runs if run["id"] != 1]
+        self.turn(NOW + 80 * HOUR)
+        self.assertEqual(self.turn(NOW + 81 * HOUR), {})
+
     def test_one_by_hand_that_isnt_what_main_was_is_no_evidence(self):
         # A tag named "main" looks like the branch, with any workflow in it or an old attack.
         self.hub.main = [(0, "old"), (NOW - 5 * DAY, "new")]

@@ -171,7 +171,8 @@ the branch `main` had at that moment. Any other counts as not clean.
 
 **Started again.** A run that was read already is watched again from then on: it has twelve hours to end, from when it was started
 again. If it's deleted, breaks off or lacks a result, that is unclean at that time, also if the same run lacked something
-before. One that is started again and deleted between two looks of our server, an hour apart, is still missed.
+before. One that is started again and deleted between two looks of our server, an hour apart, is still missed. So is one further back than the
+newest 100 runs of the workflow, pull requests' included: our server looks no further for what it has read already.
 
 If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
 of its own for the last word it heard, so in the worst case it takes two weeks.

@@ -309,11 +309,12 @@ def look(state, ask, now):
         why = None
         if run is None:
             # The list can lag, so it has to be gone twice.
-            if before == "gone":
-                after = min((n for n in there if n > number), default=None)
+            if before in ("gone", "deleted"):
+                # One that was seen running went just now, whatever is next to it.
+                after = min((n for n in there if n > number), default=None) if before == "gone" else None
                 gap(state, number, when(there[after]["updated_at"]) if after else int(now), "the whole run is gone")
             else:
-                why = "gone"
+                why = "deleted" if before == "runs" else "gone"
         elif not is_evidence(run):
             pass
         elif not is_ours(run):
