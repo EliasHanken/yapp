@@ -3621,6 +3621,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.thrown.begin();
         self.profile_images.set_scale(window.scale_factor());
         self.ready_your_card(window.scale_factor(), cx);
         self.watch_mute_ends(cx);

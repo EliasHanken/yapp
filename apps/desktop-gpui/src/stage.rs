@@ -1106,8 +1106,10 @@ impl Shell {
                 let label = self.describe_in_voice(&person.display_name, state, level.is_some());
                 let sign = self.volume_sign("strip", person.id, 12.0);
                 let menu_for = person.clone();
+                let who = person.id;
                 let element = div()
-                    .id(SharedString::from(format!("strip-{}", person.id)))
+                    .id(SharedString::from(format!("strip-{who}")))
+                    .debug_selector(move || format!("strip-{who}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
                     .on_mouse_down(

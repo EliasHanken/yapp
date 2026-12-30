@@ -173,6 +173,41 @@ fn it_lands_on_the_share_it_was_thrown_at_of_someones_two(cx: &mut TestAppContex
     }
 }
 
+/// Folded, the call has only small faces: no picture for a spot to be in.
+#[gpui::test]
+fn on_a_folded_call_none_is_offered_until_the_tiles_are_back(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = in_call(cx);
+    let ada = people[0];
+    for folded in [false, true, false] {
+        o.shell(|s, _, cx| {
+            s.stage_folded = folded.then_some(lounge);
+            cx.notify();
+        });
+        let on = match folded {
+            true => bounds(&mut o, &format!("strip-{ada}")),
+            false => tile(&mut o, ada),
+        };
+        right_click(&mut o, on.center());
+        let rows = rows(&mut o);
+        assert!(!rows.is_empty(), "folded: {folded}");
+        assert_eq!(rows.contains(&ROW.to_owned()), !folded, "{rows:?}");
+        o.cx.simulate_keystrokes("escape");
+    }
+}
+
+/// The menu is open as the call folds: a reaction chosen then has nowhere to land.
+#[gpui::test]
+fn once_the_tile_is_gone_none_is_thrown_at_it(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = in_call(cx);
+    o.shell(|s, _, cx| {
+        s.stage_folded = Some(lounge);
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    o.shell(|s, _, cx| s.throw_from_menu(TileId::Person(people[0]), 0, cx));
+    assert!(o.shell(|s, _, _| s.threw.is_empty()));
+}
+
 #[gpui::test]
 fn on_an_older_server_none_is_offered(cx: &mut TestAppContext) {
     let (mut o, people, _) = in_call(cx);

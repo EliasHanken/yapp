@@ -3,12 +3,13 @@
 //! in the call sees it there, on the tile or where that is large.
 //!
 //! The place is one in the picture, so each picture being drawn notes where in the window it is
-//! ([`Shell::over_picture`]), its bars and what is cut off it counted. One thrown is a view of
-//! its own: as it rises it draws itself again, and no picture under it. With less motion it's
-//! there and then gone.
+//! ([`Shell::over_picture`]), its bars and what is cut off it counted. Where none is drawn, as
+//! for the small faces of a folded call, there's nothing to throw at. As one rises, the whole
+//! window is drawn again for each frame: a view that asks for one takes those around it along.
+//! With less motion it's there and then gone.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -97,6 +98,14 @@ impl Picture {
         }
     }
 
+    /// Which spot of it a press at `at` in the window is on. `None` off its place, as on their
+    /// small face while their picture is large.
+    fn pressed(&self, at: Point<Pixels>) -> Option<Spot> {
+        // The tile's own edge is around it.
+        let place = self.place.dilate(px(2.0));
+        place.contains(&at).then(|| self.spot(at))
+    }
+
     /// Which spot of it is at `at` in the window: the nearest, beside it.
     fn spot(&self, at: Point<Pixels>) -> Spot {
         let share = |from: Pixels, long: Pixels| match f32::from(long) > 0.0 {
@@ -129,7 +138,23 @@ impl Picture {
 #[derive(Default)]
 pub(crate) struct Thrown {
     there: Vec<There>,
+    /// Those of the frame that was drawn last, or is being drawn.
     pictures: Rc<RefCell<HashMap<TileId, Picture>>>,
+    /// What had one in the frame before the one being drawn: a menu in it is made before the
+    /// pictures are placed.
+    before: HashSet<TileId>,
+}
+
+impl Thrown {
+    /// The window is being drawn again: where its pictures were no longer counts.
+    pub(crate) fn begin(&mut self) {
+        self.before = self
+            .pictures
+            .borrow_mut()
+            .drain()
+            .map(|(id, _)| id)
+            .collect();
+    }
 }
 
 struct There {
@@ -253,17 +278,18 @@ impl Shell {
         .into_any_element()
     }
 
-    /// Whether reactions can be thrown at the tile `id` of your call.
+    /// Whether reactions can be thrown at the tile `id` of your call: only at one that's drawn.
     pub(crate) fn can_throw_at(&self, id: TileId) -> bool {
         let user = id.whose();
         let here = |room| self.client.voice_in(room).iter().any(|s| s.user_id == user);
         matches!(id, TileId::Person(_) | TileId::Share(_))
+            && self.thrown.before.contains(&id)
             && self.client.server_has_thrown_reactions()
             && self.client.voice_here().is_some_and(here)
     }
 
     /// Throw the `nth` of [`offered`] at the tile `id`, whose menu is open: where that was
-    /// opened with the pointer, else in the middle.
+    /// opened with the pointer, else in the middle. Nowhere if it isn't drawn any more.
     pub(crate) fn throw_from_menu(&mut self, id: TileId, nth: usize, cx: &mut Context<Self>) {
         let opener = match id {
             TileId::Person(_) => self.person_menu.opener(),
@@ -273,8 +299,10 @@ impl Shell {
             Some(Opener::Pointer(at)) => Some(at),
             _ => None,
         };
-        let picture = self.thrown.pictures.borrow().get(&id).copied();
-        let spot = picture.zip(pointed).map(|(picture, at)| picture.spot(at));
+        let Some(picture) = self.thrown.pictures.borrow().get(&id).copied() else {
+            return;
+        };
+        let spot = pointed.and_then(|at| picture.pressed(at));
         let at = match id {
             TileId::Person(_) => ThrownAt::Person,
             TileId::Share(share) if share.slot.is_second() => ThrownAt::SecondScreen,
@@ -399,6 +427,21 @@ mod tests {
         );
         assert_eq!(cut.at(Spot { x: 0, y: 5_000 }), at(0.0, 50.0));
         assert_eq!(cut.at(Spot { x: FAR, y: FAR }), at(100.0, 100.0));
+    }
+
+    #[test]
+    fn a_press_somewhere_else_is_on_no_spot_of_it() {
+        let drawn = Picture::drawn(
+            place(100.0, 100.0, 200.0, 100.0),
+            Some((100, 100)),
+            Fit::Whole,
+            false,
+        );
+        assert_eq!(drawn.pressed(at(200.0, 150.0)), Some(Spot::MIDDLE));
+        let bar = drawn.pressed(at(110.0, 150.0));
+        assert_eq!(bar, Some(Spot { x: 0, y: 5_000 }), "beside the picture");
+        assert!(drawn.pressed(at(99.0, 150.0)).is_some(), "on its edge");
+        assert_eq!(drawn.pressed(at(20.0, 400.0)), None);
     }
 
     #[test]
