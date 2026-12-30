@@ -109,7 +109,7 @@ pub async fn run(
     };
     programs.are_outside(&folder)?;
     programs.are_outside_all(agents)?;
-    let version = claude::version(&claude).await?;
+    let version = claude::version(&claude, agents).await?;
     version.check()?;
 
     let server = talk.or_ask(said.server, "Which YAPP server?")?;
