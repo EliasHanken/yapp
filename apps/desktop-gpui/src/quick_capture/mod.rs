@@ -41,6 +41,8 @@ mod shortcut;
 mod status;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 pub(crate) use card::ICON;
 pub(crate) use card::KEY_CONTEXT as CARD_CONTEXT;
@@ -506,6 +508,12 @@ impl QuickCapture {
                         let spread = window.update(cx, |_, window, _| cover(window));
                         if let Ok(Some(spread)) = spread {
                             spread();
+                            // Windows lets us take the keyboard only until the next key goes up
+                            // or down, and the keys of the shortcut went up while the picture
+                            // was taken. Asked for again, it's given.
+                            if Some(display) == main {
+                                let _ = window.update(cx, |_, window, _| window.activate_window());
+                            }
                         }
                         shots.push(Shot {
                             window: window.into(),

@@ -135,6 +135,7 @@ impl Shell {
                 let people = self.client.voice_in(channel);
                 let shared = self.shared_tiles_in(&people);
                 let ghosts = self.ghosts_in(channel, &people);
+                self.follow_ghosts(channel, &ghosts, cx);
                 // All of them in their order: what's large goes back to its place.
                 let mut others = self.standing(channel, true, people, shared, ghosts, cx);
                 others.retain(|tile| tile.id() != large);

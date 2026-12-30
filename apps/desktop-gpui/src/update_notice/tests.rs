@@ -18,7 +18,6 @@ use crate::updates::{DOWNLOAD_PAGE, updates};
 pub(crate) const RESTART: &str = "Restart to update";
 pub(crate) const WHY: &str = "YAPP doesn't know where it's installed. Quit and open it again.";
 pub(crate) const PUT_AWAY: &str = "Put away";
-const GEAR_WITH_DOT: &str = "Settings, an update is waiting";
 
 /// The shell in #general, with a voice room beside it, and an updater.
 pub(crate) fn home(cx: &mut TestAppContext) -> (Opened<'_>, ChannelId) {
@@ -173,7 +172,10 @@ fn put_away_by_keyboard_it_stays_away_and_the_keys_keep_their_place(cx: &mut Tes
     o.cx.simulate_keystrokes("shift-tab");
     o.press("enter");
     assert!(!o.shows_notice());
-    assert!(o.has("Button", GEAR_WITH_DOT));
+    assert!(
+        o.shell(|s, _, cx| s.waits_without_number(cx)),
+        "the dot on your picture"
+    );
     o.press("enter");
     assert!(
         !o.shell(|s, _, _| s.has_modal()),
@@ -196,12 +198,11 @@ fn it_fits_with_a_call_in_the_smallest_window(cx: &mut TestAppContext) {
     // In the sidebar, over the page.
     o.lay_sidebar_over();
     o.cx.run_until_parked();
-    // The call's buttons are in your bar.
-    let [notice, call, you] = ["update-notice", "live-call", "user-bar"].map(|what| {
+    let [notice, you] = ["update-notice", "your-call"].map(|what| {
         let at = o.drawn(what);
         at.unwrap_or_else(|| panic!("no {what}"))
     });
-    assert!(notice.bottom() <= call.top() && call.bottom() <= you.top());
+    assert!(notice.bottom() <= you.top());
     assert!(you.bottom() <= window.height);
     let list = o.drawn("channels").expect("the channels");
     assert!(list.bottom() <= notice.top());

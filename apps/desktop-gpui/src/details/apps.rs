@@ -3,20 +3,19 @@
 //! dot and no dimming. Pressing one opens its app card, or its profile card while the
 //! workspace's apps aren't here (or it's in no workspace).
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, ClickEvent, Context, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Window,
 };
 use yapp_domain::WorkspaceId;
 use yapp_protocol::http::UserDto;
 
+use super::listed;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
-use crate::theme::Theme;
-use crate::ui::avatar::AvatarSize;
-use crate::ui::focus::reachable;
-use crate::ui::pill::{bot_tag, spoken};
+use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::section_label::section_label;
 
 impl Shell {
@@ -33,6 +32,7 @@ impl Shell {
     pub(super) fn render_apps(
         &mut self,
         mut bots: Vec<UserDto>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if bots.is_empty() {
@@ -49,64 +49,56 @@ impl Shell {
         }
         bots.sort_by_cached_key(|u| u.display_name.to_lowercase());
         let t = self.theme;
-        let c = t.colors;
-        let size = AvatarSize::List;
-        let rows: Vec<AnyElement> = bots
-            .iter()
-            .enumerate()
-            .map(|(ix, bot)| {
-                let picture = self.render_avatar(bot, size.px(), cx).into_any_element();
+        let bots: Rc<[UserDto]> = bots.into();
+        let ids = bots.iter().map(|bot| bot.id).collect();
+        self.details_apps.tells_apart(bots.iter());
+        self.details_apps.show(ids, &self.focus, window, cx);
+        let apps = self.details_apps.clone();
+        let rows: Vec<AnyElement> = (bots.iter().enumerate())
+            .map(|(at, bot)| {
+                let app = Person::new(bot).official(self.workspace_apps.official(bot.id));
+                let id = SharedString::from(format!("details-app-{}", bot.id));
+                let row = apps.row(at, id, app, window, &t, |app| {
+                    app.picture(self.render_avatar(bot, FACE.px(), cx).into_any_element())
+                        .chosen(self.profile_card.is_of(bot.id))
+                });
                 let pressed = bot.clone();
-                let official = self.workspace_apps.official(bot.id);
-                div()
-                    .id(("details-app", ix))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!(
-                        "{} {}, app. What it can do",
-                        bot.display_name,
-                        spoken(official)
-                    )))
-                    .map(reachable)
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .py(px(2.0))
-                    .px(Theme::space(1))
-                    .mx(-Theme::space(1))
-                    .rounded(px(t.radius.sm))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_color(c.soft)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover).text_color(c.text))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
+                row.aria_description("What it can do")
                     .on_click(cx.listener(move |this, click, window, cx| {
-                        let opener = Opener::DetailsPanel;
-                        match this.workspace_apps.of_bot(pressed.id).cloned() {
-                            Some(app) => this.toggle_app_card(app, opener, click, window, cx),
-                            None => {
-                                this.toggle_profile_card(pressed.clone(), opener, click, window, cx)
-                            }
-                        }
+                        this.listed_app_pressed(pressed.clone(), click, window, cx)
                     }))
-                    .child(picture)
-                    .child(div().min_w_0().truncate().child(bot.display_name.clone()))
-                    .child(bot_tag(official, &t))
                     .into_any_element()
             })
             .collect();
-        Some(
-            div()
-                .id("details-apps")
-                .role(Role::List)
-                .aria_label("Apps")
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(section_label(format!("Apps · {}", bots.len()), &t))
-                .children(rows)
-                .into_any_element(),
-        )
+        let shown = bots.clone();
+        let hears =
+            move |this: &mut Self, key: PeopleKey, window: &mut Window, cx: &mut Context<Self>| {
+                // An app has no menu.
+                if let Some(Asked::Press(id, click)) = this.details_apps.hears(key, window, cx)
+                    && let Some(bot) = shown.iter().find(|bot| bot.id == id)
+                {
+                    this.listed_app_pressed(bot.clone(), &click, window, cx);
+                }
+            };
+        let rows = apps
+            .frame("details-apps", "Apps", window, cx, hears)
+            .children(rows);
+        let title = section_label(format!("Apps · {}", bots.len()), &t);
+        Some(listed(title, rows))
+    }
+
+    fn listed_app_pressed(
+        &mut self,
+        bot: UserDto,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opener = Opener::DetailsPanel;
+        match self.workspace_apps.of_bot(bot.id).cloned() {
+            Some(app) => self.toggle_app_card(app, opener, click, window, cx),
+            None => self.toggle_profile_card(bot, opener, click, window, cx),
+        }
     }
 }
 
@@ -120,6 +112,7 @@ mod tests {
     use crate::a11y_tree;
     use crate::remote::Remote;
     use crate::shell_fixture::{open, person, workspace};
+    use crate::ui::pill::spoken;
 
     /// Someone else adds YAPP's bot while the channel is open: Details lists it, and
     /// says it's Official without a restart.
@@ -154,7 +147,7 @@ mod tests {
         let row = |o: &mut crate::shell_fixture::Opened<'_>| {
             let tree = a11y_tree::tree(o.cx);
             let mut labels = tree.nodes.iter().filter_map(|n| n.label.clone());
-            labels.find(|l| l.ends_with("app. What it can do"))
+            labels.find(|l| l.starts_with("Who's in? "))
         };
         assert!(row(&mut o).is_some_and(|l| !l.contains(&spoken(true))));
         o.shell(|s, _, cx| {

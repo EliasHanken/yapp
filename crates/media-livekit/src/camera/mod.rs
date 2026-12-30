@@ -282,7 +282,10 @@ fn find(
         Some(chosen) => chosen.find(&present),
         None => present.iter().find(|camera| camera.is_default),
     };
-    let Camera { id, name, .. } = found.cloned().ok_or(CaptureError::NotFound)?;
+    let Camera { id, name, .. } = found.cloned().ok_or_else(|| match chosen {
+        Some(_) => CaptureError::NotFound,
+        None => CaptureError::Failed("no camera is connected".into()),
+    })?;
     Ok(ChosenCamera { id, name })
 }
 

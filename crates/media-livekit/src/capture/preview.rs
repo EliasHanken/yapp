@@ -74,7 +74,11 @@ impl Preview {
 /// then would lose a frame now and then. One far behind (the screen was still) starts
 /// afresh.
 pub(crate) fn next_due(was_due: Option<Instant>, now: Instant, fps: u32) -> Instant {
-    let every = Duration::from_secs(1) / fps.max(1);
+    next_due_every(was_due, now, Duration::from_secs(1) / fps.max(1))
+}
+
+/// [`next_due`], for something wanted `every` so often.
+pub(crate) fn next_due_every(was_due: Option<Instant>, now: Instant, every: Duration) -> Instant {
     match was_due {
         Some(due) if now < due + every => due + every,
         _ => now + every,

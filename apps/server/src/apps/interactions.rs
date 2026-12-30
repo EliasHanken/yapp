@@ -19,8 +19,12 @@
 //!   once, before the interaction expires. A bot that needs longer says `later` first: that
 //!   gives it two minutes from the use, once, and tells the person that it's at work. An answer in the channel needs what posting
 //!   needs; an answer only to the person is sent to their connections alone and never
-//!   stored. So is any answer to a press on a panel someone is trying: nobody else knows of
-//!   the panel.
+//!   stored: it's held in memory for a few minutes ([`super::kept_answers`]). So is any
+//!   answer to a press on a panel someone is trying: nobody else knows of the panel.
+//! - **Who may ask what became of a use** ([`outcome`]): whoever used the app, while they
+//!   can read the channel. To anyone else it's as if it never was.
+
+use std::time::Instant;
 
 use sqlx::PgConnection;
 use time::OffsetDateTime;
@@ -34,8 +38,8 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{MessageDto, RateLimitKind, UserDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, ComponentDto, EphemeralMessage,
-    InteractRequest, InteractResponse, InteractionAction, InteractionData, OptionValue,
-    OptionValueDto,
+    InteractRequest, InteractResponse, InteractionAction, InteractionData, InteractionOutcome,
+    OptionValue, OptionValueDto,
 };
 
 use crate::app::AppState;
@@ -43,6 +47,7 @@ use crate::apps::bot::BotPrincipal;
 use crate::apps::command_options;
 use crate::apps::commands::{self, Reachable};
 use crate::apps::components::Components;
+use crate::apps::kept_answers::Held;
 use crate::apps::limits::Use;
 use crate::apps::outbox;
 use crate::apps::panels;
@@ -349,6 +354,8 @@ pub async fn answer(
             return Err(AppError::NotFound);
         }
     }
+    // Until it's sent: whoever asks what became of it isn't told too early.
+    let _taking = state.kept_answers.taking(id);
     let claimed: Option<bool> = sqlx::query_scalar(
         "UPDATE app_interactions SET answered_at = now() \
          WHERE id = $1 AND installation_id = $2 AND answered_at IS NULL AND expires_at > now() \
@@ -361,6 +368,7 @@ pub async fn answer(
     if claimed.is_none() {
         return Err(AppError::InteractionExpired);
     }
+    let mut frames = Vec::new();
     let posted = match reply {
         Reply::InChannel { body, components } => {
             let content = Content::from(body).with_components(components);
@@ -377,11 +385,13 @@ pub async fn answer(
             }
         }
         Reply::OnlyTo(body) => {
-            let frame = ServerFrame::EphemeralMessage(EphemeralMessage {
+            let message = ephemeral(bot, channel, id, body);
+            // Before it's sent: an app that connects just now asks.
+            (state.kept_answers).keep(id, person, message.clone(), Instant::now());
+            frames.push(ServerFrame::EphemeralMessage(EphemeralMessage {
                 interaction_id: id,
-                message: ephemeral(bot, channel, id, body),
-            });
-            state.hub.send_to_user(person, &frame);
+                message,
+            }));
             None
         }
         Reply::Acknowledge => {
@@ -394,17 +404,58 @@ pub async fn answer(
         Some(message) if reads(state, person, channel).await.unwrap_or(false) => Some(message.id),
         _ => None,
     };
-    state.hub.send_to_user(
-        person,
-        &ServerFrame::InteractionAnswered {
-            interaction_id: id,
-            take_there,
-        },
-    );
+    frames.push(ServerFrame::InteractionAnswered {
+        interaction_id: id,
+        take_there,
+    });
+    state.hub.send_all_to_user(person, &frames);
     let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
     Ok(BotAnswerResponse {
         message,
         expires_at: None,
+    })
+}
+
+/// `GET /v1/channels/{id}/interactions/{interaction_id}`: what became of `id`, which `person`
+/// used in `channel`. One that isn't theirs or isn't there, and any in a channel they can't
+/// read, get the same [`InteractionOutcome::Unknown`].
+pub async fn outcome(
+    state: &AppState,
+    person: UserId,
+    channel: ChannelId,
+    id: InteractionId,
+) -> Result<InteractionOutcome, AppError> {
+    state.limit_outcomes(person)?;
+    let mut conn = state.pool.acquire().await?;
+    let used: Option<(bool, bool, i32)> = sqlx::query_as(
+        "SELECT answered_at IS NOT NULL, later, ceil(extract(epoch FROM expires_at - now()))::int4 \
+         FROM app_interactions WHERE id = $1 AND user_id = $2 AND channel_id = $3",
+    )
+    .bind(id.as_uuid())
+    .bind(person.as_uuid())
+    .bind(channel.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((answered, at_work, left)) = used else {
+        return Ok(InteractionOutcome::Unknown);
+    };
+    if !authz::can_read(&mut conn, person, channel).await? {
+        return Ok(InteractionOutcome::Unknown);
+    }
+    let seconds = u32::try_from(left).unwrap_or(0);
+    if !answered {
+        return Ok(match seconds {
+            0 => InteractionOutcome::NotAnswered,
+            _ => InteractionOutcome::Waiting { seconds, at_work },
+        });
+    }
+    // Looked at after the database, where an answer is noted first.
+    Ok(match state.kept_answers.held(id, person, Instant::now()) {
+        Held::Words(message) => InteractionOutcome::Answered {
+            message: Some(message),
+        },
+        Held::Nothing => InteractionOutcome::Answered { message: None },
+        Held::UnderWay => InteractionOutcome::Waiting { seconds, at_work },
     })
 }
 

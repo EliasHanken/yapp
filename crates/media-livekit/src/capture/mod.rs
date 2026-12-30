@@ -257,6 +257,7 @@ pub struct FrameOut {
     said_ended: Arc<AtomicBool>,
     own_windows: Option<Arc<OwnWindows>>,
     preview: Preview,
+    wanted: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Whether a share shows this app's own windows, and who hears when that changes.
@@ -281,7 +282,14 @@ impl FrameOut {
             said_ended: Arc::new(AtomicBool::new(false)),
             own_windows: None,
             preview: Preview::default(),
+            wanted: Arc::new(|| true),
         }
+    }
+
+    /// Frames go out only while they're still `wanted`: a capture may give some before it says
+    /// that it started, when nothing can stop it yet.
+    pub(crate) fn while_wanted(self, wanted: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        FrameOut { wanted, ..self }
     }
 
     /// No more than `fps` frames a second are of use, so no more need be captured.
@@ -333,6 +341,9 @@ impl FrameOut {
 
     /// Send one frame, captured now.
     pub fn frame<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
+        if !(self.wanted)() {
+            return;
+        }
         let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             // Zero: libwebrtc stamps it with the time it arrives.
