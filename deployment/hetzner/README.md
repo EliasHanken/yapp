@@ -324,12 +324,14 @@ database. The team's data must go in **before** that, while the database is stil
 
    It asks for the passphrase once, lists the archives with those that go (14 daily and 8
    weekly stay), and asks you to confirm. The rest needs nobody: it deletes exactly those,
-   reads all that stays (`borg check --verify-data`), looks at the list again, and compacts.
+   reads all that stays (`borg check --verify-data`), looks again whether anything was written
+   meanwhile, and compacts.
    The reading downloads the whole repository, about a minute and a half for each GB at
    100 Mbit/s, so 20 GB is half an hour. **Done every week, what somebody
-   deletes is out of the last backup after 11 weeks at the latest** (10 weeks, and up to one
-   until you run it). Each week you skip adds one; past 11 weeks, `journalctl -u
-   yapp-backup` says so every night.
+   deletes is out of the last backup after 11 weeks** (10 weeks, and up to one
+   until you run it). Each week you skip adds one, and each night without a backup adds a day:
+   12 weeks after a week's outage. Past 11 weeks, `journalctl -u yapp-backup` says so every
+   night.
 
    No timer on the server can do this: its key may only add, so that whoever breaks in
    can't take the backups away. **But compacting makes final what a hacked server
@@ -341,6 +343,22 @@ database. The team's data must go in **before** that, while the database is stil
    `prune anyway`. A night the server was down, or a backup you started by hand, explains
    itself. **If one is gone and you didn't delete it, stop:** the server may be compromised, so
    follow Borg's append-only recovery notes. If it says `stopped:`, nothing is final yet either.
+
+   An archive with a strange name or a time in the future stays, and would be `ODD:` for good.
+   Once you know where it came from, take it away, with the 8 characters the list shows before
+   its name: the same command with `--remove 3891fa2a` at the end.
+
+   **What it can't see:** somebody with the server's key could overwrite data while it reads.
+   So it reads the repository's `transactions` file before and after, where Borg on the Storage
+   Box writes a line for each change made with a server's key, and stops if there's a new one.
+   The second or so between that look and Borg's own lock stays open.
+
+   If that file can't be read, it stops. The way out is to take the server's key off meanwhile:
+   upload an `authorized_keys` without it (as in step 4, with only the admin key's `.pub`, and
+   with `-i ~/.ssh/yapp-borg-admin`), run the same command with `--server-key-off` at the end,
+   and upload the whole one again before the night's backup. That keeps new connections out; one
+   that was open already may stay open.
+
    That every byte is there still doesn't prove that a server starts from it: only the rehearsal
    (section 8) does.
 
@@ -421,6 +439,11 @@ A list that does both is designed, not built:
   deletes those by itself: once you have what you need from them, `sudo -u postgres dropdb
   yapp_failed_<time>` and `sudo rm -r /var/lib/yapp/data.failed-<time>`, within 14 days like
   the other copies. What was deleted since the deploy is back: see "After a restore".
+- **To a release from before the daily cleaning** (one without `box/clean-old.sh`): its timer
+  then fails every day, and the copies made before an update stay. Until you're on a newer
+  release again, run it once a week from the one you left, which is still there:
+  `sudo /opt/yapp/releases/<newer>/deployment/hetzner/box/clean-old.sh`. It leaves the machine's
+  old log files alone; journald's own 14 days go on without it.
 - **Webhook secrets (the release with migration 0061):** its first start seals apps'
   webhook secrets, and no older binary can read them. Going back past it is always the
   `--restore` rollback above. A secret rotated after the deploy is lost with the kept
@@ -439,11 +462,6 @@ A list that does both is designed, not built:
 ## 10. Routine
 
 - **Updates:** security updates install by themselves. Reboots are by hand, announced in
-- **To a release from before the daily cleaning** (one without `box/clean-old.sh`): its timer
-  then fails every day, and the copies made before an update stay. Until you're on a newer
-  release again, run it once a week from the one you left, which is still there:
-  `sudo /opt/yapp/releases/<newer>/deployment/hetzner/box/clean-old.sh`. It leaves the machine's
-  old log files alone; journald's own 14 days go on without it.
   the team channel: `ssh ops@yapp-1 'test -f /var/run/reboot-required && cat
   /var/run/reboot-required.pkgs'`, then `sudo reboot`.
 - **The server's unit:** `box/deploy.sh` and `box/rollback.sh` install
@@ -640,6 +658,9 @@ Each of these is an assumption in the files above, not a checked fact:
    after `systemctl mask`, that PostgreSQL's lines come in `journalctl -t postgres`, and that
    `yapp-clean-old.service` may delete in `/var/log` and `/var/lib/yapp-predeploy` from its
    sandbox (`sudo systemctl start yapp-clean-old && journalctl -u yapp-clean-old`).
-11. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
+11. The Storage Box: that `scp -P 23` with the admin key reads `yapp-borg/transactions`
+   (`prune-backups.sh` stops if not), and that its Borg writes a line there for each night's
+   backup. **It can't notice if Borg doesn't**, so compare the file before and after one night.
+12. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
    the backup timer instead). Borg: `--exclude` on an absolute path matches the archived
    path without its leading `/`.

@@ -48,7 +48,8 @@ elif [ "$rc" != 0 ]; then
 fi
 
 # The person who prunes may have forgotten. With a prune a week no archive gets older than
-# 11 weeks (prune-backups.sh), so an older one means what people deleted is still in there.
+# 11 weeks (prune-backups.sh), so an older one means what people deleted is still in there
+# (or that nights are missing: each one lets the oldest live a day longer).
 limit=$(date -u -d '77 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-77d +%Y-%m-%d)   # GNU, then BSD
 nightly='^yapp-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4}$'
 oldest=$(borg list --short --first 1) || oldest=     # tonight's archive is made either way

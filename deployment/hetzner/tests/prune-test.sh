@@ -10,6 +10,14 @@ chmod 600 "$scratch/admin"
 export BORG_REPO=ssh://u1-sub1@u1.your-storagebox.de:23/./yapp-borg
 export YAPP_PRUNE_LEFT="$scratch/state/left.json" REPO="$scratch/repo.json"
 fake borg
+# The repository's record of what a server's key wrote.
+cat > "$scratch/bin/scp" <<'SCP'
+#!/usr/bin/env bash
+echo "scp|$*|" >> "$REPO.scp"
+[ -z "${SCP_FAILS:-}" ] && cp "$REPO.transactions" "${@: -1}"
+SCP
+chmod +x "$scratch/bin/scp"
+echo "transaction 101, UTC time 2027-01-01T03:15:00.000000" > "$REPO.transactions"
 # A Borg that has archives ($REPO, in UTC), lists and deletes them, and with $MEANWHILE=N runs
 # $scratch/meanwhile before its Nth list.
 cat > "$scratch/says" <<'SAYS'
@@ -24,9 +32,11 @@ for a in r["archives"]:
     t = datetime.datetime.fromisoformat(a["time"]).replace(tzinfo=datetime.timezone.utc)
     a["time"] = t.astimezone().replace(tzinfo=None).isoformat()
 print(json.dumps(r))' ;;
-    check) printf '%b' "${CHECK_SAYS:-}"; [ -z "${CHECK_FAILS:-}" ] || exit 1 ;;
+    check) [ -z "${WRITES:-}" ] || echo "transaction 102" >> "$REPO.transactions"
+        printf '%b' "${CHECK_SAYS:-}"; [ -z "${CHECK_FAILS:-}" ] || exit 1 ;;
     delete) shift; python3 -c 'import json, os, sys
 r = json.load(open(os.environ["REPO"])); gone = {n.removeprefix("::") if n[:2] == "::" else n for n in sys.argv[1:]}
+if "--" in sys.argv: gone = set(sys.argv[sys.argv.index("--") + 2:])
 r["archives"] = [a for a in r["archives"] if a["name"] not in gone]
 json.dump(r, open(os.environ["REPO"], "w"))' "$@" ;;
 esac
@@ -91,6 +101,25 @@ again
 if CHECK_FAILS=yes prune >/dev/null; then expect "a check that finds something stops it" stopped "went on"; fi
 expect "before anything is final" "list list delete check" "$(ran)"
 
+# The list says nothing about a piece overwritten while the check reads.
+settled
+if WRITES=yes prune >"$scratch/said"; then expect "something written during the check stops it" stopped "went on"; fi
+expect "before anything is final" "list list delete check list" "$(ran)"
+again
+prune >/dev/null
+expect "and running it again goes on" "list list check list compact" "$(ran)"
+settled; : > "$REPO.scp"
+if SCP_FAILS=yes prune >"$scratch/said"; then expect "not knowing stops it" stopped "went on"; fi
+expect_lacks "before anything is final" "compact" "$(ran)"
+expect_has "it says the way out" "take the server's key off" "$(cat "$scratch/said")"
+again
+SCP_FAILS=yes YAPP_PRUNE_YES=yes ./prune-backups.sh "$scratch/admin" --server-key-off >/dev/null 2>&1 < /dev/null || true
+expect "with the server's key off it goes on without that file" "list list check list compact" "$(ran)"
+if ./prune-backups.sh "$scratch/admin" --server-key-of >/dev/null 2>&1 < /dev/null; then expect "a misspelt option is refused" failed passed; fi
+expect "it reads the repository's own file, with the admin key" \
+    "scp|-q -P 23 -i $scratch/admin -o IdentitiesOnly=yes u1-sub1@u1.your-storagebox.de:./yapp-borg/transactions" \
+    "$(sed 's/ [^ ]*|$//' "$REPO.scp")"
+
 odd() { # what, the word it says, a change: it takes more than the usual yes
     settled
     change "$3"
@@ -112,8 +141,34 @@ odd "only its time was changed" "gone or changed since the last clearing" \
     'a = r["archives"][2]; a["time"] = a["time"].replace("00:01", "00:31")'
 odd "a new one whose time isn't the one in its name" "its time isn't the one in its name" \
     'a = r["archives"][-3]; a["time"] = a["time"].replace("T00:01", "T02:01")'
+odd "one made up later, dated back" "it wasn't there at the last clearing" 'add(30, minutes=1000)'
 odd "another repository" "this isn't the repository" 'r["repository"]["id"] = "r2"'
 odd "a name that only starts like ours" "not a nightly one" 'add(3, "yapp-2031-02-02T0315-x")'
+# Stopped half-way, what was to go is still there: that isn't news.
+settled
+FAKE_EXIT_borg=0 CHECK_FAILS=yes prune >/dev/null || true
+cp "$scratch/settled/repo.json" "$REPO"; again
+expect_lacks "a clearing that stopped can be run again" "ODD" "$(prune)"
+
+# An odd one is taken away by itself, and only an odd one.
+remove() { ./prune-backups.sh "$scratch/admin" --remove "$1" 2>&1; }
+id_of() { python3 -c 'import json, os, sys
+print([a["id"][:8] for a in json.load(open(os.environ["REPO"]))["archives"]][int(sys.argv[1])])' "$1"; }
+settled
+change 'add(3, "--force x\x1b[2K")'
+echo "prune anyway" | ./prune-backups.sh "$scratch/admin" >/dev/null 2>&1
+odd_id=$(id_of -1) good_id=$(id_of 0)
+again
+echo no | remove "$odd_id" >/dev/null || true
+echo yes | remove "$good_id" >/dev/null || true
+echo yes | remove "" >/dev/null || true
+expect "nothing goes without a yes, nor a good one, nor without an id" "list list list" "$(ran)"
+before=$(count)
+said=$(echo yes | remove "$odd_id")
+expect_has "it shows which" "'--force x\x1b[2K'" "$said"
+expect "one goes" $((before - 1)) "$(count)"
+expect_lacks "and the next clearing has nothing odd" "ODD" "$(prune)"
+settled
 rm "$YAPP_PRUNE_LEFT"
 said=$(prune) || true
 expect_has "a computer that knows no last clearing asks when the backups began" "The oldest is from" "$said"
@@ -155,7 +210,7 @@ meanwhile "a time that changed after the look: nothing is deleted" 2 \
     'a = r["archives"][0]; a["time"] = a["time"].replace("00:01", "00:31")' "list list"
 meanwhile "an odd one that came after the look: nothing is deleted" 2 'add(-3)' "list list"
 meanwhile "one gone before compact: nothing is final" 3 "$stays" "list list delete check list"
-meanwhile "tonight's may come" 2 'add(0, minutes=5)' "list list delete check list compact"
+meanwhile "tonight's may come before it reads" 2 'add(0, minutes=5)' "list list delete check list compact"
 
 settled
 : > "$calls"

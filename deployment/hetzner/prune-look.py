@@ -10,6 +10,7 @@ names: prune-backups.sh sets TZ, or they'd move with the summer and with the com
   still PLAN left  Before compacting: every archive meant to stay is, and what was to go went.
   keep PLAN LEFT   Remembers what this clearing leaves, for the next one.
   names PLAN       The names of those that go, a line each.
+  pick ID          The name of the one odd archive whose id starts like that, and a zero byte.
   plain            Passes on Borg's own words without anything a terminal would obey.
 
 Any other exit than 0 and 3 means: stop."""
@@ -76,6 +77,11 @@ def odd(repository, found, before, now):
     else:
         said += [f"gone or changed since the last clearing: {shown(a)}" for a in before["left"]
                  if not same([a]) <= same(found)]
+        # One made up later, dated back, would push out the real one of its night or week.
+        newest = max((a["time"] for a in before["left"]), default=datetime.datetime.min)
+        said += [f"it wasn't there at the last clearing, but says it's older: {shown(a)}"
+                 for a in nightly(found, now) if a["time"] <= newest
+                 and not same([a]) <= same(before["left"]) | same(before["go"])]
     for night in sorted({n for n in nights if nights.count(n) > 1}):
         said.append(f"more than one from {night}")
     # A week that has any archive keeps its last one, so two can be 13 days apart.
@@ -132,6 +138,9 @@ def look(left_file, plan_file):
     print(f"{len(go)} of {len(found)} would go")
     for line in said:
         print(f"ODD: {line}")
+    if any(odd_by_itself(a, now) for a in found):
+        print("Such a one stays, and is odd each time. To take it away: this command with "
+              "`--remove` and the 8 characters before its name at the end.")
     if said:
         print("If you can't explain it, don't go on: the server may have been broken into, and "
               "this would make final what somebody deleted there.")
@@ -157,6 +166,17 @@ def still(plan_file, which):
     return 1 if said else 0
 
 
+def pick(start):
+    now = datetime.datetime.now()
+    _, found = archives(json.load(sys.stdin))
+    those = [a for a in found if a["id"].startswith(start) and odd_by_itself(a, now)]
+    if not re.fullmatch("[0-9a-f]{8,64}", start) or len(those) != 1 or not those[0]["name"]:
+        sys.exit("that isn't the start of one odd archive's id")
+    print(shown(those[0]), file=sys.stderr)
+    sys.stdout.write(those[0]["name"] + "\0")
+    return 0
+
+
 def plain():
     while words := os.read(0, 65536):
         os.write(1, bytes(b for b in words if b in b"\t\n" or 32 <= b < 127))
@@ -170,12 +190,17 @@ def main(what, *args):
         return still(*args)
     if what == "keep":
         plan = read(args[0])
-        write(args[1], {"repository": plan["repository"], "left": plan["left"]})
+        # An odd one isn't missed when somebody removes it. What was to go may still be
+        # there if this stops half-way.
+        write(args[1], {"repository": plan["repository"], "go": plan["go"],
+                        "left": nightly(plan["left"], datetime.datetime.now())})
         return 0
     if what == "names":
         for a in read(args[0])["go"]:
             print(a["name"])
         return 0
+    if what == "pick":
+        return pick(*args)
     if what == "plain":
         return plain()
     sys.exit(__doc__)
