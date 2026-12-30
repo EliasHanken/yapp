@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use yapp_client_core::call::{
     AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
     ScreenShare, ShareFrame, ShareId, ShareSoundState, ShareStarted, ShareTarget, SoundOf,
-    TalkingAside, YourCamera, YourTerminal,
+    TalkingAside, Unheard, YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
@@ -105,7 +105,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         shell.stage_folded = call.folded.then_some(channel);
         if call.share {
             // As a system that can leave YAPP out would have it.
-            let hides = shell.client.hides_app_in_shares();
+            let hides = shell.client.hides_app_in_shares() && !call.seen;
             let started = ShareStarted {
                 shows_this_app: !hides,
                 leaves_app_out: hides,
@@ -134,8 +134,14 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             (false, _) => ScreenShare::Off,
         };
         (shell.client).pretend_share_in(ShareSlot::Second, second, ShareStarted::default());
+        if !call.yours_plays {
+            shell.client.pretend_only_sound(OnlySound::Off);
+        }
         if call.theirs && !call.share {
             shell.client.pretend_share(ScreenShare::Off);
+        }
+        if call.stopping {
+            shell.client.pretend_share(ScreenShare::Stopping);
         }
         if call.terminal {
             let watchers = chosen_too;
@@ -194,10 +200,14 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 user_id,
                 watchers: watchers.take(2).collect(),
             }];
+            let channel = shell.channel?;
+            // Who watches is only known once the server spoke of the seats, yours too.
+            let seats = shell.client.voice_in(channel);
+            shell.client.pretend_in_voice(channel, seats);
             shell.client.pretend_server_says_who_watches(true);
             shell.client.pretend_company(VoiceCompanyDto {
                 shares,
-                ..VoiceCompanyDto::none(shell.channel?)
+                ..VoiceCompanyDto::none(channel)
             });
             cx.notify();
             Some(())
@@ -279,7 +289,7 @@ fn pretend_sounds(
         shell.client.pretend_only_sound(OnlySound::On {
             of: ProgramSound::new(2, "Test browser"),
             silenced: false,
-            unheard: None,
+            unheard: call.unheard.then_some(Unheard::NothingComes),
         });
     }
     shell.client.pretend_server_says_who_watches(true);

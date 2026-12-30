@@ -99,7 +99,7 @@ pub(crate) struct OnLarge {
     pub watched_by: Option<AnyElement>,
     /// They come with the pointer and the keys, in this order.
     pub buttons: Vec<AnyElement>,
-    /// They stand there all the while: one more share, and the end of this one.
+    /// They stand there all the while: its sound, what it shows, one more, and its end.
     pub ends: Vec<AnyElement>,
 }
 
