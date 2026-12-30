@@ -53,6 +53,10 @@ void release_unclaimed_playout();
 // The frames silenced so far.
 uint64_t unclaimed_playout_silenced();
 
+// The 10 ms frames mixed so far in this process, silent ones too. The thread that
+// plays asks for each, so it stands still once that thread has ended.
+uint64_t playout_frames_mixed();
+
 // The factory's mixer: libwebrtc's own, with each source's frame handed to its
 // track's playout processor (if it has one) on the way in.
 //
