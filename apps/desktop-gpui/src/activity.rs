@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    ParentElement as _, Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};

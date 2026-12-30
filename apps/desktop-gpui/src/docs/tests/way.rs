@@ -23,7 +23,7 @@ impl Fx<'_> {
     }
 
     /// The first, open from the tree: it's in Bosses, which is in Raids.
-    fn at_the_first(&mut self) {
+    fn reads_the_first(&mut self) {
         self.at_docs();
         self.click("doc-Raids");
         self.click("doc-arrow-Bosses");
@@ -45,7 +45,7 @@ impl Fx<'_> {
 #[gpui::test]
 fn the_way_to_a_page_is_over_it_once_and_leads_back(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);
-    f.at_the_first();
+    f.reads_the_first();
     assert_eq!(f.way(), ["Docs", "Raids", "Bosses"]);
     assert_eq!(f.times("Link Raids"), 1, "{:#?}", f.named());
     assert!(f.has("Heading", "The first") && f.has("Button", "Back to Docs"));
@@ -62,7 +62,7 @@ fn the_way_to_a_page_is_over_it_once_and_leads_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keys_go_from_back_through_the_names_to_the_rest(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);
-    f.at_the_first();
+    f.reads_the_first();
     let round = crate::reach_tests::round(f.o.cx);
     let back = round.iter().position(|n| n == "Back to Docs").unwrap();
     let round = [&round[back..], &round[..back]].concat();
@@ -172,7 +172,7 @@ fn what_you_may_not_see_isnt_hinted_at(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_name_that_went_out_of_your_sight_leaves_the_path(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);
-    f.at_the_first();
+    f.reads_the_first();
     let mut kept = f.kept.lock().unwrap();
     kept.docs.retain(|versions| {
         let title = &versions[0].summary.title;

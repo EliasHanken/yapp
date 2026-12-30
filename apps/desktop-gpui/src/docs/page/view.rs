@@ -369,7 +369,7 @@ impl DocsPage {
             .flex_1()
             .min_h_0()
             .p(Theme::space(6))
-            .child(self.column(about, Some(under.into_any_element()), words, cx))
+            .child(self.column(about, Some(under.into_any_element()), words))
             .scrolls_with(&self.text_scroll, &t)
             .into_any_element()
     }
@@ -409,7 +409,7 @@ impl DocsPage {
             .min_h_0()
             .min_w_0()
             .p(Theme::space(6))
-            .child(self.column(about, under, live.clone().into_any_element(), cx))
+            .child(self.column(about, under, live.clone().into_any_element()))
             .scrolls_with(&scroll, &self.theme);
         let Some(comments) = live.read(cx).comments_shown().cloned() else {
             return page.into_any_element();
@@ -574,13 +574,7 @@ impl DocsPage {
     }
 
     /// A page's name over its `words`, with what's to know about it.
-    fn column(
-        &self,
-        about: &DocSummaryDto,
-        under: Option<AnyElement>,
-        words: AnyElement,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn column(&self, about: &DocSummaryDto, under: Option<AnyElement>, words: AnyElement) -> Div {
         let (t, c) = (self.theme, self.theme.colors);
         div()
             .w_full()

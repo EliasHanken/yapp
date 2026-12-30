@@ -107,8 +107,14 @@ impl DocsPage {
             for (name, way) in names {
                 menu = menu.item(MenuItem::new(way.clone(), name.clone()).icon(way.glyph()));
             }
-            let slot = |this: &mut Self| &mut this.way_menu;
-            (self.way_menu).render_along(Edge::Left, menu, slot, Self::choose_way, &t, cx)
+            (self.way_menu).render_along(
+                Edge::Left,
+                menu,
+                |this| &mut this.way_menu,
+                Self::choose_way,
+                &t,
+                cx,
+            )
         });
         let words: Vec<&str> = names.iter().map(|(name, _)| &name[..]).collect();
         let dots = dots("doc-way-more", words.join(" / "), &t).on_click(cx.listener(
