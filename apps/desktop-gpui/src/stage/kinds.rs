@@ -116,6 +116,8 @@ pub(crate) struct Brings {
     pub alone: bool,
     /// It's your share, and you could share another beside it now.
     pub another: Option<Another>,
+    /// It's your share, and it could show something else now.
+    pub switches: bool,
     /// Its sound, if it's yours and has one to share.
     pub sound: Option<SoundSwitch>,
     /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
@@ -180,6 +182,8 @@ pub(crate) enum TileAction {
     Message,
     ViewProfile,
     StopWatching,
+    /// Another of your screens or windows, in place of this one.
+    Switch,
     /// One more of your screens or windows, beside this one.
     ShareAnother,
     /// You don't want the one you're picking any more.
@@ -212,6 +216,7 @@ impl Brings {
             pops_out: false,
             alone,
             another: None,
+            switches: false,
             sound: None,
             volume: None,
             quieter: true,
@@ -285,6 +290,7 @@ impl Brings {
             Detail::All => [
                 Some(TileAction::Large),
                 self.pops_out.then_some(TileAction::PopOut),
+                self.switches.then_some(TileAction::Switch),
                 another,
                 (self.yours && self.game.is_none()).then_some(TileAction::Hide),
                 Some(end),
@@ -339,6 +345,7 @@ impl Brings {
         ];
         let end = [
             (theirs && opened).then_some(TileAction::StopWatching),
+            self.switches.then_some(TileAction::Switch),
             self.another.map(|_| TileAction::ShareAnother),
             (shared && self.yours).then_some(TileAction::StopSharing),
             self.ends_game(),
@@ -377,6 +384,7 @@ mod tests {
             pops_out: false,
             alone: false,
             another: None,
+            switches: false,
             sound: None,
             volume: None,
             quieter: true,

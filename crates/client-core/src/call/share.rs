@@ -399,16 +399,27 @@ impl<K: Copy + Eq + Hash> FrameSlots<K> {
 pub(crate) struct ShareAsk {
     pub(crate) slot: ShareSlot,
     pub(crate) target: ShareTarget,
+    pub(crate) asks: Asks,
     /// What was taken back by then.
     taken_back: u64,
 }
 
+/// What is asked of a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// Start a share there.
+    Start,
+    /// Show something else in the one that is on.
+    Switch,
+}
+
 impl Calls {
-    pub(super) fn share_ask(&self, slot: ShareSlot, target: ShareTarget) -> ShareAsk {
+    pub(super) fn share_ask(&self, slot: ShareSlot, target: ShareTarget, asks: Asks) -> ShareAsk {
         let taken_back = self.lock().yours(slot).taken_back;
         ShareAsk {
             slot,
             target,
+            asks,
             taken_back,
         }
     }
@@ -429,6 +440,10 @@ impl Calls {
 #[derive(Debug, Default)]
 pub(super) struct YourShare {
     pub(super) share: ScreenShare,
+    /// What it's about to show instead, while it's on.
+    pub(super) switching: Option<ShareTarget>,
+    /// Counts what came of that.
+    pub(super) switches: u64,
     /// Since when others last saw it on, as of the last lost connection.
     pub(super) since: Option<OffsetDateTime>,
     /// Counts taking back what was asked of it ([`ShareAsk`]).

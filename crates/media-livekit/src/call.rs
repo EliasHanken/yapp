@@ -587,15 +587,26 @@ impl Call for LiveKitCall {
         Box::pin(sharing)
     }
 
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        let room = self.room.clone();
+        let switching = self.sharers[slot.index()].switch(room, target, hide_app);
+        Box::pin(switching)
+    }
+
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
         let stopping = self.sharers[slot.index()].stop(self.room.clone());
         Box::pin(stopping)
     }
 
-    fn share_sound(&self, on: bool) {
+    fn share_sound(&self, on: bool, switched: u64) {
         let room = self.room.clone();
         match on {
-            true => self.own_sound.turn_on(room),
+            true => self.own_sound.turn_on(room, switched),
             false => self.own_sound.turn_off(room),
         }
     }
@@ -1099,7 +1110,7 @@ async fn follow(
                 if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
                     // The share is over, and its sound with it: not once more until that's
                     // been dealt with.
-                    share_sound.offer(None);
+                    drop(share_sound.offer(None));
                 }
                 for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
@@ -1338,6 +1349,8 @@ mod reused_place_tests;
 mod share_sound_tests;
 #[cfg(test)]
 mod sounds_tests;
+#[cfg(test)]
+mod switch_tests;
 #[cfg(test)]
 mod two_shares_tests;
 #[cfg(test)]

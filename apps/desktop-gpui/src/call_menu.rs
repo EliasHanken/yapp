@@ -24,6 +24,7 @@ use crate::only_sound;
 use crate::settings::{device_error, device_rows};
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use yapp_protocol::share::ShareSlot;
 
 /// Wide enough for a device's name.
 const WIDTH: f32 = 270.0;
@@ -53,6 +54,7 @@ enum Pick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
+    Switch(ShareSlot),
     ShareAnother,
     Deafen,
     Sounds,
@@ -294,13 +296,18 @@ impl Shell {
         menu.width(WIDTH)
     }
 
-    /// What the share button's menu has besides what a press on it does: another screen beside
-    /// the one you share, and a sound alone.
+    /// What the share button's menu has besides what a press on it does: another screen instead of
+    /// the one you share, or beside it, and a sound alone.
     fn shares(&self) -> Option<Menu<Choice>> {
         let another = self.another_share();
         let sound = only_sound::offered(&self.client);
-        (another.is_some() || sound).then(|| {
+        let switches = self.your_sign().map_or_default(|sign| sign.switches);
+        (another.is_some() || sound || !switches.is_empty()).then(|| {
             let mut menu = Menu::new("call-share", "Share");
+            for share in switches {
+                let row = MenuItem::new(Choice::Do(Act::Switch(share.slot)), share.words);
+                menu = menu.item(row.icon(crate::share::SWITCH_ICON));
+            }
             if let Some(another) = another {
                 menu = menu.item(another.row(Choice::Do(Act::ShareAnother)));
             }
@@ -436,6 +443,7 @@ impl Shell {
         };
         self.call_bar.menu.menu.close(window, cx);
         match act {
+            Some(Act::Switch(slot)) => self.switch_share(slot, window, cx),
             Some(Act::ShareAnother) => self.share_another(window, cx),
             Some(Act::Deafen) => self.toggle_deafen(cx),
             Some(Act::Sounds) => self.open_sounds(window, cx),
