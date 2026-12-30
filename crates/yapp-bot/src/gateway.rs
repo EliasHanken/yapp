@@ -192,6 +192,8 @@ fn took(
                 on,
             }) => bot.looked_at(channel_id, &panel_id, &sheet, on),
             Ok(BotServerFrame::Ready { .. }) => {}
+            // Of voice rooms, for bots that play in one: nothing here does.
+            Ok(BotServerFrame::VoiceRoom { .. } | BotServerFrame::VoiceEnded { .. }) => {}
             // A frame a newer server sends: skip it.
             Ok(BotServerFrame::Unknown) => {
                 tracing::debug!("gateway: skipped a frame it doesn't know");

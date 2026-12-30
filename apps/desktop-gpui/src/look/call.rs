@@ -266,6 +266,7 @@ fn pretend_sounds(
         from: Some(from.to_owned()),
         since: OffsetDateTime::UNIX_EPOCH,
         listeners,
+        bot: false,
     };
     let mut sounds = Vec::new();
     if let [first, rest @ ..] = others

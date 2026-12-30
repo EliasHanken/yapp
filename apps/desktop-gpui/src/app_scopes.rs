@@ -12,6 +12,7 @@ pub fn scope_meaning(scope: &str) -> &str {
         "messages:read" => "Read messages in the channels it can see",
         "messages:write" => "Post messages, and edit and delete its own",
         "reactions:write" => "Add and remove its own reactions",
+        "voice:speak" => "Play sound in the voice rooms you allow, without hearing them",
         "widgets" => "Show panels on a tab beside the chat, and widgets in Details",
         other => other,
     }
@@ -56,7 +57,7 @@ pub fn cannot(scopes: &[String]) -> Vec<&'static str> {
     [
         (!has("messages:read"), "read your messages"),
         (!has("members:read"), "list who's in the workspace"),
-        // There's no such scope: the bot API has no way into a call.
+        // There's no such scope: a bot that plays sound in a call can't hear it.
         (true, "listen in on calls"),
     ]
     .into_iter()
@@ -92,6 +93,9 @@ mod tests {
             reads(&scopes(&["games"])),
             ["what people do in its game, without their names"]
         );
+        let plays = scopes(&["voice:speak"]);
+        assert!(reads(&plays).is_empty());
+        assert!(cannot(&plays).contains(&"listen in on calls"));
         assert!(reads(&[]).is_empty());
         assert_eq!(reads(&scopes(&["widgets"])), ["who presses its buttons"]);
     }
