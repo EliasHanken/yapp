@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>rude</title><p>This page says what no page may.
 <script>
 // Everything it says carries this mark: it must be in no log, and in no line but its own.
-const MARK = "rude-7f3a", door = webkit.messageHandlers.yapp;
+const MARK = "rude-7f3a", door = window.webkit?.messageHandlers?.yapp ?? chrome.webview;
 const say = (m, to = "all") => JSON.stringify({ say: { to, m } });
 const post = (thing) => { try { door.postMessage(thing); return 1; } catch (error) { return 0; } };
 const rude = {

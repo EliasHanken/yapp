@@ -887,9 +887,6 @@ class Trial:
 
     def talk(self):
         """What a page says and hears through `yapp`: as it was said, to one that listens late too, and nothing a page may not say."""
-        if sys.platform != "darwin":
-            return print("      no page talks here yet")
-
         def hear(window, kind, who, m):
             window.tell("hear " + json.dumps({kind: {"from": who, "m": m}}, separators=(",", ":")))
 
@@ -1232,6 +1229,18 @@ class Trial:
             out = window.ask("windows")
             self.check("a refused one doesn't come later", wanted and [len(before), len(again), len(out)] == [1, 1, 1], (wanted, before, again, out))
 
+    def chess(self):
+        """YAPP's own chess, as people get it. Without `yapp` its page stops before it has drawn anything, and the window is empty."""
+        page = pack(HERE.parent.parent / "games" / "chess", self.scratch)
+        with self.window(page) as window:
+            window.wait("opened")
+            drawn = self.soon(lambda: window.value("JSON.stringify(document.querySelectorAll('.board .light, .board .dark').length)") == 64)
+            self.check("chess draws its board", drawn, window.lines)
+            two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": "Bo"}]
+            window.tell("hear " + json.dumps({"here": {"me": 1, "lead": 1, "people": two, "program": True}}, separators=(",", ":")))
+            asked = self.soon(lambda: any(json.loads(line).get("say", {}).get("to") == "program" for line in window.all("talk") if line.startswith("{")))
+            self.check("and talks to its bot once it sits at a table", asked, window.lines)
+
     def game_opens(self):
         """The game given with --game."""
         if not self.game:
@@ -1258,7 +1267,7 @@ def too_old():
 
 
 def main():
-    parts = "web_view ways leaving alone asks ends keep full selection inside talk busy screen struck game_opens".split()
+    parts = "web_view ways leaving alone asks ends keep full selection inside talk chess busy screen struck game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")
