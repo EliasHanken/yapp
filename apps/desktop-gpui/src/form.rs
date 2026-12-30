@@ -56,7 +56,7 @@ const MAX_TAB_STOPS: usize = 512;
 /// Make `dialog` a dialog whose root tracks `scope`: Tab and Shift+Tab walk through its
 /// controls and wrap round inside it (see [`step_focus_within`]). Focus `scope` when it
 /// opens so the keys reach it. For what covers the window: on a page among the rest of it
-/// (Activity, Friends), whoever goes by the keyboard would be caught.
+/// (For you, Friends), whoever goes by the keyboard would be caught.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
 /// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).
@@ -70,6 +70,15 @@ pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
         .on_action(move |_: &FocusPrevField, window, cx| {
             step_focus_within(&prev, false, window, cx)
         })
+}
+
+/// `page`, whose root tracks `scope`: Tab goes through its fields as in a dialog, and from the
+/// last of them on to the rest of the window.
+pub fn step_past(page: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
+    page.key_context(KEY_CONTEXT)
+        .track_focus(scope)
+        .on_action(|_: &FocusNextField, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPrevField, window, cx| window.focus_prev(cx))
 }
 
 /// A labelled text field. The label also names the input for assistive technology.

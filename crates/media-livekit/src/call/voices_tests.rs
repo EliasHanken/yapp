@@ -166,7 +166,7 @@ async fn the_server_reads_an_apps_tracks_as_what_they_are() {
         return;
     };
     let call = &you.call;
-    call.share(ShareSlot::First, ShareTarget::Screen(1))
+    call.share(ShareSlot::First, ShareTarget::Screen(1), true)
         .await
         .unwrap();
     call.start_camera(CameraSetup::default()).await.unwrap();

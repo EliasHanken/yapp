@@ -74,7 +74,7 @@ impl DocsPage {
 
     /// Whose copies are shown, if any are: those of the open page, or over the list all.
     fn copies_of(&self) -> Option<Option<DocId>> {
-        if self.writing.is_some() || self.seeing.is_some() {
+        if self.writing.is_some() || self.seeing.is_some() || self.bin.is_some() {
             return None;
         }
         match &self.inside {
@@ -117,7 +117,8 @@ impl DocsPage {
         let job = self
             .rt
             .spawn(async move { client.forget_doc_copy(id).await });
-        self.carry_out(job, cx, move |this, (), cx| {
+        let not = "Your copy isn’t discarded".to_owned();
+        self.carry_out(not, job, cx, move |this, (), cx| {
             if this.seeing.take_if(|s| s.copy.id == id).is_some() {
                 this.turned(cx);
             }

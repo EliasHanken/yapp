@@ -18,9 +18,10 @@ pub(crate) const SETTLED: Duration = Duration::from_millis(500);
 /// or reconnect, at any moment.
 ///
 /// Every change goes through here, never through `set_enabled` itself: the SDK (0.13)
-/// asks whether the track is there and then takes it as if it still were, and panics if it
+/// asked whether the track is there and then took it as if it still were, and panicked if it
 /// went in between. In the task that follows the room, that ended everything the call hears
-/// of.
+/// of. Our copy no longer does (`third_party/README.md`); the catch stays for a copy that's
+/// dropped or updated without it.
 pub(crate) fn set(publication: &RemoteTrackPublication, on: bool) {
     unless_gone(|| publication.set_enabled(on));
 }

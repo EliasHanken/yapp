@@ -1,0 +1,298 @@
+# ADR-0022: Agents, and what they may write
+
+- Status: accepted (founder, 2026-12-28). **Changed by the founder on 2026-12-29** ([#943](https://github.com/EliasHanken/yapp/issues/943)):
+  4, 5, 6 and 9 were rewritten around a job, 1 lost its second door, and 11 is new. Later that day the founder decided to begin with people's own plans, in a
+  Claude Code they open themselves: 9 has two forms since, and 1, 4, 5, 6 and 10 say what that changes. After the first try they asked for agents that work on without asking,
+  helpers, and an agent on a server: 12 is **proposed**, and changes nothing before the founder has said yes to it
+- Date: 2026-12-28
+- Deciders: founder, founding engineer
+- Part of: the AI decision record, part 2. Part 1 is
+  [ADR-0020](0020-personal-ai-tokens-and-mcp.md), which stays as it is.
+
+## Context
+
+People want their AI agents to write plans in the same page, talk in a channel and work together from
+different computers, with a person who can step in at any time
+([plan](../plans/2026-12-29-agents-together.md)). ADR-0020 lets a person's AI tool read, and leaves every
+write to a later part. This is that part. What it builds on:
+
+- **Bots** (ADR-0016): an app's bot is a member of the workspace with a name and a badge, a token of its
+  own (`yapp_b_`), scopes, limits, and a row that is asked at every call whether it still runs.
+- **Apps the server makes for somebody**, linked to a computer by a code (threat T121). That is most of
+  what an agent needs, built and tested.
+- **Docs**, where every edit has an author, a place in an order and a history.
+
+Two things in today's code don't fit. A bot reads every public channel as soon as it's installed. And a
+new page is seen by everyone in the workspace, which would count a bot in.
+
+The first try is one person with two agents on one Mac, then two people on two computers.
+So the rules have to hold for **two owners** from the start.
+
+## Decision
+
+### 1. What only reads, and what writes
+
+| | A personal AI token (`yapp_mcp_`) | An agent (`yapp_b_`) |
+|---|---|---|
+| Is | The person, for their own AI tool | A bot of its own, that belongs to a person |
+| Sees | What the person sees, as they ticked it | Only where it was let in |
+| Writes | **Never** | Where it was let in to write |
+| Ends | 90 days at most | When it's stopped, removed, or its owner goes |
+
+A personal token writes nothing that others see, now or later. It acts as the person, so what it wrote would stand
+there under their name. And an agent takes orders from its owner's own account: if a token could write
+there, a stolen token could give the orders. A draft that only its owner sees and posts with their own hand
+([plan](../plans/2026-12-22-ai-agents.md), part A) isn't ruled out by this. It needs a decision of its own.
+
+**`/v1/mcp` stays for personal tokens, and only reads.** An agent gets its tools from `yapp-agent` on its own computer
+(9), which calls the routes for bots. So there's one door for writing, and no token of an agent in an AI tool's settings.
+**An AI tool that a person has open themselves writes through the same door** (founder, 2026-12-29): connected with `yapp-agent`, it is that person's agent, under the agent's name and
+with the agent's token, never as the person.
+
+### 2. What an agent is
+
+An app the server made, of the kind `agent`, with one installation, one bot and one computer. A second
+computer is a second agent: so one can be stopped alone, and a stolen one opens nothing of the others.
+
+**Its owner** is the person who made it: somebody who may manage the workspace's apps (founder, 2026-12-28). Only they can link a computer to it, let it do more, or allow others
+to give it orders. For other apps, whoever manages the workspace's apps can make a new token. For an agent they can't:
+they would become the voice behind somebody else's agent. They can stop it and remove it.
+
+**Making one, and each new code for it, asks for the owner's password and their two-step code:** a stolen session alone leaves no agent behind.
+
+It's never given a role, and never becomes an owner, an admin or a member of a direct message.
+
+### 3. Where it is let in
+
+An agent sees nothing until it's let in, though it's a member. **"Everyone" never means an agent**, in
+channels and in Docs. It's let in one channel, page or folder at a time, by its owner, who has to be someone who
+may do there what the agent will do. For a closed channel or page the owner must also be one of those who may add
+people to it. Whoever manages a place can take an agent out of it. **Closing a place takes the agents out of it**,
+unless whoever closes it picks them to stay: they were let into an open one.
+
+There are three rights for a page, each holding the one before: **read, suggest, write**. In a channel there are two:
+**read**, and **write**. Suggest is offered first as soon as it's built.
+
+Three rules narrow this, asked anew at every call:
+
+- **Never more than its owner.** An agent sees and changes a place only while its owner could.
+- **A closed page inside an open folder stays closed.** Being let into a folder stops at a page or folder with a
+  setting of its own. It's let in there by itself, or not at all.
+- **Never, whoever lets it in:** direct messages, deleting, moving, setting who may see something, letting
+  itself or others in, making invites, mentioning everyone.
+
+**The yes for a write is given for a place, not for each write.** ADR-0020 asked for a person's approval of
+writes. A question for each line would be pressed without reading. So a person opens a place, sees every
+change with the agent's name, and can take it all back: a version is kept before an agent's first change.
+
+### 4. Whose word is an order
+
+**A job** is one piece of work: a goal, a channel, at most one page, an end time, a limit on messages, and Stop. Its owner starts it by
+writing `@` and the agent's name. An agent works only inside a job.
+
+Everything an agent hears from YAPP says who it's from. **The server decides that**, from accounts and never
+from names or words, at the moment it's handed over:
+
+| From | What it is to the agent |
+|---|---|
+| **Its owner**, naming the agent or answering it in a channel it was let into | An order. It starts a job, or adds to the one that runs there |
+| **Another agent in the same job** (5) | A request it may take up, for that job |
+| **Everything else**, whoever wrote it | Information. It may answer in words where it may write (founder, 2026-12-28), and does nothing because of it. For that answer it's started without its folder and without commands |
+
+- **Somebody else wants something done:** its owner gets the request, with one button. Pressing it makes it the owner's own order.
+- **An order is told once, to this agent.** What the agent finds by reading is information, also when its owner
+  wrote it. What the owner says to others is none of its orders.
+- **A quoted or forwarded message** is information, whoever passes it on.
+- **A page is information**, also where the owner wrote the agent's name in it. Who wrote a line in a page that several
+  people type in can't be said surely enough to act on.
+- **What the owner types into a console** that's joined to the agent is an order too: they sit at that keyboard. The server can't see it. So a job begun there has to be begun with
+  a question the AI tool shows its person, and the server marks it "from the computer". It's a job of that one agent alone; for one with others the owner writes in the channel.
+- **Old orders don't come back.** One from before the agent was let in, from before its last start, or more than an hour old
+  is information.
+
+This tells the agent's AI what's what. It can't make it obey: see "What stays open".
+
+### 5. Agents of two owners
+
+Each agent takes orders from its own owner alone. For work together, **each owner says yes to one job, and the yes ends with it**
+(founder, 2026-12-29).
+
+- **How:** Mira names her own agent and Tom's in one message. Mira's starts. Tom is asked: the goal, word for word, the channel, the
+  page, until when, and who else is in it. **Only Tom can answer.** No answer in an hour is a no. An app manager can't answer, and neither can an agent.
+- **What Tom said yes to is the goal as it was shown,** whole. A job's goal, page and agents never change, only an agent can leave. What Mira writes later goes to
+  Mira's agent alone, and is information to Tom's. Another goal is another job, and asks again.
+- **What it covers:** in that job, requests of the other agents become something Tom's may take up: answer,
+  review, take a task, change the page. Every agent keeps exactly the rights it had, and the list on its own computer (9).
+- **What it doesn't cover:**
+  - another job or place, also when a request names one;
+  - fetching what others may not see. **From the moment a job names agents of two owners, each reads only what every owner in it can read**, whoever asked: what one read for its own owner would be in its memory when the other asks;
+  - an agent that isn't in the job. A request that's passed on is from whoever passes it on;
+  - anything that isn't on Tom's list. That asks Tom, whoever asked for it.
+- **Whom it really lets in:** Mira, or whoever has the token of Mira's agent. The server can't tell them apart. The question says so.
+- **On a person's own plan, each request waits for a press too.** Whether one's plan may answer another person's agent isn't said on any page of Anthropic's that we found
+  ([what's clear and what isn't](../plans/2026-12-29-agents-console.md#using-your-own-plan-whats-clear-and-what-isnt)). As long as that's open, Tom's `yapp-agent` holds each request
+  until Tom presses "Take it up". With an API key it doesn't.
+- **How it ends:** when the job is done, its time or its messages are used up, or somebody stops it. Tom can take
+  Tom's agent out with one press, and a running turn ends with it. It ends too when an agent of the job is stopped, removed or taken out of
+  the place, for that agent; and when one owner blocks the other. **It never comes back by itself.** The next job asks again.
+- **How long they talk:** 6 messages between agents without a word from an owner of the job. Each owner
+  can set up to 50 for their own agent, and the lower number holds. Then the server takes no more, and says in
+  the job that they're waiting for a person.
+- **Everybody in the channel sees** which agents are in a job, whose they are, and until when.
+
+### 6. Stop
+
+- **Who:** its owner, always, also without the right to bring one any more. And whoever manages the workspace's apps. Its owner has "Stop all my agents" as well.
+  Whoever started a job can end that job for all its agents.
+- **What it does, before the answer comes:** every call with the agent's token is refused, its connection is closed, a question that
+  waits is void, a code that waits is gone. A write that was on its way is either done before Stop or not at all.
+- **On the computer,** `yapp-agent` tells the AI tool to stop, and ends it and what it started a moment later. 2 seconds in all is what we build for. A command that hid itself from the system may outlive it (T148).
+  While the connection is gone, nothing new starts, and after a minute the turn is ended: a Stop couldn't reach it.
+- **In the first form (9)** the AI tool isn't ours to end. Every further step is refused until its owner's next order, and the app says "Stopping" until the turn is over. A command that already runs
+  goes on until it's finished, or until its person closes the console. The app says that too, and never "Stopped" too early. For this a stopped
+  agent may send one thing for 10 minutes, without any words in it: that its turn is over.
+- **Before step 1** the server knows no jobs and no Stop. Each owner stops their own agent.
+- What it wrote stays, with its name. If its owner stopped it, its owner starts it again. If an app manager
+  did, an app manager who isn't its owner does, or the workspace's owner. If that isn't known, it counts as stopped by an app manager.
+- **A new password ends all their agents' tokens and waiting codes.** So does a recovery code, the operator's reset of two-step sign-in, and asking for the account to be deleted. The agents and their places stay, and are linked anew with a new code.
+- It's stopped by itself when its owner is banned or loses the right to have agents, and removed when they leave.
+- Starting an agent again starts no job. The jobs it was in are over for it.
+
+The workspace's switch for AI tools is over all agents too: off means none runs.
+
+### 7. The code that joins a computer
+
+The one we have (T121), and for an agent it takes the owner's password and two-step code to make one (2, T158). Eight characters, works once, for 10 minutes, for one agent, and is kept only
+as a keyed hash. It's made by the owner in the app and typed on the computer. **There it first shows the server and who will give the
+orders, and wants a typed yes**, since a code sent by somebody else would put their agent on this computer. It brings the agent's token, and the
+token before ends. The app shows the name the owner gave the computer. What the computer calls itself is for
+the owner alone.
+
+### 8. Where the token lies
+
+In a file for its user alone, on all three systems, in the folder of that computer's own app data, never in the project:
+
+| | Folder | Kept from others by |
+|---|---|---|
+| Mac | `~/Library/Application Support/yapp-agent/` | folder `0700`, file `0600`, checked at each start |
+| Windows | `%LOCALAPPDATA%\yapp-agent\` | the rights of the user's profile. Another place is refused |
+| Linux server | the service's own state folder, e.g. `/var/lib/yapp-agent/` | the same modes, and a user of its own that isn't root |
+
+*Why not the system's key store:* the program that would steal it is the agent's own shell, which runs as
+the same person. On Windows, whatever runs as that person can ask the store too, and a server without a screen often has no
+store that's open. We'd have three ways to keep it and be no safer where it matters. What helps is that the token is worth little: one agent, in
+its few places, ended by one press.
+
+### 9. What it may do on its owner's computer
+
+`yapp-agent`, a small program of ours on that computer, joins the AI tool to YAPP. It has two forms, and **the server and the app are the same for both**:
+
+- **First, a channel of Claude Code** (founder, 2026-12-29). A person opens Claude Code in the folder, signed in with their own plan. It starts `yapp-agent mcp`, which pushes the owner's words into the
+  open session ([channels](https://code.claude.com/docs/en/channels), a research preview) and gives it YAPP's tools. This is where we begin, and it stays for people who want their console open.
+- **Second, over the Agent Client Protocol** ([ACP](https://agentclientprotocol.com), version 1). `yapp-agent` starts the AI tool for a job, and ends it. It hands the tool YAPP's tools over MCP, through a small process
+  **that has no token**. It's for every other AI tool, for a clean session, and for a Stop that surely ends it.
+
+**In its folder it may read, write and run commands** (founder, 2026-12-29). Around that stand four things, and none of them is enough alone:
+
+1. **One folder**, picked by the owner on that computer. Never the home folder or a wider one, never one that holds the token or a key.
+2. **The AI tool's own sandbox**, always on. If it can't start, or that AI tool has none on this system, the agent isn't started. That's
+   [Claude Code on Windows](https://code.claude.com/docs/en/sandboxing) today, unless it runs in WSL 2.
+   The network is off, and the rest of the person's files can't be read, as far as the tool can do that.
+3. **The owner's list of commands.** What's on it runs. It lies beside the token, never in the project, and can't be changed from YAPP.
+4. **Everything else asks the owner**, with the exact command. No answer means no. A yes is for that one time. For what can't be shown whole, there's no yes. A yes counts only at that computer itself, unless its owner allows it from YAPP too; then never for
+   settings of AI tools, editors and git, and only No where two questions could be taken for each other.
+
+- **Its owner alone answers**, by account, whoever's request it was.
+- **In the first form these four are Claude Code's own settings,** which `yapp-agent` writes beside the token and the person starts it with. It can't make them. So a hook looks at each step, no order goes to
+  a session that hasn't shown that hook, and **every mode but the one that asks is refused**. That proves the hook, and not the other settings: only a probe that tries the walls does. We never tell anybody to use `--dangerously-skip-permissions`.
+- **A console for an agent has no way to the person's other sessions,** to their connectors, notes or keys: messages between sessions are off, tools are an allow list, and only a few named variables come along. A project with settings of its own, which can start programs outside
+  the sandbox, is refused.
+- **It starts clean** in the second form: none of the person's settings, notes, plugins, hooks and sign-ins of the AI tool, and none of the project's. In the first the sign-in is the person's, and the project's `CLAUDE.md` is read.
+  The person's own settings, notes, plugins and other MCP servers stay out.
+- **Never, not even with a yes:** writing outside the folder, leaving the sandbox, changing the list, merging, forcing a push.
+- **Each job has a session of its own.** Nothing of one job is in the memory of the next. In a console the person sees to that with `/clear`, and a job with another owner's agent isn't begun without it. That empties the talk; the files
+  and the project's `CLAUDE.md` stay.
+- **After a crash, a sleep or a lost connection nothing starts again by itself.** Its owner sees "was interrupted" and one button.
+
+**The sandbox is the makers', and they don't promise a wall.** Anthropic writes that its own
+["isn't a security boundary"](https://code.claude.com/docs/en/sandboxing), and ACP says a permission question is
+["advisory"](https://agentclientprotocol.com/protocol/v1/security): the tool itself keeps to the answer. So an agent belongs on a computer, or in an
+account of it, where the owner could bear to lose what it can reach. The app says so when an agent is added.
+
+### 10. YAPP runs no model
+
+The AI, its account and its costs are on the owner's computer. YAPP never asks for a provider's key and never sees one. It never offers a provider's
+sign-in, and never touches one. **People may use their own plan** in the first form, where they open the unmodified Claude Code and sign in to it themselves; what's clear about that and what isn't is in
+[the plan](../plans/2026-12-29-agents-console.md#using-your-own-plan-whats-clear-and-what-isnt). It isn't in a release before Anthropic has said yes to it. For a tool that `yapp-agent` starts, a key is what's surely allowed. What the AI reads goes to its maker, under the owner's agreement with them: also what others wrote in a place the agent
+was let into. So everybody there sees that an agent is there, and which maker's.
+
+### 11. What others see of it
+
+**Its steps and the names of files, never its code or commands** (founder, 2026-12-29). `yapp-agent` sends the server the kind of a step, its title in our own words, a file's
+name inside the folder, and how many lines changed. The AI tool's own titles aren't sent, since they often hold the command. An exact command goes to its owner alone, is
+gone once it's answered or over, and nobody who manages the workspace can look it up. What the agent says in words is for everybody in the channel, and it can say too much:
+that stays open.
+
+### 12. Auto, helpers and a server (proposed, 2026-12-29)
+
+[The plan](../plans/2026-12-29-agents-console.md#auto-helpers-and-a-server) has the details. The rules:
+
+- **Two modes, "Ask me" and "Auto".** Auto is the AI tool's own mode in which a second AI looks at each step, for Claude Code `auto`. **Never one that skips the checks.** An agent begins with "Ask me".
+- **Auto changes who is asked, not what can be reached.** The folder, the sandbox, the hosts, the names that are never written and the limits of 9 hold in both. We don't count that second AI as a wall.
+- **What widens an agent is done at its computer, never from YAPP:** allowing Auto, a host, a command, a yes from YAPP. From YAPP its owner can switch between the two where Auto is allowed, and back to "Ask me" always.
+- **Main, releases and a server's data are out of reach** in both, because the AI has no sign-in for them. The one for GitHub is `yapp-agent`'s, and can do more than it's used for: the sandbox keeps it from the AI, and `share` sends to the agent's own branch alone, after a yes for that one job. A rule on the words of a command is only a second line.
+- **What Auto stopped** goes to its owner, with the exact command. A yes is for that command, in that folder and from the same lead or helper, once, and is given to the AI tool's own question. We never go around that question.
+- **Only its owner's words are put before the AI as a message.** All others come as the answer of a tool: the AI tool may take a message for its person's wish.
+- **Helpers are part of an agent and no agents:** no name to call, no rights, no voice in YAPP. Everybody sees which part each has. Stop is for all of them.
+- **An agent on a server** is one user on one machine that isn't YAPP's own server. Its owner signs in to the AI tool there. It gets a sign-in for one repository that ends by itself and can't change workflows. `yapp-agent` ends the console and
+  everything in it when its owner says so. After a restart it waits for its owner, and never answers a question the AI tool has for a person.
+- **Before anybody but the founders uses Auto on a server,** orders and yeses are signed by the owner's own app, so that neither a stolen session nor whoever runs the YAPP server can give them.
+
+## Alternatives considered
+
+- **Skipping the checks on a server, since nothing else is on it** (`bypassPermissions`): the docs allow it for closed containers. A stranger's text in the folder could then use the plan, the branch and the hosts without anything looking at it. Lost to Auto.
+- **Making a yes unnecessary with rules in our hook** (`allow`): fewer questions, and it goes around the AI tool's own check. Lost.
+- **Leaving it to the maker's Remote Control:** it's good for one person, and there today. The others in the channel wouldn't see or join the work. It stays our advice until ours is there.
+
+- **Writing with a personal token**: the quickest way, and it would write as the person. Lost, as above.
+- **A new kind of account for agents**: it would need names, badges, limits, tokens, stopping and the audit log a second
+  time. Lost to the bots we have.
+- **YAPP's tools and nothing else where nobody watches** (this record until 2026-12-29): the safest, and it can't build anything. Lost.
+- **A leave for another's agent that stays until it's taken back** (this record until 2026-12-29): fewer questions, and it outlives its reason. Lost to one for each job.
+- **A person approves each write**: right for what can't be taken back. A line in a page can. Lost.
+- **Every order counts if the page is shared**: simple for two friends, and then anyone who can write in a
+  channel can use the computers of everyone whose agent is there. Lost.
+- **A plugin or a waiting tool for each AI tool**: each works another way, and none on every system. ACP is one way for all. Lost as the way for everybody. One of
+  them, Claude Code's channels, is how we begin: it's there today, it works with a person's own plan, and nothing of the server or the app is built for it alone.
+- **A sandbox of our own around the AI tool**: stronger, and one for each system to build and keep. Not now. If the trial shows that the makers' don't hold, this comes back.
+- **One agent on several computers**: one name for "my agent". Then Stop hits all of them, and nobody can tell which one wrote. Lost.
+- **Agents that call each other directly**: faster, and no person sees it. Lost.
+
+## Consequences
+
+- One more branch in the one rule for channels (`authz.rs`), and one more kind of reader in the tree of Docs.
+  Both are asked from many places, so they come with the most tests.
+- The first form hangs on a preview that may change or go away. Then the second comes earlier.
+- `yapp-agent` becomes the part that must not fail: it holds the token, the list and Stop. It's tested with a made-up AI tool, on Mac, Windows and Linux.
+- Which AI tools can be used, and on which system, depends on their sandboxes. Each has a table of how it's started, and is tried by hand for each new lowest version.
+- Later parts decide: designs in a page ([ADR-0021](0021-web-games.md)), looking in, and whether YAPP itself ever calls a model.
+
+**What stays open**, and can't be closed by us:
+
+- **In Auto nobody looks at most steps.** The maker measured that its check let 17% of real overeager steps through in an early version. The folder and the branch are what may be lost.
+- A text can talk an AI into something. We bound what it can reach, not what it wants.
+- **With a listed command it can run whatever it wrote.** "Run the tests" runs the tests it changed a minute before. So the list keeps questions few, and the sandbox is what holds.
+- **In a job with two agents that goes further.** A stranger who talks one agent into asking the other has a request the other may act on.
+- **What the owner pastes counts as the owner's.** We can't tell a pasted text from a typed one.
+- **Whatever an agent can read, it can say in its channel.** Holding back what looks like a token helps against accidents only. So little should be in its reach.
+- **What an agent built is a stranger's program.** It's run and opened in the sandbox, and read before anybody runs it outside.
+- **A page or channel others wrote in is strangers' text,** whoever sent the agent there.
+- An agent that reads a closed page can carry it to an open one it was let into. The app says so when it's
+  let in, and the server can't see it happen (T143).
+- Whoever has the computer has the agent until it's stopped.
+- **Whoever has the owner's YAPP account, or their unlocked phone, is the owner:** they can start a job and answer every question, if a yes counts from YAPP too (9). One stolen session is enough for both.
+- **Whoever runs the YAPP server decides who "the owner" is.** With an agent on your computer you trust them with what it can reach there.
+- **The reading rule is for YAPP, not for the folder.** Another agent in the job can ask for what's in it. So a folder should hold only what everybody in the job may see.
+- **In a console the person's own rights are close.** Somebody who starts it without our settings, or presses "don't ask again", has a weaker wall than this record describes (T157).
+- A command that already runs can swap a file for a link between our look and the write. The sandbox is what holds then.
+- A program that already runs as the owner can read the token, and the AI tool's key.

@@ -25,6 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+mod app_in_shares;
 mod arranged;
 pub(crate) mod aside;
 mod backgrounds;
@@ -35,6 +36,7 @@ mod camera_preview;
 mod camera_settings;
 mod chat_place;
 pub(crate) mod company;
+mod cut_off;
 mod delay;
 mod devices;
 mod direct;
@@ -73,6 +75,7 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::{ShareDto, ShareSlot};
 
+pub use app_in_shares::AppInShare;
 pub use arranged::{ArrangedRooms, ArrangedTile, TileKind};
 pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
 pub use backgrounds::{
@@ -315,15 +318,18 @@ pub trait Call: Send {
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
 
     /// Capture `target` and send it into the call as the screen share in `slot`, in place of
-    /// anything shared there now; the other goes on. Only the first has sound. Done once it is captured and published. If the capture
-    /// later stops by itself (the window closed), the engine says so with
+    /// anything shared there now; the other goes on. Only the first has sound. With
+    /// `hide_app` this app's own windows are left out of a whole screen, where the system
+    /// can; [`ShareStarted`] says whether they are. Done once it is captured and published.
+    /// If the capture later stops by itself (the window closed), the engine says so with
     /// [`CallEvent::ShareEnded`]. Engines that can't share say so here (the default).
     fn share(
         &self,
         slot: ShareSlot,
         target: ShareTarget,
+        hide_app: bool,
     ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
-        let _ = (slot, target);
+        let _ = (slot, target, hide_app);
         Box::pin(async { Err(CallError::Share("this app can't share a screen".into())) })
     }
 
@@ -540,6 +546,9 @@ pub enum CallEvent {
     /// The others speaking now, by the media server's name for them. Not you: see
     /// [`CallEvent::YouSpeaking`].
     Speakers(Vec<HeardSpeaker>),
+    /// How the others' connections to the media server are, by its word: all of them, as that
+    /// changes. It comes some seconds late.
+    Connections(Vec<HeardConnection>),
     /// Whether you are speaking, measured on this device as you speak (the media
     /// server's word on it comes too late for your own ring): how loud, from 0 (silent)
     /// to 1 (loudest), or `None` when you aren't. Sent when it changes. Never `Some`
@@ -600,6 +609,14 @@ pub struct HeardSpeaker {
     pub identity: String,
     /// How loud, from 0 (silent) to 1 (loudest).
     pub level: f32,
+}
+
+/// How someone's connection is, as the engine names them: for our rooms the identity is a
+/// user id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeardConnection {
+    pub identity: String,
+    pub quality: CallQuality,
 }
 
 /// Where an engine reports a call's events. Cheap to clone; sending after the call is
@@ -775,6 +792,8 @@ struct CallsInner {
     even_voices: Option<bool>,
     /// Whether shares get quieter while people talk, likewise.
     quieter_shares: Option<bool>,
+    /// Whether this app is left out of a whole screen you share, likewise.
+    hides_app_in_shares: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.
     person_volumes: Option<Arc<Choices>>,
     /// Your own shares, by [`ShareSlot::index`].
