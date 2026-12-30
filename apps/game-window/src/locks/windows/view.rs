@@ -19,11 +19,12 @@ use std::sync::mpsc;
 use http::Response;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DownloadStartingEventHandler,
-    ExecuteScriptWithResultCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DownloadStartingEventHandler, ExecuteScriptWithResultCompletedHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::Foundation::{
     E_FAIL, E_POINTER, E_UNEXPECTED, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -31,7 +32,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Globalization::{
     GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -39,10 +40,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 use winit::dpi::PhysicalSize;
 use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+use yapp_web_game::link::talk::{LONGEST_SAID, Refused};
 
-use crate::locks::Opening;
-use crate::page;
+use crate::locks::{Opening, Posts};
 use crate::window::{Event, Limits, Wall};
+use crate::{page, talk};
 
 /// The package's files, for whoever in the page asks for them.
 const OURS: PCWSTR = w!("http://game.play/*");
@@ -128,7 +130,11 @@ impl View {
     pub fn run(&self, script: &str, then: impl Fn(String) + 'static) {
         let done =
             ExecuteScriptWithResultCompletedHandler::create(Box::new(move |error, result| {
-                let Some(result) = result else { return error };
+                let Some(result) = result else {
+                    // Whoever asked waits for an answer, and this is one.
+                    then(String::new());
+                    return error;
+                };
                 let mut worked = BOOL::default();
                 // Safety: COM calls on the thread that made the web view.
                 let _ = unsafe { result.Succeeded(&mut worked) };
@@ -206,8 +212,9 @@ impl View {
         unsafe {
             let all = self.web.Settings()?;
             all.SetIsScriptEnabled(true)?;
-            // No page talks here yet: it has no `yapp`.
-            all.SetIsWebMessageEnabled(false)?;
+            // What a page says through `yapp` comes this way (`Self::hear`), and nothing goes back
+            // by it.
+            all.SetIsWebMessageEnabled(true)?;
             all.SetAreHostObjectsAllowed(false)?;
             all.SetAreDefaultScriptDialogsEnabled(false)?;
             all.SetIsStatusBarEnabled(open)?;
@@ -232,6 +239,38 @@ impl View {
                 .cast::<ICoreWebView2Controller4>()?
                 .SetAllowExternalDrop(false)
         }
+    }
+
+    /// Puts `yapp` into the page before any script of the page's, and hands what it posts to
+    /// `posted`. A page can post anything here, as often as it likes: only text from the page
+    /// itself is taken. What a frame posts goes to the frame's own listeners, and there are none.
+    pub fn hear(&self, posted: Posts) -> Result<(), String> {
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let args = args.ok_or(E_POINTER)?;
+            // Safety: a COM call on the thread that made the web view.
+            let from = text(|to| unsafe { args.Source(to) }).unwrap_or_default();
+            posted(match page::ours(&from) {
+                Some(_) => said(&args),
+                None => Err(Refused::Unknown),
+            });
+            Ok(())
+        }));
+        let (tell, told) = mpsc::channel();
+        let there = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |error, _| tell.send(error).map_err(|_| E_UNEXPECTED.into()),
+        ));
+        // Safety: COM calls on the thread that made it, with text that outlives them.
+        unsafe {
+            self.web
+                .add_WebMessageReceived(&handler, &mut 0)
+                .map_err(|e| e.to_string())?;
+            self.web
+                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(talk::SCRIPT), &there)
+                .map_err(|e| e.to_string())?;
+        }
+        // A page that loads before it's there would have no `yapp`.
+        let there = wait_with_pump(told).map_err(|e| e.to_string())?;
+        there.map_err(|e| e.to_string())
     }
 
     /// The page goes nowhere else, and neither does a frame in it. This is about what is shown:
@@ -393,6 +432,30 @@ fn text(
     let mut text = PWSTR::null();
     asked(&mut text)?;
     Ok(take_pwstr(text))
+}
+
+/// What a page posted, if it's text and short enough to be a word of ours. WebView2 copies all of
+/// it before its length can be seen; of a longer one we make no text of our own. A page's string can hold half a character, which no text of ours can.
+fn said(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<String, Refused> {
+    let mut text = PWSTR::null();
+    // Safety: a COM call on the thread that made the web view. The text it writes ends in a zero,
+    // is read before it's freed, and is freed once.
+    unsafe {
+        // Anything but text is an error.
+        args.TryGetWebMessageAsString(&mut text)
+            .map_err(|_| Refused::Unknown)?;
+        if text.is_null() {
+            return Err(Refused::Unknown);
+        }
+        let signs = text.as_wide();
+        // Counted in the page's own signs, of which no text has more than it has bytes.
+        let said = match signs.len() > LONGEST_SAID {
+            true => Err(Refused::TooLong),
+            false => String::from_utf16(signs).map_err(|_| Refused::Unknown),
+        };
+        CoTaskMemFree(Some(text.as_ptr().cast()));
+        said
+    }
 }
 
 fn environment(words: String, folder: &Path) -> webview2_com::Result<ICoreWebView2Environment> {
