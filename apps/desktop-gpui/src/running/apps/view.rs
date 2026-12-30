@@ -158,6 +158,9 @@ impl AppsPage {
                 Some("Install one from its manifest above.".into()),
                 &t,
             )
+            .id("apps-empty")
+            .role(Role::Status)
+            .aria_label("No apps yet")
             .into_any_element(),
             Remote::Loaded(list) => div()
                 .id("apps-installed")

@@ -60,7 +60,7 @@ use crate::ui::in_view;
 use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _, with_unloaded};
 use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
@@ -3122,16 +3122,7 @@ impl Shell {
                         id: ("channel", 0),
                         channel: ch.id,
                         lead: Lead::Icon(voice::channel_icon(ch)),
-                        aria: match ch.medium {
-                            ChannelMedium::Voice if self.client.room(ch.id).is_some() => {
-                                format!("Temporary voice room {}", ch.name)
-                            }
-                            ChannelMedium::Voice => format!("Voice channel {}", ch.name),
-                            ChannelMedium::Forum => format!("Forum {}", ch.name),
-                            ChannelMedium::Text | ChannelMedium::Unknown => {
-                                format!("Channel {}", ch.name)
-                            }
-                        },
+                        aria: channel_said(ch, self.client.room(ch.id).is_some()),
                         label: ch.name.clone(),
                         unread: ch.unread,
                         mentions: ch.mentions,
@@ -3401,6 +3392,7 @@ impl Shell {
         // you, that's the row you're at.
         let here = self.channel == Some(channel) && !self.page_open();
         let active = here && !self.for_you_is_beside();
+        let aria = named(aria, active);
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
             (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
@@ -3413,10 +3405,6 @@ impl Shell {
         let aria = match &playing {
             Some(playing) => format!("{aria}, {playing}"),
             None => aria,
-        };
-        let aria = match locked {
-            true => format!("{aria}, private"),
-            false => aria,
         };
         let aria = if muted {
             format!("{aria}, muted")
@@ -4221,6 +4209,22 @@ pub fn when_painted(
         Some(at) if at > after => f(at, window, cx),
         _ => when_painted(window, probe, after, f),
     });
+}
+
+/// What a screen reader says for a channel in the sidebar. Where a lock shows that it's private,
+/// that comes first: beside the "open" of the one on screen it would sound as if everybody could
+/// come in.
+fn channel_said(ch: &ChannelSummary, is_temporary: bool) -> String {
+    let kind = match ch.medium {
+        ChannelMedium::Voice if is_temporary => "Temporary voice room",
+        ChannelMedium::Voice => "Voice channel",
+        ChannelMedium::Forum => "Forum",
+        ChannelMedium::Text | ChannelMedium::Unknown => "Channel",
+    };
+    match voice::needs_lock(ch) {
+        true => format!("Private {} {}", kind.to_lowercase(), ch.name),
+        false => format!("{kind} {}", ch.name),
+    }
 }
 
 /// One channel or conversation in the sidebar list.

@@ -144,7 +144,7 @@ fn a_member_folds_a_section_and_it_still_says_whats_unread(cx: &mut TestAppConte
     let home = home(Role::Member);
     let mut o = home.open(cx);
     let all = [
-        "Channel general",
+        "Channel general, open",
         "Channel random",
         "Section Work",
         "Channel design, 1 unread",
@@ -154,7 +154,7 @@ fn a_member_folds_a_section_and_it_still_says_whats_unread(cx: &mut TestAppConte
     o.tab_to("Section Work");
     o.press("enter");
     let folded = [
-        "Channel general",
+        "Channel general, open",
         "Channel random",
         "Section Work, 1 unread",
     ];
@@ -213,7 +213,7 @@ fn the_keyboard_moves_a_channel_and_a_section(cx: &mut TestAppContext) {
     let mut o = home.open(cx);
     let [general, random, design, build] =
         ["general", "random", "design", "build"].map(|n| home.channel(n));
-    o.tab_to("Channel general");
+    o.tab_to("Channel general, open");
     o.cx.simulate_keystrokes("cmd-shift-up");
     assert!(asked(&mut o).is_empty(), "it's first already");
     // The second press comes while the first is on its way.
@@ -398,7 +398,7 @@ fn quiet_is_turned_on_from_the_workspaces_menu_and_opening_brings_back(cx: &mut 
     o.shell(|s, _, cx| s.select_channel(build, cx));
     let now = listed(&mut o);
     assert!(!now.iter().any(|l| l.starts_with("Quiet")), "{now:?}");
-    assert_eq!(now.last().unwrap(), "Channel build", "back in Work");
+    assert_eq!(now.last().unwrap(), "Channel build, open", "back in Work");
 }
 
 #[gpui::test]
@@ -475,7 +475,7 @@ fn a_drag_while_another_change_is_under_way_says_so(cx: &mut TestAppContext) {
     let mut o = home.open(cx);
     let [general, random] = ["general", "random"].map(|n| home.channel(n));
     o.shell(|s, _, _| s.channel_list.changing = true);
-    o.tab_to("Channel general");
+    o.tab_to("Channel general, open");
     o.cx.simulate_keystrokes("cmd-shift-down");
     assert_eq!(toast(&mut o), None, "a held key is no news");
 
@@ -501,9 +501,9 @@ fn the_keys_go_to_the_section_their_channel_was_folded_into(cx: &mut TestAppCont
             cx.notify();
         });
     };
-    o.tab_to("Channel general");
+    o.tab_to("Channel general, open");
     to_work(&mut o, "general");
-    assert_eq!(focused(&mut o).as_deref(), Some("Channel general"));
+    assert_eq!(focused(&mut o).as_deref(), Some("Channel general, open"));
 
     o.tab_to("Section Work");
     o.press("enter");
@@ -592,7 +592,7 @@ fn tab_walks_the_list_with_its_sections(cx: &mut TestAppContext) {
     let home = home(Role::Admin);
     let mut o = home.open(cx);
     let down = [
-        "Channel general",
+        "Channel general, open",
         "Channel random",
         "Section Work",
         "Menu for Work",

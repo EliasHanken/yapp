@@ -5,6 +5,7 @@ use gpui::{Focusable as _, TestAppContext};
 use yapp_domain::{DocKind, WorkspaceId};
 
 use super::{Fx, RULES, gamers};
+use crate::a11y_tree;
 use crate::composer::ComposeTarget;
 
 /// In Gamers and Work, and each has a page. You stand in Gamers; Work is first in the rail.
@@ -122,6 +123,19 @@ fn who_may_not_write_here_isnt_led_to_where_they_may(cx: &mut TestAppContext) {
     assert!(!f.named().iter().any(|n| n.starts_with("Button New in")));
     f.keys("cmd-n");
     f.is_told("You can’t make pages in Gamers.");
+}
+
+#[gpui::test]
+fn who_only_reads_is_told_that_there_are_no_pages(cx: &mut TestAppContext) {
+    let (mut f, _) = in_both(cx);
+    let mut kept = f.kept.lock().unwrap();
+    kept.only_read = Some(f.ws);
+    kept.docs.clear();
+    drop(kept);
+    f.click("open-docs");
+    f.sees("Status", "No docs yet");
+    let tree = a11y_tree::tree(f.o.cx);
+    assert_eq!(tree.times_said("When someone writes one"), 1);
 }
 
 #[gpui::test]

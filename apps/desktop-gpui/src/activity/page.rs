@@ -34,7 +34,7 @@ use crate::theme::Theme;
 use crate::thread_summary::ago_spoken;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::icon_button::IconButton;
 use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::section_label::section_label;
@@ -669,7 +669,12 @@ impl ActivityPage {
             })
             .size_full()
             .flex()
-            .child(empty_state(Icon::Check, title, hint.map(Into::into), &t))
+            .child(drawn_empty_state(
+                Icon::Check,
+                title,
+                hint.map(Into::into),
+                &t,
+            ))
             .into_any_element()
     }
 }
