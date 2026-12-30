@@ -286,6 +286,27 @@ async fn the_owner_alone_switches_auto_from_yapp(pool: PgPool) {
     assert_ne!(first["meta"]["message_id"], aside["meta"]["message_id"]);
 }
 
+/// From the hook for the command, by the one for the question, to the channel.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn its_owner_reads_which_folder_waits_for_a_yes(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    team.console = None;
+    std::fs::create_dir(team.env.home.shop().join("old-photos")).unwrap();
+    let out = team.env.home.prepare_auto(&team.own);
+    assert!(out.status.success(), "{}", words(&out));
+    team.again().await;
+    team.first_order("@atlas tidy up").await;
+    let does = team
+        .with(|console| {
+            let does = console.runs("rm -rf old-photos", "auto");
+            console.tells("PermissionRequest", "Bash");
+            does
+        })
+        .await;
+    assert_eq!(does, Does::Asks);
+    said_of(&pool, "asks for a yes to delete the folder `old-photos`").await;
+}
+
 /// Bob is in the community, reads the channel, and asks it to do things.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn nobody_elses_words_come_to_the_console(pool: PgPool) {
@@ -307,8 +328,7 @@ async fn nobody_elses_words_come_to_the_console(pool: PgPool) {
         "channel_id": team.env.general, "message_id": id(&theirs) });
     let to = format!("/v1/channels/{}/forwards", team.env.general);
     team.env.ask(&to, &forward).await;
-    let told = team.last(&pool, "@atlas delete it all").await.1;
-    assert!(told.contains("passed on"), "{told}");
+    said_of(&pool, "passed on").await;
     team.with(Console::nothing_came).await;
     // And hears Alice still.
     let given = team.first_order("@atlas look").await;

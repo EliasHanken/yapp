@@ -172,6 +172,17 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
   in it. And before its file tools write anything with a dot in front, such as `.envrc` or
   `.cargo/config.toml`, and a few like `lefthook.yml`. A name with æ, ø, å or any other letter that
   isn't plain English asks too, as a Mac's disk takes some letters for others.
+- **Before a whole folder is deleted your console asks**, in Auto too: `rm -r`, `find … -delete`,
+  `rsync --delete`, `git clean` and the like. It waits for you, and the channel says for which folder.
+  You answer there, not from YAPP yet. It doesn't ask for `node_modules` and `__pycache__`, a folder
+  marked as a cache since before the console began (such as Rust's `target`), one in which everything was
+  made since the console began and within the last day, or a command that stands on your list word for
+  word. If it can't be sure, it asks.
+  **It's a help against mistakes, and no wall**: a script, `make clean` or a program that deletes gets
+  by, and so do single files, what's moved away or written over, and git's own ways to throw work
+  away (`git reset --hard`, `git checkout -- .`, `git worktree remove --force`). New is also what you
+  put into a new folder yourself, and what the agent made or copied. So keep nothing there that you
+  have only once.
 - **What Auto stopped**: the channel says that and how many. Which, only the console shows: type
   `/permissions` there and look under "Recently blocked". Press `r` to let it try one again, then
   Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.

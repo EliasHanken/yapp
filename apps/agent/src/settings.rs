@@ -398,9 +398,15 @@ fn hooks(secret: &str, auto: bool) -> Value {
     command["onFailure"] = "block".into();
     if auto {
         command["input"]["command"] = "${tool_input.command}".into();
+        command["input"]["cwd"] = "${cwd}".into();
         // Here this one asks too, so without its answer nothing is written.
         file["input"]["tool"] = "${tool_name}".into();
         file["onFailure"] = "block".into();
+    }
+    // It doesn't say which step it's about, but the command does.
+    let mut question = hook(ASKS, &[("tool", "${tool_name}")]);
+    if auto {
+        question["input"]["command"] = "${tool_input.command}".into();
     }
     let always = |hook: Value| json!([{ "hooks": [hook] }]);
     let mut all = json!({
@@ -409,7 +415,7 @@ fn hooks(secret: &str, auto: bool) -> Value {
             { "matcher": "Read|Edit|Write", "hooks": [file] },
             { "matcher": "Bash", "hooks": [command] },
         ],
-        "PermissionRequest": always(hook(ASKS, &[("tool", "${tool_name}")])),
+        "PermissionRequest": always(question),
         "PostToolUse": always(hook("PostToolUse", &[id])),
         "PostToolUseFailure": always(hook("PostToolUseFailure", &[id])),
         "PostToolBatch": always(hook("PostToolBatch", &[])),
@@ -489,7 +495,13 @@ mod tests {
         assert!(!tells.to_string().contains("reason"), "{tells}");
         let command = &mut auto["hooks"]["PreToolUse"][2]["hooks"][0]["input"];
         assert_eq!(command["command"], "${tool_input.command}");
-        command.as_object_mut().unwrap().remove("command");
+        assert_eq!(command["cwd"], "${cwd}");
+        for more in ["command", "cwd"] {
+            command.as_object_mut().unwrap().remove(more);
+        }
+        let asks_for = &mut auto["hooks"]["PermissionRequest"][0]["hooks"][0]["input"];
+        assert_eq!(asks_for["command"], "${tool_input.command}");
+        asks_for.as_object_mut().unwrap().remove("command");
         let file = &mut auto["hooks"]["PreToolUse"][1]["hooks"][0];
         assert_eq!(file["input"]["tool"], "${tool_name}");
         assert_eq!(file["onFailure"], "block");

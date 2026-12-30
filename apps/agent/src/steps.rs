@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::deletes::Deletes;
 use crate::settings::{EDIT_PAGE, READ_PAGE, TAKE_TASK, ours};
 use crate::tokens;
 
@@ -12,6 +13,7 @@ const SHOWN: usize = 3;
 /// files by any name, and so carry some text out. This is where it ends.
 const NAMED: usize = 40;
 const NAME_CHARS: usize = 40;
+const DELETES_ONE: &str = "to run a command that deletes a folder, or could";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -39,6 +41,8 @@ struct Step {
     id: String,
     kind: Kind,
     file: Option<String>,
+    /// Its command, if that deletes a folder, and which, as in "to delete the folder `old`".
+    deletes: Option<(String, String)>,
     how: How,
     /// The console asked its person for a yes to it. Whether they gave it, nobody tells us.
     asked: bool,
@@ -53,6 +57,8 @@ pub struct Steps {
     steps: VecDeque<Step>,
     /// Which file a step is about can come before the step does: two hooks run side by side.
     files: HashMap<String, String>,
+    /// The same for what a step deletes.
+    deletes: HashMap<String, (String, String)>,
     named: HashSet<String>,
     /// How many Auto stopped.
     stopped: u32,
@@ -67,10 +73,12 @@ impl Steps {
             return;
         }
         let file = self.files.remove(id);
+        let deletes = self.deletes.remove(id);
         self.steps.push_back(Step {
             id: id.to_owned(),
             kind,
             file,
+            deletes,
             how: How::Open,
             asked: false,
             may_call: is_page(kind).then(|| tool.to_owned()),
@@ -83,17 +91,23 @@ impl Steps {
         }
     }
 
-    /// The step `id` is about the file at `path`. None of `secrets` is ever part of a name.
-    pub fn is_about(&mut self, id: &str, path: &str, secrets: &[String]) {
-        let Some(name) = name_of(path, secrets) else {
-            return;
-        };
+    /// What people may read of `path`, as long as there's room for one more name.
+    fn may_name(&mut self, path: &str, secrets: &[String]) -> Option<String> {
+        let name = name_of(path, secrets)?;
         if !self.named.contains(&name) {
             if self.named.len() >= NAMED {
-                return;
+                return None;
             }
             self.named.insert(name.clone());
         }
+        Some(name)
+    }
+
+    /// The step `id` is about the file at `path`. None of `secrets` is ever part of a name.
+    pub fn is_about(&mut self, id: &str, path: &str, secrets: &[String]) {
+        let Some(name) = self.may_name(path, secrets) else {
+            return;
+        };
         match self.steps.iter_mut().find(|step| step.id == id) {
             Some(step) => step.file = Some(name),
             None => {
@@ -102,6 +116,26 @@ impl Steps {
                     self.files.clear();
                 }
                 self.files.insert(id.to_owned(), name);
+            }
+        }
+    }
+
+    /// The step `id` runs `command`, which deletes `what`, and its person is asked. None of
+    /// `secrets` is ever part of a name.
+    pub fn deletes(&mut self, id: &str, command: &str, what: &Deletes, secrets: &[String]) {
+        let says = what.says(|name| Some(format!("`{}`", self.may_name(name, secrets)?)));
+        let says = says.map_or_else(
+            || DELETES_ONE.to_owned(),
+            |says| format!("to delete {says}"),
+        );
+        let deletes = (command.to_owned(), says);
+        match self.steps.iter_mut().find(|step| step.id == id) {
+            Some(step) => step.deletes = Some(deletes),
+            None => {
+                if self.deletes.len() >= NAMED {
+                    self.deletes.clear();
+                }
+                self.deletes.insert(id.to_owned(), deletes);
             }
         }
     }
@@ -134,22 +168,42 @@ impl Steps {
         Some(step.id.clone())
     }
 
-    /// The console asks for a yes to a step with `tool`: to the last such one, since it doesn't
-    /// say to which. What for, as in "to run a command".
-    pub fn asks(&mut self, tool: &str) -> Option<String> {
+    /// The console asks for a yes to a step with `tool`. It doesn't say to which: that one is known
+    /// by its `command`, if we're told that, or it's the last. What for, as in "to run a command",
+    /// and whether something is deleted.
+    pub fn asks(&mut self, tool: &str, command: &str) -> Option<(String, bool)> {
         let kind = Kind::of(tool)?;
+        let open = |step: &&mut Step| step.how == How::Open && step.kind == kind;
+        let count = self.steps.iter_mut().filter(open).count();
+        let deletes = |step: &Step| step.deletes.as_ref().map(|(command, _)| command.clone());
+        let is_it = |step: &Step| deletes(step).is_some_and(|its| its == command || count == 1);
+        let mut steps = self.steps.iter_mut().rev().filter(open);
+        if let Some(step) = steps.find(|step| is_it(step)) {
+            step.asked = true;
+            return step.deletes.clone().map(|(_, says)| (says, true));
+        }
+        let one_deletes = self
+            .steps
+            .iter_mut()
+            .filter(open)
+            .any(|step| step.deletes.is_some());
         let step = self.last_open(kind)?;
         step.asked = true;
+        if one_deletes {
+            // It may be that one.
+            return Some((DELETES_ONE.to_owned(), true));
+        }
         let file = step.file.as_ref().map(|file| format!("`{file}`"));
         let file = file.as_deref().unwrap_or("a file");
-        Some(match kind {
+        let to = match kind {
             Kind::Read => format!("to read {file}"),
             Kind::Change => format!("to change {file}"),
             Kind::Write => format!("to write {file}"),
             Kind::Run => "to run a command".to_owned(),
             Kind::ReadPage => "to read a page".to_owned(),
             Kind::ChangePage => "to change a page".to_owned(),
-        })
+        };
+        Some((to, false))
     }
 
     /// The question about a step with `tool` was answered with no, by us.
@@ -281,6 +335,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_it_deletes_is_named_as_often_as_files_are() {
+        let mut steps = Steps::default();
+        let mut named = 0;
+        for n in 0..2 * NAMED {
+            let id = n.to_string();
+            steps.begins(&id, "Bash");
+            let whole = vec![format!("word-{n}")];
+            let what = Deletes {
+                whole,
+                ..Deletes::default()
+            };
+            steps.deletes(&id, "rm", &what, &[]);
+            named += usize::from(steps.asks("Bash", "rm").unwrap().0.contains("word-"));
+            steps.ended(&id, true);
+        }
+        assert_eq!(named, NAMED);
+        steps.is_about("file", "one-more.txt", &[]);
+        steps.begins("file", "Read");
+        assert!(!steps.shown().contains("one-more"));
+    }
+
+    #[test]
     fn a_step_is_a_kind_and_a_name() {
         let mut steps = Steps::default();
         steps.is_about("1", "/Users/mira/shop/README.md", &[]);
@@ -343,7 +419,7 @@ mod tests {
         steps.begins("1", "Write");
         steps.is_about("1", "/shop/birds.txt", &[]);
         steps.begins("2", "Bash");
-        assert_eq!(steps.asks("Write").unwrap(), "to write `birds.txt`");
+        assert_eq!(steps.asks("Write", "").unwrap().0, "to write `birds.txt`");
         assert!(steps.asked());
         assert_eq!(
             steps.shown(),
@@ -351,10 +427,10 @@ mod tests {
         );
         steps.ended("1", true);
         assert!(!steps.asked());
-        assert_eq!(steps.asks("Bash").unwrap(), "to run a command");
+        assert_eq!(steps.asks("Bash", "").unwrap().0, "to run a command");
         steps.denied("Bash");
         assert!(!steps.asked() && !steps.is_open());
-        assert_eq!(steps.asks("mcp__yapp__say"), None);
+        assert_eq!(steps.asks("mcp__yapp__say", ""), None);
     }
 
     #[test]

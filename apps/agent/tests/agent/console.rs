@@ -659,6 +659,25 @@ fn ask_me_asks_in_an_auto_console_too() {
     assert!(matches!(console.runs("ls", "auto"), Does::Refuses(_)));
 }
 
+#[test]
+fn in_auto_a_folder_goes_only_after_a_question() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    fs::create_dir_all(home.shop().join("photos")).unwrap();
+    fs::create_dir_all(home.shop().join("node_modules")).unwrap();
+    // A disk may keep whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(home.prepare_auto(&atlas).status.success());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::create_dir_all(home.shop().join("try/deep")).unwrap();
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    assert_eq!(console.runs("rm -rf photos", "auto"), Does::Asks);
+    assert_eq!(console.runs("ls; rm -r photos", "auto"), Does::Asks);
+    for goes_on in ["rm -rf node_modules", "rm -rf try", "rm README.md", "ls"] {
+        assert_eq!(console.runs(goes_on, "auto"), Does::GoesOn, "{goes_on}");
+    }
+}
+
 /// Claude Code asks before these in a console started in "Ask me", and in Auto it doesn't.
 #[test]
 fn ask_me_asks_about_files_in_an_auto_console_too() {
