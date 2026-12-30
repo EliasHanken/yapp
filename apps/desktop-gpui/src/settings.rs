@@ -15,6 +15,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
+use crate::avatar::ProfileImages;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
@@ -26,6 +27,7 @@ use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::list::{People, Room};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
@@ -258,6 +260,8 @@ pub struct SettingsPanel {
     /// Recent rate-limit hits; `None` unless this user is an instance admin.
     rate_limits: Option<Remote<Vec<RateLimitHitDto>>>,
     blocked: Remote<Vec<UserDto>>,
+    blocked_list: People,
+    blocked_images: ProfileImages,
     /// Outcome of the last invite action. The link itself is never kept: it goes
     /// straight to the clipboard.
     invite_result: Option<Result<String, String>>,
@@ -474,6 +478,7 @@ impl SettingsPanel {
             // The button wakes as the username is typed.
             subs.push(cx.observe(input, |_, _, cx| cx.notify()));
         }
+        let blocked_list = People::new(frame.scroll.clone(), Room::Middle, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -484,6 +489,8 @@ impl SettingsPanel {
             invites: None,
             rate_limits: None,
             blocked: Remote::Loading,
+            blocked_list,
+            blocked_images: ProfileImages::default(),
             invite_result: None,
             current,
             new,
@@ -1331,6 +1338,7 @@ impl SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_blocked(window, cx);
         let footer = match self.frame.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
             _ => None,
@@ -1352,7 +1360,7 @@ impl Render for SettingsPanel {
                 .child(self.render_delete_account(window, cx))
                 .into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
-            SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Blocked => self.render_blocked(window, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),

@@ -196,6 +196,12 @@ height and one way to use them. Docs is the first; the others follow a few at a 
 - What stands after a name gets cut before the name does. Small marks (a dot, a count) never do.
 - The pointer fills a row with `hover`, the keys with `selected` and a `focus_ring` frame. At most
   two actions show with either, at the right end, and all of them are in the row's right-click menu.
+- In a list of people (`ui::list::People`) ⋯ always shows, or the one thing there is to do, such as
+  Unblock. Tab or → goes from the row to it, and ↑ ↓ ← back to the rows. A picture is 24 px, and
+  lighter for whoever isn't here, but not its status mark. The keys stay with a person as others
+  come and go. A menu closes when its row is far out of sight. Up to two roles show where they fit,
+  then how many more. A narrow list leaves out the @name, but not of two with the same name, nor
+  where a press gives or takes access.
 - Where the chosen one is shown beside the list, its row stays `selected` as the keys go elsewhere,
   as in the history of a page.
 - Something is dragged *into* a row, never between two, where the order isn't yours. As a person over

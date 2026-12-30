@@ -66,6 +66,11 @@ impl ProfileCards {
         self.open.is_some()
     }
 
+    /// Whether `user`'s card is open.
+    pub(crate) fn is_of(&self, user: UserId) -> bool {
+        self.open.as_ref().is_some_and(|card| card.user.id == user)
+    }
+
     /// Whether a card is open that `opener` opened.
     pub(crate) fn opened_by(&self, opener: Opener) -> bool {
         self.open.as_ref().is_some_and(|card| card.opener == opener)

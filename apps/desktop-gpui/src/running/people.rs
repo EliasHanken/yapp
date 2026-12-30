@@ -102,6 +102,11 @@ impl Finding {
         self.by_role.update(cx, |d, cx| d.set_theme(theme, cx));
     }
 
+    /// Whether one can look for someone among `count` people.
+    pub(super) fn is_offered(&self, count: usize) -> bool {
+        count > MANY
+    }
+
     /// The field and the picker over a list of `count` people, if that's many.
     pub(super) fn bar(&self, count: usize, t: &Theme) -> Option<AnyElement> {
         let c = t.colors;
@@ -129,7 +134,7 @@ impl Finding {
                     .w(px(ROLE_WIDTH))
                     .child(self.by_role.clone()),
             );
-        (count > MANY).then(|| bar.into_any_element())
+        (self.is_offered(count)).then(|| bar.into_any_element())
     }
 }
 
