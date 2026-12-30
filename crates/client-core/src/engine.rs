@@ -18,9 +18,9 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS,
-    CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE,
-    DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
+    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_AGAIN, CALLS_DIRECT,
+    CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
+    DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
     GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
     PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
     TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
@@ -130,6 +130,7 @@ pub(crate) struct Shared {
     pub(crate) rings: crate::rings::Rings,
     /// Who declined the calls you're in.
     pub(crate) declines: crate::declines::Declines,
+    pub(crate) rings_again: crate::ring_again::RingsAgain,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
     /// Your time alone in it, after which you leave.
@@ -718,6 +719,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.looks.connected(ready.features.iter().any(|f| f == LOOK));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
+            sh.rings_again
+                .connected(ready.features.iter().any(|f| f == CALLS_AGAIN));
             sh.sections.connected(&ready.features);
             sh.access.connected(&ready.features);
             sh.server_welcome.store(
@@ -1333,6 +1336,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         } => {
             crate::voice::learn_unknown(sh, [user_id]);
             crate::declines::declined(sh, channel_id, user_id);
+        }
+        ServerFrame::CallRung {
+            channel_id,
+            user_id,
+        } => {
+            crate::voice::learn_unknown(sh, [user_id]);
+            crate::declines::rung_again(sh, channel_id, user_id, Instant::now());
         }
         ServerFrame::CallDirect { channel_id, direct } => {
             sh.calls.direct_said(channel_id, direct);

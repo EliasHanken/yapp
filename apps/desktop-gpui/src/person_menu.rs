@@ -35,7 +35,7 @@ use crate::person_volume;
 use crate::pop_out::place_menu;
 use crate::running::actions_for;
 use crate::share_volume;
-use crate::stage::{TileAction, item as tile_item};
+use crate::stage::{Again, TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
@@ -60,6 +60,8 @@ pub enum PersonAction {
     /// Ring them, for when it matters: offered wherever you could from your messages with
     /// them ([`crate::calls::offers_call`]).
     Call,
+    /// Ring them again in your call, which they aren't in: only them.
+    RingAgain(Again),
     /// Join them in the voice room they're in.
     Join(ChannelId),
     /// Wave at a friend, or back (`friends/up_for.rs`).
@@ -372,6 +374,7 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::UnmuteSounds => Group::Hearing,
         PersonAction::Message
         | PersonAction::Call
+        | PersonAction::RingAgain(_)
         | PersonAction::Join(_)
         | PersonAction::Wave(_)
         | PersonAction::Aside(_) => Group::Talking,
@@ -405,6 +408,14 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::GoToTile => place_menu::GO_TO,
         PersonAction::Join(_) => {
             return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
+        }
+        PersonAction::RingAgain(again) => {
+            let label = format!("Ring {} again", crate::blocking::shown_name(user));
+            let item = MenuItem::new(action, label).icon(Icon::Call);
+            return match again.when() {
+                Some(when) => item.enabled(false).hint(when),
+                None => item,
+            };
         }
         PersonAction::Aside(aside) => {
             let label = crate::aside::words::action_label(aside, crate::blocking::shown_name(user));

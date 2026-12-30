@@ -94,6 +94,7 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 |---|---|---|---|
 | Open | Message ✅ | everyone | |
 | | View profile ✅ | everyone | |
+| | Ring Mira again ✅ | everyone in a conversation's call, on the tile of someone who isn't in it | Rings only them. Not while the call's first ring goes on; dimmed while it rings them, and for a while after they didn't answer or declined. The tile has it as a button too, where there's room |
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Listen ✅ / Stop listening ✅ (⇧⌘L) | you, in a call with them, while they share only a sound; not if you blocked them | Says that others see it. While you listen: how loud it is for you, and Quieter while people talk. The menu's end says who listens |

@@ -387,6 +387,14 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         user_id: UserId,
     },
+    /// Someone in the call rang this one person again ([`crate::calls`]): show them as rung
+    /// from now. Sent to the people in that call, on every `calls.v1` device of theirs, as it
+    /// happens; not repeated on reconnecting. Says nothing about whether it reached them.
+    #[serde(rename = "call.rung")]
+    CallRung {
+        channel_id: ChannelId,
+        user_id: UserId,
+    },
     /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
     /// [`crate::direct_calls`]): the other person just took their seat, and the server's
     /// rule holds between you. Sent only to the device holding your seat there; whoever
@@ -610,7 +618,7 @@ pub enum RingEnd {
     Declined,
     /// Nobody answered in time (30 s).
     TimedOut,
-    /// Whoever started it left the call.
+    /// Whoever rang you left the call.
     CallerLeft,
     /// The call ended, or you can't be in it any more.
     Ended,
@@ -682,6 +690,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.ringing",
     "call.ring_ended",
     "call.declined",
+    "call.rung",
     "call.direct",
     "call.signal",
     "thread.reply",
