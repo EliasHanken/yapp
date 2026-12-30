@@ -130,6 +130,16 @@ impl ChannelEvents {
         coming.retain(|e| reminder_key(e).is_some());
         coming
     }
+
+    /// Those you said you're coming to and weren't reminded of yet, for the same.
+    pub(crate) fn going(&self) -> Vec<Arc<EventDto>> {
+        let mut coming = self.held.coming(OffsetDateTime::now_utc());
+        coming.retain(|e| {
+            let going = e.mine.as_ref().is_some_and(|mine| !mine.going.is_empty());
+            going && reminder_key(e).is_none()
+        });
+        coming
+    }
 }
 
 /// Which reminder came: its message and when, in milliseconds.

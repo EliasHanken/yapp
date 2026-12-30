@@ -174,9 +174,6 @@ impl Shell {
             DeliveryState::Pending | DeliveryState::Held => c.muted,
             DeliveryState::Failed { .. } => c.danger,
         };
-        // With custom emoji in it, the text shows them as images (and isn't selectable).
-        let rich_body = self.render_body_with_emoji(&row.body, body_color);
-        let has_rich = rich_body.is_some();
         let local_id = row.local_id;
         // Selecting across rows is the channel's list's.
         let selection = self.text_selection.as_ref().filter(|_| in_channel);
@@ -198,8 +195,7 @@ impl Shell {
                 row.body.is_empty() || being_edited || collapsed || has_card,
                 |d| d.hidden(),
             )
-            .children(rich_body)
-            .when(!has_rich, |d| {
+            .map(|d| {
                 let shell = cx.entity().downgrade();
                 let on_select: OnSelect = std::rc::Rc::new(move |event, _, cx| {
                     if !in_channel {
@@ -213,7 +209,15 @@ impl Shell {
                     drag_active,
                 };
                 let key = local_id as u64 as usize;
-                d.child(self.render_message_text(shown, body_color, key, Some(selecting), cx))
+                let numbers = self.numbers_in(&row);
+                d.child(self.render_message_text(
+                    shown,
+                    body_color,
+                    key,
+                    numbers,
+                    Some(selecting),
+                    cx,
+                ))
             })
             .when(
                 edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),

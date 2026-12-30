@@ -27,6 +27,7 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
+    InteractionOutcome,
 };
 use yapp_protocol::live_lines::{LinesAnswer, OpenLinesRequest};
 use yapp_protocol::panels::{
@@ -537,7 +538,7 @@ pub async fn bot_post(
 /// `PATCH /v1/bot/channels/{id}/messages/{message}`.
 pub async fn bot_edit(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path((channel, message)): Path<(String, String)>,
     body: Result<Json<BotEditRequest>, JsonRejection>,
 ) -> Result<Json<BotMessageDto>, AppError> {
@@ -547,6 +548,17 @@ pub async fn bot_edit(
     api::edit(&state, &bot, channel, message, req)
         .await
         .map(Json)
+}
+
+/// `POST /v1/bot/channels/{id}/typing`: an agent is at work on an answer. For agents alone.
+pub async fn bot_typing(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    api::typing(&state, &bot, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /v1/bot/channels/{id}/messages/{message}`.
@@ -614,6 +626,19 @@ pub async fn interact(
     let Json(req) = body.map_err(json_error)?;
     let started = interactions::interact(&state, &session.user, channel, req).await?;
     Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+/// `GET /v1/channels/{id}/interactions/{interaction_id}`: what became of your own use of an app
+/// there.
+pub async fn interaction_outcome(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, id)): Path<(String, String)>,
+) -> Result<Json<InteractionOutcome>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let id = parse_id::<InteractionId>(&id)?;
+    let outcome = interactions::outcome(&state, session.user.id, channel, id).await?;
+    Ok(Json(outcome))
 }
 
 /// `POST /v1/bot/interactions/{id}/answer`.

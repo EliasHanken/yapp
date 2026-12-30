@@ -26,6 +26,17 @@ pub(super) struct CaptureSection {
     _sub: Option<Subscription>,
 }
 
+/// What the switch does, on macOS (`mac`) or elsewhere, where nobody is asked.
+fn detail(mac: bool) -> &'static str {
+    match mac {
+        true => {
+            "Drag over a part of the screen and pick a chat, without opening YAPP. macOS asks \
+             once to let YAPP record your screen."
+        }
+        false => "Drag over a part of the screen and pick a chat, without opening YAPP.",
+    }
+}
+
 impl CaptureSection {
     pub(super) fn new(cx: &mut Context<SettingsPanel>) -> Self {
         CaptureSection {
@@ -41,6 +52,10 @@ impl SettingsPanel {
         self.capture.picking = true;
         self.capture.refused = None;
         cx.notify();
+    }
+
+    pub(super) fn picks_capture_keys(&self) -> bool {
+        self.capture.picking
     }
 
     /// Escape while waiting for keys: stop waiting. Whether it was.
@@ -100,8 +115,7 @@ impl SettingsPanel {
             Check {
                 id: "capture-shortcut",
                 label: "A shortcut in every app",
-                detail: "Drag over a part of the screen and pick a chat, without opening YAPP. \
-                         macOS asks once to let YAPP record your screen.",
+                detail: detail(cfg!(target_os = "macos")),
                 checked: on,
                 enabled: true,
             },
@@ -149,5 +163,16 @@ impl SettingsPanel {
             .children(trouble.map(|why| problem(why, &t).text_size(px(t.size.small))))
             .child(helper_text(hint, &t));
         Some(group.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_mac_is_said_to_ask_about_the_screen() {
+        assert!(detail(true).contains("macOS asks once"));
+        assert!(!detail(false).contains("macOS"));
     }
 }

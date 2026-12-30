@@ -19,8 +19,6 @@ use crate::ui::menu::MenuEvent;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
     Sidebar,
-    /// A group's face in the rail (`faces.rs`).
-    Rail,
     Header,
 }
 
@@ -61,19 +59,34 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Menu key or ⇧F10 on `channel`'s sidebar row, or a group's face.
+    /// The Menu key or ⇧F10 on `channel`'s sidebar row.
     pub(crate) fn channel_keyed(
         &mut self,
         channel: ChannelId,
-        place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.fixture {
             return;
         }
-        let target = ChannelMenuTarget::new(channel, place);
+        let target = ChannelMenuTarget::new(channel, Place::Sidebar);
         self.channel_menu.keyed(target, window, cx);
+        cx.notify();
+    }
+
+    /// The ⋯ button on `channel`'s row: its menu, or none if it was open.
+    pub(crate) fn channel_more(
+        &mut self,
+        channel: ChannelId,
+        click: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fixture {
+            return;
+        }
+        let target = ChannelMenuTarget::new(channel, Place::Sidebar);
+        self.channel_menu.button_clicked(target, click, window, cx);
         cx.notify();
     }
 
@@ -167,10 +180,10 @@ impl Shell {
             ChannelAction::MoveDown => self.move_channel(channel, false, cx),
             ChannelAction::MoveTo(section) => self.move_channel_to(channel, section, cx),
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
+            // A group's (`group.rs`).
+            ChannelAction::Pin(_) => {}
             // They have submenus.
             ChannelAction::NotifyAbout | ChannelAction::Move => {}
-            // A group's.
-            ChannelAction::KeepHere(_) => {}
         }
     }
 
@@ -271,6 +284,7 @@ impl Shell {
         self.row_menu.settle(window, cx);
         self.poll_menu.settle(window, cx);
         self.settle_event_menu(window, cx);
+        self.header.settle(window, cx);
         self.settle_call_bar(window, cx);
         self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);

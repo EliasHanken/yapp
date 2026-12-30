@@ -1153,6 +1153,8 @@ pub struct Revision {
     /// New options for the message's poll (allowed until the first vote); `None` keeps
     /// them.
     pub poll: Option<PollOptions>,
+    /// Whether those it names only now hear of it, as they would of a new message.
+    pub notifies: bool,
 }
 
 impl Revision {
@@ -1164,6 +1166,7 @@ impl Revision {
             gif: GifEdit::Keep,
             components: None,
             poll: None,
+            notifies: true,
         }
     }
 }
@@ -1182,6 +1185,7 @@ pub async fn edit_message(
         gif,
         components,
         poll,
+        notifies,
     } = revision;
     let mut tx = pool.begin().await?;
     let found = lock_for_change(&mut tx, actor, channel, message).await?;
@@ -1280,7 +1284,12 @@ pub async fn edit_message(
     .bind(components.as_ref().and_then(components_json))
     .fetch_one(&mut *tx)
     .await?;
-    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, &old_text, text).await?;
+    let texts = inbox::Texts {
+        old: &old_text,
+        new: text,
+        notifies,
+    };
+    let inboxes = inbox::after_edit(&mut tx, channel, message, actor, texts).await?;
     let message = finish_change(&mut tx, channel, message, found.rev, Change::Edited).await?;
     tx.commit().await?;
     Ok(Edited {
@@ -1560,6 +1569,8 @@ struct ChannelRow {
     is_room: bool,
     room_maker: Option<Uuid>,
     section_id: Option<Uuid>,
+    /// Its repository on GitHub, `owner/name`.
+    repository: Option<String>,
 }
 
 /// A workspace as listed for its viewer.
@@ -1662,8 +1673,9 @@ pub async fn list_workspaces(
          coalesce(rs.seq, 0) AS last_read, c.topic, c.slow_mode_s, \
          cm.user_id IS NOT NULL AS muted, cm.until AS muted_until, \
          r.channel_id IS NOT NULL AS is_room, r.made_by AS room_maker, \
-         p.section_id \
+         p.section_id, g.owner || '/' || g.repo AS repository \
          FROM channels c \
+         LEFT JOIN channel_repositories g ON g.channel_id = c.id \
          LEFT JOIN temporary_rooms r ON r.channel_id = c.id \
          LEFT JOIN channel_places p ON p.channel_id = c.id \
          LEFT JOIN channel_sections s ON s.id = p.section_id \
@@ -1736,6 +1748,7 @@ pub async fn list_workspaces(
                             made_by: c.room_maker.map(UserId::from_uuid),
                         }),
                         access: access.get(&c.id).cloned().unwrap_or_default(),
+                        repository: c.repository.clone(),
                     })
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;

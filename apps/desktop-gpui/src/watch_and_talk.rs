@@ -163,7 +163,10 @@ impl Shell {
     /// was over it, and ⌘J's list goes with the message box it's over.
     pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_is = window.viewport_size().map(f32::from);
-        self.only_picture &= self.watching_large() || !self.client.voice_complete();
+        // Under your settings it stays as it was, for when you're back.
+        self.only_picture &= self.settings_page().is_some()
+            || self.watching_large()
+            || !self.client.voice_complete();
         let seen = self.thread_in_sight();
         let was_seen = std::mem::replace(&mut self.thread_was_seen, seen);
         if seen && !was_seen {
@@ -178,9 +181,16 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// How wide the page is with all that's beside it: the window without the workspaces, and
-    /// without the sidebar where that has a place of its own. As of the last draw.
-    pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
+    /// How wide the open channel is with all that's beside it: the page, or what For you
+    /// leaves of it. As of the last draw.
+    pub(crate) fn room_of_the_channel(&self) -> f32 {
+        let page = self.room_of_the_page();
+        self.beside_for_you(page).unwrap_or(page)
+    }
+
+    /// How wide the page is: the window without the workspaces, and without the sidebar where
+    /// that has a place of its own. As of the last draw.
+    pub(crate) fn room_of_the_page(&self) -> f32 {
         let layout = self.theme.layout;
         let sidebar = match self.sidebar_is() {
             Sits::Beside => layout.sidebar_width,

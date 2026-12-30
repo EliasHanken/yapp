@@ -360,7 +360,7 @@ fn without_the_helper_it_says_where_to_get_it(cx: &mut TestAppContext) {
         Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
     });
     o.press("New code");
-    o.comes_to_say("Download YAPP again to get it.");
+    o.comes_to_say(crate::updates::HOW_TO_GET_IT);
     assert!(o.says("Your panel is there."));
     assert!(!o.says("--link") && !o.says("Copy the line"));
     assert!(!o.tree().nodes.iter().any(|n| n.role == "Alert"));

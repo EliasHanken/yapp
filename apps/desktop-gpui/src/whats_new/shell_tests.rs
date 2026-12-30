@@ -99,13 +99,14 @@ fn opened_from_elsewhere_it_leaves_you_in_the_app(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("escape");
     assert!(!o.shell(|s, _, _| s.has_modal()));
 
-    // ⌘K over it takes its place, and Settings' with it.
+    // ⌘K over it takes its place, over Settings.
     on_about(&mut o);
     o.tab_to("What's new");
     o.press("enter");
     o.shell(|s, window, cx| s.toggle_search(window, cx));
     o.shell(|s, window, cx| s.close_modal(window, cx));
-    assert!(!o.shell(|s, _, _| s.has_modal()));
+    assert!(!o.shell(|s, _, _| s.has_dialog()));
+    assert!(o.shell(|s, _, _| s.settings_page().is_some()));
 }
 
 #[gpui::test]
