@@ -34,13 +34,25 @@ pub(crate) enum Again {
     Declined(Duration),
 }
 
+/// Up to here a wait is a moment, and a minute.
+const A_MOMENT: Duration = Duration::from_secs(20);
+const A_MINUTE: Duration = Duration::from_secs(70);
+
+fn soon(wait: Duration) -> &'static str {
+    match wait {
+        _ if wait <= A_MOMENT => "in a moment",
+        _ if wait <= A_MINUTE => "in a minute",
+        _ => "in a few minutes",
+    }
+}
+
 impl Again {
     /// Why they can't be rung this moment.
     fn why_not(self, name: &str) -> Option<String> {
         match self {
             Again::Now => None,
             Again::Rings => Some(format!("Ringing {name}")),
-            Again::Rests(_) => Some(format!("You can ring {name} again in a moment")),
+            Again::Rests(wait) => Some(format!("You can ring {name} again {}", soon(wait))),
             Again::Declined(_) => Some(format!(
                 "{name} declined. You can ring them again in a few minutes"
             )),
@@ -52,7 +64,9 @@ impl Again {
         match self {
             Again::Now => None,
             Again::Rings => Some("Ringing"),
-            Again::Rests(_) => Some("In a moment"),
+            Again::Rests(wait) if wait <= A_MOMENT => Some("In a moment"),
+            Again::Rests(wait) if wait <= A_MINUTE => Some("In a minute"),
+            Again::Rests(_) => Some("In a few minutes"),
             Again::Declined(_) => Some("In a few minutes"),
         }
     }
@@ -105,7 +119,7 @@ impl Asked {
         match ghost {
             None => News::Over,
             // The stage wasn't there to say so in time.
-            Some(_) if age > RING_FOR + REST_UNANSWERED => News::Over,
+            Some(_) if age > RING_FOR + REST_UNANSWERED[0] => News::Over,
             Some(Ghost::Ringing) if self.rings => News::None,
             Some(Ghost::Ringing) => {
                 self.rings = true;
@@ -145,7 +159,7 @@ impl Shell {
             Some(until) => until.saturating_duration_since(now),
             // Nothing was said of them: your call's first ring, if you started it.
             None => (self.ring_clock.rung_for(channel, now))
-                .map(|rung| (RING_FOR + REST_UNANSWERED).saturating_sub(rung))
+                .map(|rung| (RING_FOR + REST_UNANSWERED[0]).saturating_sub(rung))
                 .unwrap_or_default(),
         };
         again(ghost, known.is_some(), rests)
