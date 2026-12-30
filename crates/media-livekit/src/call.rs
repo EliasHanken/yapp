@@ -536,10 +536,13 @@ impl Call for LiveKitCall {
             let mut owners = owners(&room, &watchers);
             let camera_owners = camera_owners(&room);
             let voices = voices_to_come(&room);
+            let besides = besides_voices(&room);
             let session = room
                 .get_stats()
                 .await
                 .map_err(|e| CallError::Stats(e.to_string()))?;
+            let both = [&session.publisher_stats[..], &session.subscriber_stats[..]];
+            let mut besides = stats::bytes_of(&both, &besides);
             // Your camera's video isn't your share's: left out, as others' are (`owners`), and
             // so is a second share's.
             let sent = only_first_share(&room, session.publisher_stats);
@@ -565,6 +568,7 @@ impl Call for LiveKitCall {
             let mut voices = stats::voice_packets(&lists, &voices);
             for person in &mut measured.people {
                 person.voice = voices.remove(&person.identity);
+                person.besides_voice = besides.remove(&person.identity).unwrap_or(0);
             }
             measured.cameras = cameras;
             measured.noise_frames = noise_frames;
@@ -765,6 +769,24 @@ fn voices_to_come(room: &Room) -> HashMap<String, String> {
         }
     }
     voices
+}
+
+/// Whose each track is that isn't a voice, by its id: cameras, shares and their sound.
+fn besides_voices(room: &Room) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for person in room.remote_participants().values() {
+        for publication in person.track_publications().values() {
+            let id = match publication.track() {
+                Some(RemoteTrack::Video(track)) => track.rtc_track().id(),
+                Some(RemoteTrack::Audio(track)) if is_share_sound(publication.source()) => {
+                    track.rtc_track().id()
+                }
+                _ => continue,
+            };
+            owners.insert(id, person.identity().to_string());
+        }
+    }
+    owners
 }
 
 /// Who sends each camera this call is subscribed to, by the track's id: watched or
