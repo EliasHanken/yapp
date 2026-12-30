@@ -22,6 +22,9 @@ const FRAME: Duration = Duration::from_micros(33_333);
 /// A test mask's time: long enough that the frame it's asked for doesn't see it.
 const MASK_TIME: Duration = Duration::from_millis(30);
 
+/// Only a thread that hangs takes this long, on any computer.
+const HUNG: Duration = Duration::from_secs(120);
+
 /// A mask with a person in the middle third: some pixels kept, most replaced.
 fn person_mask() -> Outline {
     let mut mask = vec![0u8; MASK_W * MASK_H];
@@ -116,7 +119,7 @@ fn effects_by(
         finders,
         Arc::new(move |f| tell.lock().unwrap().push(f)),
     );
-    // Not this build's own speed, which is a debug one's.
+    // Not this build's own speed, which is a debug one's, nor how busy the computer is.
     effects.took = |_| Duration::ZERO;
     (effects, looks, told)
 }
@@ -206,7 +209,7 @@ fn sent_of(effects: &mut Effects, n: u32, size: (usize, usize), now: Instant) ->
 fn wait_until(effects: &Effects, far: impl Fn(&MaskThread) -> bool) {
     let from = Instant::now();
     while !effects.masks.as_ref().is_some_and(&far) {
-        assert!(from.elapsed() < Duration::from_secs(20), "it never was");
+        assert!(from.elapsed() < HUNG, "it never was");
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -215,7 +218,7 @@ fn wait_until(effects: &Effects, far: impl Fn(&MaskThread) -> bool) {
 fn wait_for_a_mask_asked_for(effects: &Effects) {
     let from = Instant::now();
     while !effects.masks.as_ref().is_some_and(MaskThread::idle) {
-        assert!(from.elapsed() < Duration::from_secs(20), "no mask");
+        assert!(from.elapsed() < HUNG, "no mask");
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -612,12 +615,11 @@ mod by_the_system {
         system.jumps = true;
         let (mut effects, _, at) = started(&system, Fake::NoLoad);
         let (from, mut own, mut n) = (Instant::now(), 0, 2);
-        // A busy computer lets some miss it, so there are as many as it takes: a millisecond
-        // apart, or the system would be found too slow meanwhile.
+        // A busy computer lets some miss it, so there are as many as it takes.
         while own < 10 {
-            assert!(from.elapsed() < Duration::from_secs(20), "{own} of {n}");
+            assert!(from.elapsed() < HUNG, "{own} of {n}");
             wait_for_a_mask_asked_for(&effects);
-            let now = at(1) + Duration::from_millis(n.into());
+            let now = at(n);
             let (frame, out) = sent(&mut effects, n, now);
             let mask = effects.mask.as_ref().unwrap();
             if mask.of.at == now {
@@ -721,7 +723,7 @@ mod by_the_system {
             let mut n = 2;
             while effects.finder.by() != By::Ours {
                 sent(&mut effects, n, at(n));
-                assert!(from.elapsed() < Duration::from_secs(20), "still {ends}");
+                assert!(from.elapsed() < HUNG, "still {ends}");
                 n += 1;
             }
             wait_for_a_mask(&effects);
@@ -760,7 +762,7 @@ mod by_the_system {
         let mut at = start;
         while effects.finder.by() != By::Ours {
             sent(&mut effects, 0, at);
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(start.elapsed() < HUNG);
         }
         // Still failing at the first try, and well again by the second.
         let mut n = 0;
@@ -784,6 +786,9 @@ mod by_the_system {
         assert!(at >= start + ladder::COOL_DOWN * 3);
         assert!(effects.trial.is_none());
         sent(&mut effects, 0, at + FRAME);
+        // On a busy computer that one went out before its outline came: the next has it.
+        wait_for_a_mask_asked_for(&effects);
+        sent(&mut effects, 0, at + FRAME * 2);
         assert_eq!(effects.mask.as_ref().unwrap().outline, systems_mask());
     }
 
@@ -832,7 +837,7 @@ mod by_the_system {
         let start = Instant::now();
         while effects.finder.by() != By::Ours {
             sent(&mut effects, 0, start);
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(start.elapsed() < HUNG);
         }
         system.takes(0);
         sent(&mut effects, 1, start + ladder::COOL_DOWN);

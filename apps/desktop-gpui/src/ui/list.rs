@@ -28,6 +28,8 @@ use crate::theme::Theme;
 
 /// One line.
 pub(crate) const ROW: f32 = 32.0;
+/// A row with words under its name ([`ListRow::under`]).
+pub(crate) const TWO_LINES: f32 = 52.0;
 /// The name of a group, with the space over it.
 pub(crate) const GROUP: f32 = 36.0;
 /// The names of the columns.

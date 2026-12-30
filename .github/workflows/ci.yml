@@ -241,7 +241,9 @@ jobs:
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
         if: env.TESTS != ''
-        timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
+        # They take up to 22 minutes, and 8 pass before them. Below the job's own limit with
+        # those: a job stopped at that leaves no log.
+        timeout-minutes: 40
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation
@@ -394,7 +396,9 @@ jobs:
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
         if: env.TESTS != ''
-        timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
+        # They took over 25 on a slow runner, and 17 pass before them. Below the job's own
+        # limit with those: a job stopped at that leaves no log.
+        timeout-minutes: 40
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation

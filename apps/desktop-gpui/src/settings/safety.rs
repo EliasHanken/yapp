@@ -218,6 +218,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Asides => "side talk",
         RateLimitKind::Games => "game in a channel",
         RateLimitKind::Rings => "ring in a call",
+        RateLimitKind::CallReactions => "reaction in a call",
         RateLimitKind::ServerBusy => "busy server",
         RateLimitKind::Unknown => "other",
     }

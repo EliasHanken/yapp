@@ -178,6 +178,8 @@ pub struct Config {
     /// (`soundboard.v1`): never two at once in a room, whatever this says.
     pub sounds_per_user: (usize, Duration),
     pub sounds_per_room: (usize, Duration),
+    /// Reactions one person may throw in a call (`voice.react.v1`).
+    pub call_reactions_per_user: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
@@ -365,6 +367,7 @@ impl Default for Config {
             voice_moves_per_person: (3, Duration::from_secs(60)),
             sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
+            call_reactions_per_user: (yapp_protocol::thrown::MOST, yapp_protocol::thrown::EVERY),
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
@@ -461,6 +464,7 @@ pub struct AppState {
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
+    pub call_reaction_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub doc_edit_limiter: Arc<LoginLimiter>,
@@ -656,6 +660,10 @@ impl AppState {
             sound_limiter: Arc::new(LoginLimiter::new(
                 config.sounds_per_user.0,
                 config.sounds_per_user.1,
+            )),
+            call_reaction_limiter: Arc::new(LoginLimiter::new(
+                config.call_reactions_per_user.0,
+                config.call_reactions_per_user.1,
             )),
             role_limiter: Arc::new(LoginLimiter::new(
                 config.role_changes_per_user.0,
@@ -926,6 +934,7 @@ impl AppState {
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::Sounds => &self.sound_limiter,
+            RateLimitKind::CallReactions => &self.call_reaction_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::Asides => &self.aside_limiter,
             RateLimitKind::Games => &self.game_seat_limiter,
@@ -1141,6 +1150,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route("/v1/voice/reaction", post(crate::voice::thrown::throw))
         .route("/v1/games", get(crate::games::http::list))
         .route(
             "/v1/games/seat",
@@ -2026,6 +2036,7 @@ async fn spawn_inner(
     crate::link_cards::spawn(state.clone());
     // Also with docs off: what people wrote isn't kept for longer than was said because of it.
     crate::docs::live::spawn(state.clone());
+    crate::docs::search::spawn_filling(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.
