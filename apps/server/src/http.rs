@@ -1475,7 +1475,8 @@ pub async fn set_presence(
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
     state.limit(RateLimitKind::Presence, session.user.id)?;
-    presence::set(&state, session.user.id, req.presence).await?;
+    // Stored and told, or friends would go on seeing what someone hides now.
+    to_the_end(async move { presence::set(&state, session.user.id, req.presence).await }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

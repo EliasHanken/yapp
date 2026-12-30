@@ -236,8 +236,7 @@ async fn say_until_said(sh: Arc<Shared>) {
                         limited = limited.is_some(),
                         "saying what you do failed"
                     );
-                    let signed_out = matches!(&e, ApiError::Status { status: 401, .. });
-                    if e.is_refusal() && limited.is_none() && !signed_out {
+                    if wont_be_taken(&e, next.is_none()) {
                         // It won't be taken the next time either.
                         match next {
                             None => state.held = Held::Nothing,
@@ -263,6 +262,20 @@ async fn say_until_said(sh: Arc<Shared>) {
         {
             return;
         }
+    }
+}
+
+/// Whether the server's answer `e` stays the same if it's said again. When it's `over`, only a
+/// server without `doing.v1` settles that: in doubt, friends may still see it.
+fn wont_be_taken(e: &ApiError, over: bool) -> bool {
+    match e {
+        ApiError::Status { status: 404, .. } => true,
+        // Signed out, given up on after a while, or too often.
+        ApiError::Status {
+            status: 401 | 408 | 429,
+            ..
+        } => false,
+        e => !over && e.is_refusal(),
     }
 }
 
@@ -341,6 +354,29 @@ mod tests {
         assert_eq!(state.next(), None, "said");
         state.shows = false;
         assert_eq!(state.next(), Some(None), "over");
+    }
+
+    /// Over is over once the server says so: friends may still see what it wasn't told of.
+    #[test]
+    fn that_its_over_is_said_until_the_server_took_it() {
+        let answer = |status| ApiError::Status {
+            status,
+            code: yapp_protocol::http::ErrorCode::InvalidRequest,
+            message: String::new(),
+            retry_after_s: None,
+            limit: None,
+            user_id: None,
+        };
+        assert!(wont_be_taken(&answer(400), false), "a refused name");
+        for status in [400, 401, 403, 408, 429, 500] {
+            assert!(!wont_be_taken(&answer(status), true), "{status}");
+        }
+        for status in [401, 408, 429, 503] {
+            assert!(!wont_be_taken(&answer(status), false), "{status}");
+        }
+        for over in [true, false] {
+            assert!(wont_be_taken(&answer(404), over), "a server without it");
+        }
     }
 
     /// Do Not Disturb and back, before anything could be said of it: the server dropped it.

@@ -272,6 +272,32 @@ async fn do_not_disturb_and_invisible_end_it_and_keep_nothing(pool: PgPool) {
     }
 }
 
+/// The choice is stored, and then the request is cut: friends hear of it all the same.
+#[sqlx::test(migrations = "./migrations")]
+async fn hiding_it_is_told_though_the_request_was_given_up_on(pool: PgPool) {
+    let t = Three::new(pool.clone()).await;
+    let alice = t.c.s.alice;
+    let mut friend = t.c.device(&t.carol).await;
+    for hidden in ["do_not_disturb", "invisible"] {
+        t.c.playing(&t.alice, Some(GAME)).await;
+        assert_eq!(heard(&mut friend).await, [plays(alice, GAME)]);
+
+        // Who sees her can't be read for now.
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE friendships IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let asks = t.c.show_as(&t.alice, hidden);
+        assert!(tokio::time::timeout(QUIET, asks).await.is_err(), "it waits");
+        assert_eq!(t.c.srv.hub().doing_count(), 0, "{hidden}: dropped first");
+        held.rollback().await.unwrap();
+
+        assert_eq!(heard(&mut friend).await, [(alice, None)], "{hidden}");
+        t.c.show_as(&t.alice, "online").await;
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn it_ends_with_the_connection_and_with_signing_out(pool: PgPool) {
     let mut t = Three::new(pool).await;

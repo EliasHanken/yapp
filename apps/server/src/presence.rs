@@ -53,9 +53,10 @@ pub async fn changed(
     chosen: Chosen,
     rev: i64,
 ) -> Result<(), AppError> {
-    let watchers = watchers(conn, user).await?;
+    // First, so that nobody new is shown what they hide now, whatever becomes of the rest.
     state.hub.set_presence(user, chosen.clone(), rev);
     state.hub.send_presence_set(user, &chosen);
+    let watchers = watchers(conn, user).await?;
     state.hub.announce_presence(user, &watchers);
     Ok(())
 }
