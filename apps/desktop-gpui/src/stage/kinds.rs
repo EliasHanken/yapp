@@ -13,6 +13,7 @@ use yapp_domain::UserId;
 use super::arrange::Way;
 use super::tile_size::{Detail, TileSize};
 use crate::icons::Icon;
+use crate::share::Another;
 use crate::share_sound::SoundSwitch;
 use crate::watchers::{Watchers, YOUR_NAME_SHOWS};
 
@@ -92,6 +93,8 @@ pub(crate) enum Shown {
     Out,
     /// You blocked whoever shares it.
     Blocked,
+    /// Yours, once you've picked what it is in the system's picker.
+    Picking,
 }
 
 /// What a tile brings.
@@ -112,7 +115,7 @@ pub(crate) struct Brings {
     /// Large, with nothing else in the window.
     pub alone: bool,
     /// It's your share, and you could share another beside it now.
-    pub another: bool,
+    pub another: Option<Another>,
     /// Its sound, if it's yours and has one to share.
     pub sound: Option<SoundSwitch>,
     /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
@@ -179,6 +182,8 @@ pub(crate) enum TileAction {
     StopWatching,
     /// One more of your screens or windows, beside this one.
     ShareAnother,
+    /// You don't want the one you're picking any more.
+    CallOff,
     /// For everyone: yours is over.
     StopSharing,
     /// Where the chat goes from now on.
@@ -206,7 +211,7 @@ impl Brings {
             name_shows: false,
             pops_out: false,
             alone,
-            another: false,
+            another: None,
             sound: None,
             volume: None,
             quieter: true,
@@ -255,7 +260,7 @@ impl Brings {
             (Shown::Small, Kind::Terminal | Kind::Game) => Some((TileAction::Large, "open")),
             (Shown::Small, _) => Some((TileAction::Large, "enlarge")),
             (Shown::Hidden, _) => Some((TileAction::Show, "hidden for you. Show")),
-            (Shown::Large | Shown::Out | Shown::Blocked, _) => None,
+            (Shown::Large | Shown::Out | Shown::Blocked | Shown::Picking, _) => None,
         }
     }
 
@@ -271,12 +276,16 @@ impl Brings {
             (None, true) => TileAction::StopSharing,
             (None, false) => TileAction::StopWatching,
         };
+        // While it's being picked, its own tile says so.
+        let another = self.another.filter(|another| *another == Another::Offered);
+        let another = another.map(|_| TileAction::ShareAnother);
         match detail {
             Detail::Sign => Vec::new(),
-            Detail::Label => vec![end],
+            Detail::Label => another.into_iter().chain([end]).collect(),
             Detail::All => [
                 Some(TileAction::Large),
                 self.pops_out.then_some(TileAction::PopOut),
+                another,
                 (self.yours && self.game.is_none()).then_some(TileAction::Hide),
                 Some(end),
             ]
@@ -293,6 +302,7 @@ impl Brings {
             Shown::Large => (true, true),
             Shown::Closed | Shown::Hidden => (false, false),
             Shown::Out | Shown::Blocked => return Vec::new(),
+            Shown::Picking => return vec![vec![TileAction::CallOff]],
         };
         let shared = matches!(self.kind, Kind::Share | Kind::Terminal);
         let place = [
@@ -329,7 +339,7 @@ impl Brings {
         ];
         let end = [
             (theirs && opened).then_some(TileAction::StopWatching),
-            self.another.then_some(TileAction::ShareAnother),
+            self.another.map(|_| TileAction::ShareAnother),
             (shared && self.yours).then_some(TileAction::StopSharing),
             self.ends_game(),
         ];
@@ -366,7 +376,7 @@ mod tests {
             name_shows: false,
             pops_out: false,
             alone: false,
-            another: false,
+            another: None,
             sound: None,
             volume: None,
             quieter: true,
@@ -455,6 +465,15 @@ mod tests {
             let small = tile(kind, true, Shown::Small);
             assert_eq!(small.buttons(Detail::Label), [StopSharing]);
             assert_eq!(small.buttons(Detail::All), [Large, Hide, StopSharing]);
+            let first = Brings {
+                another: Some(Another::Offered),
+                ..small
+            };
+            assert_eq!(first.buttons(Detail::Label), [ShareAnother, StopSharing]);
+            assert_eq!(
+                first.buttons(Detail::All),
+                [Large, ShareAnother, Hide, StopSharing]
+            );
             let hidden = tile(kind, true, Shown::Hidden);
             assert_eq!(rows(&hidden), [Show, StopSharing]);
         }

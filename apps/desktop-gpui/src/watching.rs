@@ -23,6 +23,7 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareKind, ShareSlot};
 
+use crate::share::{Another, is_being_picked};
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::stage::{Detail, TileAction, TileId};
@@ -45,6 +46,8 @@ pub(crate) struct ShareTile {
     pub yours: bool,
     /// You blocked them: it can't be opened.
     pub blocked: bool,
+    /// Your own, which you're still picking in the system's picker.
+    pub picking: bool,
 }
 
 /// Others' shares on your call's stage: of everyone in it who shares but you (yours are
@@ -68,6 +71,7 @@ pub(crate) fn share_tiles(
             watching: watched.contains(&id),
             yours: false,
             blocked: blocked(id.user),
+            picking: false,
         })
         .collect()
 }
@@ -84,6 +88,7 @@ pub(crate) fn your_tile(share: &ScreenShare, id: ShareId, hidden: bool) -> Optio
         watching: !hidden,
         yours: true,
         blocked: false,
+        picking: false,
     })
 }
 
@@ -202,8 +207,18 @@ impl Shell {
         self.your_tiles().chain(others).collect()
     }
 
-    /// The tile of your own share in `slot`, while it is on.
+    /// The tile of your own share in `slot`, while it is on, or you pick it beside the other.
     fn your_tile(&self, slot: ShareSlot) -> Option<ShareTile> {
+        if is_being_picked(&self.client, slot) {
+            return Some(ShareTile {
+                id: ShareId::new(self.client.user_id(), slot),
+                kind: None,
+                watching: false,
+                yours: true,
+                blocked: false,
+                picking: true,
+            });
+        }
         your_tile(
             &self.client.your_share(slot),
             ShareId::new(self.client.user_id(), slot),
@@ -453,7 +468,11 @@ impl Shell {
                 button("share-shrink", TileAction::Back),
                 button("share-close", put_away),
             ];
-            let ends = (tile.yours).then(|| button("share-stop", TileAction::StopSharing));
+            let another = tile.yours && self.another_share() == Some(Another::Offered);
+            let ends = [
+                another.then(|| button("share-another", TileAction::ShareAnother)),
+                (tile.yours).then(|| button("share-stop", TileAction::StopSharing)),
+            ];
             let sound = (!tile.yours && !tile.id.slot.is_second())
                 .then(|| self.render_share_volume_button(tile.id.user, cx));
             self.render_on_large(OnLarge {
@@ -463,7 +482,7 @@ impl Shell {
                 watched_by: (watched_by.as_ref())
                     .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
                 buttons: sound.into_iter().chain(buttons).collect(),
-                ends,
+                ends: ends.into_iter().flatten().collect(),
             })
         });
         view.role(Role::Region)
@@ -539,6 +558,7 @@ mod tests {
                 watching: true,
                 yours: true,
                 blocked: false,
+                picking: false,
             })
         );
         let hidden = your_tile(&ON, me.into(), true).expect("hidden, it stays in its place");
@@ -647,6 +667,7 @@ mod tests {
                     watching: false,
                     yours: false,
                     blocked: false,
+                    picking: false,
                 },
                 ShareTile {
                     id: cy.into(),
@@ -654,6 +675,7 @@ mod tests {
                     watching: true,
                     yours: false,
                     blocked: false,
+                    picking: false,
                 },
             ],
             "your own share's tile is drawn from what you capture; bob shares nothing"
@@ -669,6 +691,7 @@ mod tests {
             watching,
             yours: false,
             blocked: false,
+            picking: false,
         };
         let tiles = [tile(ada, true), tile(bob, false)];
         assert_eq!(enlarged(Some(ada), &tiles), Some(ada));

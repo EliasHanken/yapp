@@ -1,6 +1,6 @@
 //! Whose voice stopped coming, though nothing says why: their connection is gone, or as good
 //! as gone. Someone who is only quiet sends a packet now and then, about every 400 ms, and
-//! someone muted says so.
+//! someone muted says so. Their camera or share still coming, it's only their microphone.
 //!
 //! The media server says that too, but only 5 to 15 seconds later: it looks every five, and
 //! tells every five (LiveKit 1.14). Your own connection may be at fault as well, and then
@@ -35,7 +35,9 @@ pub(super) struct CutOffs {
 #[derive(Debug, Default)]
 struct Voice {
     packets: u64,
-    /// Samples in a row to which none of theirs came.
+    /// What else of theirs came ([`super::stats::MeasuredPerson::besides_voice`]).
+    besides: u64,
+    /// Samples in a row to which nothing of theirs came.
     silent: u32,
     /// And in how many of them something else did.
     others: u32,
@@ -54,14 +56,17 @@ impl CutOffs {
             let Some(packets) = person.voice else {
                 continue;
             };
+            let besides = person.besides_voice;
             let voice = match before.remove(&person.identity) {
-                Some(was) if was.packets == packets => Voice {
+                Some(was) if (was.packets, was.besides) == (packets, besides) => Voice {
                     packets,
+                    besides,
                     silent: was.silent.saturating_add(1),
                     others: was.others.saturating_add(u32::from(more)),
                 },
                 _ => Voice {
                     packets,
+                    besides,
                     ..Voice::default()
                 },
             };
@@ -86,14 +91,22 @@ mod tests {
     /// What a second brought: all that arrived until then, and Ada's packets, `None` while
     /// there is nothing to hear of her.
     type Second = (u64, Option<u64>);
+    /// And what came of her camera.
+    type WithCamera = (u64, Option<u64>, u64);
 
     /// Whether Ada is cut off after each of `seconds`.
     fn cut_off(seconds: &[Second]) -> Vec<bool> {
+        let seconds = seconds.iter().map(|(arrived, voice)| (*arrived, *voice, 0));
+        cut_off_on_camera(&seconds.collect::<Vec<_>>())
+    }
+
+    fn cut_off_on_camera(seconds: &[WithCamera]) -> Vec<bool> {
         let mut cut_offs = CutOffs::default();
-        let after = |(arrived, voice): &Second| {
+        let after = |(arrived, voice, besides): &WithCamera| {
             let ada = MeasuredPerson {
                 identity: "ada".into(),
                 voice: *voice,
+                besides_voice: *besides,
                 reception: Default::default(),
             };
             let unheard = cut_offs.after(&MeasuredStats {
@@ -136,6 +149,7 @@ mod tests {
             let ada = MeasuredPerson {
                 identity: "ada".into(),
                 voice: Some(voice),
+                besides_voice: 0,
                 reception: Default::default(),
             };
             let unheard = cut_offs.after(&MeasuredStats {
@@ -148,6 +162,17 @@ mod tests {
         let seconds = [(100, 50), (150, 60), (200, 60), (200, 60), (250, 70)];
         let missed = seconds.map(|(arrived, voice)| missed(arrived, voice));
         assert_eq!(missed, [false, false, true, true, false]);
+    }
+
+    /// Their microphone stopped working, say: nothing is wrong with their connection.
+    #[test]
+    fn someone_whose_camera_still_comes_isnt_cut_off_until_that_stops_too() {
+        let mut seconds: Vec<_> = (0..6).map(|s| (100 + s * 50, Some(50), s * 900)).collect();
+        let last = 5 * 900;
+        seconds.extend((6..10).map(|s| (100 + s * 50, Some(50), last)));
+        let mut told = [false; 10];
+        told[8..].fill(true);
+        assert_eq!(cut_off_on_camera(&seconds), told);
     }
 
     #[test]
