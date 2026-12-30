@@ -56,7 +56,7 @@ impl General<'_> {
     }
 
     /// Mira's `n`th message, which mentions you.
-    fn to_you(&mut self, n: i64) -> MessageDto {
+    fn mention(&mut self, n: i64) -> MessageDto {
         let you = self.o.shell(|s, _, _| s.client.username().to_owned());
         message(self.general, n, &self.mira, &format!("@{you} message {n}"))
     }
@@ -257,7 +257,7 @@ fn a_muted_channel_is_quiet_but_for_whats_to_you(cx: &mut TestAppContext) {
     g.mute();
     g.come(vec![g.mira(2)]);
     assert_eq!(g.said(), None);
-    let to_you = g.to_you(3);
+    let to_you = g.mention(3);
     g.come(vec![g.mira(4), to_you]);
     let row = g.row("message 3");
     assert_eq!(g.news(), Some(row), "as a notification would");
@@ -267,7 +267,7 @@ fn a_muted_channel_is_quiet_but_for_whats_to_you(cx: &mut TestAppContext) {
 fn do_not_disturb_is_quiet_and_nothing_is_said_later(cx: &mut TestAppContext) {
     let mut g = general(cx, 1);
     g.status(Presence::DoNotDisturb);
-    let to_you = g.to_you(3);
+    let to_you = g.mention(3);
     g.come(vec![g.mira(2), to_you]);
     assert_eq!(g.said(), None);
     g.status(Presence::Online);
