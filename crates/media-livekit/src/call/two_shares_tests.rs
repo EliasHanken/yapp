@@ -251,6 +251,42 @@ async fn each_share_is_told_for_itself_whether_to_hide_this_app() {
     Box::new(ada.call).hang_up().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_is_told_anew_whether_to_hide_this_app() {
+    let Some(media) = super::reconnect_tests::livekit() else {
+        return;
+    };
+    let _turn = turn().await;
+    let channel = ChannelId::new();
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::SecondScreen,
+    ];
+    let pass = pass(&media, channel, &sources);
+    let screens = Arc::new(NotesHiding::default());
+    let mut ada = placed_sharing(media, channel, pass, silent(), screens.clone()).await;
+    let (one, two) = (ShareTarget::Screen(1), ShareTarget::Screen(2));
+    for slot in ShareSlot::BOTH {
+        ada.call.share(slot, one, true).await.unwrap();
+        for (target, hide_app) in [(two, false), (one, true)] {
+            ada.call.switch_share(slot, target, hide_app).await.unwrap();
+            assert_eq!(screens.told().last(), Some(&(target, hide_app)), "{slot:?}");
+            let started = loop {
+                match ada.heard.recv().await.expect("the call goes on") {
+                    CallEvent::ShareSwitched(of, to, started) if (of, to) == (slot, target) => {
+                        break started;
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(started.leaves_app_out, hide_app, "{slot:?}");
+            assert_eq!(started.shows_this_app, !hide_app, "{slot:?}");
+        }
+    }
+    Box::new(ada.call).hang_up().await;
+}
+
 /// LiveKit holds what has no source to the pass too.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_no_second_share_gets_in() {

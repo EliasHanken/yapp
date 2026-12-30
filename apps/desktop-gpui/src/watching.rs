@@ -18,7 +18,7 @@ use gpui::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId};
+use yapp_client_core::call::{PreviewSize, ScreenShare, ShareId, ShareTarget, SoundOf};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareKind, ShareSlot};
@@ -76,15 +76,35 @@ pub(crate) fn share_tiles(
         .collect()
 }
 
+/// What your share of `target` is, for whatever names it to you: the tile and the line at the
+/// top say the same. The system's picker doesn't tell, but its `sound` does: only a whole screen
+/// has the computer's, and where shares can have one (`sounds`), what has none is a window.
+pub(crate) fn kind_of_yours(
+    target: ShareTarget,
+    sound: Option<&SoundOf>,
+    sounds: bool,
+) -> Option<ShareKind> {
+    target.kind().or(match sound {
+        Some(SoundOf::Computer) => Some(ShareKind::Screen),
+        Some(SoundOf::App(_)) => Some(ShareKind::Window),
+        None => sounds.then_some(ShareKind::Window),
+    })
+}
+
 /// The tile of your own share `id` on your call's stage, while it is on: not drawn if
-/// you've `hidden` it, but still there.
-pub(crate) fn your_tile(share: &ScreenShare, id: ShareId, hidden: bool) -> Option<ShareTile> {
-    let ScreenShare::On(target) = share else {
+/// you've `hidden` it, but still there. `kind`: [`kind_of_yours`].
+pub(crate) fn your_tile(
+    share: &ScreenShare,
+    kind: Option<ShareKind>,
+    id: ShareId,
+    hidden: bool,
+) -> Option<ShareTile> {
+    let ScreenShare::On(_) = share else {
         return None;
     };
     Some(ShareTile {
         id,
-        kind: target.kind(),
+        kind,
         watching: !hidden,
         yours: true,
         blocked: false,
@@ -99,7 +119,7 @@ pub(crate) fn your_share_name(kind: Option<ShareKind>, slot: ShareSlot) -> Strin
 
 /// "screen", "second window"; "share" where they picked in the system's picker, which
 /// doesn't say.
-fn what_it_is(kind: Option<ShareKind>, slot: ShareSlot) -> &'static str {
+pub(crate) fn what_it_is(kind: Option<ShareKind>, slot: ShareSlot) -> &'static str {
     match (kind, slot) {
         (Some(ShareKind::Screen), ShareSlot::First) => "screen",
         (Some(ShareKind::Window), ShareSlot::First) => "window",
@@ -207,6 +227,15 @@ impl Shell {
         self.your_tiles().chain(others).collect()
     }
 
+    /// What your share of `target` in `slot` is ([`kind_of_yours`]).
+    pub(crate) fn your_kind(&self, slot: ShareSlot, target: ShareTarget) -> Option<ShareKind> {
+        // The second has no sound, so nothing is known by it.
+        let first = !slot.is_second();
+        let sound = self.client.your_share_sound().filter(|_| first);
+        let sounds = first && self.client.share_support().system_audio;
+        kind_of_yours(target, sound.as_ref().map(|sound| &sound.of), sounds)
+    }
+
     /// The tile of your own share in `slot`, while it is on, or you pick it beside the other.
     fn your_tile(&self, slot: ShareSlot) -> Option<ShareTile> {
         if is_being_picked(&self.client, slot) {
@@ -219,8 +248,12 @@ impl Shell {
                 picking: true,
             });
         }
+        let share = self.client.your_share(slot);
         your_tile(
-            &self.client.your_share(slot),
+            &share,
+            share
+                .target()
+                .and_then(|target| self.your_kind(slot, target)),
             ShareId::new(self.client.user_id(), slot),
             self.your_share_hidden[slot.index()],
         )
@@ -455,6 +488,7 @@ impl Shell {
             None => view,
         };
         let described = brings.as_ref().and_then(|tile| tile.described());
+        let switches = brings.as_ref().is_some_and(|tile| tile.switches);
         let watched_by = brings.and_then(|tile| tile.watched_by);
         let alone = self.picture_alone();
         let on_it = (!alone).then(|| {
@@ -470,6 +504,7 @@ impl Shell {
             ];
             let another = tile.yours && self.another_share() == Some(Another::Offered);
             let ends = [
+                switches.then(|| button("share-switch", TileAction::Switch)),
                 another.then(|| button("share-another", TileAction::ShareAnother)),
                 (tile.yours).then(|| button("share-stop", TileAction::StopSharing)),
             ];
@@ -547,12 +582,35 @@ mod tests {
     }
 
     const ON: ScreenShare = ScreenShare::On(ShareTarget::Screen(1));
+    const SCREEN: Option<ShareKind> = Some(ShareKind::Screen);
+
+    #[test]
+    fn what_you_share_is_known_by_what_you_picked_or_by_its_sound() {
+        let (films, computer) = (SoundOf::App(Some("Films".into())), SoundOf::Computer);
+        let window = Some(ShareKind::Window);
+        let picked = ShareTarget::SystemPicker;
+        for (target, sound, sounds, kind) in [
+            // Whatever its sound, or none: a screen is never called a window.
+            (ShareTarget::Screen(1), None, true, SCREEN),
+            (ShareTarget::Window(1), Some(&computer), true, window),
+            (picked, Some(&computer), true, SCREEN),
+            (picked, Some(&films), true, window),
+            (picked, None, true, window),
+            (picked, None, false, None),
+        ] {
+            assert_eq!(
+                kind_of_yours(target, sound, sounds),
+                kind,
+                "{target:?} {sound:?}"
+            );
+        }
+    }
 
     #[test]
     fn your_own_share_gets_a_tile_while_it_is_on_unless_you_hid_it() {
         let me = UserId::new();
         assert_eq!(
-            your_tile(&ON, me.into(), false),
+            your_tile(&ON, SCREEN, me.into(), false),
             Some(ShareTile {
                 id: me.into(),
                 kind: Some(ShareKind::Screen),
@@ -562,17 +620,18 @@ mod tests {
                 picking: false,
             })
         );
-        let hidden = your_tile(&ON, me.into(), true).expect("hidden, it stays in its place");
+        let hidden =
+            your_tile(&ON, SCREEN, me.into(), true).expect("hidden, it stays in its place");
         assert!(hidden.yours && !hidden.watching, "grey: {hidden:?}");
         let starting = ScreenShare::Starting(ShareTarget::Window(3));
         assert_eq!(
-            your_tile(&starting, me.into(), false),
+            your_tile(&starting, None, me.into(), false),
             None,
             "nothing captured yet"
         );
-        assert_eq!(your_tile(&ScreenShare::Off, me.into(), false), None);
+        assert_eq!(your_tile(&ScreenShare::Off, None, me.into(), false), None);
         assert_eq!(
-            your_tile(&ScreenShare::Off, me.into(), true),
+            your_tile(&ScreenShare::Off, None, me.into(), true),
             None,
             "no tile to show"
         );

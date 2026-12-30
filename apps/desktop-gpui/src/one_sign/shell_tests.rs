@@ -272,8 +272,9 @@ fn where_a_lock_could_go_unnoticed_the_menu_says_so(cx: &mut TestAppContext) {
 }
 
 /// What a screen reader hears of it in the line, and what the menu says.
-const VISIBLE: &str = "Others can see YAPP in what you share, with the chats and names in it.";
-const HIDDEN: &str =
+pub(crate) const VISIBLE: &str =
+    "Others can see YAPP in what you share, with the chats and names in it.";
+pub(crate) const HIDDEN: &str =
     "Others can't see YAPP's own windows. Notifications and game windows still show.";
 
 #[gpui::test]

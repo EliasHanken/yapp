@@ -83,11 +83,11 @@ fn hide_detail(os: &str) -> &'static str {
         "windows" => {
             "Others don't see your chats or names by accident. Notifications and game windows \
              still show. While you share, your own screenshots are without YAPP too. Goes for \
-             your next share."
+             your next share, or when you switch what you share."
         }
         _ => {
             "Others don't see your chats or names by accident. Notifications and game windows \
-             still show. Goes for your next share."
+             still show. Goes for your next share, or when you switch what you share."
         }
     }
 }

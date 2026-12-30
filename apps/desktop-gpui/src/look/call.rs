@@ -111,10 +111,15 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             let started = ShareStarted {
                 shows_this_app: !hides,
                 leaves_app_out: hides,
-                sound: call.sound.then(|| SoundOf::App(Some("Films".to_owned()))),
+                sound: Some(SoundOf::Computer),
                 ..ShareStarted::default()
             };
-            (shell.client).pretend_sharing(ShareTarget::Screen(1), started);
+            // As if picked in the app's own picker, which marks the same (`TestScreens`).
+            let screen = ShareTarget::Screen(1);
+            shell
+                .your_share
+                .picked(screen, Some("Test display 1".to_owned()));
+            (shell.client).pretend_sharing(screen, started);
             if call.sound {
                 (shell.client).pretend_share_sound_is(ShareSoundState::On);
             }
@@ -122,7 +127,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             shell.your_share_changed();
         }
         let second = match (call.share && call.second, call.picking) {
-            (true, false) => ScreenShare::On(ShareTarget::Window(1)),
+            (true, false) => {
+                let window = ShareTarget::Window(3);
+                (shell.your_second_share).picked(window, Some("Test window".to_owned()));
+                ScreenShare::On(window)
+            }
             (true, true) => ScreenShare::Starting(ShareTarget::SystemPicker),
             (false, _) => ScreenShare::Off,
         };
